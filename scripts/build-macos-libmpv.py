@@ -163,6 +163,9 @@ meson('mpv', ['-Dauto_features=disabled', '-Ddefault_library=shared', '-Dprefer_
               '-Db_lundef=true', "-Dobjc_link_args=['-lc++', '-framework', 'Metal', '-framework', 'IOSurface']", '-Dlibmpv=true', '-Dcplayer=false', '-Dgl=enabled', '-Dgl-cocoa=enabled',
               '-Dplain-gl=enabled', '-Dvulkan=enabled', '-Dvideotoolbox-gl=enabled',
               '-Dvideotoolbox-pl=enabled', '-Dcoreaudio=enabled',
+              # Matroska compresses subtitle tracks with zlib (most PGS); without it mpv
+              # lists those tracks but skips every packet, so they never show.
+              '-Dzlib=enabled',
               '-Dcocoa=enabled', '-Dswift-build=disabled'])
 licenses = prefix / 'licenses'
 licenses.mkdir(exist_ok=True)
