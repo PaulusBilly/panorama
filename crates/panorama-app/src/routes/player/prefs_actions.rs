@@ -196,12 +196,7 @@ impl Player {
     /// in turn before its next command, so when the first file is in the remembered language
     /// it goes alone and the rest follow once it loaded (or failed) and restore selected it.
     pub(super) fn send_subtitles(&mut self, cx: &mut Context<Self>) {
-        let external = self
-            .model
-            .subtitles
-            .iter()
-            .filter(|track| track.external)
-            .count();
+        let external = self.external_subtitles();
         if self.subtitle_wait.is_some_and(|before| external <= before) {
             return;
         }
@@ -223,8 +218,24 @@ impl Player {
             self.subtitle_wait = Some(external);
         }
         if !files.is_empty() {
+            self.subtitles_expected = self.subtitles_expected.max(external) + files.len();
             self.send(Command::AddSubtitles(files), cx);
         }
+    }
+
+    fn external_subtitles(&self) -> usize {
+        self.model
+            .subtitles
+            .iter()
+            .filter(|track| track.external)
+            .count()
+    }
+
+    /// Addon subtitle files are still being looked up, queued, or downloaded by mpv.
+    pub(super) fn subtitles_loading(&self) -> bool {
+        self.late_subtitles.is_some()
+            || !self.subtitle_queue.is_empty()
+            || self.external_subtitles() < self.subtitles_expected
     }
 
     /// Pick a track in the Track column.

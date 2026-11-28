@@ -134,6 +134,8 @@ pub struct Player {
     subtitle_queue: Vec<panorama_core::addons::SubtitleSource>,
     /// External tracks mpv had when the auto-pick file was sent; set while it loads.
     subtitle_wait: Option<usize>,
+    /// External tracks mpv will have once every file sent so far loaded or failed.
+    subtitles_expected: usize,
     bounds: Option<Subscription>,
     blur: Option<Subscription>,
     edit_blur: Option<Subscription>,
@@ -256,6 +258,7 @@ impl Player {
             late_subtitles: None,
             subtitle_queue: vec![],
             subtitle_wait: None,
+            subtitles_expected: 0,
             bounds: None,
             blur: None,
             edit_blur: None,
@@ -347,6 +350,8 @@ impl Player {
             self.health = Health::default();
             self.ui.subs.reset();
             self.party.followed = None;
+            // mpv drops the old file's external tracks.
+            self.subtitles_expected = 0;
         }
         if tracks || source_changed {
             self.sync_subtitles(cx);
@@ -356,6 +361,7 @@ impl Player {
         }
         if failed {
             self.subtitle_wait = None;
+            self.subtitles_expected = self.subtitles_expected.saturating_sub(1);
         }
         if tracks || failed {
             self.send_subtitles(cx);
@@ -483,7 +489,12 @@ impl Player {
         if let Some(lookup) = selection.late_subtitles.clone() {
             self.late_subtitles = Some(cx.spawn(async move |entity, cx| {
                 let files = lookup.await;
-                let _ = entity.update(cx, |player, cx| player.queue_subtitles(files, cx));
+                let _ = entity.update(cx, |player, cx| {
+                    player.late_subtitles = None;
+                    player.queue_subtitles(files, cx);
+                    // A lookup that found nothing adds no track, so no event tells the party.
+                    player.tap_party(None, cx);
+                });
             }));
         }
         #[cfg(any(windows, target_os = "macos"))]

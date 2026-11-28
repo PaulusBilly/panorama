@@ -18,6 +18,9 @@ use std::time::Duration;
 
 /// While playing, the party hears the position this often, so drift correction stays fine.
 const REPORT_EVERY: Duration = Duration::from_millis(250);
+/// The longest a ready player waits for addon subtitle files before the party may start: a
+/// dead addon's file never arrives. Files later than this are added during playback.
+const SUBTITLE_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 pub(super) struct PartyTap {
@@ -31,6 +34,12 @@ pub(super) struct PartyTap {
     pub(super) picked: Option<SourceRef>,
     /// Member: the host's choice being followed.
     pub(super) followed: Option<Followed>,
+    /// When the opened file was first ready while its subtitle files still loaded.
+    subtitles_since: Option<Instant>,
+    /// Reports again once [`SUBTITLE_WAIT`] runs out.
+    subtitles_wake: Option<Task<()>>,
+    /// The opened file no longer waits for its subtitle files.
+    subtitles_ready: bool,
 }
 
 impl Player {
@@ -51,6 +60,11 @@ impl Player {
         }
         let opened =
             self.party.opening && matches!(self.model.status, Status::Ready | Status::Buffering);
+        if matches!(self.model.status, Status::Preparing(_)) {
+            self.party.subtitles_since = None;
+            self.party.subtitles_wake = None;
+            self.party.subtitles_ready = false;
+        }
         self.party.opening = matches!(self.model.status, Status::Preparing(_))
             || (self.party.opening && !opened && !matches!(self.model.status, Status::Error(_)));
         if host {
@@ -144,6 +158,7 @@ impl Player {
         let Some((state, position, duration)) = member_state(&self.model) else {
             return;
         };
+        let state = self.hold_for_subtitles(state, cx);
         let now = Instant::now();
         let due = self.party.reported.is_none_or(|(last, at_position, at)| {
             last != state
@@ -166,6 +181,32 @@ impl Player {
             self.party.reported = Some((state, position, now));
             self.state.read(cx).party_report(state, position, duration);
         }
+    }
+
+    /// A player ready to start still reports loading while its addon subtitle files arrive, so
+    /// nobody starts without the track they will show. Only the start waits, at most
+    /// [`SUBTITLE_WAIT`].
+    fn hold_for_subtitles(&mut self, state: MemberState, cx: &mut Context<Self>) -> MemberState {
+        if state != MemberState::Paused || self.party.subtitles_ready {
+            return state;
+        }
+        let since = *self.party.subtitles_since.get_or_insert_with(Instant::now);
+        if !self.subtitles_loading() || since.elapsed() >= SUBTITLE_WAIT {
+            crate::party::trace(|| {
+                format!("subtitles ready after {:?}", since.elapsed())
+            });
+            self.party.subtitles_ready = true;
+            self.party.subtitles_wake = None;
+            return state;
+        }
+        if self.party.subtitles_wake.is_none() {
+            let left = SUBTITLE_WAIT.saturating_sub(since.elapsed());
+            self.party.subtitles_wake = Some(cx.spawn(async move |entity, cx| {
+                cx.background_executor().timer(left).await;
+                let _ = entity.update(cx, |player, cx| player.tap_party(None, cx));
+            }));
+        }
+        MemberState::Loading
     }
 
     /// Host: tell the party what is playing, from where. A fallback to another source of the

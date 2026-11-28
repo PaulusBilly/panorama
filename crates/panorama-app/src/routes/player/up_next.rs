@@ -110,6 +110,7 @@ impl Player {
         self.late_subtitles = None;
         self.subtitle_queue.clear();
         self.subtitle_wait = None;
+        self.subtitles_expected = 0;
         self.model.apply(HostEvent::Resolving);
         cx.notify();
     }
