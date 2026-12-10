@@ -22,16 +22,16 @@ fn group(name: &str, state: StreamState) -> StreamGroup {
 fn fixture() -> Vec<StreamGroup> {
     vec![
         group(
-            "Torrentio",
+            "Sourcebox",
             StreamState::Ready(vec![
                 stream(
                     serde_json::json!({"url": "https://media.invalid/a.mp4"}),
-                    "Torrentio 2160p",
+                    "Sourcebox 2160p",
                     "2160p DDP5.1",
                 ),
                 stream(
                     serde_json::json!({"infoHash": "dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c"}),
-                    "Torrentio 720p",
+                    "Sourcebox 720p",
                     "720p",
                 ),
                 stream(
@@ -54,7 +54,7 @@ fn sources_group_by_addon_in_account_order() {
         .iter()
         .map(|section| section.label.as_deref())
         .collect();
-    assert_eq!(labels, [Some("Torrentio"), Some("Quiet"), Some("Broken")]);
+    assert_eq!(labels, [Some("Sourcebox"), Some("Quiet"), Some("Broken")]);
     assert_eq!(content.sections[0].rows.len(), 3);
     assert_eq!(content.empty, None);
     assert_eq!(
@@ -108,19 +108,19 @@ fn torrent_rows_are_tagged_first_and_carry_the_seeders_count() {
         StreamState::Ready(vec![
             stream(
                 serde_json::json!({"infoHash": hash}),
-                "Torrentio 4K",
+                "Sourcebox 4K",
                 "Movie 2160p
 👤 42 💾 9 GB",
             ),
             stream(
                 serde_json::json!({"infoHash": hash}),
-                "Torrentio",
+                "Sourcebox",
                 "Movie
 Seeders: 1",
             ),
             stream(
                 serde_json::json!({"infoHash": hash}),
-                "Torrentio",
+                "Sourcebox",
                 "Movie 1080p",
             ),
             stream(
@@ -315,7 +315,7 @@ fn addons_with_sources_lead_and_failures_sink_to_the_bottom() {
         group("Local Files", StreamState::Failed(FailureKind::Offline)),
         group("Quiet", StreamState::Empty),
         ready("AIOStreams"),
-        ready("Torrentio"),
+        ready("Sourcebox"),
     ];
     let content = sources(&groups, SourceRef::default());
     let labels: Vec<_> = content
@@ -323,7 +323,7 @@ fn addons_with_sources_lead_and_failures_sink_to_the_bottom() {
         .iter()
         .map(|section| section.label.as_deref().unwrap_or(""))
         .collect();
-    assert_eq!(labels, ["AIOStreams", "Torrentio", "Quiet", "Local Files"]);
+    assert_eq!(labels, ["AIOStreams", "Sourcebox", "Quiet", "Local Files"]);
     // Rows keep their addon's real position, so picking one plays the right source.
     assert_eq!(
         content.sections[0].rows[0].key,

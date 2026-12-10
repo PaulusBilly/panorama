@@ -36,12 +36,12 @@ fn group(key: &str, streams: Vec<StreamSource>) -> StreamGroup {
 #[test]
 fn of_reads_manifest_torrent_label_and_binge_group() {
     let host = group(
-        "com.stremio.torrentio.addon#1a2b",
+        "com.stremio.sourcebox.addon#1a2b",
         vec![source(
             json!({
                 "infoHash": HASH.to_uppercase(),
                 "fileIdx": 3,
-                "behaviorHints": { "bingeGroup": "torrentio|1080p" },
+                "behaviorHints": { "bingeGroup": "sourcebox|1080p" },
             }),
             "Film 1080p",
         )],
@@ -50,7 +50,7 @@ fn of_reads_manifest_torrent_label_and_binge_group() {
         unreachable!()
     };
     let release = PartyRelease::of(&host, &streams[0]);
-    assert_eq!(release.addon, "com.stremio.torrentio.addon");
+    assert_eq!(release.addon, "com.stremio.sourcebox.addon");
     assert_eq!(
         release.torrent,
         Some(TorrentRef {
@@ -59,7 +59,7 @@ fn of_reads_manifest_torrent_label_and_binge_group() {
         })
     );
     assert_eq!(release.label, "Addon\nFilm 1080p");
-    assert_eq!(release.binge_group.as_deref(), Some("torrentio|1080p"));
+    assert_eq!(release.binge_group.as_deref(), Some("sourcebox|1080p"));
 }
 
 #[test]
@@ -82,13 +82,13 @@ fn salted_addon_suffix_is_ignored() {
 
 #[test]
 fn torrent_matches_from_any_addon() {
-    let host = group("com.torrentio#1", vec![torrent(HASH, 1, "Torrentio label")]);
+    let host = group("com.sourcebox#1", vec![torrent(HASH, 1, "Sourcebox label")]);
     let StreamState::Ready(streams) = &host.state else {
         unreachable!()
     };
     let release = PartyRelease::of(&host, &streams[0]);
     let member = vec![
-        group("com.torrentio#2", vec![torrent(HASH, 2, "Torrentio label")]),
+        group("com.sourcebox#2", vec![torrent(HASH, 2, "Sourcebox label")]),
         group("com.other#3", vec![torrent(HASH, 1, "Another label")]),
     ];
     assert_eq!(find(&release, &member), Some((1, 0, true)));
@@ -188,7 +188,7 @@ fn no_match_returns_none() {
 #[test]
 fn debug_hides_label() {
     let mut leaky = media();
-    leaky.release.label = "Torrentio\nhttps://debrid.test/secret-key/x.mkv".into();
+    leaky.release.label = "Sourcebox\nhttps://debrid.test/secret-key/x.mkv".into();
     for text in [
         format!("{leaky:?}"),
         format!("{:?}", leaky.release),
@@ -201,8 +201,8 @@ fn debug_hides_label() {
         ),
     ] {
         assert!(!text.contains("secret-key"), "{text}");
-        assert!(!text.contains("Torrentio"), "{text}");
-        assert!(!text.contains("torrentio|1080p"), "{text}");
+        assert!(!text.contains("Sourcebox"), "{text}");
+        assert!(!text.contains("sourcebox|1080p"), "{text}");
     }
     let text = format!("{:?}", media());
     assert!(

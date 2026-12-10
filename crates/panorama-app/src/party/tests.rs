@@ -284,7 +284,7 @@ fn a_member_on_the_hosts_release_matches() {
     assert!(!release_matches(&release, &different, &first(&different)));
 
     let torrent = group(
-        "com.torrentio#h",
+        "com.sourcebox#h",
         vec![source(json!({ "infoHash": HASH, "fileIdx": 2 }), "T")],
     );
     let elsewhere = group(

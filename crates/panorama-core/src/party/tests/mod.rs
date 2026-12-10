@@ -21,13 +21,13 @@ fn media() -> PartyMedia {
         video_id: "tt0111161".into(),
         title: "The Film".into(),
         release: PartyRelease {
-            addon: "com.stremio.torrentio.addon".into(),
+            addon: "com.stremio.sourcebox.addon".into(),
             torrent: Some(TorrentRef {
                 info_hash: "a".repeat(40),
                 file_idx: Some(1),
             }),
-            label: "Torrentio\nThe.Film.1080p.WEB-DL".into(),
-            binge_group: Some("torrentio|1080p".into()),
+            label: "Sourcebox\nThe.Film.1080p.WEB-DL".into(),
+            binge_group: Some("sourcebox|1080p".into()),
         },
     }
 }

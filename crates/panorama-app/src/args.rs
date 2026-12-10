@@ -99,7 +99,7 @@ pub struct Args {
     pub subtitle_prefs: Option<crate::playback::subtitle_prefs::SubtitlePreferences>,
     /// Show the fixture addon preview on the Addons screen.
     pub addons_preview: bool,
-    /// Show Torrentio's inline remove confirmation.
+    /// Show Sourcebox's inline remove confirmation.
     pub addons_confirm_remove: bool,
     /// Show the invalid-link error on the Addons screen.
     pub addons_error: bool,

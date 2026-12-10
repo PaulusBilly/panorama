@@ -185,7 +185,7 @@ pub fn ranked(groups: &[StreamGroup]) -> Vec<SourceRef> {
     scored.into_iter().map(|(_, source)| source).collect()
 }
 
-/// Reliability score from what addons print in a stream's labels (Torrentio-style
+/// Reliability score from what addons print in a stream's labels (for example
 /// "2160p … 👤 140 💾 4.1 GB"). Unknown fields score as middling, never as best.
 fn score(source: &StreamSource, direct: bool) -> i32 {
     let text = [&source.name, &source.title, &source.description]

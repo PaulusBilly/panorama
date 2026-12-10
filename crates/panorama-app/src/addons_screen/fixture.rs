@@ -29,8 +29,8 @@ const SPECS: [Spec; 3] = [
         catalogs: &["Popular", "Featured"],
     },
     Spec {
-        id: "torrentio",
-        name: "Torrentio",
+        id: "sourcebox",
+        name: "Sourcebox",
         version: "0.0.15",
         capabilities: &[Capability::Streams],
         protected: false,
