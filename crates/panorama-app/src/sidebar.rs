@@ -29,37 +29,24 @@ pub struct Sidebar {
     pub(crate) account: FocusHandle,
 }
 
-/// The sidebar's watch party action, declared beside the avatar it sits above.
+/// The sidebar's watch party action, declared beside the avatar it sits above. It opens the
+/// field for an invite link.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PartyEntry {
-    /// Opens the field for an invite link.
-    Join,
-    /// In a party: opens its panel.
-    Watch,
-}
+pub struct PartyEntry;
 
 impl PartyEntry {
-    /// Joining plays the host's film, which needs an account, so signed out there is none.
+    /// Joining plays the host's film, which needs an account, so signed out there is none. In a
+    /// party the Watch party pill at the top of the window leads to it instead.
     pub fn for_session(signed_in: bool, in_party: bool) -> Option<Self> {
-        match (signed_in, in_party) {
-            (_, true) => Some(Self::Watch),
-            (true, false) => Some(Self::Join),
-            (false, false) => None,
-        }
+        (signed_in && !in_party).then_some(Self)
     }
 
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Join => "Join watch party",
-            Self::Watch => "Watch party",
-        }
+        "Join watch party"
     }
 
     fn icon(self) -> &'static str {
-        match self {
-            Self::Join => "link.svg",
-            Self::Watch => crate::button::Icon::Users.path(),
-        }
+        "user-plus.svg"
     }
 }
 
@@ -317,7 +304,7 @@ impl Sidebar {
             ))
     }
 
-    /// Join watch party, or in a party, Watch party with a live dot, just above the avatar.
+    /// Join watch party, just above the avatar.
     fn party_item(
         &self,
         entry: PartyEntry,
@@ -328,7 +315,6 @@ impl Sidebar {
     ) -> Div {
         let theme = view.theme;
         let at = join_bounds(window.viewport_size());
-        let watching = entry == PartyEntry::Watch;
         div()
             .absolute()
             .left(at.origin.x)
@@ -347,31 +333,14 @@ impl Sidebar {
                     .hover(|style| style.bg(theme.glass))
                     .role(gpui::Role::Button)
                     .aria_label(entry.label())
-                    .when(!watching, |item| item.aria_expanded(open))
-                    .on_click(cx.listener(move |shell, _, window, cx| match entry {
-                        PartyEntry::Join => shell.toggle_join(window, cx),
-                        PartyEntry::Watch => shell.open_party_panel(window, cx),
-                    }))
-                    .child(svg().path(entry.icon()).size(px(GLYPH)).text_color(
-                        if open || watching {
-                            theme.ink
-                        } else {
-                            theme.ink_muted
-                        },
-                    ))
-                    .when(watching, |item| {
-                        item.child(
-                            div()
-                                .absolute()
-                                .top(px(10.0))
-                                .right(px(9.0))
-                                .size(px(8.0))
-                                .rounded_full()
-                                .border_1()
-                                .border_color(theme.canvas)
-                                .bg(theme.accent),
-                        )
-                    }),
+                    .aria_expanded(open)
+                    .on_click(cx.listener(|shell, _, window, cx| shell.toggle_join(window, cx)))
+                    .child(
+                        svg()
+                            .path(entry.icon())
+                            .size(px(GLYPH))
+                            .text_color(if open { theme.ink } else { theme.ink_muted }),
+                    ),
                 &self.join,
                 theme,
                 view.active,
@@ -437,12 +406,11 @@ mod tests {
     }
 
     #[test]
-    fn the_party_item_joins_signed_in_and_reads_watch_party_in_a_party() {
+    fn the_party_item_joins_signed_in_and_steps_aside_in_a_party() {
         assert_eq!(PartyEntry::for_session(false, false), None);
-        assert_eq!(PartyEntry::for_session(true, false), Some(PartyEntry::Join));
-        assert_eq!(PartyEntry::for_session(true, true), Some(PartyEntry::Watch));
-        assert_eq!(PartyEntry::Join.label(), "Join watch party");
-        assert_eq!(PartyEntry::Watch.label(), "Watch party");
+        assert_eq!(PartyEntry::for_session(true, false), Some(PartyEntry));
+        assert_eq!(PartyEntry::for_session(true, true), None);
+        assert_eq!(PartyEntry.label(), "Join watch party");
     }
 
     #[test]

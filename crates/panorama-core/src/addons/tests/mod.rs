@@ -162,3 +162,24 @@ fn fresh_page(events: &[ResourceEvent<Page>]) -> &Page {
 }
 
 mod paging;
+
+#[test]
+fn only_an_addon_that_answers_streams_offers_them() {
+    let meta_only = addon(
+        "meta.test",
+        "meta.test",
+        json!([]),
+        json!(["catalog", "meta"]),
+        Value::Null,
+    );
+    let local = addon(
+        "local.test",
+        LOCAL_FILES_ID,
+        json!([]),
+        json!([{"name": "stream", "types": ["movie"], "idPrefixes": ["tt"]}]),
+        Value::Null,
+    );
+    assert!(!offers_streams(&[]));
+    assert!(!offers_streams(&[meta_only.clone(), local]));
+    assert!(offers_streams(&[meta_only, home_addon("streams.test")]));
+}

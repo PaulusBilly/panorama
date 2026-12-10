@@ -10,6 +10,8 @@ pub enum Variant {
     /// Accent fill: the one main action of a screen.
     Primary,
     Glass,
+    /// Red label on a faint red fill: an action that ends or discards something.
+    Danger,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,10 +73,25 @@ enum Face {
     Round(Icon),
 }
 
-/// "Start over" -> "Start Over". GPUI has no text-transform, so it is applied to the string.
+/// "Start over" -> "Start Over", "Leave and play" -> "Leave and Play". GPUI has no
+/// text-transform, so it is applied to the string. Short joining words stay lower case unless
+/// they open or close the label.
 pub fn title_case(text: &str) -> SharedString {
-    text.split(' ')
-        .map(|word| {
+    const MINOR: [&str; 12] = [
+        "a", "an", "and", "as", "at", "for", "in", "of", "on", "or", "the", "to",
+    ];
+    let words: Vec<&str> = text.split(' ').collect();
+    let last = words.len().saturating_sub(1);
+    words
+        .iter()
+        .enumerate()
+        .map(|(at, word)| {
+            // "Sign in to watch" keeps the verb's own "In".
+            let particle =
+                at > 0 && matches!(words[at - 1].to_lowercase().as_str(), "sign" | "log");
+            if at != 0 && at != last && !particle && MINOR.contains(word) {
+                return (*word).to_owned();
+            }
             let mut chars = word.chars();
             chars.next().map_or_else(String::new, |first| {
                 first.to_uppercase().chain(chars).collect()
@@ -135,6 +152,10 @@ impl Button {
     }
     pub fn glass(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self::new(id, Variant::Glass, Face::Label { leading: None }, label)
+    }
+    /// A pill for an action that ends or discards something, such as ending a party.
+    pub fn danger(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self::new(id, Variant::Danger, Face::Label { leading: None }, label)
     }
     /// A translucent circle showing only `icon`; `label` is its accessible name.
     pub fn round(id: impl Into<ElementId>, icon: Icon, label: impl Into<SharedString>) -> Self {
@@ -201,13 +222,23 @@ impl RenderOnce for Button {
         let (fill, hover, pressed) = match self.variant {
             Variant::Primary => (theme.accent, theme.accent_hover, theme.accent_pressed),
             Variant::Glass => (theme.glass, theme.glass_hover, theme.glass),
+            Variant::Danger => (
+                theme.danger.opacity(0.16),
+                theme.danger.opacity(0.26),
+                theme.danger.opacity(0.16),
+            ),
+        };
+        let ink = if self.variant == Variant::Danger {
+            theme.danger
+        } else {
+            theme.ink
         };
         let glyph = |path: &'static str, size: f32| {
             svg()
                 .path(path)
                 .size(px(size))
                 .flex_shrink_0()
-                .text_color(theme.ink)
+                .text_color(ink)
         };
         let icon_size = if regular { 16.0 } else { 14.0 };
         let spinner = self.busy.then(|| {
@@ -239,7 +270,7 @@ impl RenderOnce for Button {
             .h(px(height))
             .rounded_full()
             .bg(fill)
-            .text_color(theme.ink)
+            .text_color(ink)
             .when(!enabled, |button| button.opacity(0.5))
             .when(enabled, |button| {
                 button
@@ -327,5 +358,14 @@ mod tests {
     fn labels_are_shown_in_title_case() {
         assert_eq!(title_case("Load more").as_ref(), "Load More");
         assert_eq!(title_case("Reload Panorama").as_ref(), "Reload Panorama");
+        assert_eq!(title_case("Leave and play").as_ref(), "Leave and Play");
+        assert_eq!(
+            title_case("Play for everyone").as_ref(),
+            "Play for Everyone"
+        );
+        assert_eq!(title_case("Stay in party").as_ref(), "Stay in Party");
+        assert_eq!(title_case("Sign in").as_ref(), "Sign In");
+        assert_eq!(title_case("Go to").as_ref(), "Go To");
+        assert_eq!(title_case("Sign in to watch").as_ref(), "Sign In to Watch");
     }
 }

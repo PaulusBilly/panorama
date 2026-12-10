@@ -3,6 +3,7 @@
 //! the player.
 pub mod follow;
 pub mod handoff;
+pub mod person;
 mod service;
 mod state;
 

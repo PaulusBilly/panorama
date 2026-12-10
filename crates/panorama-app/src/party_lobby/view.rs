@@ -1,24 +1,20 @@
 use super::{
-    Command, PartyLobby, Readiness, Side, invite, is_ready,
+    Command, PartyLobby, Readiness, Side, invite,
     source_rows::{self, Choice},
 };
 use crate::{
     button::{Button, Icon, title_case},
-    party::{Blocked, Link, PartySync, PartyView, RosterRow},
+    party::{Blocked, Link, PartySync, PartyView},
     theme::{
         Theme, caps, focus_ring,
         typography::{BUTTON, CAPTION, LABEL, TypeStyle},
     },
 };
 use gpui::{
-    Animation, AnimationExt, BoxShadow, ClipboardItem, Context, Div, FocusHandle, Render,
-    SharedString, Stateful, Transformation, Window, div, linear_color_stop, linear_gradient, point,
-    prelude::*, px, relative, svg,
+    BoxShadow, ClipboardItem, Context, Div, FocusHandle, Render, SharedString, Stateful, Window,
+    div, linear_color_stop, linear_gradient, point, prelude::*, px, relative, svg,
 };
-use panorama_core::{
-    addons::FilmDetails,
-    party::{Gate, MemberState},
-};
+use panorama_core::{addons::FilmDetails, party::Gate};
 use std::time::{Duration, Instant};
 
 const WIDTH: f32 = 420.0;
@@ -361,7 +357,13 @@ impl PartyLobby {
             true,
         );
         for row in &view.roster {
-            section = section.child(person(row, view, look));
+            section = section.child(crate::party::person::row(
+                row,
+                view,
+                false,
+                theme,
+                look.reduced,
+            ));
         }
         if let Side::Host(_) = self.side {
             let link = invite(Some(view));
@@ -465,7 +467,8 @@ impl PartyLobby {
                             SMALL
                                 .apply(div())
                                 .text_color(theme.ink_muted)
-                                .truncate()
+                                .line_clamp(2)
+                                .text_ellipsis()
                                 .child(detail),
                         )
                     }),
@@ -488,23 +491,17 @@ impl PartyLobby {
                 slot += 1;
             }
         }
-        let pick_film = quiet(
-            "party-lobby-pick-film",
-            "Pick another film",
-            None,
-            &self.pick_film,
-            look,
-            self.exit.is_none(),
-            window,
-        )
-        .on_click(
-            cx.listener(|lobby, _, window, cx| lobby.act(Command::PickAnotherFilm, window, cx)),
-        );
-        // Pulled out by its own padding so the label lines up with the rows above.
+        let pick_film = Button::glass("party-lobby-pick-film", "Pick another film")
+            .compact()
+            .focus(&self.pick_film, look.keyboard)
+            .tab_stop(self.exit.is_none())
+            .on_click(
+                cx.listener(|lobby, _, window, cx| lobby.act(Command::PickAnotherFilm, window, cx)),
+            );
         section("Source", None, theme, false)
             .child(row)
             .when(self.changing, |section| section.child(list))
-            .child(div().mt(px(8.0)).mx(px(-10.0)).flex().child(pick_film))
+            .child(div().mt(px(12.0)).flex().child(pick_film))
     }
 
     fn choice(
@@ -717,13 +714,10 @@ impl PartyLobby {
             .id("party-lobby-status")
             .role(gpui::Role::Status);
         // Two buttons leave no room for a sentence beside them.
-        let stacked = if self.is_host() {
-            readiness.friends > 0
-        } else {
-            self.state.read(cx).party_blocked().is_some()
-                || (self.state.read(cx).party.as_ref())
-                    .is_some_and(|party| party.rejoin_invite().is_some())
-        };
+        let stacked = self.is_host()
+            || self.state.read(cx).party_blocked().is_some()
+            || (self.state.read(cx).party.as_ref())
+                .is_some_and(|party| party.rejoin_invite().is_some());
         let (status, actions) = match &self.side {
             Side::Host(_) => {
                 let anyway = readiness.offers_start_anyway();
@@ -756,7 +750,7 @@ impl PartyLobby {
                         .items_center()
                         .gap(px(8.0))
                         .child(
-                            Button::glass("party-lobby-end", "End party")
+                            Button::danger("party-lobby-end", "End party")
                                 .focus(&self.leave, look.keyboard)
                                 .tab_stop(open)
                                 .on_click(cx.listener(|lobby, _, window, cx| {
@@ -873,107 +867,6 @@ fn section(title: &'static str, aside: Option<String>, theme: Theme, first: bool
         )
 }
 
-fn person(row: &RosterRow, view: &PartyView, look: Look) -> Div {
-    let theme = look.theme;
-    let member = &row.member;
-    let role = if member.is_host {
-        Some("Host")
-    } else if view.me == Some(member.member_id) {
-        Some("You")
-    } else {
-        None
-    };
-    let initial: String = member
-        .name
-        .chars()
-        .take(1)
-        .flat_map(char::to_uppercase)
-        .collect();
-    let (label, ready) = match member.state {
-        state if is_ready(state) => ("Ready", true),
-        MemberState::Failed => ("Can't play", false),
-        MemberState::Away => ("Away", false),
-        _ => ("Loading", false),
-    };
-    let marker = if ready {
-        div()
-            .size(px(7.0))
-            .rounded_full()
-            .bg(theme.accent)
-            .into_any_element()
-    } else if matches!(member.state, MemberState::Failed | MemberState::Away) {
-        div().into_any_element()
-    } else {
-        spinner(member.member_id, look)
-    };
-    div()
-        .h(px(ROW))
-        .flex()
-        .items_center()
-        .gap(px(12.0))
-        .child(
-            div()
-                .size(px(30.0))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(theme.surface_strong)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(12.0))
-                .child(initial),
-        )
-        .child(
-            LABEL
-                .apply(div())
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_baseline()
-                .gap(px(6.0))
-                .child(div().truncate().child(member.name.clone()))
-                .when_some(role, |name, role| {
-                    name.child(SMALL.apply(div()).text_color(theme.ink_muted).child(role))
-                }),
-        )
-        .child(
-            LABEL
-                .apply(div())
-                .flex()
-                .items_center()
-                .gap(px(7.0))
-                .text_color(if ready {
-                    theme.ink
-                } else if member.state == MemberState::Failed {
-                    theme.danger
-                } else {
-                    theme.ink_muted
-                })
-                .child(marker)
-                .child(label),
-        )
-}
-
-fn spinner(id: u32, look: Look) -> gpui::AnyElement {
-    let icon = svg()
-        .path("loader-2.svg")
-        .size(px(14.0))
-        .text_color(look.theme.ink_muted);
-    if look.reduced {
-        return icon.into_any_element();
-    }
-    icon.with_animation(
-        ("party-lobby-spin", id as usize),
-        Animation::new(Duration::from_secs(1)).repeat(),
-        |icon, delta| {
-            icon.with_transformation(Transformation::rotate(gpui::radians(
-                delta * std::f32::consts::TAU,
-            )))
-        },
-    )
-    .into_any_element()
-}
-
 /// A text-only pill for the lesser action beside a main one.
 fn quiet(
     id: &'static str,
@@ -1029,7 +922,9 @@ fn host_status(
             .child("can't play this source");
     }
     match readiness.waiting.as_slice() {
-        [] if readiness.friends == 0 => status,
+        [] if readiness.friends == 0 => {
+            status.child("Send the invite link to a friend. Start opens once someone joins.")
+        }
         [] => status.child("Everyone is ready"),
         [one] => status.child("Waiting for").child(name(one.clone())),
         [one, two] => status

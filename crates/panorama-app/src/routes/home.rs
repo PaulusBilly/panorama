@@ -197,6 +197,18 @@ impl Home {
     ) {
         play_film(&self.state, &self.shell, film, resume, window, cx);
     }
+    /// Open the film's page to host a watch party there once it has a source.
+    pub(crate) fn watch_together(
+        &mut self,
+        film: FilmDetails,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = film.id.clone();
+        self.state
+            .update(cx, |state, _| state.host_on_open = Some(id));
+        open_film(&self.state, &self.shell, film, window, cx);
+    }
     fn track_saved(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
         if self.flags.as_ref().map(|(tracked, _)| tracked.as_str()) == id {
             return;

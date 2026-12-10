@@ -1,14 +1,15 @@
 //! The watch party in the player: its panel page, and a toast for what others do.
 use super::{
     Player,
-    panel_widgets::{note, setting_row, slot},
+    panel_widgets::{note, slot},
     time::format_time,
 };
 use crate::{
+    button::{Button, Icon},
     party::{EndReason, Link, PartySync, PartyView, Role, RosterRow},
-    theme::{Theme, Typography, focus_ring},
+    theme::{Theme, Typography},
 };
-use gpui::{AnyElement, ClipboardItem, Div, SharedString, Stateful, Window, div, prelude::*, px};
+use gpui::{AnyElement, ClipboardItem, Div, SharedString, Window, div, prelude::*, px};
 use panorama_core::party::{
     ByeReason, Gate, HostSettings, MemberState, Notice, NoticeKind, transport::PathKind,
 };
@@ -34,16 +35,11 @@ pub(super) struct PartyUi {
     /// The host's source switches already seen, so each toasts once.
     switches: Option<u32>,
     ended: bool,
+    /// The link to the host dropped and is being retried: a banner stays up until it is back.
+    reconnecting: bool,
     toast: Option<(SharedString, Instant)>,
     /// What happened while a toast was up, so none goes unread.
     queued: std::collections::VecDeque<SharedString>,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Tone {
-    Plain,
-    Accent,
-    Danger,
 }
 
 impl Player {
@@ -92,11 +88,19 @@ impl Player {
         self.party_ui.switches = Some(party.switches);
         // Reconnecting is not an end: the panel says so, and a party that comes back can still
         // end later.
+        let reconnecting = view.ended() == Some(EndReason::Reconnecting);
+        if reconnecting && !self.party_ui.reconnecting {
+            // What others did before the link dropped is stale now; the banner says what holds.
+            toast = None;
+            self.party_ui.toast = None;
+            self.party_ui.queued.clear();
+        }
+        self.party_ui.reconnecting = reconnecting;
         match view.ended() {
             Some(EndReason::Reconnecting) => {}
-            Some(_) if !self.party_ui.ended => {
+            Some(reason) if !self.party_ui.ended => {
                 self.party_ui.ended = true;
-                toast = Some("Party ended".into());
+                toast = Some(crate::party::ended_text(reason, view.is_host()).into());
             }
             Some(_) => {}
             None => self.party_ui.ended = false,
@@ -128,6 +132,9 @@ impl Player {
 
     /// The toast at the top centre: it fades in, holds, then fades out. It never takes clicks.
     pub(super) fn party_toast(&self, theme: Theme, reduced: bool, now: Instant) -> Option<Div> {
+        if self.party_ui.reconnecting {
+            return Some(self.party_reconnecting(theme, reduced));
+        }
         let (text, at) = self.party_ui.toast.as_ref()?;
         let elapsed = now.duration_since(*at);
         if elapsed >= TOAST_FOR {
@@ -170,8 +177,41 @@ impl Player {
         )
     }
 
+    /// Held at the top while the link to the host is retried, so the player says why the
+    /// party stopped steering it.
+    fn party_reconnecting(&self, theme: Theme, reduced: bool) -> Div {
+        let text = "Reconnecting to the party…";
+        div()
+            .absolute()
+            .top(px(84.0))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .id("party-reconnecting")
+                    .role(gpui::Role::Status)
+                    .aria_label(text)
+                    .max_w(px(420.0))
+                    .px(px(16.0))
+                    .py(px(9.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .rounded_full()
+                    .bg(theme.player_canvas.opacity(0.88))
+                    .border_1()
+                    .border_color(theme.ink.opacity(0.12))
+                    .label()
+                    .text_color(theme.ink)
+                    .child(crate::party::person::spinner(0, theme, reduced))
+                    .child(div().truncate().child(text)),
+            )
+    }
+
     /// The body of the Watch party page: a way in when there is no party, else who is
-    /// watching and how, the host's switches, the invite and the way out.
+    /// watching and how, the invite and the way out, then the host's switches.
     pub(super) fn party_body(
         &self,
         theme: Theme,
@@ -180,12 +220,12 @@ impl Player {
         cx: &mut gpui::Context<Self>,
     ) -> AnyElement {
         let section = |label: &'static str| {
-            note(label, theme, 0.55)
+            note(label, theme, 0.62)
                 .px(px(20.0))
-                .pt(px(12.0))
+                .pt(px(16.0))
                 .pb(px(4.0))
         };
-        let helper = |text: SharedString| note(text, theme, 0.55).px(px(20.0)).pb(px(8.0));
+        let helper = |text: SharedString| note(text, theme, 0.62).px(px(20.0)).pb(px(8.0));
         let body = div()
             .id("player-party-body")
             .flex_1()
@@ -194,7 +234,7 @@ impl Player {
             .track_scroll(&self.scrolls[PARTY_SCROLL])
             .flex()
             .flex_col()
-            .pb(px(8.0));
+            .pb(px(12.0));
         let view = self
             .state
             .read(cx)
@@ -211,15 +251,10 @@ impl Player {
                     )
                     .pt(px(4.0)),
                 )
-                .child(self.party_row(
-                    "party-start",
+                .child(actions().child(self.party_button(
+                    Button::primary("party-start", "Start a party").leading(Icon::Users),
                     slot::PARTY_PRIMARY,
-                    "Start a party",
-                    Tone::Accent,
-                    false,
-                    theme,
                     keyboard,
-                    window,
                     |player, _, cx| {
                         player.party_ui.copy_pending = true;
                         player
@@ -227,7 +262,7 @@ impl Player {
                             .update(cx, |state, cx| state.start_party(None, cx))
                     },
                     cx,
-                ))
+                )))
                 .into_any_element();
         };
         let host = view.is_host();
@@ -238,65 +273,111 @@ impl Player {
                 .party
                 .as_ref()
                 .and_then(|party| party.rejoin_invite().map(str::to_owned));
-            return body
-                .child(helper(crate::party::ended_text(reason, host).into()).pt(px(4.0)))
-                .when_some(rejoin, |body, invite| {
-                    body.child(self.party_row(
-                        "party-rejoin",
-                        slot::PARTY_PRIMARY,
-                        "Rejoin",
-                        Tone::Accent,
-                        false,
+            let reconnecting = reason == EndReason::Reconnecting;
+            let status = div()
+                .px(px(20.0))
+                .pt(px(4.0))
+                .pb(px(8.0))
+                .flex()
+                .items_start()
+                .gap(px(8.0))
+                .label()
+                .text_color(theme.ink)
+                .when(reconnecting, |status| {
+                    status.child(div().pt(px(3.0)).child(crate::party::person::spinner(
+                        0,
                         theme,
-                        keyboard,
-                        window,
-                        move |player, window, cx| {
-                            let shell = player.shell.clone();
-                            let invite = invite.clone();
-                            let _ = shell.update(cx, |shell, cx| {
-                                shell.join_party_now(&invite, None, window, cx)
-                            });
-                        },
-                        cx,
-                    ))
+                        self.reduced,
+                    )))
                 })
-                .child(self.party_row(
-                    "party-close",
-                    slot::PARTY_EXIT,
-                    "Close",
-                    Tone::Plain,
-                    false,
-                    theme,
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(crate::party::ended_text(reason, host)),
+                );
+            let rejoin = rejoin.map(|invite| {
+                self.party_button(
+                    Button::primary("party-rejoin", "Rejoin"),
+                    slot::PARTY_PRIMARY,
                     keyboard,
-                    window,
+                    move |player, window, cx| {
+                        let shell = player.shell.clone();
+                        let invite = invite.clone();
+                        let _ = shell.update(cx, |shell, cx| {
+                            shell.join_party_now(&invite, None, window, cx)
+                        });
+                    },
+                    cx,
+                )
+            });
+            // While it reconnects the party is still there to leave; once it ended, Done only
+            // clears this page.
+            let close = if reconnecting {
+                Button::danger(
+                    "party-close",
+                    if host { "End party" } else { "Leave party" },
+                )
+            } else {
+                Button::glass("party-close", "Done")
+            };
+            return body
+                .child(status)
+                .child(actions().children(rejoin).child(self.party_button(
+                    close,
+                    slot::PARTY_EXIT,
+                    keyboard,
                     |player, _, cx| player.state.update(cx, |state, cx| state.leave_party(cx)),
                     cx,
-                ))
+                )))
                 .into_any_element();
         }
-        let mut body = body.child(helper(status_line(&view).into()).pt(px(4.0)));
+        let mut row = actions();
         if let Role::Host { invite, .. } = &view.role {
-            body = body.child(self.party_row(
-                "party-copy",
-                slot::PARTY_PRIMARY,
-                if invite.is_some() {
-                    "Copy invite link"
-                } else {
-                    "Getting invite link…"
-                },
-                Tone::Accent,
-                invite.is_none(),
-                theme,
-                keyboard,
-                window,
-                |player, _, cx| player.copy_invite(cx),
-                cx,
-            ));
+            row = row.child(
+                self.party_button(
+                    Button::glass(
+                        "party-copy",
+                        if invite.is_some() {
+                            "Copy invite link"
+                        } else {
+                            "Getting invite link…"
+                        },
+                    )
+                    .leading(Icon::Copy)
+                    .disabled(invite.is_none()),
+                    slot::PARTY_PRIMARY,
+                    keyboard,
+                    |player, _, cx| player.copy_invite(cx),
+                    cx,
+                ),
+            );
         }
+        row = row.child(self.party_button(
+            Button::danger(
+                "party-leave",
+                if host { "End party" } else { "Leave party" },
+            ),
+            slot::PARTY_EXIT,
+            keyboard,
+            |player, window, cx| {
+                let shell = player.shell.clone();
+                let _ = shell.update(cx, |shell, cx| shell.leave_or_ask(window, cx));
+            },
+            cx,
+        ));
+        let mut body = body
+            .child(helper(status_line(&view).into()).pt(px(4.0)))
+            .child(row);
         if !view.roster.is_empty() {
+            let reduced = self.reduced;
             body = body
                 .child(section("People"))
-                .children(view.roster.iter().map(|row| roster_row(row, &view, theme)));
+                .children(view.roster.iter().map(|row| {
+                    div()
+                        .px(px(20.0))
+                        .child(crate::party::person::row(row, &view, true, theme, reduced))
+                }));
         }
         if let Role::Host { settings, .. } = &view.role {
             let settings = *settings;
@@ -398,22 +479,7 @@ impl Player {
                         .into(),
                 ));
         }
-        body.child(self.party_row(
-            "party-leave",
-            slot::PARTY_EXIT,
-            if host { "End party" } else { "Leave party" },
-            Tone::Danger,
-            false,
-            theme,
-            keyboard,
-            window,
-            |player, window, cx| {
-                let shell = player.shell.clone();
-                let _ = shell.update(cx, |shell, cx| shell.leave_or_ask(window, cx));
-            },
-            cx,
-        ))
-        .into_any_element()
+        body.into_any_element()
     }
 
     fn set_party_settings(&mut self, settings: HostSettings, cx: &mut gpui::Context<Self>) {
@@ -455,107 +521,35 @@ impl Player {
         }
     }
 
-    /// A row that acts when pressed: start, copy, leave.
-    #[allow(clippy::too_many_arguments)]
-    fn party_row(
+    /// One of the page's buttons, wired to the player and its keyboard slot.
+    fn party_button(
         &self,
-        id: &'static str,
+        button: Button,
         slot: usize,
-        label: &'static str,
-        tone: Tone,
-        disabled: bool,
-        theme: Theme,
         keyboard: bool,
-        window: &Window,
         on_press: impl Fn(&mut Player, &mut Window, &mut gpui::Context<Player>) + 'static,
         cx: &mut gpui::Context<Self>,
-    ) -> Stateful<Div> {
-        let ink = theme.ink;
-        let color = match tone {
-            Tone::Plain => theme.ink,
-            Tone::Accent => theme.accent_text,
-            Tone::Danger => theme.danger,
-        };
-        let row = setting_row(id, theme)
-            .role(gpui::Role::Button)
-            .aria_label(label)
-            .text_color(color)
-            .when(disabled, |row| row.opacity(0.5))
-            .when(!disabled, |row| {
-                row.cursor_pointer()
-                    .hover(move |style| style.bg(ink.opacity(0.05)))
-                    .on_click(cx.listener(move |player, _, window, cx| {
-                        on_press(player, window, cx);
-                        cx.notify();
-                    }))
-            })
-            .child(crate::button::title_case(label));
-        focus_ring(
-            row,
-            &self.focus.pool[slot],
-            super::widgets::focus_theme(theme),
-            !disabled,
-            keyboard,
-            0.0,
-            window,
-        )
+    ) -> Button {
+        button
+            .compact()
+            .reduced_motion(self.reduced)
+            .focus(&self.focus.pool[slot], keyboard)
+            .on_click(cx.listener(move |player, _, window, cx| {
+                on_press(player, window, cx);
+                cx.notify();
+            }))
     }
 }
 
-fn roster_row(row: &RosterRow, view: &PartyView, theme: Theme) -> Div {
-    let member = &row.member;
-    let (state, attention) = member_label(row);
-    let me = view.me == Some(member.member_id) || (member.is_host && view.is_host());
-    let role = match (member.is_host, me) {
-        (true, true) => Some("Host · You"),
-        (true, false) => Some("Host"),
-        (false, true) => Some("You"),
-        (false, false) => None,
-    };
+/// The page's row of buttons.
+fn actions() -> Div {
     div()
-        .flex()
-        .items_center()
-        .gap(px(12.0))
-        .min_h(px(44.0))
         .px(px(20.0))
-        .child(
-            div()
-                .min_w_0()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .child(div().label().truncate().child(member.name.clone()))
-                .when_some(role, |name, role| name.child(note(role, theme, 0.55))),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .caption()
-                .text_color(if attention {
-                    theme.danger
-                } else {
-                    theme.ink.opacity(0.62)
-                })
-                .child(state),
-        )
-}
-
-/// How a person's row reads, and whether it needs attention.
-fn member_label(row: &RosterRow) -> (&'static str, bool) {
-    let member = &row.member;
-    if !member.release_matched {
-        return ("Different release", true);
-    }
-    match member.state {
-        MemberState::Failed => ("Can't play", true),
-        MemberState::Buffering => ("Buffering", false),
-        MemberState::Loading if member.late => ("Catching up", false),
-        MemberState::Loading => ("Loading", false),
-        MemberState::Ready => ("Ready", false),
-        MemberState::Paused => ("Paused", false),
-        MemberState::Away => ("Away", false),
-        MemberState::Playing => ("Watching", false),
-    }
+        .pt(px(4.0))
+        .pb(px(4.0))
+        .flex()
+        .flex_wrap()
+        .gap(px(8.0))
 }
 
 /// The line under the title: what the connection is doing, or how many are watching.
@@ -789,32 +783,5 @@ mod tests {
             Some("Waiting for 3 people")
         );
         assert_eq!(waiting_text(&view, false), None);
-    }
-
-    #[test]
-    fn a_different_release_outranks_the_player_state() {
-        let row = |state, matched| RosterRow {
-            member: panorama_core::party::MemberView {
-                member_id: 1,
-                name: "Sam".into(),
-                state,
-                late: false,
-                release_matched: matched,
-                is_host: false,
-            },
-            path: None,
-        };
-        assert_eq!(
-            member_label(&row(MemberState::Playing, false)),
-            ("Different release", true)
-        );
-        assert_eq!(
-            member_label(&row(MemberState::Playing, true)),
-            ("Watching", false)
-        );
-        assert_eq!(
-            member_label(&row(MemberState::Failed, true)),
-            ("Can't play", true)
-        );
     }
 }

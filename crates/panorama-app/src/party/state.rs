@@ -71,7 +71,9 @@ impl Blocked {
     pub fn text(self) -> &'static str {
         match self {
             Self::SignedOut => "Sign in to watch with the party",
-            Self::NoAddons => "Add a streaming addon in Stremio to watch with the party",
+            Self::NoAddons => {
+                "None of your addons stream films. Add one in Stremio to watch with the party"
+            }
             Self::FilmNotFound => "Couldn't find this film in your addons",
             Self::SourceFailed => "Your copy of this film won't play",
         }
@@ -91,6 +93,22 @@ impl Blocked {
 }
 
 impl Party {
+    /// A preview friend's party has its film chosen, as it would once the host picked one.
+    pub fn preview_film(&mut self, film: &panorama_core::addons::FilmDetails) {
+        self.media = Some(PartyMedia {
+            film_id: film.id.clone(),
+            kind: film.kind,
+            video_id: film.id.clone(),
+            title: film.name.clone(),
+            release: panorama_core::party::PartyRelease {
+                addon: "preview".into(),
+                torrent: None,
+                label: String::new(),
+                binge_group: None,
+            },
+        });
+    }
+
     /// A party with a fixed view and no network, for `--party-preview` captures.
     pub fn preview(view: PartyView) -> Self {
         let (inputs, _) = tokio::sync::mpsc::unbounded_channel();
@@ -488,7 +506,7 @@ impl AppState {
         Blocked::of(
             &self.account,
             !session || self.account_known,
-            session && self.installed.is_empty(),
+            session && !panorama_core::addons::offers_streams(&self.installed),
             party.lookup_failed,
         )
         .or(party.source_failed.then_some(Blocked::SourceFailed))

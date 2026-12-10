@@ -41,7 +41,7 @@ impl Film {
             .update(cx, |shell, cx| shell.play_or_ask(play, window, cx));
     }
     /// What Play would play now: the selected source of the film or the target episode.
-    fn selection(&self) -> Option<crate::playback::selection::PlaybackSelection> {
+    pub(super) fn selection(&self) -> Option<crate::playback::selection::PlaybackSelection> {
         // Play does not wait for the subtitle files: a lookup still running follows the player.
         let late_subtitles = if self.subtitles.is_none() {
             self.subtitle_lookup.clone()
@@ -66,7 +66,7 @@ impl Film {
         })
     }
     /// Host a watch party and open its lobby; the film plays once the host starts it there.
-    fn watch_together(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn watch_together(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selection = self
             .selection()
             .filter(|_| matches!(self.account, Account::SignedIn(_)));
@@ -90,6 +90,14 @@ impl Film {
             self.sources_loading,
             self.selected.is_some(),
         );
+        let failed = self.sources_error
+            && !self
+                .groups
+                .iter()
+                .any(|group| matches!(group.state, panorama_core::addons::StreamState::Failed(_)));
+        let problem = (primary == Primary::Unavailable)
+            .then(|| crate::film_display::sources_problem(&self.groups, failed))
+            .flatten();
         let episode = self.target_episode().map(super::episodes::code);
         let remaining = (primary == Primary::Play)
             .then(|| self.resume_here().cloned())
@@ -102,12 +110,13 @@ impl Film {
                 Some(code) => format!("Continue {code}, {time} left"),
                 None => format!("Continue, {time} left"),
             },
-            (None, Primary::Unavailable) if self.sources_error => {
-                "Sources could not be loaded. Retry sources".to_owned()
-            }
-            (None, Primary::Unavailable) => {
-                "No playable source from your addons. Retry sources".to_owned()
-            }
+            (None, Primary::Unavailable) => match &problem {
+                Some(problem) => format!("{problem} Retry sources"),
+                None if self.sources_error => {
+                    "Sources could not be loaded. Retry sources".to_owned()
+                }
+                None => "No playable source from your addons. Retry sources".to_owned(),
+            },
             (None, Primary::Play) if episode.is_some() => {
                 format!("Play {}", episode.as_deref().unwrap_or_default())
             }
@@ -186,7 +195,7 @@ impl Film {
                 .tab_stop(view.active)
                 .on_click(cx.listener(|film, _, window, cx| film.start_over(window, cx)))
         });
-        div()
+        let row = div()
             .flex()
             .flex_wrap()
             .items_center()
@@ -195,7 +204,19 @@ impl Film {
             .children(start_over)
             .child(watchlist)
             .child(together)
-            .child(crate::a11y::status("film-primary-status", label))
+            .child(crate::a11y::status("film-primary-status", label));
+        div()
+            .flex()
+            .flex_col()
+            .child(row)
+            .children(problem.map(|problem| {
+                crate::theme::typography::LABEL
+                    .apply(div())
+                    .mt(px(12.0))
+                    .max_w(px(520.0))
+                    .text_color(view.theme.ink_muted)
+                    .child(problem)
+            }))
     }
     pub(super) fn back(&self, view: ViewSettings, cx: &mut Context<Self>) -> Button {
         Button::round("film-back", Icon::ArrowLeft, "Back")

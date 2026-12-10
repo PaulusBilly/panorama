@@ -56,6 +56,23 @@ pub struct AddonClient {
 /// 127.0.0.1:11470, which Panorama does not run, so every request to it fails; it is never asked.
 const LOCAL_FILES_ID: &str = "org.stremio.local";
 
+/// Whether any of `addons` can answer a stream request. Stremio's Local Files addon does not
+/// count: Panorama never asks it. A friend without one can join a party but has nothing to play.
+pub fn offers_streams(addons: &[Descriptor]) -> bool {
+    addons.iter().map(Descriptor::as_core).any(|addon| {
+        addon.manifest.id != LOCAL_FILES_ID
+            && addon
+                .manifest
+                .resources
+                .iter()
+                .any(|resource| match resource {
+                    ManifestResource::Short(name) | ManifestResource::Full { name, .. } => {
+                        name == "stream"
+                    }
+                })
+    })
+}
+
 #[derive(Clone)]
 struct Installation {
     key: AddonKey,

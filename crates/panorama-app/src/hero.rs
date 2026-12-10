@@ -51,6 +51,7 @@ const TITLE_MAX: f32 = 44.0;
 pub struct HeroFocus {
     pub primary: FocusHandle,
     pub save: FocusHandle,
+    pub together: FocusHandle,
 }
 
 impl HeroFocus {
@@ -58,11 +59,16 @@ impl HeroFocus {
         Self {
             primary: cx.focus_handle(),
             save: cx.focus_handle(),
+            together: cx.focus_handle(),
         }
     }
-    /// The last action in Tab order: the watchlist toggle when it is shown.
-    pub fn last(&self, signed_in: bool) -> &FocusHandle {
-        if signed_in { &self.save } else { &self.primary }
+    /// The last action in Tab order: Watch together when it is shown, else save, else play.
+    pub fn last(&self, signed_in: bool, together: bool) -> &FocusHandle {
+        match (signed_in, together) {
+            (true, true) => &self.together,
+            (true, false) => &self.save,
+            (false, _) => &self.primary,
+        }
     }
 }
 
@@ -71,6 +77,8 @@ pub struct HeroState {
     /// A logo is on its way, so the text title is held back rather than swapped.
     pub logo_pending: bool,
     pub signed_in: bool,
+    /// Offer Watch together: signed in and not already in a party.
+    pub together: bool,
     pub saved: bool,
     pub saving: bool,
 }
@@ -218,6 +226,22 @@ pub fn render(
             .on_click(cx.listener(move |home, _, _, cx| home.toggle_saved(&target, cx))),
         )
     });
+    // Hosting needs a source, which only the film page resolves, so this opens it to host there.
+    let together = (state.signed_in && state.together).then(|| {
+        let target = film.clone();
+        size(
+            Button::round(
+                "hero-watch-together",
+                Icon::Users,
+                format!("Watch {} together", film.name),
+            )
+            .focus(&focus.together, view.keyboard)
+            .tab_stop(view.active)
+            .on_click(cx.listener(move |home, _, window, cx| {
+                home.watch_together(target.clone(), window, cx)
+            })),
+        )
+    });
     let last = |button: Button| {
         div()
             .key_context("PanoramaCard")
@@ -235,9 +259,10 @@ pub fn render(
         .flex()
         .items_center()
         .gap(px(12.0));
-    let actions = match save {
-        Some(save) => actions.child(primary).child(last(save)),
-        None => actions.child(last(primary)),
+    let actions = match (save, together) {
+        (Some(save), Some(together)) => actions.child(primary).child(save).child(last(together)),
+        (Some(save), None) => actions.child(primary).child(last(save)),
+        _ => actions.child(last(primary)),
     };
     div()
         .text_color(theme.ink)

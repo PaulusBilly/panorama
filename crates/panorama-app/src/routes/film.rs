@@ -40,6 +40,8 @@ pub struct Film {
     meta_base: Option<url::Url>,
     sources_loading: bool,
     sources_error: bool,
+    /// Opened by Home's Watch together: host as soon as a source is chosen.
+    host_on_open: bool,
     /// The addons' subtitle files; `None` while they are looked up. Play waits for them so
     /// they are in the player before the first frame.
     subtitles: Option<Vec<panorama_core::addons::SubtitleSource>>,
@@ -144,6 +146,7 @@ impl Film {
                     .cloned()
             });
         let card = metadata.clone();
+        let host_on_open = current.host_on_open.as_ref() == Some(&id);
         let images = current.images.clone();
         let tint = metadata.as_ref().and_then(|film| {
             [&film.background, &film.poster]
@@ -202,6 +205,7 @@ impl Film {
             resume: None,
             meta_base: None,
             sources_loading: true,
+            host_on_open,
             subtitles: None,
             subtitle_lookup: None,
             sources_error: false,
@@ -247,6 +251,9 @@ impl Film {
             _shell: shell_observer,
             _images: image_observer,
         };
+        if host_on_open {
+            film.state.update(cx, |state, _| state.host_on_open = None);
+        }
         film.load_details(cx);
         film.load_sources(false, cx);
         film.load_credits(cx);

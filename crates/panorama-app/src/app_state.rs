@@ -70,6 +70,8 @@ pub struct AppState {
     pub continue_watching: gpui::Entity<crate::continue_watching::ContinueWatching>,
     /// Last selected card, shown while Film metadata arrives.
     pub film_preview: Option<panorama_core::addons::FilmDetails>,
+    /// A film whose page should host a watch party once it has a source: Home's Watch together.
+    pub host_on_open: Option<String>,
     /// The card a film page just shrank onto.
     pub quiet: Option<crate::zoom::Quiet>,
     /// Source lookups by film, reused between the hover prefetch and the film page.
@@ -124,6 +126,7 @@ impl AppState {
             images,
             continue_watching,
             film_preview: None,
+            host_on_open: None,
             quiet: None,
             source_lookups: Default::default(),
             streams_for: None,

@@ -94,7 +94,11 @@ impl AppShell {
             view.roster.retain(|row| row.member.is_host);
         }
         self.state.update(cx, |state, _| {
-            state.party = Some(crate::party::Party::preview(view));
+            let mut party = crate::party::Party::preview(view);
+            if !host {
+                party.preview_film(&film);
+            }
+            state.party = Some(party);
         });
         let side = if host {
             crate::party_lobby::Side::Host(Box::new(

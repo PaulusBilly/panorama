@@ -227,6 +227,24 @@ impl Render for Film {
             Some(_) => 1.0,
             None => 0.0,
         };
+        // Leaving the page before it hosts drops the request, so going back never hosts unasked.
+        if self.host_on_open && !view.active {
+            self.host_on_open = false;
+        }
+        if self.host_on_open && self.revealed.is_some() {
+            match host_on_open(
+                self.selection().is_some(),
+                !self.loading && !self.sources_loading,
+            ) {
+                HostOnOpen::Host => {
+                    self.host_on_open = false;
+                    cx.defer_in(window, |film, window, cx| film.watch_together(window, cx));
+                }
+                // No source: the page's own "no playable source" state says why.
+                HostOnOpen::GiveUp => self.host_on_open = false,
+                HostOnOpen::Wait => {}
+            }
+        }
         let mut page = div()
             .relative()
             .w_full()
@@ -404,5 +422,34 @@ impl Render for Film {
             .child(backdrop)
             .child(scroller)
             .child(back)
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum HostOnOpen {
+    Wait,
+    Host,
+    GiveUp,
+}
+
+/// A page opened to host waits for a playable source, and gives up once the lookups end without one.
+fn host_on_open(playable: bool, settled: bool) -> HostOnOpen {
+    match (playable, settled) {
+        (true, _) => HostOnOpen::Host,
+        (false, true) => HostOnOpen::GiveUp,
+        (false, false) => HostOnOpen::Wait,
+    }
+}
+
+#[cfg(test)]
+mod host_on_open_tests {
+    use super::{HostOnOpen, host_on_open};
+
+    #[test]
+    fn a_page_opened_to_host_hosts_once_a_source_is_playable_and_never_without_one() {
+        assert_eq!(host_on_open(false, false), HostOnOpen::Wait);
+        assert_eq!(host_on_open(true, false), HostOnOpen::Host);
+        assert_eq!(host_on_open(true, true), HostOnOpen::Host);
+        assert_eq!(host_on_open(false, true), HostOnOpen::GiveUp);
     }
 }

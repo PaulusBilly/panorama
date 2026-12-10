@@ -67,6 +67,8 @@ pub struct Wording {
     pub body: String,
     pub confirm: &'static str,
     pub stay: &'static str,
+    /// Confirming ends something for other people, so it looks like it.
+    pub destructive: bool,
 }
 
 impl Ask {
@@ -80,6 +82,7 @@ impl Ask {
                 ),
                 confirm: "Leave and play",
                 stay: "Stay in party",
+                destructive: false,
             },
             Self::LeaveToHost(selection) => Wording {
                 title: "Leave the party?".into(),
@@ -89,6 +92,7 @@ impl Ask {
                 ),
                 confirm: "Leave and host",
                 stay: "Stay in party",
+                destructive: false,
             },
             Self::StopFilm => Wording {
                 title: "Stop the film for everyone?".into(),
@@ -96,25 +100,29 @@ impl Ask {
                     .into(),
                 confirm: "Stop film",
                 stay: "Keep watching",
+                destructive: true,
             },
             Self::EndParty => Wording {
                 title: "End the party?".into(),
                 body: "Everyone is disconnected and the invite link stops working. Friends can keep watching on their own."
                     .into(),
                 confirm: "End party",
-                stay: "Keep party",
+                stay: "Keep the party",
+                destructive: true,
             },
             Self::JoinOther { hosting: true, .. } => Wording {
                 title: "End your party and join?".into(),
                 body: "Joining this invite ends the party you're hosting for everyone in it.".into(),
                 confirm: "End and join",
                 stay: "Keep my party",
+                destructive: true,
             },
             Self::JoinOther { hosting: false, .. } => Wording {
                 title: "Switch parties?".into(),
                 body: "Joining this invite takes you out of the party you're in.".into(),
                 confirm: "Switch parties",
                 stay: "Stay in party",
+                destructive: false,
             },
             Self::JoinFilm(next) => Wording {
                 title: "The party started a film".into(),
@@ -124,6 +132,7 @@ impl Ask {
                 ),
                 confirm: "Watch now",
                 stay: "Not now",
+                destructive: false,
             },
         }
     }
@@ -213,59 +222,62 @@ impl Render for PartyPrompt {
             window.request_animation_frame();
         }
         let width = (f32::from(window.viewport_size().width) - 40.0).min(WIDTH);
-        let panel =
-            div()
-                .relative()
-                .w(px(width))
-                .px(px(28.0))
-                .pt(px(26.0))
-                .pb(px(22.0))
-                .flex()
-                .flex_col()
-                .bg(theme.surface)
-                .text_color(theme.ink)
-                .opacity(progress)
-                .top(px(if reduced { 0.0 } else { 8.0 * (1.0 - progress) }))
-                .shadow(vec![BoxShadow {
-                    inset: false,
-                    color: theme.shadow.into(),
-                    offset: point(px(0.0), px(24.0)),
-                    blur_radius: px(80.0),
-                    spread_radius: px(0.0),
-                }])
-                .child(div().title().child(self.wording.title.clone()))
-                .child(
-                    div()
-                        .mt(px(8.0))
-                        .label()
-                        .text_color(theme.ink_muted)
-                        .child(self.wording.body.clone()),
-                )
-                .child(
-                    div()
-                        .mt(px(24.0))
-                        .flex()
-                        .flex_wrap()
-                        .justify_end()
-                        .gap(px(8.0))
-                        .child(
-                            Button::glass("party-prompt-stay", self.wording.stay)
-                                .compact()
-                                .focus(&self.stay, keyboard)
-                                .on_click(cx.listener(|prompt, _, window, cx| {
-                                    prompt.answer(false, window, cx)
-                                })),
-                        )
-                        .child(
+        let panel = div()
+            .relative()
+            .w(px(width))
+            .px(px(28.0))
+            .pt(px(26.0))
+            .pb(px(22.0))
+            .flex()
+            .flex_col()
+            .bg(theme.surface)
+            .text_color(theme.ink)
+            .opacity(progress)
+            .top(px(if reduced { 0.0 } else { 8.0 * (1.0 - progress) }))
+            .shadow(vec![BoxShadow {
+                inset: false,
+                color: theme.shadow.into(),
+                offset: point(px(0.0), px(24.0)),
+                blur_radius: px(80.0),
+                spread_radius: px(0.0),
+            }])
+            .child(div().title().child(self.wording.title.clone()))
+            .child(
+                div()
+                    .mt(px(8.0))
+                    .label()
+                    .text_color(theme.ink_muted)
+                    .child(self.wording.body.clone()),
+            )
+            .child(
+                div()
+                    .mt(px(24.0))
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(
+                        Button::glass("party-prompt-stay", self.wording.stay)
+                            .compact()
+                            .focus(&self.stay, keyboard)
+                            .on_click(cx.listener(|prompt, _, window, cx| {
+                                prompt.answer(false, window, cx)
+                            })),
+                    )
+                    .child(
+                        if self.wording.destructive {
+                            Button::danger("party-prompt-confirm", self.wording.confirm)
+                        } else {
                             Button::primary("party-prompt-confirm", self.wording.confirm)
-                                .compact()
-                                .reduced_motion(reduced)
-                                .focus(&self.confirm, keyboard)
-                                .on_click(cx.listener(|prompt, _, window, cx| {
-                                    prompt.answer(true, window, cx)
-                                })),
+                        }
+                        .compact()
+                        .reduced_motion(reduced)
+                        .focus(&self.confirm, keyboard)
+                        .on_click(
+                            cx.listener(|prompt, _, window, cx| prompt.answer(true, window, cx)),
                         ),
-                );
+                    ),
+            );
         div()
             .id("party-prompt")
             .absolute()
@@ -487,5 +499,18 @@ mod tests {
         );
         assert_eq!(wording.confirm, "Leave and play");
         assert_eq!(wording.stay, "Stay in party");
+    }
+
+    #[test]
+    fn only_questions_that_end_something_for_others_look_destructive() {
+        assert!(Ask::EndParty.wording().destructive);
+        assert!(Ask::StopFilm.wording().destructive);
+        let film = crate::fixtures::films().remove(0);
+        let leave = Ask::LeaveToPlay(Play::Launch {
+            video_id: film.id.clone(),
+            film: Box::new(film),
+            resume: None,
+        });
+        assert!(!leave.wording().destructive);
     }
 }
