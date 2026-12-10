@@ -8,6 +8,11 @@ use super::{
     supports,
 };
 use crate::{store::Key, stremio::Descriptor};
+use std::time::Duration;
+
+/// Aggregating addons such as AIOStreams can take this long on a slow link; one answering
+/// sooner still shows its sources at once.
+const STREAM_SECONDS: u64 = 25;
 
 #[derive(Serialize, Deserialize)]
 struct CachedMeta {
@@ -209,7 +214,7 @@ impl AddonClient {
         join_all(requests).await.into_iter().flatten().collect()
     }
 
-    /// Queries matching stream resources concurrently, with isolated 15s deadlines.
+    /// Queries matching stream resources concurrently, with isolated 25s deadlines.
     /// Links are never cached; an unrecognized film explicitly yields `NoSources`.
     /// `video_id` is the film's ID, or an episode's `Video.id`, passed on untouched.
     pub fn streams(&self, addons: &[Descriptor], kind: Kind, video_id: &str) -> StreamsStream {
@@ -238,11 +243,22 @@ impl AddonClient {
                     let client = client.clone();
                     let path = path.clone();
                     async move {
-                        let state = match client
-                            .request(&addon, path, 15)
-                            .await
-                            .and_then(sanitize::sources)
-                        {
+                        let ask = || async {
+                            client
+                                .request(&addon, path.clone(), STREAM_SECONDS)
+                                .await
+                                .and_then(sanitize::sources)
+                        };
+                        // A quick failure, as a dropped connection, gets one more try; a
+                        // timeout does not, since a second wait would double it.
+                        let answer = match ask().await {
+                            Err(FailureKind::Offline | FailureKind::Network) => {
+                                tokio::time::sleep(Duration::from_secs(1)).await;
+                                ask().await
+                            }
+                            answer => answer,
+                        };
+                        let state = match answer {
                             Ok(sources) if sources.is_empty() => StreamState::Empty,
                             Ok(sources) => StreamState::Ready(sources),
                             Err(kind) => StreamState::Failed(kind),

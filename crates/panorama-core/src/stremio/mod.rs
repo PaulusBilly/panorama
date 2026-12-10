@@ -8,6 +8,7 @@
 //! including all sessions and runtime cleanup.
 
 mod continue_watching;
+mod dns;
 pub mod env;
 mod error;
 mod events;

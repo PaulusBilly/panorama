@@ -144,7 +144,7 @@ async fn streams_grouped_by_addon_in_account_order_with_failures_isolated() {
         "slow.test",
         "stream",
         "tt1",
-        Reply::json(json!({"streams":[]})).delayed(16),
+        Reply::json(json!({"streams":[]})).delayed(26),
     );
     fake.set("ready.test", "stream", "tt1", Reply::json(json!({"streams":[{"url":"https://video.test/a","name":"Direct","title":"Movie","behaviorHints":{"notWebReady":true}}, {"infoHash":"0123456789012345678901234567890123456789","fileIdx":3}, {"externalUrl":"https://external.test"}]})).delayed(1));
     fake.set(
@@ -310,7 +310,8 @@ async fn streams_offline_are_uncached_and_resource_types_and_prefixes_are_respec
         .collect::<Vec<_>>()
         .await;
     assert_eq!(events, [StreamsEvent::Failed(FailureKind::Offline)]);
-    assert_eq!(fake.hosts(), ["offline.test"]);
+    // A dropped connection is asked once more before the addon counts as unreachable.
+    assert_eq!(fake.hosts(), ["offline.test", "offline.test"]);
     assert!(
         client
             .store

@@ -42,7 +42,14 @@ pub(super) fn redirect_error(
 }
 
 pub(super) fn client(api_base: Option<&Url>) -> Result<reqwest::Client, CoreError> {
-    client_builder(api_base)?
+    let mut builder = client_builder(api_base)?;
+    // Tests point the client at a local server; only the real one looks hosts up securely.
+    if api_base.is_none()
+        && let Some(dns) = super::dns::SecureDns::new()
+    {
+        builder = builder.dns_resolver(Arc::new(dns));
+    }
+    builder
         .build()
         .map_err(|_| CoreErrorKind::Environment.into())
 }

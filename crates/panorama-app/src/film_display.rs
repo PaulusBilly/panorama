@@ -1,4 +1,4 @@
-use panorama_core::addons::{StreamGroup, StreamSource, StreamState};
+use panorama_core::addons::{FailureKind, StreamGroup, StreamSource, StreamState};
 
 /// Film's adapted primary action without service or resume states.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +37,38 @@ impl Primary {
     /// Whether activating this state can perform an action.
     pub fn enabled(self) -> bool {
         matches!(self, Self::SignIn | Self::Unavailable | Self::Play)
+    }
+}
+
+/// Why nothing can play, naming the addon that let the film down, so a friend elsewhere
+/// can say what their screen says. A failure outranks an addon that simply had nothing.
+pub fn sources_problem(groups: &[StreamGroup], failed: bool) -> Option<String> {
+    let failure = groups.iter().find_map(|group| match &group.state {
+        StreamState::Failed(kind) => Some((group.name.as_str(), *kind)),
+        _ => None,
+    });
+    if let Some((name, kind)) = failure {
+        return Some(match kind {
+            FailureKind::Offline => {
+                format!("Couldn't connect to {name}. This network may be blocking it.")
+            }
+            FailureKind::Timeout => format!("{name} took too long to answer."),
+            FailureKind::Network => format!("{name} answered with an error."),
+            FailureKind::InvalidResponse | FailureKind::TooLarge => {
+                format!("{name} sent a reply Panorama can't read.")
+            }
+            FailureKind::InvalidInput | FailureKind::Storage => {
+                format!("Panorama couldn't ask {name} for sources.")
+            }
+        });
+    }
+    if failed && groups.is_empty() {
+        return Some("Couldn't reach your addons. Check the internet connection.".to_owned());
+    }
+    match groups {
+        [] => None,
+        [only] => Some(format!("{} has no sources for this film.", only.name)),
+        _ => Some("None of your addons has a source for this film.".to_owned()),
     }
 }
 
@@ -202,6 +234,34 @@ mod tests {
         }
         assert_eq!(Primary::SignIn.label(), "Sign in to watch");
         assert!(Primary::SignIn.enabled());
+    }
+    #[test]
+    fn the_problem_names_the_addon_that_failed() {
+        let group = |name: &str, state| StreamGroup {
+            addon: serde_json::from_value("a#0".into()).expect("key"),
+            name: name.to_owned(),
+            state,
+        };
+        let empty = group("Cinemeta Streams", StreamState::Empty);
+        let blocked = group("AIOStreams", StreamState::Failed(FailureKind::Offline));
+        let slow = group("AIOStreams", StreamState::Failed(FailureKind::Timeout));
+        assert_eq!(
+            sources_problem(&[empty.clone(), blocked], false).as_deref(),
+            Some("Couldn't connect to AIOStreams. This network may be blocking it.")
+        );
+        assert_eq!(
+            sources_problem(&[slow], false).as_deref(),
+            Some("AIOStreams took too long to answer.")
+        );
+        assert_eq!(
+            sources_problem(std::slice::from_ref(&empty), false).as_deref(),
+            Some("Cinemeta Streams has no sources for this film.")
+        );
+        assert_eq!(
+            sources_problem(&[], true).as_deref(),
+            Some("Couldn't reach your addons. Check the internet connection.")
+        );
+        assert_eq!(sources_problem(&[], false), None);
     }
     #[test]
     fn quality_names() {
