@@ -325,3 +325,15 @@ pub enum StreamsEvent {
 
 /// Uncached stream delivery; call again to retry expired links or failures.
 pub type StreamsStream = Pin<Box<dyn Stream<Item = StreamsEvent> + Send>>;
+
+/// Whether an addon's server answers, from this machine's network.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Health {
+    Reachable,
+    /// No connection: down, or blocked by this network.
+    Unreachable,
+    /// Connected but didn't answer in time.
+    Slow,
+    /// Answered with an error status.
+    Failing,
+}

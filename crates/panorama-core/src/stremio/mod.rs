@@ -28,5 +28,18 @@ pub use progress::{FilmMeta, PlaybackSample, PlaybackTarget, ResumePoint};
 pub use session::CoreSession;
 pub use types::{AddonSummary, CoreChange, Descriptor, Profile};
 
+/// Whether the server behind an addon's manifest URL answers within `deadline`, over the
+/// same client addon requests use.
+pub async fn reach(url: url::Url, deadline: std::time::Duration) -> crate::addons::Health {
+    let Ok(state) = env::PanoramaEnv::state() else {
+        return crate::addons::Health::Unreachable;
+    };
+    let runtime = state.runtime.clone();
+    runtime
+        .spawn(fetch::reach(state, url, deadline))
+        .await
+        .unwrap_or(crate::addons::Health::Unreachable)
+}
+
 #[cfg(test)]
 mod tests;

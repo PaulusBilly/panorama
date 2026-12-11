@@ -100,6 +100,7 @@ impl Render for AppShell {
                     join: self.join.open,
                     in_party,
                     update_ready: update.is_some(),
+                    addon_trouble: self.state.read(cx).stream_trouble,
                 },
                 view,
                 window,

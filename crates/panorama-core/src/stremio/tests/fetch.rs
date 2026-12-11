@@ -211,3 +211,26 @@ fn api_override_accepts_only_clean_https_or_literal_loopback_origins() {
         assert!(client(Some(&base.parse().unwrap())).is_ok());
     }
 }
+
+#[test]
+fn reach_tells_an_answering_server_from_one_that_cannot_be_reached() {
+    use crate::addons::Health;
+    use std::time::Duration;
+    let api = MockApi::start();
+    let mut fixture = TestEnv::memory(Some(api.base.clone()));
+    let server = fixture.runtime.block_on(TlsMock::start());
+    fixture.trust_tls(&[&server]);
+    fixture.runtime.block_on(async {
+        let deadline = Duration::from_secs(5);
+        assert_eq!(
+            crate::stremio::reach(server.base.clone(), deadline).await,
+            Health::Reachable
+        );
+        // Nothing listens on port 9 on this machine.
+        let closed: Url = "https://127.0.0.1:9/manifest.json".parse().unwrap();
+        assert_eq!(
+            crate::stremio::reach(closed, deadline).await,
+            Health::Unreachable
+        );
+    });
+}

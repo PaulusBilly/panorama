@@ -191,3 +191,18 @@ pub(super) async fn manifest(
     }
     Ok(bytes)
 }
+
+/// Asks for an addon's manifest and reads only the status, to see whether its server answers.
+pub(super) async fn reach(
+    state: Arc<State>,
+    url: Url,
+    deadline: Duration,
+) -> crate::addons::Health {
+    use crate::addons::Health;
+    match state.client.get(url).timeout(deadline).send().await {
+        Ok(response) if response.status().is_success() => Health::Reachable,
+        Ok(_) => Health::Failing,
+        Err(error) if error.is_timeout() => Health::Slow,
+        Err(_) => Health::Unreachable,
+    }
+}

@@ -10,6 +10,7 @@ use crate::{
     theme::Typography,
 };
 use gpui::{Context, Div, KeyDownEvent, Window, div, prelude::*, px};
+use panorama_core::addons::Health;
 use std::time::Instant;
 
 impl Addons {
@@ -124,6 +125,21 @@ impl Addons {
                     .whitespace_nowrap()
                     .children(capabilities),
             );
+        let health = self.state.read(cx).addon_health.get(&row.key).copied();
+        if let Some((text, trouble)) = health.map(health_line) {
+            column = column.child(
+                div()
+                    .id(("row-health", index))
+                    .mt(px(4.0))
+                    .caption()
+                    .text_color(if trouble {
+                        theme.danger
+                    } else {
+                        theme.ink_muted
+                    })
+                    .child(text),
+            );
+        }
         if let RowPending::Error(error) = row.pending {
             column = column.child(
                 div()
@@ -308,6 +324,19 @@ impl Addons {
     }
 }
 
+/// What the last check found for an addon's server, and whether that's a problem.
+pub(super) fn health_line(health: Health) -> (&'static str, bool) {
+    match health {
+        Health::Reachable => ("Reachable", false),
+        Health::Unreachable => (
+            "Can't reach this addon. This network may be blocking it.",
+            true,
+        ),
+        Health::Slow => ("Didn't answer within 8 seconds.", true),
+        Health::Failing => ("Its server answered with an error.", true),
+    }
+}
+
 fn skeletons(view: View) -> gpui::Stateful<Div> {
     let theme = view.theme;
     let bar = |width: f32, height: f32| div().w(px(width)).h(px(height)).bg(theme.surface_strong);
@@ -333,4 +362,17 @@ fn skeletons(view: View) -> gpui::Stateful<Div> {
         );
     }
     list
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_server_that_fails_reads_as_a_problem() {
+        assert_eq!(health_line(Health::Reachable), ("Reachable", false));
+        for health in [Health::Unreachable, Health::Slow, Health::Failing] {
+            assert!(health_line(health).1);
+        }
+    }
 }

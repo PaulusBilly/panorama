@@ -151,7 +151,12 @@ mod tests {
     #[ignore = "reaches the public resolvers"]
     async fn a_live_host_resolves_securely() {
         let dns = SecureDns::new().unwrap();
-        assert!(!dns.secure("aiostreams.elfhosted.com").await.unwrap().is_empty());
+        assert!(
+            !dns.secure("aiostreams.elfhosted.com")
+                .await
+                .unwrap()
+                .is_empty()
+        );
         assert!(dns.cached("aiostreams.elfhosted.com").is_some());
     }
 

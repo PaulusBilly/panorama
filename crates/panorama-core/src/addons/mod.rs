@@ -198,6 +198,21 @@ impl AddonClient {
         Ok(AddonKey(format!("{id}#{suffix}")))
     }
 
+    /// Each installed addon's server, asked for its manifest all at once. Addons on plain
+    /// HTTP (a local server) are left out: the client only speaks HTTPS to the internet.
+    pub async fn health(&self, addons: &[Descriptor]) -> Vec<(AddonKey, Health)> {
+        let checks = self
+            .installations(addons)
+            .filter(|installation| installation.descriptor.transport_url.scheme() == "https")
+            .map(|installation| async move {
+                let url = installation.descriptor.transport_url.clone();
+                let health = crate::stremio::reach(url, Duration::from_secs(8)).await;
+                (installation.key, health)
+            })
+            .collect::<Vec<_>>();
+        futures::future::join_all(checks).await
+    }
+
     fn installations<'a>(
         &'a self,
         addons: &'a [Descriptor],

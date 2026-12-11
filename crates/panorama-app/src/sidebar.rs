@@ -59,6 +59,8 @@ pub struct SidebarStatus {
     /// A downloaded update waits behind its own item.
     pub update_ready: bool,
     pub update_menu: bool,
+    /// A stream addon's server didn't answer the last check.
+    pub addon_trouble: bool,
 }
 
 impl Sidebar {
@@ -103,6 +105,7 @@ impl Sidebar {
             .update_ready
             .then(|| self.update_item(status.update_menu, party_entry.is_some(), view, window, cx));
         let party = party_entry.map(|entry| self.party_item(entry, status.join, view, window, cx));
+        let trouble = |destination| status.addon_trouble && destination == Destination::Addons;
         let items = Destination::ALL
             .iter()
             .zip(&self.items)
@@ -138,6 +141,9 @@ impl Sidebar {
                             .cursor_pointer()
                             .role(gpui::Role::Link)
                             .aria_label(destination.label())
+                            .when(trouble(destination), |item| {
+                                item.aria_description("A streaming addon can't be reached")
+                            })
                             .when(current, |item| item.aria_description("Current page"))
                             .when(destination == Destination::Search, |item| {
                                 item.aria_keyshortcuts("/")
@@ -146,12 +152,24 @@ impl Sidebar {
                             .on_click(cx.listener(move |shell, _, window, cx| {
                                 shell.go(destination, window, cx)
                             }))
+                            .relative()
                             .child(
                                 svg()
                                     .path(destination.icon().path())
                                     .size(px(GLYPH))
                                     .text_color(if current { theme.ink } else { theme.ink_muted }),
-                            ),
+                            )
+                            .when(trouble(destination), |item| {
+                                item.child(
+                                    div()
+                                        .absolute()
+                                        .top(px((ITEM - GLYPH) * 0.5 - 1.0))
+                                        .right(px((ITEM - GLYPH) * 0.5 - 1.0))
+                                        .size(px(7.0))
+                                        .rounded_full()
+                                        .bg(theme.danger),
+                                )
+                            }),
                         focus,
                         theme,
                         view.active,

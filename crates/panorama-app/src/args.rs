@@ -83,6 +83,8 @@ pub struct Args {
     pub signed_out: bool,
     /// Return no fixture playback sources.
     pub no_sources: bool,
+    /// Show the fixture stream addon as unreachable in the last health check.
+    pub addon_trouble: bool,
     /// Hold fixture metadata in its initial loading state.
     pub film_loading: bool,
     /// Open a player panel before capture.
@@ -160,6 +162,7 @@ impl Args {
             bench_scroll: false,
             signed_out: false,
             no_sources: false,
+            addon_trouble: false,
             film_loading: false,
             open_panel: None,
             hover_seek: false,
@@ -350,6 +353,7 @@ impl Args {
                 }
                 "--signed-out" => result.signed_out = true,
                 "--no-sources" => result.no_sources = true,
+                "--addon-trouble" => result.addon_trouble = true,
                 "--film-loading" => result.film_loading = true,
                 "--hover-seek" => result.hover_seek = true,
                 "--fullscreen" => result.fullscreen = true,

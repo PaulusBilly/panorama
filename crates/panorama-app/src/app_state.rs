@@ -72,6 +72,12 @@ pub struct AppState {
     pub film_preview: Option<panorama_core::addons::FilmDetails>,
     /// A film whose page should host a watch party once it has a source: Home's Watch together.
     pub host_on_open: Option<String>,
+    /// Whether each addon's server answered, from the last background check.
+    pub addon_health:
+        std::collections::HashMap<panorama_core::addons::AddonKey, panorama_core::addons::Health>,
+    /// A stream addon failed the last check; the sidebar's Addons item says so.
+    pub stream_trouble: bool,
+    health: Option<Task<()>>,
     /// The card a film page just shrank onto.
     pub quiet: Option<crate::zoom::Quiet>,
     /// Source lookups by film, reused between the hover prefetch and the film page.
@@ -104,7 +110,52 @@ pub struct AppState {
     reload: Option<Task<()>>,
 }
 
+/// How long after the addons arrive their servers are checked, so the check never competes
+/// with Home's first catalog and artwork.
+const HEALTH_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+
 impl AppState {
+    /// Ask each installed addon's server whether it answers, after `delay`. A newer check
+    /// replaces one still running. Fixture runs have no addons to ask.
+    pub fn check_addons(&mut self, delay: std::time::Duration, cx: &mut Context<Self>) {
+        let Some(services) = self.services.clone() else {
+            return;
+        };
+        let Some(client) = services.addons.clone() else {
+            return;
+        };
+        if !matches!(self.account, Account::SignedIn(_)) {
+            return;
+        }
+        let addons = self.installed.clone();
+        self.health = Some(cx.spawn(async move |state, cx| {
+            cx.background_executor().timer(delay).await;
+            let streaming = addons
+                .iter()
+                .filter(|addon| panorama_core::addons::offers_streams(std::slice::from_ref(addon)))
+                .filter_map(|addon| client.addon_key(addon).ok())
+                .collect::<Vec<_>>();
+            let job = services.runtime.spawn({
+                let addons = addons.clone();
+                async move { client.health(&addons).await }
+            });
+            let Ok(results) = job.await else {
+                return;
+            };
+            let _ = state.update(cx, |state, cx| {
+                // The addons changed while this ran; their own check is on its way.
+                if state.installed != addons {
+                    return;
+                }
+                state.stream_trouble = results.iter().any(|(key, health)| {
+                    *health != panorama_core::addons::Health::Reachable && streaming.contains(key)
+                });
+                state.addon_health = results.into_iter().collect();
+                cx.notify();
+            });
+        }));
+    }
+
     /// Start GPUI consumers; all producers run on Tokio.
     pub fn new(
         host: Arc<ServicesHost>,
@@ -127,6 +178,9 @@ impl AppState {
             continue_watching,
             film_preview: None,
             host_on_open: None,
+            addon_health: Default::default(),
+            stream_trouble: false,
+            health: None,
             quiet: None,
             source_lookups: Default::default(),
             streams_for: None,
@@ -243,6 +297,7 @@ impl AppState {
                             && !matches!(state.account, Account::Authenticating | Account::Error(_))
                         {
                             state.load(false, cx);
+                            state.check_addons(HEALTH_AFTER, cx);
                         }
                         cx.notify();
                     })
@@ -446,6 +501,7 @@ impl AppState {
                             state.account = Account::SignedIn(email);
                             state.installed = addons;
                             state.load(false, cx);
+                            state.check_addons(HEALTH_AFTER, cx);
                         }
                         Err(kind) => state.account = Account::Error(account_error(kind).into()),
                     }

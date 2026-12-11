@@ -147,6 +147,14 @@ impl Addons {
             Some(shell) => cx.observe(&shell, |_, _, cx| cx.notify()),
             None => cx.on_release(|_, _| {}),
         };
+        // Opening the screen asks every server again, so what it shows is fresh.
+        state.update(cx, |state, cx| {
+            state.check_addons(std::time::Duration::ZERO, cx);
+            if args.fixtures && args.addon_trouble {
+                state.addon_health = fixture::trouble().into_iter().collect();
+                state.stream_trouble = true;
+            }
+        });
         let current = state.read(cx);
         let backend = current
             .services

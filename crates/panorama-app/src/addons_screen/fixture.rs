@@ -49,6 +49,25 @@ const SPECS: [Spec; 3] = [
 ];
 
 /// The three installed addons, in account order.
+/// A health check where the fixture's stream addon can't be reached and the rest answer.
+pub fn trouble() -> Vec<(AddonKey, panorama_core::addons::Health)> {
+    use panorama_core::addons::Health;
+    rows()
+        .into_iter()
+        .map(|row| {
+            let streams = row.capabilities.contains(&Capability::Streams);
+            (
+                row.key,
+                if streams {
+                    Health::Unreachable
+                } else {
+                    Health::Reachable
+                },
+            )
+        })
+        .collect()
+}
+
 pub fn rows() -> Vec<InstalledRow> {
     SPECS
         .iter()
