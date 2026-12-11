@@ -34,6 +34,8 @@ impl AssetSource for Assets {
             "users.svg" => Some(include_bytes!("../assets/icons/users.svg")),
             // Tabler Icons "link" (MIT), joining a watch party from an invite link.
             "link.svg" => Some(include_bytes!("../assets/icons/link.svg")),
+            // Tabler Icons "user-plus" (MIT), the sidebar's Join watch party item.
+            "user-plus.svg" => Some(include_bytes!("../assets/icons/user-plus.svg")),
             "download.svg" => Some(include_bytes!("../assets/icons/download.svg")),
             "player-play-filled.svg" => {
                 Some(include_bytes!("../assets/icons/player-play-filled.svg"))

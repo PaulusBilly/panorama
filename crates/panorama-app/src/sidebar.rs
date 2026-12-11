@@ -432,6 +432,13 @@ mod tests {
     }
 
     #[test]
+    fn the_party_item_draws_a_bundled_icon() {
+        use gpui::AssetSource;
+        let icon = crate::assets::Assets.load(PartyEntry.icon()).unwrap();
+        assert!(icon.is_some(), "{} is not bundled", PartyEntry.icon());
+    }
+
+    #[test]
     fn the_party_item_sits_just_above_the_avatar() {
         let viewport = size(px(1280.0), px(800.0));
         let item = join_bounds(viewport);
