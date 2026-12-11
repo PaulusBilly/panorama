@@ -4,7 +4,7 @@ use super::{
     drift::{Correction, correct},
     protocol::{
         Action, ByeReason, Down, Gate, MemberState, MemberView, Notice, PartyMedia, PlaybackState,
-        TrackChoice, Up,
+        Problem, TrackChoice, Up,
     },
     transport::PartySecret,
 };
@@ -38,6 +38,8 @@ pub enum MemberInput {
     Release {
         matched: bool,
     },
+    /// Why this member can't play, or `None` once it can.
+    Problem(Option<Problem>),
     /// The member's own controls. They ask the host; the player moves when the host answers.
     Local(Action),
     /// The player opened a new file and lost whatever it was told before; the party's
@@ -95,6 +97,7 @@ pub struct MemberSession {
     last_seek_ms: Option<i64>,
     player: Option<Player>,
     release_matched: bool,
+    problem: Option<Problem>,
     reported: Option<Reported>,
 }
 
@@ -153,6 +156,7 @@ struct Reported {
     state: MemberState,
     position: f64,
     release_matched: bool,
+    problem: Option<Problem>,
     at_ms: i64,
 }
 
@@ -177,6 +181,7 @@ impl MemberSession {
             last_seek_ms: None,
             player: None,
             release_matched: true,
+            problem: None,
             reported: None,
         }
     }
@@ -216,6 +221,7 @@ impl MemberSession {
                 moved = true;
             }
             MemberInput::Release { matched } => self.release_matched = matched,
+            MemberInput::Problem(problem) => self.problem = problem,
             MemberInput::Reopened => {
                 self.applied = None;
                 self.tracks = None;
@@ -410,6 +416,7 @@ impl MemberSession {
             Some(last) => {
                 last.state != player.state
                     || last.release_matched != self.release_matched
+                    || last.problem != self.problem
                     || (player.state == MemberState::Playing && now - last.at_ms >= REPORT_EVERY_MS)
                     // A seek can land without the state changing; the host waits on where.
                     || (player.state != MemberState::Playing
@@ -422,11 +429,13 @@ impl MemberSession {
                 position: player.position,
                 duration: player.duration,
                 release_matched: self.release_matched,
+                problem: self.problem,
             }));
             self.reported = Some(Reported {
                 state: player.state,
                 position: player.position,
                 release_matched: self.release_matched,
+                problem: self.problem,
                 at_ms: now,
             });
         }

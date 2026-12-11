@@ -35,6 +35,9 @@ pub enum Up {
         position: f64,
         duration: Option<f64>,
         release_matched: bool,
+        /// Why this member can't play, while it can't.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        problem: Option<Problem>,
     },
     Request {
         action: Action,
@@ -198,6 +201,29 @@ pub struct MemberView {
     pub late: bool,
     pub release_matched: bool,
     pub is_host: bool,
+    /// Why this member can't play, while it can't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<Problem>,
+}
+
+/// Why a member can't play the party's film, for the host's roster. A closed set, so no
+/// addon name or address ever crosses to another machine.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Problem {
+    SignedOut,
+    NoAddons,
+    FilmNotFound,
+    /// A stream addon couldn't be reached from the member's network.
+    Unreachable,
+    /// A stream addon didn't answer in time.
+    Slow,
+    /// A stream addon answered with an error or a reply that couldn't be read.
+    AddonError,
+    /// The addons answered with nothing to play.
+    NoSources,
+    /// A source was found but the player couldn't play it.
+    WontPlay,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

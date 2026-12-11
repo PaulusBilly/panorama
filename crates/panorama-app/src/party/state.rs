@@ -12,7 +12,7 @@ use gpui::{Context, Task};
 use panorama_core::{
     addons::{FilmDetails, Kind, ResourceEvent},
     party::{
-        Action, Gate, HostSettings, MemberState, PartyMedia, TrackChoice,
+        Action, Gate, HostSettings, MemberState, PartyMedia, Problem, TrackChoice,
         transport::{InviteError, parse_invite},
     },
     store::Key,
@@ -38,6 +38,10 @@ pub struct Party {
     lookup_failed: bool,
     /// Member: this player's source failed, so the film can't play here.
     source_failed: bool,
+    /// Member: why the source failed, and at which addon, when the lookup knows.
+    trouble: Option<(Problem, Option<String>)>,
+    /// Member: the reason the host last heard.
+    told_problem: Option<Problem>,
     /// Member: the link and name joined with, for rejoining after a dropped connection.
     invite: Option<String>,
     joined_as: Option<String>,
@@ -76,6 +80,26 @@ impl Blocked {
             }
             Self::FilmNotFound => "Couldn't find this film in your addons",
             Self::SourceFailed => "Your copy of this film won't play",
+        }
+    }
+
+    /// The sentence this person reads, naming the addon when the source lookup knows it.
+    fn line(self, trouble: Option<&(Problem, Option<String>)>) -> String {
+        match (self, trouble) {
+            (Self::SourceFailed, Some((problem, addon))) => {
+                crate::film_display::trouble_text(*problem, addon.as_deref())
+            }
+            _ => self.text().to_owned(),
+        }
+    }
+
+    /// The reason the rest of the party sees.
+    fn problem(self, trouble: Option<&(Problem, Option<String>)>) -> Problem {
+        match self {
+            Self::SignedOut => Problem::SignedOut,
+            Self::NoAddons => Problem::NoAddons,
+            Self::FilmNotFound => Problem::FilmNotFound,
+            Self::SourceFailed => trouble.map_or(Problem::WontPlay, |(problem, _)| *problem),
         }
     }
 
@@ -120,6 +144,8 @@ impl Party {
             switches: 0,
             lookup_failed: false,
             source_failed: false,
+            trouble: None,
+            told_problem: None,
             invite: None,
             joined_as: None,
             told_blocked: false,
@@ -512,24 +538,49 @@ impl AppState {
         .or(party.source_failed.then_some(Blocked::SourceFailed))
     }
 
-    /// Member: whether the player's current source has failed.
-    pub fn set_party_source_failed(&mut self, failed: bool, cx: &mut Context<Self>) {
-        if let Some(party) = self
-            .party
-            .as_mut()
-            .filter(|party| !party.view.is_host() && party.source_failed != failed)
-        {
+    /// Member: whether the player's current source has failed, and why when the source
+    /// lookup knows.
+    pub fn set_party_source_failed(
+        &mut self,
+        failed: bool,
+        trouble: Option<(Problem, Option<String>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let trouble = trouble.filter(|_| failed);
+        if let Some(party) = self.party.as_mut().filter(|party| {
+            !party.view.is_host() && (party.source_failed != failed || party.trouble != trouble)
+        }) {
             party.source_failed = failed;
+            party.trouble = trouble;
             cx.notify();
         }
+    }
+
+    /// Member: what the lobby tells this person stops the film, naming the addon when the
+    /// source lookup knows which one failed.
+    pub fn party_blocked_line(&self) -> Option<String> {
+        let blocked = self.party_blocked()?;
+        let trouble = self.party.as_ref().and_then(|party| party.trouble.as_ref());
+        Some(blocked.line(trouble))
+    }
+
+    /// Member: the reason the host sees in its People list.
+    fn party_problem(&self) -> Option<Problem> {
+        let trouble = self.party.as_ref().and_then(|party| party.trouble.as_ref());
+        Some(self.party_blocked()?.problem(trouble))
     }
 
     /// Member: keeps the host's roster honest about whether this person can play.
     pub fn sync_party_blocked(&mut self) {
         let blocked = self.party_blocked().is_some();
+        let problem = self.party_problem();
         let Some(party) = self.party.as_mut().filter(|party| !party.view.is_host()) else {
             return;
         };
+        if party.told_problem != problem {
+            party.told_problem = problem;
+            party.send(Input::Problem(problem));
+        }
         if party.told_blocked == blocked {
             return;
         }
@@ -549,6 +600,7 @@ impl AppState {
         };
         party.lookup_failed = false;
         party.source_failed = false;
+        party.trouble = None;
         if let Some(media) = party.media.clone() {
             self.play_by_id(
                 media.kind,
@@ -650,6 +702,8 @@ impl AppState {
             switches: 0,
             lookup_failed: false,
             source_failed: false,
+            trouble: None,
+            told_problem: None,
             invite: None,
             joined_as: None,
             told_blocked: false,
@@ -686,6 +740,7 @@ impl AppState {
             Event::Stop => {
                 party.lookup_failed = false;
                 party.source_failed = false;
+                party.trouble = None;
                 party.told_blocked = false;
                 party.host_tracks = None;
                 party.media = None;
@@ -697,6 +752,7 @@ impl AppState {
                 }
                 party.lookup_failed = false;
                 party.source_failed = false;
+                party.trouble = None;
                 party.told_blocked = false;
                 party.host_tracks = None;
                 party.media = Some(media.clone());
@@ -750,6 +806,8 @@ mod tests {
             switches: 0,
             lookup_failed: false,
             source_failed: false,
+            trouble: None,
+            told_problem: None,
             invite: None,
             joined_as: None,
             told_blocked: false,
@@ -813,6 +871,26 @@ mod tests {
     }
 
     #[test]
+    fn a_friend_reads_which_addon_failed_and_the_host_only_why() {
+        let blocked = (Problem::Unreachable, Some("AIOStreams".to_owned()));
+        assert_eq!(
+            Blocked::SourceFailed.line(Some(&blocked)),
+            "Couldn't connect to AIOStreams. This network may be blocking it."
+        );
+        assert_eq!(
+            Blocked::SourceFailed.problem(Some(&blocked)),
+            Problem::Unreachable
+        );
+        // A source that was found but won't play has no lookup reason.
+        assert_eq!(
+            Blocked::SourceFailed.line(None),
+            "Your copy of this film won't play"
+        );
+        assert_eq!(Blocked::SourceFailed.problem(None), Problem::WontPlay);
+        assert_eq!(Blocked::NoAddons.problem(Some(&blocked)), Problem::NoAddons);
+    }
+
+    #[test]
     fn a_recovered_friend_tells_the_host_what_their_player_last_said() {
         let party = member_watching("tt1");
         assert_eq!(party.report_for(false), (MemberState::Loading, 0.0, None));
@@ -867,7 +945,7 @@ mod tests {
         assert_eq!(party.pill_label(), "Watch party");
         assert!(!party.plays_for_everyone());
         party.view = crate::party_lobby::preview(true);
-        assert_eq!(party.pill_label(), "Watch party · 4");
+        assert_eq!(party.pill_label(), "Watch party · 5");
         assert!(party.plays_for_everyone());
     }
 

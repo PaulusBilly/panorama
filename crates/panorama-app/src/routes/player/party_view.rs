@@ -642,6 +642,7 @@ pub(super) fn preview(kind: &str) -> PartyView {
             late: false,
             release_matched,
             is_host,
+            problem: None,
         },
         path,
     };

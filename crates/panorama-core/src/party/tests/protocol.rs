@@ -16,6 +16,7 @@ fn ups() -> Vec<Up> {
             position: 61.5,
             duration: Some(7_200.0),
             release_matched: false,
+            problem: None,
         },
         Up::Request {
             action: Action::Play,
@@ -60,6 +61,7 @@ fn downs() -> Vec<Down> {
                 late: false,
                 release_matched: true,
                 is_host: true,
+                problem: None,
             }],
         },
         Down::Notice(Notice {
@@ -184,6 +186,7 @@ fn roster_is_capped_at_party_size() {
         late: false,
         release_matched: true,
         is_host: false,
+        problem: None,
     };
     let roster = Down::Roster {
         members: vec![member; MAX_MEMBERS + 1],
@@ -312,4 +315,32 @@ fn a_track_title_never_prints() {
     let printed = format!("{:?}", english_subtitles());
     assert!(!printed.contains("SDH"), "{printed}");
     assert!(printed.contains("\"en\""), "{printed}");
+}
+
+#[test]
+fn a_problem_crosses_and_a_report_without_one_still_reads() {
+    let report = Up::Report {
+        state: MemberState::Failed,
+        position: 0.0,
+        duration: None,
+        release_matched: true,
+        problem: Some(Problem::NoSources),
+    };
+    assert_eq!(decode_up(&encode(&report)).unwrap(), report);
+    let plain =
+        r#"{"t":"report","state":"ready","position":1.0,"duration":null,"release_matched":true}"#;
+    assert!(matches!(
+        decode_up(plain).unwrap(),
+        Up::Report { problem: None, .. }
+    ));
+    assert!(
+        !encode(&Up::Report {
+            state: MemberState::Ready,
+            position: 1.0,
+            duration: None,
+            release_matched: true,
+            problem: None,
+        })
+        .contains("problem")
+    );
 }

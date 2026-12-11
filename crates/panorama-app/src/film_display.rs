@@ -1,4 +1,7 @@
-use panorama_core::addons::{FailureKind, StreamGroup, StreamSource, StreamState};
+use panorama_core::{
+    addons::{FailureKind, StreamGroup, StreamSource, StreamState},
+    party::Problem,
+};
 
 /// Film's adapted primary action without service or resume states.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,36 +43,58 @@ impl Primary {
     }
 }
 
-/// Why nothing can play, naming the addon that let the film down, so a friend elsewhere
-/// can say what their screen says. A failure outranks an addon that simply had nothing.
-pub fn sources_problem(groups: &[StreamGroup], failed: bool) -> Option<String> {
+/// Why nothing can play: what went wrong, and the addon it went wrong at when one did.
+/// A failure outranks an addon that simply had nothing.
+pub fn sources_trouble(groups: &[StreamGroup], failed: bool) -> Option<(Problem, Option<String>)> {
     let failure = groups.iter().find_map(|group| match &group.state {
-        StreamState::Failed(kind) => Some((group.name.as_str(), *kind)),
+        StreamState::Failed(kind) => Some((group.name.clone(), *kind)),
         _ => None,
     });
     if let Some((name, kind)) = failure {
-        return Some(match kind {
-            FailureKind::Offline => {
-                format!("Couldn't connect to {name}. This network may be blocking it.")
-            }
-            FailureKind::Timeout => format!("{name} took too long to answer."),
-            FailureKind::Network => format!("{name} answered with an error."),
-            FailureKind::InvalidResponse | FailureKind::TooLarge => {
-                format!("{name} sent a reply Panorama can't read.")
-            }
-            FailureKind::InvalidInput | FailureKind::Storage => {
-                format!("Panorama couldn't ask {name} for sources.")
-            }
-        });
+        let problem = match kind {
+            FailureKind::Offline => Problem::Unreachable,
+            FailureKind::Timeout => Problem::Slow,
+            _ => Problem::AddonError,
+        };
+        return Some((problem, Some(name)));
     }
     if failed && groups.is_empty() {
-        return Some("Couldn't reach your addons. Check the internet connection.".to_owned());
+        return Some((Problem::Unreachable, None));
     }
     match groups {
         [] => None,
-        [only] => Some(format!("{} has no sources for this film.", only.name)),
-        _ => Some("None of your addons has a source for this film.".to_owned()),
+        [only] => Some((Problem::NoSources, Some(only.name.clone()))),
+        _ => Some((Problem::NoSources, None)),
     }
+}
+
+/// The sentence for a source problem, naming the addon where it's known, so a friend
+/// elsewhere can read out what their screen says.
+pub fn trouble_text(problem: Problem, addon: Option<&str>) -> String {
+    match (problem, addon) {
+        (Problem::Unreachable, Some(name)) => {
+            format!("Couldn't connect to {name}. This network may be blocking it.")
+        }
+        (Problem::Unreachable, None) => {
+            "Couldn't reach your addons. Check the internet connection.".to_owned()
+        }
+        (Problem::Slow, Some(name)) => format!("{name} took too long to answer."),
+        (Problem::Slow, None) => "Your addons took too long to answer.".to_owned(),
+        (Problem::AddonError, Some(name)) => format!("{name} answered with an error."),
+        (Problem::AddonError, None) => "Your addons answered with an error.".to_owned(),
+        (Problem::NoSources, Some(name)) => format!("{name} has no sources for this film."),
+        (Problem::NoSources, None) => "None of your addons has a source for this film.".to_owned(),
+        (Problem::WontPlay, _) => "Your copy of this film won't play.".to_owned(),
+        (Problem::SignedOut, _) => "Sign in to watch.".to_owned(),
+        (Problem::NoAddons, _) => "None of your addons stream films.".to_owned(),
+        (Problem::FilmNotFound, _) => "Couldn't find this film in your addons.".to_owned(),
+    }
+}
+
+/// [`sources_trouble`] as the film page says it.
+pub fn sources_problem(groups: &[StreamGroup], failed: bool) -> Option<String> {
+    let (problem, addon) = sources_trouble(groups, failed)?;
+    Some(trouble_text(problem, addon.as_deref()))
 }
 
 /// Quality badge height; the film page's clock matches it.

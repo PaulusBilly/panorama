@@ -83,8 +83,15 @@ impl Player {
                 self.state.read(cx).party_reopened();
             }
             let failed = matches!(self.model.status, Status::Error(_) | Status::NoPeers);
-            self.state
-                .update(cx, |state, cx| state.set_party_source_failed(failed, cx));
+            let id = self.id.clone();
+            self.state.update(cx, |state, cx| {
+                // The source lookup's reason when it found nothing; a source that was found
+                // but won't play has none, and reads as its copy failing.
+                let trouble = (state.launch.as_ref())
+                    .filter(|launch| launch.id == id && launch.failed)
+                    .and_then(|launch| launch.problem.clone());
+                state.set_party_source_failed(failed, trouble, cx)
+            });
             self.follow_host_tracks(cx);
         }
         self.report(cx);
@@ -192,9 +199,7 @@ impl Player {
         }
         let since = *self.party.subtitles_since.get_or_insert_with(Instant::now);
         if !self.subtitles_loading() || since.elapsed() >= SUBTITLE_WAIT {
-            crate::party::trace(|| {
-                format!("subtitles ready after {:?}", since.elapsed())
-            });
+            crate::party::trace(|| format!("subtitles ready after {:?}", since.elapsed()));
             self.party.subtitles_ready = true;
             self.party.subtitles_wake = None;
             return state;

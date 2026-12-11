@@ -60,6 +60,7 @@ fn report_with(
                 position: 0.0,
                 duration: Some(duration),
                 release_matched,
+                problem: None,
             },
         },
     )
@@ -371,6 +372,7 @@ fn a_wait_pauses_where_the_buffering_player_stopped() {
                 position: 100.4,
                 duration: Some(LENGTH),
                 release_matched: true,
+                problem: None,
             },
         },
     );
@@ -1213,6 +1215,7 @@ fn report_at(
                 position,
                 duration: Some(LENGTH),
                 release_matched: true,
+                problem: None,
             },
         },
     )
@@ -1372,4 +1375,28 @@ fn a_host_player_that_reopens_unpaused_is_paused_again_while_the_party_waits() {
     assert!(!out.iter().any(|o| matches!(o, HostOutput::Apply(_))));
     let out = local_paused_at(&mut host, 6_900, 42.0);
     assert_eq!(playing(&out, SAM), Some(true));
+}
+
+#[test]
+fn the_roster_says_why_a_friend_cant_play() {
+    let mut host = host();
+    join(&mut host, 0, SAM, "Sam");
+    let mut out = host.handle(
+        100,
+        HostInput::Message {
+            conn: SAM,
+            msg: Up::Report {
+                state: MemberState::Failed,
+                position: 0.0,
+                duration: None,
+                release_matched: true,
+                problem: Some(Problem::Unreachable),
+            },
+        },
+    );
+    out.extend(host.handle(400, HostInput::Tick));
+    let sam = roster(&out)
+        .and_then(|members| members.into_iter().find(|member| member.name == "Sam"))
+        .expect("Sam is listed");
+    assert_eq!(sam.problem, Some(Problem::Unreachable));
 }

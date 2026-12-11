@@ -107,6 +107,8 @@ pub struct Launch {
     pub resume: Option<ResumePoint>,
     /// Every addon answered and none had a playable source.
     pub failed: bool,
+    /// Why, once failed: what went wrong and at which addon.
+    pub problem: Option<(panorama_core::party::Problem, Option<String>)>,
     _task: Task<()>,
 }
 
@@ -188,9 +190,15 @@ impl AppState {
                 let meta_base = (&mut meta_base.0).await.ok().flatten();
                 let mut film = Some(film);
                 let mut latest = vec![];
+                let mut gave_up = false;
                 while let Some(event) = receiver.next().await {
-                    let StreamsEvent::Groups(groups) = event else {
-                        continue;
+                    let groups = match event {
+                        StreamsEvent::Groups(groups) => groups,
+                        StreamsEvent::Failed(_) => {
+                            gave_up = true;
+                            continue;
+                        }
+                        _ => continue,
                     };
                     let picked = state.update(cx, |state, cx| {
                         state.streams = Some((id.clone(), Arc::new(groups.clone())));
@@ -244,6 +252,7 @@ impl AppState {
                         && let Some(launch) = state.launch.as_mut().filter(|l| l.id == id)
                     {
                         launch.failed = true;
+                        launch.problem = crate::film_display::sources_trouble(&latest, gave_up);
                         cx.notify();
                     }
                 });
@@ -256,6 +265,7 @@ impl AppState {
             film: kept,
             resume,
             failed: false,
+            problem: None,
             _task: task,
         });
         cx.notify();

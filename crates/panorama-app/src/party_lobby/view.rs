@@ -714,7 +714,7 @@ impl PartyLobby {
             .id("party-lobby-status")
             .role(gpui::Role::Status);
         // Two buttons leave no room for a sentence beside them.
-        let stacked = self.is_host()
+        let stacked = (self.is_host() && view.is_some_and(|view| view.link != Link::Live))
             || self.state.read(cx).party_blocked().is_some()
             || (self.state.read(cx).party.as_ref())
                 .is_some_and(|party| party.rejoin_invite().is_some());
@@ -744,7 +744,7 @@ impl PartyLobby {
                     lobby.act(command, window, cx)
                 }));
                 (
-                    host_status(status, view, &readiness, theme),
+                    host_status(status, view),
                     div()
                         .flex()
                         .items_center()
@@ -793,8 +793,8 @@ impl PartyLobby {
                                 });
                             }))
                     });
-                let line: SharedString = match blocked {
-                    Some(blocked) => blocked.text().into(),
+                let line: SharedString = match self.state.read(cx).party_blocked_line() {
+                    Some(line) => line.into(),
                     None => member_status(
                         view,
                         self.state
@@ -805,9 +805,11 @@ impl PartyLobby {
                     ),
                 };
                 (
-                    status
-                        .when(blocked.is_some(), |status| status.text_color(theme.ink))
-                        .child(div().flex_1().min_w_0().child(line)),
+                    Some(
+                        status
+                            .when(blocked.is_some(), |status| status.text_color(theme.ink))
+                            .child(div().flex_1().min_w_0().child(line)),
+                    ),
                     div()
                         .flex()
                         .items_center()
@@ -836,7 +838,10 @@ impl PartyLobby {
             .py(px(16.0))
             .border_t_1()
             .border_color(theme.rule)
-            .child(status.when(!stacked, |status| status.flex_1().min_w_0()))
+            .when(status.is_none(), |footer| footer.justify_end())
+            .children(
+                status.map(|status| status.when(!stacked, |status| status.flex_1().min_w_0())),
+            )
             .child(div().flex().flex_shrink_0().justify_end().child(actions))
     }
 }
@@ -900,41 +905,15 @@ fn quiet(
     focus_ring(button, handle, theme, active, look.keyboard, 20.0, window)
 }
 
-fn host_status(
-    status: Stateful<Div>,
-    view: Option<&PartyView>,
-    readiness: &Readiness,
-    theme: Theme,
-) -> Stateful<Div> {
-    let name = |text: String| div().text_color(theme.ink).child(text);
+/// Host: only what the People list can't show, the party starting or ending. Who is ready or
+/// waiting reads from each person's row, so the footer is just the buttons.
+fn host_status(status: Stateful<Div>, view: Option<&PartyView>) -> Option<Stateful<Div>> {
     match view.map(|view| view.link) {
-        Some(Link::Starting) => return status.child("Starting the party…"),
+        Some(Link::Starting) => Some(status.child("Starting the party…")),
         Some(Link::Ended(reason)) => {
-            return status.child(crate::party::lobby_ended_text(reason, true));
+            Some(status.child(crate::party::lobby_ended_text(reason, true)))
         }
-        _ => {}
-    }
-    if let [one] = readiness.failed.as_slice()
-        && readiness.waiting.len() == 1
-    {
-        return status
-            .child(name(one.clone()))
-            .child("can't play this source");
-    }
-    match readiness.waiting.as_slice() {
-        [] if readiness.friends == 0 => {
-            status.child("Send the invite link to a friend. Start opens once someone joins.")
-        }
-        [] => status.child("Everyone is ready"),
-        [one] => status.child("Waiting for").child(name(one.clone())),
-        [one, two] => status
-            .child("Waiting for")
-            .child(name(one.clone()))
-            .child("and")
-            .child(name(two.clone())),
-        many => status
-            .child("Waiting for")
-            .child(name(format!("{} friends", many.len()))),
+        _ => None,
     }
 }
 

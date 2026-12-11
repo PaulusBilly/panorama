@@ -259,6 +259,7 @@ fn reports_every_second_while_playing() {
             position: 10.0,
             duration: Some(7_200.0),
             release_matched: true,
+            problem: None,
         }]
     );
     assert!(reports(&member.handle(1_500, player(MemberState::Playing, 10.5))).is_empty());
@@ -515,5 +516,26 @@ fn a_friend_away_tells_the_host_again_after_each_new_film() {
             state: MemberState::Away,
             ..
         }]
+    ));
+}
+
+#[test]
+fn a_new_problem_is_reported_at_once_and_its_end_too() {
+    let mut member = joined();
+    member.handle(1_000, player(MemberState::Failed, 0.0));
+    let mut out = member.handle(1_100, MemberInput::Problem(Some(Problem::Slow)));
+    out.extend(member.handle(1_200, MemberInput::Tick));
+    assert!(matches!(
+        reports(&out).as_slice(),
+        [Up::Report {
+            problem: Some(Problem::Slow),
+            ..
+        }]
+    ));
+    let mut out = member.handle(1_300, MemberInput::Problem(None));
+    out.extend(member.handle(1_400, MemberInput::Tick));
+    assert!(matches!(
+        reports(&out).as_slice(),
+        [Up::Report { problem: None, .. }]
     ));
 }

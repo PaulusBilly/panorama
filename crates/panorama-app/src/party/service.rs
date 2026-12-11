@@ -8,7 +8,7 @@ use panorama_core::{
     party::{
         Action, ConnId, Down, HostInput, HostOutput, HostSession, HostSettings, MAX_MEMBERS,
         MemberInput, MemberOutput, MemberSession, MemberState, MemberView, Notice, NoticeKind,
-        PartyMedia, PlaybackState, TrackChoice, decode_down, decode_up, encode,
+        PartyMedia, PlaybackState, Problem, TrackChoice, decode_down, decode_up, encode,
         transport::{
             Invite, PartyConn, PartyEndpoint, PartyPath, PartyReceiver, PartySecret, PartySender,
             TransportError,
@@ -65,6 +65,8 @@ pub(super) enum Input {
     Release {
         matched: bool,
     },
+    /// Member: why this person can't play, or `None` once they can.
+    Problem(Option<Problem>),
     /// Member: the player opened a new file.
     Reopened,
     Settings(HostSettings),
@@ -518,7 +520,7 @@ impl Host {
                 self.handle(HostInput::Tracks(tracks));
             }
             Input::Sync(sync) => self.view.sync = sync,
-            Input::Release { .. } | Input::Reopened => {}
+            Input::Release { .. } | Input::Problem(_) | Input::Reopened => {}
         }
     }
 
@@ -726,6 +728,10 @@ impl Member {
             Input::Release { matched } => {
                 trace(|| format!("member release matched={matched}"));
                 self.handle(MemberInput::Release { matched });
+            }
+            Input::Problem(problem) => {
+                trace(|| format!("member problem {problem:?}"));
+                self.handle(MemberInput::Problem(problem));
             }
             Input::Reopened => {
                 trace(|| "member reopened".into());

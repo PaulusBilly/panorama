@@ -5,7 +5,7 @@ use crate::theme::{
     typography::{LABEL, TypeStyle},
 };
 use gpui::{Animation, AnimationExt, AnyElement, Div, Transformation, div, prelude::*, px, svg};
-use panorama_core::party::MemberState;
+use panorama_core::party::{MemberState, Problem};
 use std::time::Duration;
 
 const ROW: f32 = 44.0;
@@ -54,6 +54,23 @@ pub fn status(state: MemberState, late: bool, playing: bool) -> Status {
         label,
         marker,
         alert,
+    }
+}
+
+/// The short reason under a name, for anyone in the party to read; `mine` on your own row.
+/// It never names the addon: that stays on the machine whose addon it is.
+pub fn problem_note(problem: Problem, mine: bool) -> &'static str {
+    match (problem, mine) {
+        (Problem::SignedOut, _) => "Not signed in",
+        (Problem::NoAddons, _) => "No streaming addon",
+        (Problem::FilmNotFound, _) => "Film not found in addons",
+        (Problem::Unreachable, false) => "Can't reach their stream addon",
+        (Problem::Unreachable, true) => "Can't reach your stream addon",
+        (Problem::Slow, _) => "Stream addon too slow to answer",
+        (Problem::AddonError, _) => "Stream addon answered with an error",
+        (Problem::NoSources, _) => "No sources for this film",
+        (Problem::WontPlay, false) => "Their copy won't play",
+        (Problem::WontPlay, true) => "Your copy won't play",
     }
 }
 
@@ -115,15 +132,21 @@ pub fn row(row: &RosterRow, view: &PartyView, playing: bool, theme: Theme, reduc
                     )
                 }),
         )
-        .when(!member.release_matched, |name| {
-            name.child(
-                SMALL
-                    .apply(div())
-                    .text_color(theme.danger)
-                    .truncate()
-                    .child("Different release"),
-            )
-        });
+        .when_some(
+            member
+                .problem
+                .map(|problem| problem_note(problem, view.me == Some(member.member_id)))
+                .or((!member.release_matched).then_some("Different release")),
+            |name, note| {
+                name.child(
+                    SMALL
+                        .apply(div())
+                        .text_color(theme.danger)
+                        .truncate()
+                        .child(note),
+                )
+            },
+        );
     div()
         .min_h(px(ROW))
         .flex()
@@ -210,6 +233,17 @@ mod tests {
         assert_eq!(
             status(MemberState::Loading, true, true).label,
             "Catching up"
+        );
+    }
+    #[test]
+    fn a_problem_reads_from_where_you_sit() {
+        assert_eq!(
+            problem_note(Problem::Unreachable, false),
+            "Can't reach their stream addon"
+        );
+        assert_eq!(
+            problem_note(Problem::Unreachable, true),
+            "Can't reach your stream addon"
         );
     }
 }

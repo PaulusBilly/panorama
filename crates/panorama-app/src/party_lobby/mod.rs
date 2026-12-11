@@ -453,6 +453,7 @@ pub fn preview(host: bool) -> PartyView {
             late: false,
             release_matched: true,
             is_host,
+            problem: None,
         },
         path: None,
     };
@@ -471,6 +472,11 @@ pub fn preview(host: bool) -> PartyView {
             person(1, "Sam", MemberState::Paused, false),
             person(2, "Rina", MemberState::Loading, false),
             person(3, "Kim", MemberState::Away, false),
+            {
+                let mut dee = person(4, "Dee", MemberState::Failed, false);
+                dee.member.problem = Some(panorama_core::party::Problem::Unreachable);
+                dee
+            },
         ],
         anyone_controls: false,
         notices: Vec::new(),

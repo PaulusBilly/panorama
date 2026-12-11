@@ -4,7 +4,7 @@ use super::{
     MAX_MEMBERS, PROTOCOL_VERSION,
     protocol::{
         Action, ByeReason, Down, Gate, MAX_NAME, MAX_POSITION, MemberState, MemberView, Notice,
-        NoticeKind, PartyMedia, PlaybackState, TrackChoice, Up,
+        NoticeKind, PartyMedia, PlaybackState, Problem, TrackChoice, Up,
     },
     transport::PartySecret,
 };
@@ -175,6 +175,7 @@ struct Participant {
     position: f64,
     duration: Option<f64>,
     release_matched: bool,
+    problem: Option<Problem>,
     late: bool,
     buffering_since: Option<i64>,
     /// When the last report arrived.
@@ -193,6 +194,7 @@ impl Participant {
             position: 0.0,
             duration: None,
             release_matched: true,
+            problem: None,
             late: false,
             buffering_since: None,
             reported_ms: 0,
@@ -251,6 +253,7 @@ impl Participant {
             late: self.late,
             release_matched: self.release_matched,
             is_host,
+            problem: self.problem,
         }
     }
 }
@@ -404,9 +407,11 @@ impl HostSession {
                 position,
                 duration,
                 release_matched,
+                problem,
             } => {
                 joined.report(now, state, position, duration);
                 joined.release_matched = release_matched;
+                joined.problem = problem;
             }
             Up::Request {
                 action: Action::Play | Action::Pause,
