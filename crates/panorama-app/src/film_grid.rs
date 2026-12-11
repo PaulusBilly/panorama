@@ -343,6 +343,15 @@ impl FilmGrid {
                         caption: film.map_or(1.0, |film| {
                             crate::zoom::caption_opacity(self.quiet.as_ref(), &film.id)
                         }),
+                        trailer: film.and_then(|film| {
+                            crate::trailer_preview::Handoff::landed(
+                                self.quiet.as_ref(),
+                                &film.id,
+                                (grid.width, grid.height()),
+                                window,
+                                cx,
+                            )
+                        }),
                         index,
                     },
                     grid,

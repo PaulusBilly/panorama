@@ -23,13 +23,14 @@ impl Render for AppShell {
             });
         }
         let now = Instant::now();
-        // A trailer handed on from a card lives while its zoom opens or its film page shows.
+        // A trailer handed on lives while its zoom runs, either way, while its film page shows, and
+        // on the card it shrank back onto until that card's caption has returned.
         let keep = match (&self.zoom, self.history.current()) {
-            (Some(zoom), _) if zoom.direction == crate::zoom::Direction::Open => {
-                Some(zoom.card.film.id.clone())
-            }
+            (Some(zoom), _) => Some(zoom.card.film.id.clone()),
             (None, Route::Film { id, .. }) => Some(id.clone()),
-            _ => None,
+            _ => (self.state.read(cx).quiet.as_ref())
+                .filter(|quiet| quiet.active())
+                .map(|quiet| quiet.id().to_owned()),
         };
         crate::trailer_preview::Handoff::settle(keep.as_deref(), window, cx);
         if self.viewport != window.viewport_size() {

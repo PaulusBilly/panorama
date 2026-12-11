@@ -120,6 +120,11 @@ pub struct Film {
     _images: Subscription,
 }
 impl Film {
+    /// The banner's trailer, for the zoom back onto the card the page grew from.
+    pub fn take_trailer(&mut self) -> Option<crate::trailer_preview::TrailerPreview> {
+        self.banner_trailer.take()
+    }
+
     /// Start details and sources together, with the clicked card as a placeholder.
     pub fn new(
         id: String,

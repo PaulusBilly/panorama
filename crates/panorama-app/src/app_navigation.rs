@@ -174,7 +174,12 @@ impl AppShell {
                 self.returning = None;
                 let done = self.clear_when_landed(cx);
                 if let Some(zoom) = self.zoom.as_mut() {
-                    let quiet = Quiet::new(zoom.card.film.id.clone());
+                    let mut quiet = Quiet::new(zoom.card.film.id.clone());
+                    if crate::trailer_preview::Handoff::get(&zoom.card.film.id, cx)
+                        .is_some_and(|trailer| trailer.shown())
+                    {
+                        quiet.with_trailer();
+                    }
                     zoom.turn(Direction::Close, done);
                     self.state.update(cx, |state, _| state.quiet = Some(quiet));
                 }
@@ -194,6 +199,30 @@ impl AppShell {
                 .filter(|r| r.film.id == *id && r.viewport == window.viewport_size()),
             _ => None,
         };
+        // The banner's trailer plays on as the page shrinks back onto its card. Back can come
+        // from the page itself, so it is taken once the page's own update is over.
+        if let Some(id) = returning.as_ref().map(|r| r.film.id.clone())
+            && let Some(film) = self.current_view::<routes::film::Film>()
+        {
+            cx.defer_in(window, move |shell, window, cx| {
+                let closing = shell.zoom.as_ref().is_some_and(|zoom| {
+                    zoom.direction == Direction::Close && zoom.card.film.id == id
+                });
+                if closing
+                    && let Some(trailer) = film.update(cx, |film, _| film.take_trailer())
+                {
+                    let shown = trailer.shown();
+                    crate::trailer_preview::Handoff::give(trailer, window, cx);
+                    if shown {
+                        shell.state.update(cx, |state, _| {
+                            if let Some(quiet) = state.quiet.as_mut().filter(|q| q.id() == id) {
+                                quiet.with_trailer();
+                            }
+                        });
+                    }
+                }
+            });
+        }
         if self.history.can_back() && self.history.back() {
             self.changed(window, cx);
             if let Some(returning) = returning.filter(|r| r.from == *self.history.current()) {

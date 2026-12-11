@@ -26,6 +26,8 @@ pub struct CardProps<'a> {
     pub(crate) note: Option<&'a str>,
     /// How visible the title and credits are; held back on a card just landed on.
     pub(crate) caption: f32,
+    /// A trailer that shrank back onto this card, over its still.
+    pub(crate) trailer: Option<Div>,
     pub(crate) index: usize,
 }
 
@@ -72,6 +74,7 @@ pub fn render<V: GridHost>(
         tile = tile
             .child(hero::cover(image.image, (grid.width, height), props.poster, 1.0).opacity(fade));
     }
+    tile = tile.children(props.trailer);
     let fade = theme
         .scrim
         .opacity(if props.film.is_some() { 0.58 } else { 0.28 });

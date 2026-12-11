@@ -55,12 +55,21 @@ fn face_opacity(fill: f32) -> f32 {
 /// How long a card that was landed on keeps its caption hidden.
 const QUIET: Duration = Duration::from_secs(1);
 
+/// How long a trailer that came back with the card takes to give way to its still.
+const TRAILER_FADE: Duration = Duration::from_millis(300);
+/// How long after the trailer starts giving way the caption starts, so the picture settles
+/// before its label returns.
+const CAPTION_AFTER: Duration = Duration::from_millis(750);
+
 /// The card a film page just shrank onto, whose caption waits and then fades in.
 #[derive(Clone)]
 pub struct Quiet {
     id: String,
-    /// When the caption starts to fade in.
+    /// When the card settles: its trailer, if one came back, starts giving way to the still,
+    /// and otherwise the caption starts to fade in.
     shows: Instant,
+    /// Whether a trailer came back onto the card, which puts the caption after it.
+    trailer: bool,
 }
 
 impl Quiet {
@@ -68,18 +77,43 @@ impl Quiet {
         Self {
             id,
             shows: Instant::now() + DURATION + QUIET,
+            trailer: false,
+        }
+    }
+    /// A trailer came back onto the card: the caption waits for it to give way.
+    pub fn with_trailer(&mut self) {
+        self.trailer = true;
+    }
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+    fn caption_starts(&self) -> Instant {
+        if self.trailer {
+            self.shows + CAPTION_AFTER
+        } else {
+            self.shows
         }
     }
     pub fn active(&self) -> bool {
-        Instant::now() < self.shows + DURATION_STANDARD
+        Instant::now() < self.caption_starts() + DURATION_STANDARD
     }
     fn opacity_at(&self, id: &str, now: Instant) -> f32 {
         if id != self.id {
             return 1.0;
         }
-        let shown = now.saturating_duration_since(self.shows);
+        let shown = now.saturating_duration_since(self.caption_starts());
         bezier(
             (shown.as_secs_f32() / DURATION_STANDARD.as_secs_f32()).min(1.0),
+            EASE_MENU,
+        )
+    }
+    fn trailer_at(&self, id: &str, now: Instant) -> f32 {
+        if id != self.id || !self.trailer {
+            return 0.0;
+        }
+        let gone = now.saturating_duration_since(self.shows);
+        1.0 - bezier(
+            (gone.as_secs_f32() / TRAILER_FADE.as_secs_f32()).min(1.0),
             EASE_MENU,
         )
     }
@@ -88,6 +122,11 @@ impl Quiet {
 /// How visible film `id`'s card caption is right now.
 pub fn caption_opacity(quiet: Option<&Quiet>, id: &str) -> f32 {
     quiet.map_or(1.0, |quiet| quiet.opacity_at(id, Instant::now()))
+}
+
+/// How visible the trailer that came back onto film `id`'s card is right now.
+pub fn trailer_opacity(quiet: Option<&Quiet>, id: &str) -> f32 {
+    quiet.map_or(0.0, |quiet| quiet.trailer_at(id, Instant::now()))
 }
 
 /// What the way back needs, kept from the click for as long as the card can still be found.
@@ -155,11 +194,10 @@ impl Zoom {
         let rect = between(card, Bounds::new(Point::default(), viewport), fill);
         let size = (f32::from(rect.size.width), f32::from(rect.size.height));
         let art = hero::cover(self.card.image.clone(), size, self.card.poster, 1.0);
-        // The card's trailer keeps playing as it grows, on its way to the page's banner.
-        let trailer = (self.direction == Direction::Open)
-            .then(|| crate::trailer_preview::Handoff::get(&self.card.film.id, cx))
-            .flatten()
-            .and_then(|trailer| {
+        // The card's trailer keeps playing as it grows into the page's banner, and the banner's
+        // as it shrinks back onto the card, where it plays on until the caption returns.
+        let trailer =
+            crate::trailer_preview::Handoff::get(&self.card.film.id, cx).and_then(|trailer| {
                 trailer.advance(window);
                 trailer.layer(size, 1.0, false)
             });
@@ -234,6 +272,25 @@ mod tests {
             1.0
         );
         assert_eq!(caption_opacity(None, "tt1"), 1.0);
+    }
+    #[test]
+    fn a_trailer_that_came_back_gives_way_before_the_caption_returns() {
+        let mut quiet = Quiet::new("tt1".into());
+        quiet.with_trailer();
+        let landed = quiet.shows - QUIET;
+        assert_eq!(quiet.trailer_at("tt1", landed), 1.0);
+        assert_eq!(quiet.opacity_at("tt1", landed), 0.0);
+        // The trailer is mostly gone by the time the caption starts.
+        let caption = quiet.shows + CAPTION_AFTER;
+        assert!(quiet.trailer_at("tt1", caption) < 0.35);
+        assert_eq!(quiet.opacity_at("tt1", caption), 0.0);
+        assert_eq!(quiet.trailer_at("tt1", quiet.shows + TRAILER_FADE), 0.0);
+        assert_eq!(quiet.opacity_at("tt1", caption + DURATION_STANDARD), 1.0);
+        // No trailer: nothing to give way, and the caption keeps its old timing.
+        let plain = Quiet::new("tt1".into());
+        assert_eq!(plain.trailer_at("tt1", landed), 0.0);
+        assert_eq!(plain.opacity_at("tt1", plain.shows + DURATION_STANDARD), 1.0);
+        assert_eq!(trailer_opacity(None, "tt1"), 0.0);
     }
     #[test]
     fn the_title_only_shows_near_the_card() {

@@ -256,6 +256,25 @@ impl Handoff {
         }
     }
 
+    /// The trailer that shrank back onto film `id`'s card, `size` points large: it plays on there
+    /// while the caption is held back, then gives way to the still just before the caption
+    /// fades in.
+    pub fn landed(
+        quiet: Option<&crate::zoom::Quiet>,
+        id: &str,
+        size: (f32, f32),
+        window: &Window,
+        cx: &mut App,
+    ) -> Option<Div> {
+        let shown = crate::zoom::trailer_opacity(quiet, id);
+        if shown <= 0.0 {
+            return None;
+        }
+        let trailer = Self::get(id, cx)?;
+        trailer.advance(window);
+        trailer.layer(size, shown, false)
+    }
+
     /// Releases a trailer in flight unless it belongs to film `keep`, so one nobody takes
     /// (the zoom turned back, or another page opened) stops playing.
     pub fn settle(keep: Option<&str>, window: &Window, cx: &mut App) {
@@ -319,6 +338,13 @@ impl BannerTrailer {
             trailer.resize(size, window);
             trailer.advance(window);
         }
+    }
+
+    /// Takes the playing trailer, so the zoom back onto its card can keep it running. The next
+    /// visit plays it again.
+    pub fn take(&mut self) -> Option<TrailerPreview> {
+        self.started = false;
+        self.trailer.take()
     }
 
     pub fn moving(&self, reduced: bool) -> bool {

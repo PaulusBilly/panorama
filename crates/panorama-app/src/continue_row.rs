@@ -183,6 +183,13 @@ impl ContinueRow {
             let fade = fade_in(&image, view.reduced);
             tile = tile.child(hero::cover(image.image, size, poster, 1.0).opacity(fade));
         }
+        tile = tile.children(crate::trailer_preview::Handoff::landed(
+            self.quiet.as_ref(),
+            &card.film.id,
+            size,
+            window,
+            cx,
+        ));
         let percent = (card.progress * 100.0).round() as u32;
         let button = focus_ring(
             div()
