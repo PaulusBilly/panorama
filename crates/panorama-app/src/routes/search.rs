@@ -20,7 +20,7 @@ use panorama_core::{
     addons::{FailureKind, FilmDetails, ResourceEvent},
     stremio::Descriptor,
 };
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 /// Space above the field, level with the Addons title.
 const TOP: f32 = 56.0;
@@ -43,6 +43,8 @@ pub struct Search {
     /// Whether `recent` was read for this visit; the store opens after the first frames.
     recent_read: bool,
     loading: bool,
+    /// When the running search started, which sets the loader's phase.
+    loading_since: Instant,
     error: Option<String>,
     request: Option<Task<()>>,
     scroll: ScrollHandle,
@@ -107,6 +109,7 @@ impl Search {
             showing_recent: None,
             recent_read: false,
             loading: false,
+            loading_since: Instant::now(),
             error: None,
             request: None,
             scroll: ScrollHandle::new(),
@@ -134,6 +137,10 @@ impl Search {
         let value = self.input.read(cx).value().trim().to_string();
         if value.is_empty() {
             self.clear(window, cx);
+            return;
+        }
+        // Enter again on the same words keeps what's there; only a failed search runs again.
+        if !needs_search(&value, &self.query, self.request.is_some(), self.error.is_some()) {
             return;
         }
         self.record(value, cx);
@@ -170,9 +177,12 @@ impl Search {
             return;
         };
         let (job, mut receiver) = services.search(state.installed.clone(), self.query.clone());
+        if !self.loading {
+            self.loading_since = Instant::now();
+        }
         self.loading = true;
         self.error = None;
-        // Drop the previous query's cards so the placeholders show this search is running.
+        // Drop the previous query's cards so the loader shows this search is running.
         self.grid.set_films(Arc::from([]), cx);
         self.showing_recent = None;
         self.request = Some(cx.spawn(async move |entity, cx| {
@@ -419,6 +429,17 @@ impl Render for Search {
                 view,
                 cx,
             ));
+        } else if self.loading && self.grid.films.is_empty() {
+            section = section.child(
+                div().pt(px(96.0)).flex().justify_center().child(
+                    crate::cascade_loader::render(
+                        self.loading_since.elapsed().as_secs_f32(),
+                        view.reduced,
+                        theme.ink_muted,
+                        0.4,
+                    ),
+                ),
+            );
         } else if !self.query.is_empty() || recent {
             let top = -f32::from(self.scroll.offset().y);
             let offset = Self::grid_top(view.width) - top;
@@ -470,6 +491,12 @@ impl Render for Search {
     }
 }
 
+/// Whether pressing Enter on `value` should search: new words, nothing asked yet, or a failure
+/// to retry. The same words that are loading or showing results stay as they are.
+fn needs_search(value: &str, query: &str, asked: bool, failed: bool) -> bool {
+    value != query || !asked || failed
+}
+
 impl Search {
     fn alert(
         &self,
@@ -494,5 +521,18 @@ impl Search {
                 search.load(cx);
             }
         }))
+    }
+}
+
+#[cfg(test)]
+mod enter_tests {
+    use super::needs_search;
+
+    #[test]
+    fn enter_on_the_same_words_keeps_the_results() {
+        assert!(!needs_search("fatherland", "fatherland", true, false));
+        assert!(needs_search("fatherland", "fatherland", true, true));
+        assert!(needs_search("fatherland", "fatherland", false, false));
+        assert!(needs_search("father", "fatherland", true, false));
     }
 }

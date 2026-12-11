@@ -1,5 +1,5 @@
-use crate::{theme::Theme, transition::bezier};
-use gpui::{Div, div, prelude::*, px, svg};
+use crate::transition::bezier;
+use gpui::{Div, Rgba, div, prelude::*, px, svg};
 
 fn offset(elapsed: f32, index: usize, reduced: bool) -> f32 {
     if reduced || elapsed < index as f32 * 0.1 {
@@ -20,8 +20,11 @@ fn offset(elapsed: f32, index: usize, reduced: bool) -> f32 {
     20.0 * bezier(t, [0.22, 1.0, 0.36, 1.0])
 }
 
-pub fn render(elapsed: f32, reduced: bool, theme: Theme) -> Div {
-    let mut loader = div().relative().w(px(192.0)).h(px(86.08)).overflow_hidden();
+/// The logo's four strips sliding out and back in turn, drawn in `color` at `scale` of its full
+/// 192 px width.
+pub fn render(elapsed: f32, reduced: bool, color: Rgba, scale: f32) -> Div {
+    let s = |value: f32| px(value * scale);
+    let mut loader = div().relative().w(s(192.0)).h(s(86.08)).overflow_hidden();
     for (index, (left, right)) in [(0.0, 69.26), (38.42, 38.52), (69.26, 15.98), (92.21, 0.0)]
         .into_iter()
         .enumerate()
@@ -31,19 +34,19 @@ pub fn render(elapsed: f32, reduced: bool, theme: Theme) -> Div {
             div()
                 .absolute()
                 .top_0()
-                .left(px(12.0 + x + offset(elapsed, index, reduced)))
-                .w(px(160.0 * (100.0 - left - right) / 100.0))
-                .h(px(86.08))
+                .left(s(12.0 + x + offset(elapsed, index, reduced)))
+                .w(s(160.0 * (100.0 - left - right) / 100.0))
+                .h(s(86.08))
                 .overflow_hidden()
                 .child(
                     svg()
                         .path("icon.svg")
                         .absolute()
-                        .left(px(-x))
+                        .left(s(-x))
                         .top_0()
-                        .w(px(160.0))
-                        .h(px(160.0 * 197.0 / 366.0))
-                        .text_color(theme.ink),
+                        .w(s(160.0))
+                        .h(s(160.0 * 197.0 / 366.0))
+                        .text_color(color),
                 ),
         );
     }

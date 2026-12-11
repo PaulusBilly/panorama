@@ -146,7 +146,8 @@ impl Render for Player {
                                 .child(crate::cascade_loader::render(
                                     now.duration_since(self.launched).as_secs_f32(),
                                     reduced,
-                                    theme,
+                                    theme.ink,
+                                    1.0,
                                 ))
                                 .when(self.model.torrent.is_some(), |loader| {
                                     loader.child(self.torrent_preparing_text(theme))
