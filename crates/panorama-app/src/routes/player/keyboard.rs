@@ -59,11 +59,11 @@ pub fn route(key: &str, zone: FocusZone, panel_open: bool) -> Route {
 }
 
 /// The shortcut for a key, mirroring `handleShortcut` in `PlayerDialog.tsx`.
-pub fn shortcut(key: &str, model: &PlaybackModel) -> Option<Shortcut> {
+pub fn shortcut(key: &str, model: &PlaybackModel, seek_step: f64) -> Option<Shortcut> {
     let command = match key {
         "space" | " " | "k" => Command::TogglePause,
-        "left" => Command::SeekRelative(-10.0),
-        "right" => Command::SeekRelative(10.0),
+        "left" => Command::SeekRelative(-seek_step),
+        "right" => Command::SeekRelative(seek_step),
         "m" => Command::SetMuted(!model.muted),
         "up" => Command::SetVolume(model.volume.saturating_add(10).min(100)),
         "down" => Command::SetVolume(model.volume.saturating_sub(10)),
@@ -79,7 +79,11 @@ mod tests {
     use crate::playback::selection::SourceRef;
 
     fn command(key: &str, model: &PlaybackModel) -> Option<String> {
-        match shortcut(key, model)? {
+        match shortcut(
+            key,
+            model,
+            crate::playback::controls::Controls::default().seek_step(false),
+        )? {
             Shortcut::Command(Command::TogglePause) => Some("pause".into()),
             Shortcut::Command(Command::SeekRelative(seconds)) => Some(format!("seek {seconds}")),
             Shortcut::Command(Command::SetMuted(muted)) => Some(format!("mute {muted}")),
@@ -104,6 +108,21 @@ mod tests {
         }
         assert_eq!(route("m", Button, false), Route::Shortcut);
         assert_eq!(route("space", Panel, false), Route::Shortcut);
+    }
+
+    #[test]
+    fn shift_seeks_by_the_configured_amount_in_both_directions() {
+        let model = PlaybackModel::new("Film".into(), SourceRef::default());
+        let controls = crate::playback::controls::Controls {
+            shift_seek_seconds: 2,
+            ..Default::default()
+        };
+        for (key, expected) in [("left", -2.), ("right", 2.)] {
+            assert!(matches!(
+                shortcut(key, &model, controls.seek_step(true)),
+                Some(Shortcut::Command(Command::SeekRelative(amount))) if amount == expected
+            ));
+        }
     }
 
     #[test]

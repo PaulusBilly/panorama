@@ -237,6 +237,7 @@ async fn controls_report_seek_and_preserve_audio_state() {
         Command::TogglePause,
         Command::SetVolume(255),
         Command::SetMuted(true),
+        Command::SetAudioDelay(-150),
         Command::SelectAudio(2),
         Command::SelectSubtitle(None),
         Command::SelectSubtitle(Some(3)),
@@ -254,6 +255,7 @@ async fn controls_report_seek_and_preserve_audio_state() {
             .any(|pair| pair == ["seek:30", "seek:20"])
     );
     assert!(lock(&backend.log).contains(&"audio:2".into()));
+    assert!(lock(&backend.log).contains(&"audio-delay:-150".into()));
     runner.control(Command::Retry).await;
     resolve(&mut runner).await;
     assert_eq!((runner.model.volume, runner.model.muted), (100, true));

@@ -7,6 +7,26 @@ mod swarm;
 mod teardown;
 
 #[test]
+fn peer_profiles_require_a_new_engine() {
+    let options = TorrentOptions::default();
+    let engine = TorrentEngine::new(options.clone());
+    assert_eq!(options.profile.peer_limit(), None);
+    assert!(engine.matches_options(&options));
+    for (profile, limit) in [
+        (TorrentProfile::Soft, 32),
+        (TorrentProfile::Fast, 192),
+        (TorrentProfile::UltraFast, 256),
+    ] {
+        assert_eq!(profile.peer_limit(), Some(limit));
+        let changed = TorrentOptions {
+            profile,
+            ..options.clone()
+        };
+        assert!(!engine.matches_options(&changed));
+    }
+}
+
+#[test]
 fn hashes_normalize_and_invalid_sources_are_rejected() {
     for (value, expected) in [
         (

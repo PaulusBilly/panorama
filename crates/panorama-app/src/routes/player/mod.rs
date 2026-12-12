@@ -24,6 +24,7 @@ mod settings_view;
 mod stepper_view;
 pub(crate) mod subtitles;
 mod subtitles_view;
+pub(crate) use subtitles_view::styled_cue;
 mod time;
 pub(crate) mod up_next;
 mod view;
@@ -77,6 +78,8 @@ pub struct Player {
     id: String,
     model: PlaybackModel,
     mounted: bool,
+    external: Option<crate::playback::external::Status>,
+    use_internal: bool,
     /// This player opened a film and has not been left since. A restart for the next episode
     /// keeps it, so leaving mid-lookup still closes the film for the party.
     opened: bool,
@@ -84,6 +87,8 @@ pub struct Player {
     next: Option<panorama_core::addons::Episode>,
     /// The line under the title naming the episode playing.
     episode_line: Option<String>,
+    controls: crate::playback::controls::Controls,
+    audio_delay_ms: i32,
     up_next: up_next::UpNext,
     party: party::PartyTap,
     surface_shown: bool,
@@ -102,6 +107,7 @@ pub struct Player {
     shown: chrome::Shown,
     chrome_fade: Tween,
     chrome_wake: Option<Task<()>>,
+    clock_wake: Option<Task<()>>,
     keyboard_active: bool,
     /// The centre play/pause mark: whether it shows play, and when the toggle happened.
     flash: Option<(bool, Instant)>,
@@ -137,6 +143,9 @@ pub struct Player {
     /// External tracks mpv will have once every file sent so far loaded or failed.
     subtitles_expected: usize,
     bounds: Option<Subscription>,
+    activation: Option<Subscription>,
+    visibility: Option<Subscription>,
+    background: bool,
     blur: Option<Subscription>,
     edit_blur: Option<Subscription>,
     _shell: Subscription,
@@ -206,9 +215,13 @@ impl Player {
             id,
             model,
             mounted: false,
+            external: None,
+            use_internal: false,
             opened: false,
             next: None,
             episode_line: None,
+            controls: Default::default(),
+            audio_delay_ms: 0,
             up_next: Default::default(),
             party: Default::default(),
             surface_shown: false,
@@ -229,6 +242,7 @@ impl Player {
             },
             chrome_fade: Tween::fixed(1.0),
             chrome_wake: None,
+            clock_wake: None,
             keyboard_active: false,
             flash: None,
             party_ui: Default::default(),
@@ -260,6 +274,9 @@ impl Player {
             subtitle_wait: None,
             subtitles_expected: 0,
             bounds: None,
+            activation: None,
+            visibility: None,
+            background: false,
             blur: None,
             edit_blur: None,
             _shell: observer,
@@ -300,11 +317,17 @@ impl Player {
         let Some((id, groups)) = self.state.read(cx).streams.clone() else {
             return;
         };
-        let playing = self.selection(cx).map(|selection| selection.video_id);
-        if Some(&id) != playing.as_ref() && id != self.id
-            || Arc::ptr_eq(&groups, &self.groups)
-            || *groups == *self.groups
-        {
+        if Arc::ptr_eq(&groups, &self.groups) {
+            return;
+        }
+        let playing = self
+            .state
+            .read(cx)
+            .playback
+            .as_ref()
+            .filter(|selection| selection.film.id == self.id)
+            .map(|selection| &selection.video_id);
+        if Some(&id) != playing && id != self.id || *groups == *self.groups {
             return;
         }
         self.send(Command::Groups(groups.as_ref().clone()), cx);
@@ -313,6 +336,19 @@ impl Player {
     }
 
     fn handle_event(&mut self, event: HostEvent, cx: &mut Context<Self>) {
+        let quiet_sample = !self.shown.bottom
+            && self.panels.active().is_none()
+            && self.model.status == crate::playback::model::Status::Ready
+            && !self.model.seeking()
+            && self.model.advancing()
+            && match &event {
+                HostEvent::Mpv(PlayerEvent::DemuxerCacheState(_)) => true,
+                HostEvent::Mpv(PlayerEvent::TimePos(Some(time))) => self
+                    .model
+                    .time
+                    .is_some_and(|previous| previous.floor() == time.floor()),
+                _ => false,
+            };
         let source_changed = matches!(
             event,
             HostEvent::Resolving | HostEvent::SourceChanged(_) | HostEvent::Closed
@@ -345,8 +381,18 @@ impl Player {
         // A subtitle file mpv could not load adds no track: the queue moves on without it.
         let failed = matches!(&event, HostEvent::Mpv(PlayerEvent::SubtitleFailed));
         let devices = matches!(&event, HostEvent::Mpv(PlayerEvent::AudioDeviceList(_)));
+        let decoder_changed = tracks
+            || matches!(
+                &event,
+                HostEvent::Mpv(PlayerEvent::HwdecCurrent(_) | PlayerEvent::PlaybackRestart)
+            );
         self.model.apply(event);
+        if decoder_changed && let Some(label) = self.model.decoder_label() {
+            self.state
+                .update(cx, |state, _| state.last_decoder = Some(label));
+        }
         if source_changed {
+            self.audio_delay_ms = 0;
             self.health = Health::default();
             self.ui.subs.reset();
             self.party.followed = None;
@@ -370,6 +416,16 @@ impl Player {
             self.reconcile_devices(cx);
         }
         if let Some(link) = link {
+            let filling = !self.background
+                && !self.model.paused
+                && self.model.cache_seconds.is_some_and(|s| s < 20.);
+            if let Some(estimate) = self
+                .health
+                .capacity(std::time::Instant::now(), link, filling)
+            {
+                self.state
+                    .update(cx, |state, _| state.capacity = Some(estimate));
+            }
             self.health.observe(
                 link,
                 self.model.status == crate::playback::model::Status::Buffering,
@@ -379,7 +435,9 @@ impl Player {
         }
         self.tap_party(changed, cx);
         self.sync_shell(cx);
-        cx.notify();
+        if !quiet_sample {
+            cx.notify();
+        }
     }
 
     /// Retry from the error screen. A play that never found a source has no playback to
@@ -474,6 +532,40 @@ impl Player {
             }
             state.playback_host.as_mut().and_then(PlaybackHost::events)
         });
+        if !self.use_internal
+            && !self.args.fixtures
+            && self.state.read(cx).active_party().is_none()
+            && self
+                .state
+                .read(cx)
+                .services
+                .as_ref()
+                .is_some_and(|s| s.device.get().vlc)
+            && receiver.is_some()
+        {
+            use crate::playback::external::Status;
+            let (sender, mut updates) = futures::channel::mpsc::unbounded();
+            self.external = Some(Status::Opening);
+            self.send(Command::External(Box::new(selection), sender), cx);
+            self.events = Some(cx.spawn_in(window, async move |entity, cx| {
+                while let Some(status) = updates.next().await {
+                    if entity
+                        .update_in(cx, |player, window, cx| {
+                            if status == Status::Finished {
+                                player.close(window, cx);
+                            } else {
+                                player.external = Some(status);
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }));
+            return;
+        }
         if let Some(mut receiver) = receiver {
             self.events = Some(cx.spawn(async move |entity, cx| {
                 while let Some(event) = receiver.next().await {
@@ -518,6 +610,29 @@ impl Player {
         self.model.apply(HostEvent::Failed(PlaybackError::Runtime(
             crate::playback::runtime::RuntimeProblem::Unsupported,
         )));
+        self.background = !window.is_window_active();
+        self.send(Command::Background(self.background), cx);
+        self.visibility = Some(cx.observe_window_visibility(
+            window,
+            |player, visibility, window, cx| {
+                // An occluded window also becomes hidden when switching to another app.
+                if !visibility.is_visible()
+                    && player.controls.pause_on_minimize(
+                        player.state.read(cx).active_party().is_some(),
+                        player.model.paused,
+                    )
+                    && crate::window_controls::minimized(window)
+                {
+                    player.send(Command::SetPaused(true), cx);
+                }
+            },
+        ));
+        self.activation = Some(cx.observe_window_activation(window, |player, window, cx| {
+            player.background = !window.is_window_active();
+            player.send(Command::Background(player.background), cx);
+            player.tap_party(None, cx);
+            cx.notify();
+        }));
         self.bounds = Some(cx.observe_window_bounds(window, |player, window, cx| {
             player.sync_surface(window, cx);
             cx.notify();
@@ -638,9 +753,13 @@ impl Player {
         if let Some(surface) = self.surface.take() {
             surface.hide();
         }
+        self.external = None;
         self.events = None;
         self.chrome_wake = None;
+        self.clock_wake = None;
         self.bounds = None;
+        self.activation = None;
+        self.visibility = None;
         self.blur = None;
         self.edit_blur = None;
         self.rect = None;

@@ -1,0 +1,282 @@
+use crate::services::Services;
+pub use panorama_core::torrent::TorrentProfile;
+use panorama_core::{
+    media::proxy::ProxyOptions,
+    store::{Key, Store},
+    torrent::TorrentOptions,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+const KEY: &str = "streamingSettings";
+const FOLDER: &str = "Panorama Cache";
+const MARKER: &str = ".panorama-cache-v1";
+const GIB: u64 = 1 << 30;
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub device: crate::device::Device,
+    pub hardware: bool,
+    pub adaptive: bool,
+    /// Parent chosen by the user. Neither engine ever owns that directory.
+    pub cache_root: Option<PathBuf>,
+    /// Independent on-disk budgets. Zero removes the cap but keeps the disk reserve.
+    pub cache_gib: u64,
+    pub torrent_cache_gib: u64,
+    pub torrent_profile: TorrentProfile,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let options = ProxyOptions::default();
+        Self {
+            device: Default::default(),
+            hardware: true,
+            adaptive: options.adaptive,
+            cache_root: None,
+            cache_gib: options.cache.max_disk_bytes / GIB,
+            torrent_cache_gib: TorrentOptions::default().max_cache_bytes / GIB,
+            torrent_profile: TorrentProfile::Default,
+        }
+    }
+}
+
+impl Settings {
+    fn valid(&self) -> bool {
+        self.cache_gib <= 200
+            && self.torrent_cache_gib <= 200
+            && self
+                .cache_root
+                .as_ref()
+                .is_none_or(|path| path.is_absolute() && path.to_str().is_some())
+    }
+
+    pub(crate) fn load(store: &Store) -> Self {
+        Key::pref(KEY)
+            .ok()
+            .and_then(|key| store.get(&key).ok().flatten())
+            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
+            .filter(Self::valid)
+            .unwrap_or_default()
+    }
+
+    fn save(&self, store: &Store) -> Result<(), ()> {
+        if !self.valid() {
+            return Err(());
+        }
+        if let Some(root) = &self.cache_root
+            && Self::load(store).cache_root != self.cache_root
+        {
+            prepare_cache(root).map_err(|_| ())?;
+        }
+        let bytes = serde_json::to_vec(self).map_err(|_| ())?;
+        crate::playback::prefs::save(store, KEY, &bytes)
+            .then_some(())
+            .ok_or(())
+    }
+
+    /// Parent for both media-cache and torrent-cache. The image cache stays in app data.
+    pub fn cache_dir(&self, data_dir: &Path) -> PathBuf {
+        self.cache_root
+            .as_ref()
+            .map_or_else(|| data_dir.to_owned(), |root| root.join(FOLDER))
+    }
+
+    pub(crate) fn available_cache_dir(&self, data_dir: &Path) -> PathBuf {
+        let dir = self.cache_dir(data_dir);
+        if self.cache_root.is_some() && !owned_cache(&dir) {
+            return data_dir.to_owned();
+        }
+        dir
+    }
+
+    pub(crate) fn proxy_options(&self, dir: &Path) -> ProxyOptions {
+        let mut options = ProxyOptions {
+            adaptive: self.adaptive,
+            ..Default::default()
+        };
+        options.cache.directory = dir.join("media-cache");
+        options.cache.max_disk_bytes = budget_bytes(self.cache_gib);
+        options
+    }
+
+    pub(crate) fn torrent_options(&self, dir: &Path) -> TorrentOptions {
+        TorrentOptions {
+            cache_dir: dir.join("torrent-cache"),
+            max_cache_bytes: budget_bytes(self.torrent_cache_gib),
+            profile: self.torrent_profile,
+            ..Default::default()
+        }
+    }
+}
+
+fn budget_bytes(gib: u64) -> u64 {
+    if gib == 0 {
+        u64::MAX
+    } else {
+        gib.saturating_mul(GIB)
+    }
+}
+
+fn plain_directory(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            // FILE_ATTRIBUTE_REPARSE_POINT
+            return false;
+        }
+    }
+    metadata.is_dir()
+}
+
+fn owned_cache(dir: &Path) -> bool {
+    dir.symlink_metadata()
+        .is_ok_and(|meta| plain_directory(&meta))
+        && dir
+            .join(MARKER)
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_file())
+        && ["media-cache", "torrent-cache"].iter().all(|name| {
+            match dir.join(name).symlink_metadata() {
+                Ok(meta) => plain_directory(&meta),
+                Err(error) => error.kind() == io::ErrorKind::NotFound,
+            }
+        })
+}
+
+fn prepare_cache(root: &Path) -> io::Result<()> {
+    let dir = root.join(FOLDER);
+    #[cfg(unix)]
+    let created = {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(&dir)
+    };
+    #[cfg(not(unix))]
+    let created = fs::create_dir(&dir);
+    match created {
+        Ok(()) => {
+            fs::File::create_new(dir.join(MARKER))?;
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && owned_cache(&dir) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+impl Services {
+    pub fn settings(&self) -> Settings {
+        self.store
+            .as_deref()
+            .map(Settings::load)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn save_settings(&self, next: &Settings) -> Result<(), ()> {
+        match self.store.as_deref() {
+            Some(store) => {
+                next.save(store)?;
+                self.device.set(next.device);
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playback_preferences_round_trip_and_invalid_writes_leave_the_last_good_value() {
+        let store = Store::open_in_memory().unwrap();
+        let mut settings = Settings::load(&store);
+        assert!(settings.hardware);
+        assert_eq!(settings.cache_gib, 2);
+        settings.hardware = false;
+        settings.adaptive = false;
+        settings.cache_gib = 8;
+        settings.save(&store).unwrap();
+        let restored = Settings::load(&store);
+        assert!(restored == settings);
+        let options = restored.proxy_options(Path::new("example"));
+        assert_eq!(options.cache.max_disk_bytes, 8 * GIB);
+        assert!(!options.adaptive);
+        settings.cache_gib = u64::MAX;
+        assert!(settings.save(&store).is_err());
+        assert!(Settings::load(&store) == restored);
+        settings.cache_gib = 1;
+        settings.cache_root = Some(PathBuf::from("relative"));
+        assert!(settings.save(&store).is_err());
+    }
+
+    #[test]
+    fn legacy_settings_keep_their_budgets_and_profile() {
+        let old: Settings = serde_json::from_str(r#"{"cache_gib":4,"hardware":false}"#).unwrap();
+        assert_eq!(old.cache_gib, 4);
+        assert!(!old.hardware);
+        assert_eq!(old.torrent_cache_gib, 10);
+        assert_eq!(old.torrent_profile, TorrentProfile::Default);
+    }
+
+    #[test]
+    fn new_cache_limits_and_profile_survive_restart_and_reach_both_engines() {
+        let store = Store::open_in_memory().unwrap();
+        let path = Path::new("cache");
+        let mut prefs = Settings {
+            torrent_profile: TorrentProfile::UltraFast,
+            ..Default::default()
+        };
+        for gib in [2, 5, 10, 50, 100, 200, 0] {
+            prefs.cache_gib = gib;
+            prefs.torrent_cache_gib = gib;
+            prefs.save(&store).unwrap();
+            let saved = Settings::load(&store);
+            let proxy = saved.proxy_options(path);
+            let torrent = saved.torrent_options(path);
+            let expected = if gib == 0 { u64::MAX } else { gib * GIB };
+            assert_eq!(proxy.cache.max_disk_bytes, expected);
+            assert_eq!(proxy.cache.reserve_free_bytes, GIB);
+            assert_eq!(torrent.max_cache_bytes, expected);
+            assert_eq!(torrent.profile, TorrentProfile::UltraFast);
+        }
+        prefs.torrent_cache_gib = 201;
+        assert!(prefs.save(&store).is_err());
+        assert_eq!(Settings::load(&store).torrent_cache_gib, 0);
+    }
+
+    #[test]
+    fn custom_cache_requires_a_dedicated_directory_and_falls_back_when_unavailable() {
+        let temp = crate::services::FixtureFile::unique();
+        let root = temp.path();
+        fs::create_dir(root).unwrap();
+        let folder = root.join(FOLDER);
+        fs::create_dir(&folder).unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let settings = Settings {
+            cache_root: Some(root.to_owned()),
+            ..Default::default()
+        };
+        assert!(settings.save(&store).is_err());
+        fs::remove_dir(&folder).unwrap();
+        settings.save(&store).unwrap();
+        let restored = Settings::load(&store);
+        assert!(restored == settings);
+        let fallback = Path::new("app-data");
+        assert_eq!(restored.available_cache_dir(fallback), folder);
+        restored.save(&store).unwrap();
+        fs::remove_file(folder.join(MARKER)).unwrap();
+        fs::remove_dir(folder).unwrap();
+        fs::remove_dir(root).unwrap();
+        assert_eq!(restored.available_cache_dir(fallback), fallback);
+        let mut disconnected = restored;
+        disconnected.hardware = false;
+        disconnected.save(&store).unwrap();
+        assert!(!root.exists());
+    }
+}

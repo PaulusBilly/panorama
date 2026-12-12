@@ -193,7 +193,7 @@ mod tests {
         assert_eq!(labels, ["Auto", "Stereo", "5.1", "7.1"]);
         assert_eq!(current, 2);
         let (items, current) = select_items(SelectId::Video, &settings, &[]);
-        assert_eq!((items.len(), current), (2, 1));
+        assert_eq!((items.len(), current), (3, 1));
         let (items, current) = select_items(SelectId::Device, &settings, &[]);
         assert_eq!((items[0].label.as_str(), current), ("System default", 0));
     }
@@ -213,6 +213,9 @@ mod tests {
             apply_select(SelectId::Device, "wasapi/x", &settings).map(|s| s.device),
             Some("wasapi/x".to_owned())
         );
-        assert_eq!(apply_select(SelectId::Video, "hdr", &settings), None);
+        assert_eq!(
+            apply_select(SelectId::Video, "hdr", &settings).map(|s| s.video),
+            Some(Video::Hdr)
+        );
     }
 }

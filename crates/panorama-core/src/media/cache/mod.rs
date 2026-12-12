@@ -12,7 +12,7 @@ use std::{
 };
 
 /// Cache admission and disk reserve limits.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaCacheOptions {
     /// Parent containing this process's private owner directory.
     pub directory: PathBuf,

@@ -218,6 +218,7 @@ fn user_commands_become_absolute_actions() {
     assert_eq!(user_action(&Command::Seek(f64::NAN), &playing), None);
     assert_eq!(user_action(&Command::SetVolume(40), &playing), None);
     assert_eq!(user_action(&Command::SetSpeed(1.05), &playing), None);
+    assert_eq!(user_action(&Command::SetAudioDelay(150), &playing), None);
 }
 
 #[test]
@@ -228,9 +229,9 @@ fn a_party_launch_holds_out_for_the_release_then_falls_back() {
         "com.other#a",
         vec![source(json!({ "infoHash": HASH, "fileIdx": 0 }), "Other")],
     )];
-    assert_eq!(pick.early(&first, None), None);
+    assert_eq!(pick.early(&first, None, None), None);
     assert_eq!(
-        pick.last(&first, None),
+        pick.last(&first, None, None),
         Some(SourceRef {
             group: 0,
             stream: 0
@@ -242,7 +243,7 @@ fn a_party_launch_holds_out_for_the_release_then_falls_back() {
         vec![link("Film 2160p"), link("Film 1080p TorBox")],
     ));
     assert_eq!(
-        pick.early(&later, None),
+        pick.early(&later, None, None),
         Some(SourceRef {
             group: 1,
             stream: 1
@@ -611,7 +612,7 @@ fn no_match_with_a_host_torrent_plays_the_torrent() {
     }));
     let mut groups = vec![group("com.other#a", vec![link("Another film")])];
     let picked = Pick::Party(release.clone())
-        .settle(&mut groups, None)
+        .settle(&mut groups, None, None)
         .expect("a source");
     let chosen = &groups[picked.group];
     let StreamState::Ready(streams) = &chosen.state else {
@@ -628,7 +629,7 @@ fn no_match_with_a_host_torrent_plays_the_torrent() {
 #[test]
 fn no_match_without_a_host_torrent_plays_the_closest() {
     let mut groups = vec![group("com.other#a", vec![link("Another film")])];
-    let picked = Pick::Party(hosts_release(None)).settle(&mut groups, None);
+    let picked = Pick::Party(hosts_release(None)).settle(&mut groups, None, None);
     assert_eq!(
         picked,
         Some(SourceRef {

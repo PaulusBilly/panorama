@@ -47,6 +47,7 @@ fn steps_limits_and_labels_follow_the_tsx() {
         table,
         [
             ("Text opacity", 1.0, (0.0, 100.0), "%"),
+            ("Outline", 1.0, (0.0, 3.0), "px"),
             ("Delay", 0.5, (-10.0, 10.0), ""),
             ("Font size", 1.0, (12.0, 96.0), "px"),
             ("Vertical Position", 5.0, (0.0, 100.0), "%"),
@@ -94,6 +95,11 @@ fn the_json_round_trips_without_the_session_delay() {
         text_color: [0xff, 0xe0, 0x66],
         font_weight: FontWeight::Bold,
         language: Some(crate::routes::player::subtitles::Lang::Id),
+        secondary_language: Some(crate::routes::player::subtitles::Lang::En),
+        preferred_only: true,
+        outline_color: [1, 2, 3],
+        box_color: [4, 5, 6],
+        style_ass: true,
         source: Some(crate::routes::player::subtitles::Source::Addon(
             "OpenSubtitles".into(),
         )),
@@ -166,4 +172,13 @@ fn hex_colours_parse_strictly_where_asked() {
     assert_eq!(parse_strict_hex(" #ffe066 "), Some([255, 224, 102]));
     assert_eq!(parse_strict_hex("#fa0"), None);
     assert_eq!(parse_strict_hex("#ffe06680"), None);
+}
+
+#[test]
+fn outline_is_opt_in_and_survives_relaunch() {
+    let mut prefs = SubtitlePreferences::normalise(&json!({"fontSize": 44}));
+    assert_eq!(prefs.outline, 0.0);
+    prefs.set(Field::Outline, 2.0);
+    let restored = SubtitlePreferences::from_bytes(&prefs.to_bytes());
+    assert_eq!(restored.get(Field::Outline), 2.0);
 }

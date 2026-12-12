@@ -78,10 +78,10 @@ fn start_anyway_is_offered_while_someone_loads() {
 #[test]
 fn closing_the_lobby_never_ends_or_leaves_the_party() {
     let joined = Readiness::of(&roster(&[("Sam", MemberState::Loading)]));
-    assert_eq!(decide(true, &joined, Command::Escape), Some(Exit::Browse));
+    assert_eq!(decide(true, &joined, Command::Escape), Some(Exit::Hide));
     assert_eq!(decide(false, &joined, Command::Escape), None);
     let alone = Readiness::of(&roster(&[]));
-    assert_eq!(decide(true, &alone, Command::Escape), Some(Exit::Browse));
+    assert_eq!(decide(true, &alone, Command::Escape), Some(Exit::Hide));
 }
 
 #[test]
@@ -201,6 +201,14 @@ fn a_friends_lobby_waits_for_the_hosts_film_to_load() {
         host_started(&view),
         "a host who can't play does not hold friends here"
     );
+}
+
+#[test]
+fn a_disconnected_host_cannot_open_a_guests_player_from_a_stale_roster() {
+    let mut view = preview(false);
+    view.gate = Some(Gate::Ready);
+    view.link = crate::party::Link::Ended(crate::party::EndReason::Lost);
+    assert!(!host_started(&view));
 }
 
 #[test]

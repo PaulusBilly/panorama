@@ -47,6 +47,7 @@ pub struct ServicesHost {
 
 /// Live services, or in-process fixtures with no external I/O.
 pub struct Services {
+    pub(crate) device: crate::device::Current,
     pub data_dir: std::path::PathBuf,
     pub discord: Option<panorama_core::discord::DiscordPresence>,
     /// Executor retained by the process host.
@@ -140,6 +141,7 @@ impl ServicesHost {
                 addons: None,
                 images: None,
                 store: None,
+                device: Default::default(),
                 prefs_writer: None,
                 fixture_file: Some(fixture_file),
                 credits: None,
@@ -216,7 +218,14 @@ impl ServicesHost {
             ),
             panorama_core::discord::SystemConnector,
         );
+        let device_store = store.clone();
+        let device = tokio::task::spawn_blocking(move || {
+            crate::settings_prefs::Settings::load(&device_store).device
+        })
+        .await
+        .unwrap_or_default();
         Ok(Arc::new(Services {
+            device: crate::device::Current::new(device),
             data_dir,
             discord: Some(discord),
             runtime: self.runtime.clone(),

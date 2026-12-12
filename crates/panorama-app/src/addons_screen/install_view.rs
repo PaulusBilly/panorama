@@ -2,16 +2,16 @@
 use super::{
     Addons, Slot,
     model::{InstallFlow, PreviewCard, error_copy},
-    widgets::{View, logo, section, tnum},
+    widgets::{View, field, logo, tnum},
 };
-use crate::assets::Weighted;
+
 use crate::{
     a11y,
     button::Button,
     image_cache::CachedImage,
     theme::{Typography, motion::*},
 };
-use gpui::{Context, Div, FontWeight, Window, canvas, div, prelude::*, px, relative};
+use gpui::{Context, Div, Window, canvas, div, prelude::*, px, svg};
 use gpui_component::input::Input;
 use std::time::Instant;
 use url::Url;
@@ -50,45 +50,50 @@ impl Addons {
         let preview_focus = self.handle(Slot::Preview, cx);
         let input_focus = gpui::Focusable::focus_handle(&self.input, cx);
         let focused = input_focus.is_focused(window);
-        let trigger = div().absolute().right_0().bottom(px(4.0)).child(
-            Button::glass(
+        let empty = self.input.read(cx).value().trim().is_empty();
+        let disabled = empty
+            || matches!(
+                self.flow,
+                InstallFlow::Preview { .. } | InstallFlow::Installing { .. }
+            );
+        let trigger = if disabled {
+            Button::glass("addon-preview", "Preview")
+        } else {
+            Button::primary(
                 "addon-preview",
                 if previewing { "Checking" } else { "Preview" },
             )
-            .compact()
-            .busy(previewing)
-            .reduced_motion(view.reduced)
-            .focus(&preview_focus, view.keyboard)
-            .tab_stop(view.active)
-            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-        );
-        let input = div()
-            .relative()
-            .mt(px(16.0))
-            .w_full()
-            .min_h(px(48.0))
-            .pb(px(if focused { 9.0 } else { 10.0 }))
-            .border_b(px(if focused { 2.0 } else { 1.0 }))
-            .border_color(theme.ink)
-            .flex()
-            .flex_col()
-            .justify_end()
+        }
+        .compact()
+        .disabled(disabled)
+        .busy(previewing)
+        .reduced_motion(view.reduced)
+        .focus(&preview_focus, view.keyboard)
+        .tab_stop(view.active)
+        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)));
+        let input = field(theme, focused)
             .child(
-                Input::new(&self.input)
-                    .appearance(false)
-                    .bordered(false)
-                    .focus_bordered(false)
-                    .aria_label("Addon link")
-                    .map(|input| gpui::Styled::h(input, px(28.0)))
-                    .p_0()
-                    .pr(px(120.0))
-                    .text_size(px(24.0))
-                    .weight(FontWeight::MEDIUM)
-                    .line_height(relative(1.15))
-                    .text_color(theme.ink),
+                svg()
+                    .path("link.svg")
+                    .size(px(20.))
+                    .flex_none()
+                    .text_color(theme.ink_muted),
+            )
+            .child(
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.input)
+                        .appearance(false)
+                        .bordered(false)
+                        .focus_bordered(false)
+                        .aria_label("Addon link")
+                        .map(|input| gpui::Styled::h(input, px(28.)))
+                        .p_0()
+                        .body()
+                        .text_color(theme.ink),
+                ),
             )
             .child(trigger);
-        let mut section = section(view, "Install from a link", None).child(input);
+        let mut section = div().mt(px(24.)).child(input);
         if let InstallFlow::Failed(error) = &self.flow {
             section = section.child(
                 div()
@@ -150,13 +155,9 @@ impl Addons {
         let labels: Vec<String> = card
             .capabilities
             .iter()
-            .map(|capability| capability.label().to_uppercase())
+            .map(|capability| capability.label().to_owned())
             .collect();
-        let types: Vec<String> = card
-            .types
-            .iter()
-            .map(|label| label.to_uppercase())
-            .collect();
+        let types = card.types.clone();
         let details = div()
             .flex_1()
             .min_w_0()
@@ -171,7 +172,7 @@ impl Addons {
             )
             .child(
                 div()
-                    .caption()
+                    .label()
                     .font_features(tnum())
                     .text_color(theme.ink_muted)
                     .child(format!("Version {}", card.version)),
@@ -199,8 +200,7 @@ impl Addons {
                     .children(types),
             );
         let block = div()
-            .px(px(24.0))
-            .py(px(20.0))
+            .p(px(20.))
             .bg(theme.surface)
             .flex()
             .flex_col()
@@ -232,7 +232,7 @@ impl Addons {
         let measured = self.measured.clone();
         let natural = measured.get();
         div()
-            .mt(px(24.0 * progress))
+            .mt(px(10.0 * progress))
             .overflow_hidden()
             .opacity(progress)
             .when(progress < 1.0 && natural > 0.0, |wrapper| {

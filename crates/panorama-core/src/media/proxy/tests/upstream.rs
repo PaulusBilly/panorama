@@ -245,7 +245,7 @@ async fn forty_mib_faulted_upstream_sequential_reads_three_seeks_and_budgets() {
         assert!(stats.disk_bytes <= 16 * 1_048_576);
     }
     assert!(origin.peak.load(Ordering::SeqCst) <= handle.stats().parallel);
-    assert!(handle.stats().parallel <= 6);
+    assert!(handle.stats().parallel <= 4);
     assert_eq!(origin.resolver_hits.load(Ordering::SeqCst), 2);
     {
         let requests = lock(&origin.requests);

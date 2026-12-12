@@ -75,6 +75,7 @@ pub(super) enum Input {
     Sync(PartySync),
     /// Host: leave the lobby, so the party plays once everyone is ready.
     Start,
+    StartAnyway,
     /// Host: the film closed; everyone waits in the lobby for the next one.
     Stop,
 }
@@ -93,6 +94,7 @@ pub(super) enum Event {
 }
 
 pub(super) struct Spawned {
+    pub task: JoinHandle<()>,
     pub inputs: UnboundedSender<Input>,
     pub events: gpui_mpsc::UnboundedReceiver<Event>,
 }
@@ -130,8 +132,12 @@ where
     let (sender, events) = gpui_mpsc::unbounded();
     // Not a `Job`: leaving must not cut the goodbye short, and the task ends by itself once
     // the inputs close.
-    runtime.spawn(run(receiver, Events::new(sender)));
-    Spawned { inputs, events }
+    let task = runtime.spawn(run(receiver, Events::new(sender)));
+    Spawned {
+        inputs,
+        events,
+        task,
+    }
 }
 
 /// Sends the view only when it changed.
@@ -497,6 +503,7 @@ impl Host {
                 });
                 self.handle(HostInput::SetMedia { media, at });
             }
+            Input::StartAnyway => self.handle(HostInput::StartAnyway),
             Input::Start => {
                 trace(|| "host start".into());
                 self.handle(HostInput::Start);
@@ -742,6 +749,7 @@ impl Member {
             | Input::Settings(_)
             | Input::Tracks(_)
             | Input::Start
+            | Input::StartAnyway
             | Input::Stop => {}
         }
     }

@@ -86,7 +86,11 @@ fn capture(_: usize, _: &std::path::Path) -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 fn capture(handle: usize, path: &std::path::Path) -> Result<(), String> {
-    use std::{fs::File, io::BufWriter};
+    use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+    use std::{
+        fs::File,
+        io::{BufWriter, Write},
+    };
     use windows::Win32::{
         Foundation::{HWND, POINT, RECT},
         Graphics::Gdi::*,
@@ -186,14 +190,16 @@ fn capture(handle: usize, path: &std::path::Path) -> Result<(), String> {
             }
             let file =
                 File::create(path).map_err(|error| format!("{}: {error}", path.display()))?;
-            let mut encoder = png::Encoder::new(BufWriter::new(file), width as u32, height as u32);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
-            writer
-                .write_image_data(&cropped)
+            let mut writer = BufWriter::new(file);
+            PngEncoder::new(&mut writer)
+                .write_image(
+                    &cropped,
+                    width as u32,
+                    height as u32,
+                    ExtendedColorType::Rgba8,
+                )
                 .map_err(|error| error.to_string())?;
-            writer.finish().map_err(|error| error.to_string())?;
+            writer.flush().map_err(|error| error.to_string())?;
             Ok(())
         })();
         SelectObject(memory, old);

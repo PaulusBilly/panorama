@@ -10,22 +10,25 @@ use std::{io, sync::Arc, time::Duration};
 /// Wait after the last change before the preferences are written.
 pub const SAVE_DELAY: Duration = Duration::from_millis(300);
 
-/// Both preference groups, as loaded at playback start.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Loaded {
+    pub controls: super::controls::Controls,
     /// Subtitle appearance.
     pub subtitles: SubtitlePreferences,
     /// Audio and video output.
     pub output: PlaybackSettings,
 }
 
-/// Read both preferences. A missing or unreadable store gives the defaults.
+/// Read player preferences. A missing or unreadable store gives the defaults.
 pub fn load(store: Option<&Store>) -> Loaded {
     let read = |name: &str| {
         let key = Key::pref(name).ok()?;
         store?.get(&key).ok().flatten()
     };
     Loaded {
+        controls: read(super::controls::KEY)
+            .map(|bytes| super::controls::Controls::from_bytes(&bytes))
+            .unwrap_or_default(),
         subtitles: read(super::subtitle_prefs::KEY)
             .map(|bytes| SubtitlePreferences::from_bytes(&bytes))
             .unwrap_or_default(),

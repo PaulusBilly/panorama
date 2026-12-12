@@ -415,11 +415,15 @@ fn run(
 /// surface lease, and `include`, `profile`, `config-dir` or an IPC client can rewrite
 /// it, so callers get closed lists rather than mpv's option and command grammar.
 pub const EXTRA_OPTIONS: &[&str] = &[
+    "alang",
+    "cache-secs",
     "ao",
     "audio-files",
     "cache-pause-wait",
     "http-proxy",
+    "hwdec",
     "keep-open",
+    "sid",
     "sub-font",
     "sub-fonts-dir",
     "vo",
@@ -427,6 +431,7 @@ pub const EXTRA_OPTIONS: &[&str] = &[
 
 /// Properties `Player::set_property` accepts; see `EXTRA_OPTIONS`.
 pub const PROPERTIES: &[&str] = &[
+    "audio-delay",
     "audio-channels",
     "audio-device",
     "audio-spdif",
@@ -434,6 +439,7 @@ pub const PROPERTIES: &[&str] = &[
     "speed",
     "sub-visibility",
     "target-colorspace-hint",
+    "target-colorspace-hint-mode",
     "target-prim",
     "target-trc",
 ];

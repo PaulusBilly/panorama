@@ -1,5 +1,5 @@
 //! The cue GPUI draws over the video for text subtitle tracks.
-use super::{Player, measure::probe, panel::PanelId, subtitles::Tab, subtitles_view::styled_cue};
+use super::{Player, measure::probe, panel::PanelId, styled_cue, subtitles::Tab};
 
 /// The stand-in cue: two lines, so line height and padding show too.
 const PREVIEW: &str = "This is how your subtitles\nwill look in the film.";
@@ -23,7 +23,11 @@ impl Player {
         let previewing = self.panels.active() == Some(PanelId::Subtitles)
             && self.ui.subs.tab == Tab::Settings
             && self.renderer().limitation().is_none();
-        let cue = self.model.cue.as_deref().filter(|_| draws_cue(selected));
+        let cue = self
+            .model
+            .cue
+            .as_deref()
+            .filter(|_| draws_cue(selected, self.ui.prefs.style_ass));
         let Some(text) = cue.or(previewing.then_some(PREVIEW)) else {
             self.measures.cue.set(None);
             return None;

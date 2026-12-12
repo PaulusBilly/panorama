@@ -154,6 +154,7 @@ impl Backend for FakeBackend {
                     | FixtureState::LoadingStats
                     | FixtureState::NoPeers => vec![],
                     _ => vec![
+                        PlayerEvent::HwdecCurrent(Some("no".into())),
                         PlayerEvent::Duration(Some(6100.0)),
                         PlayerEvent::TimePos(Some(1200.0)),
                         PlayerEvent::PlaybackRestart,
@@ -279,6 +280,7 @@ fn fixture_tracks(subtitle: Option<i64>) -> Vec<Track> {
         )
     };
     vec![
+        track(1, TrackKind::Video, "Video", "", "hevc", true),
         track(1, TrackKind::Audio, "English", "eng", "eac3 5.1", true),
         track(
             2,
@@ -338,6 +340,7 @@ impl Playback for FakePlayback {
             Command::SeekRelative(seconds) => format!("relative:{seconds}"),
             Command::SetVolume(volume) => format!("volume:{volume}"),
             Command::SetMuted(muted) => format!("mute:{muted}"),
+            Command::SetAudioDelay(ms) => format!("audio-delay:{ms}"),
             Command::SetSpeed(speed) => format!("speed:{speed}"),
             Command::SelectAudio(id) => format!("audio:{id}"),
             Command::SelectSubtitle(id) => format!("subtitle:{id:?}"),

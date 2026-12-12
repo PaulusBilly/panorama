@@ -40,6 +40,7 @@ impl Player {
     }
 
     fn prefs_loaded(&mut self, loaded: Loaded, cx: &mut Context<Self>) {
+        self.controls = loaded.controls;
         self.ui.prefs = loaded.subtitles;
         if let Some(prefs) = self.args.subtitle_prefs.clone() {
             self.ui.prefs = prefs;
@@ -64,7 +65,10 @@ impl Player {
         match self.model.subtitles.iter().find(|track| track.selected) {
             None => Renderer::Gpui,
             // A selected track of unknown codec is left to mpv.
-            Some(track) => renderer_for(Some(track.codec.as_deref().unwrap_or(""))),
+            Some(track) => renderer_for(
+                Some(track.codec.as_deref().unwrap_or("")),
+                self.ui.prefs.style_ass,
+            ),
         }
     }
 
@@ -161,6 +165,9 @@ impl Player {
             Choice::Lang(lang) => Some(lang),
         };
         if self.ui.prefs.language != language {
+            if language.is_some() && language == self.ui.prefs.secondary_language {
+                self.ui.prefs.secondary_language = self.ui.prefs.language;
+            }
             self.ui.prefs.language = language;
             self.schedule_save(0, cx);
         }
@@ -177,7 +184,12 @@ impl Player {
             return;
         }
         let source = self.ui.prefs.source.as_ref();
-        if let Some(id) = self.ui.subs.restore(lang, source, &self.model.subtitles) {
+        if let Some(id) = self.ui.subs.restore(
+            lang,
+            self.ui.prefs.secondary_language,
+            source,
+            &self.model.subtitles,
+        ) {
             self.select_subtitle(Some(id), cx);
         }
     }
@@ -211,7 +223,8 @@ impl Player {
             self.ui.prefs.source.as_ref(),
         );
         let first_is_pick = files.first().is_some_and(|file| {
-            lang.is_some() && subtitles::language_id(Some(&file.lang), None) == lang
+            let first = subtitles::language_id(Some(&file.lang), None);
+            lang.is_some() && (first == lang || first == self.ui.prefs.secondary_language)
         });
         if first_is_pick && files.len() > 1 {
             self.subtitle_queue = files.split_off(1);

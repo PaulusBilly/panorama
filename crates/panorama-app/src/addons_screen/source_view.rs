@@ -23,7 +23,7 @@ impl Addons {
         let mut list = vec![Choice {
             key: None,
             name: "Automatic".into(),
-            description: "The first addon that answers".into(),
+            description: "Use the first addon that responds".into(),
         }];
         list.extend(self.meta.choices.iter().map(|choice| {
             Choice {
@@ -83,7 +83,7 @@ impl Addons {
                     } else {
                         gpui::accesskit::Toggled::False
                     })
-                    .min_h(px(52.0))
+                    .min_h(px(64.0))
                     .when(index != last, |row| {
                         row.border_b_1().border_color(theme.rule)
                     })
@@ -91,6 +91,8 @@ impl Addons {
                     .items_center()
                     .gap(px(14.0))
                     .cursor_pointer()
+                    .hover(|row| row.bg(theme.hover))
+                    .active(|row| row.bg(theme.selected))
                     .on_click(cx.listener({
                         let key = key.clone();
                         move |this, _, _, cx| this.choose_meta(key.clone(), cx)
@@ -119,7 +121,11 @@ impl Addons {
                             .flex_shrink_0()
                             .rounded_full()
                             .border_1()
-                            .border_color(theme.ink)
+                            .border_color(if index == selected {
+                                theme.accent_text
+                            } else {
+                                theme.ink_muted
+                            })
                             .flex()
                             .items_center()
                             .justify_center()
@@ -127,7 +133,7 @@ impl Addons {
                                 div()
                                     .size(px(8.0 * (0.25 + 0.75 * progress)))
                                     .rounded_full()
-                                    .bg(theme.ink)
+                                    .bg(theme.accent_text)
                                     .opacity(progress),
                             ),
                     )
@@ -146,7 +152,7 @@ impl Addons {
                             )
                             .child(
                                 div()
-                                    .caption()
+                                    .label()
                                     .text_color(theme.ink_muted)
                                     .child(choice.description),
                             ),
@@ -164,7 +170,7 @@ impl Addons {
             section(view, "Film details source", None)
                 .child(
                     div().mt(px(12.0)).body().text_color(theme.ink_muted).child(
-                        "Which addon Panorama asks first for synopses, credits and artwork.",
+                        "Choose where Panorama looks first for synopses, credits and artwork.",
                     ),
                 )
                 .child(list);
@@ -173,7 +179,7 @@ impl Addons {
                 div()
                     .id("meta-error")
                     .mt(px(8.0))
-                    .caption()
+                    .label()
                     .text_color(theme.danger)
                     .role(gpui::Role::Alert)
                     .child(error_copy(error)),

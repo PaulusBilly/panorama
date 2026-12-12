@@ -1,7 +1,7 @@
 //! Play straight from Home: the player opens at once, and its loader covers the source and
 //! subtitle lookups the film page used to run before handing over.
 use super::selection::{
-    LastSource, PlaybackSelection, SourceRef, StartMode, SubtitleLookup, binge_source, first_source,
+    LastSource, PlaybackSelection, SourceRef, StartMode, SubtitleLookup, automatic, binge_source,
 };
 use crate::{
     app_state::AppState,
@@ -31,25 +31,35 @@ pub enum Pick {
 
 impl Pick {
     /// The source to start with while addons are still answering; `None` holds out for more.
-    pub fn early(&self, groups: &[StreamGroup], last: Option<&LastSource>) -> Option<SourceRef> {
+    pub fn early(
+        &self,
+        groups: &[StreamGroup],
+        last: Option<&LastSource>,
+        capacity: Option<super::health::Capacity>,
+    ) -> Option<SourceRef> {
         match (self, last) {
             (Self::Binge(group), _) => binge_source(groups, group),
             (Self::Party(release), _) => panorama_core::party::find(release, groups)
                 .filter(|&(.., exact)| exact)
                 .map(|(group, stream, _)| SourceRef { group, stream }),
             (Self::Ranked, Some(last)) => last.find(groups),
-            (Self::Ranked, None) => first_source(groups),
+            (Self::Ranked, None) => automatic(groups, capacity),
         }
     }
 
     /// The source to start with once every addon has answered.
-    pub fn last(&self, groups: &[StreamGroup], last: Option<&LastSource>) -> Option<SourceRef> {
+    pub fn last(
+        &self,
+        groups: &[StreamGroup],
+        last: Option<&LastSource>,
+        capacity: Option<super::health::Capacity>,
+    ) -> Option<SourceRef> {
         let found = match self {
             Self::Party(release) => panorama_core::party::find(release, groups)
                 .map(|(group, stream, _)| SourceRef { group, stream }),
             Self::Ranked | Self::Binge(_) => last.and_then(|last| last.release(groups)),
         };
-        found.or_else(|| first_source(groups))
+        found.or_else(|| automatic(groups, capacity))
     }
 }
 
@@ -61,6 +71,7 @@ impl Pick {
         &self,
         groups: &mut Vec<StreamGroup>,
         last: Option<&LastSource>,
+        capacity: Option<super::health::Capacity>,
     ) -> Option<SourceRef> {
         if let Self::Party(release) = self
             && panorama_core::party::find(release, groups).is_none()
@@ -72,7 +83,7 @@ impl Pick {
                 stream: 0,
             });
         }
-        self.last(groups, last)
+        self.last(groups, last, capacity)
     }
 }
 
@@ -204,7 +215,7 @@ impl AppState {
                         state.streams = Some((id.clone(), Arc::new(groups.clone())));
                         // Holding out for the release in progress, or for the source this video
                         // last played from; without either, the best so far starts at once.
-                        let source = pick.early(&groups, last.as_ref());
+                        let source = pick.early(&groups, last.as_ref(), state.capacity);
                         latest = groups.clone();
                         if let Some(source) = source
                             && let Some(film) = film.take()
@@ -228,7 +239,7 @@ impl AppState {
                 }
                 let _ = state.update(cx, |state, cx| {
                     let answered = latest.len();
-                    let fallback = pick.settle(&mut latest, last.as_ref());
+                    let fallback = pick.settle(&mut latest, last.as_ref(), state.capacity);
                     if latest.len() != answered {
                         state.streams = Some((id.clone(), Arc::new(latest.clone())));
                     }

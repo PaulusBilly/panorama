@@ -8,6 +8,8 @@ pub(super) enum Transport {
 
 pub(super) struct NativePlayback {
     pub(super) library: MpvLibrary,
+    pub(super) hardware: bool,
+    pub(super) device: crate::device::Device,
     /// Directory holding the Aspekta faces for libass; `None` falls back to system fonts.
     pub(super) fonts: Option<PathBuf>,
     pub(super) url: String,
@@ -17,6 +19,8 @@ pub(super) struct NativePlayback {
     pub(super) cancel: CancellationToken,
     pub(super) shutdown: bool,
     pub(super) diagnostics: bool,
+    pub(super) stats: Option<super::super::diagnostics::Diagnostics>,
+    pub(super) last_sample: std::cell::Cell<Option<(u64, bool)>>,
     pub(super) pending_seek: Option<f64>,
     pub(super) reported_time: bool,
     pub(super) close_started: Option<tokio::time::Instant>,
@@ -39,6 +43,9 @@ impl NativePlayback {
 }
 
 impl Playback for NativePlayback {
+    fn local_stream(&self) -> Option<&str> {
+        (!matches!(self.transport, Transport::File)).then_some(&self.url)
+    }
     fn load(
         &mut self,
         window: Option<RawWindow>,
@@ -51,7 +58,10 @@ impl Playback for NativePlayback {
             .library
             .create(PlayerOptions {
                 wid: window,
-                extra: init_options(self.fonts.as_deref()),
+                extra: init_options(self.fonts.as_deref(), self.hardware)
+                    .into_iter()
+                    .chain(self.device.mpv())
+                    .collect(),
             })
             .map_err(PlaybackError::from)?;
         self.events = Some(player.events().map_err(PlaybackError::from)?);
@@ -82,12 +92,21 @@ impl Playback for NativePlayback {
             return Ok(());
         }
         match command {
+            Command::Background(background) => {
+                if let Transport::Http(session) = &self.transport {
+                    session.set_background(*background);
+                }
+                Ok(())
+            }
             Command::SetPaused(paused) => player.set_pause(*paused),
             Command::TogglePause => player.toggle_pause(),
             Command::Seek(seconds) => player.seek(*seconds, SeekMode::Absolute),
             Command::SeekRelative(seconds) => player.seek(*seconds, SeekMode::Relative),
             Command::SetVolume(volume) => player.set_volume(f64::from((*volume).min(100))),
             Command::SetMuted(muted) => player.set_property("mute", *muted),
+            Command::SetAudioDelay(ms) => {
+                player.set_property("audio-delay", f64::from(*ms) / 1000.)
+            }
             Command::SetSpeed(speed) => player.set_property("speed", *speed),
             Command::SelectAudio(id) => player.set_audio_track(Some(*id)),
             Command::SelectSubtitle(id) => player.set_subtitle_track(*id),
@@ -119,6 +138,13 @@ impl Playback for NativePlayback {
         for event in &events {
             if *event == PlayerEvent::Shutdown {
                 self.shutdown = true;
+            }
+            if let (Some(log), PlayerEvent::HwdecCurrent(value)) = (&self.stats, event) {
+                log.hardware(
+                    value
+                        .as_deref()
+                        .is_some_and(|v| !matches!(v, "" | "no" | "none")),
+                );
             }
             if !self.diagnostics {
                 continue;
@@ -192,11 +218,21 @@ impl Playback for NativePlayback {
             playback_speed: cache.playback_speed,
             throttled: stats.parallel == 0,
         });
-        Some(LinkHealth {
+        let link = LinkHealth {
             source_mbps,
             download_mbps,
-            transfer_demanded: Some(stats.transfer_demanded),
-        })
+            // mpv can be reading cached bytes at local disk speed.
+            transfer_demanded: Some(stats.transfer_demanded && stats.download_mbps.is_some()),
+        };
+        if let Some(log) = &self.stats
+            && self.last_sample.get().is_none_or(|(last, stalled)| {
+                stalled != cache.buffering || now_ms.saturating_sub(last) >= 10_000
+            })
+        {
+            log.sample(cache, link, stats.parallel, stats.target_ahead_seconds);
+            self.last_sample.set(Some((now_ms, cache.buffering)));
+        }
+        Some(link)
     }
 
     fn error(&self) -> Option<PlaybackError> {
@@ -249,7 +285,7 @@ impl Playback for NativePlayback {
 }
 
 /// Init options, including the bundled faces libass loads before any subtitle renders.
-fn init_options(fonts: Option<&std::path::Path>) -> Vec<(String, String)> {
+fn init_options(fonts: Option<&std::path::Path>, hardware: bool) -> Vec<(String, String)> {
     fonts
         .and_then(std::path::Path::to_str)
         .map(|dir| {
@@ -260,7 +296,8 @@ fn init_options(fonts: Option<&std::path::Path>) -> Vec<(String, String)> {
         })
         .unwrap_or_default()
         .into_iter()
-        .chain([("cache-pause-wait".into(), "5".into())])
+        .chain([("sid".into(), "no".into())])
+        .chain((!hardware).then(|| ("hwdec".into(), "no".into())))
         .collect()
 }
 
@@ -310,17 +347,28 @@ mod tests {
 
     #[test]
     fn init_options_are_all_accepted_by_the_mpv_host() {
-        let names: Vec<_> = init_options(Some(std::path::Path::new("/fonts")))
+        let names: Vec<_> = init_options(Some(std::path::Path::new("/fonts")), true)
             .into_iter()
             .map(|(name, _)| name)
             .collect();
-        assert_eq!(names, ["sub-fonts-dir", "sub-font", "cache-pause-wait"]);
+        assert_eq!(names, ["sub-fonts-dir", "sub-font", "sid"]);
         for name in &names {
             assert!(
                 panorama_mpv::EXTRA_OPTIONS.contains(&name.as_str()),
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn disabling_hardware_decoding_overrides_the_platform_default() {
+        assert!(panorama_mpv::EXTRA_OPTIONS.contains(&"hwdec"));
+        assert!(init_options(None, false).contains(&("hwdec".into(), "no".into())));
+        assert!(
+            !init_options(None, true)
+                .iter()
+                .any(|(name, _)| name == "hwdec")
+        );
     }
 
     #[test]
@@ -337,7 +385,8 @@ mod tests {
                 "audio-spdif",
                 "target-colorspace-hint",
                 "target-prim",
-                "target-trc"
+                "target-trc",
+                "target-colorspace-hint-mode"
             ]
         );
         for name in names.into_iter().chain(["mute", "sub-visibility"]) {

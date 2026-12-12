@@ -207,7 +207,9 @@ pub fn subtitles(view: &subtitles::View, locked: bool) -> Content {
             danger: false,
         })
     };
-    let locked_note = locked.then(|| note("Following the host's subtitles.")).flatten();
+    let locked_note = locked
+        .then(|| note("Following the host's subtitles."))
+        .flatten();
     let track_note = match (view.active, tracks.is_empty()) {
         _ if locked => locked_note.clone(),
         (subtitles::Choice::Off, _) => note("Subtitles are off."),

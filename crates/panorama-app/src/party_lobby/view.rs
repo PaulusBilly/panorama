@@ -3,11 +3,11 @@ use super::{
     source_rows::{self, Choice},
 };
 use crate::{
-    button::{Button, Icon, title_case},
+    button::{Button, Icon},
     party::{Blocked, Link, PartySync, PartyView},
     theme::{
         Theme, caps, focus_ring,
-        typography::{BUTTON, CAPTION, LABEL, TypeStyle},
+        typography::{BUTTON, LABEL, TypeStyle},
     },
 };
 use gpui::{
@@ -33,7 +33,7 @@ const ROOM_TITLE: TypeStyle = TypeStyle {
     line_height: 1.0,
 };
 const SMALL: TypeStyle = TypeStyle {
-    size: 11.0,
+    size: 12.0,
     ..LABEL
 };
 
@@ -43,6 +43,7 @@ struct Look {
     theme: Theme,
     reduced: bool,
     keyboard: bool,
+    compact: bool,
 }
 
 impl Render for PartyLobby {
@@ -56,12 +57,14 @@ impl Render for PartyLobby {
                     theme: shell.theme,
                     reduced: shell.reduced_motion,
                     keyboard: shell.keyboard_navigation,
+                    compact: window.viewport_size().height < px(680.),
                 }
             })
             .unwrap_or(Look {
                 theme: Theme::default(),
                 reduced: false,
                 keyboard: true,
+                compact: window.viewport_size().height < px(680.),
             });
         let now = Instant::now();
         let progress = self.presence.value(now, look.reduced);
@@ -77,9 +80,12 @@ impl Render for PartyLobby {
                     .upgrade()
                     .is_some_and(|shell| shell.read(cx).reduced_motion);
                 match lobby.exit {
-                    Some(_) if !lobby.presence.moving(Instant::now(), reduced) => {
+                    Some(exit) if !lobby.presence.moving(Instant::now(), reduced) => {
                         let shell = lobby.shell.clone();
-                        let _ = shell.update(cx, |shell, cx| shell.finish_party_lobby(window, cx));
+                        let id = cx.entity_id();
+                        let _ = shell.update(cx, |shell, cx| {
+                            shell.finish_party_lobby(id, exit, window, cx)
+                        });
                     }
                     _ => cx.notify(),
                 }
@@ -117,8 +123,8 @@ impl Render for PartyLobby {
                 cx,
             )
         });
-        // A friend's waiting room fills the window; only the host's panel closes to what is behind.
-        let close = (!member).then(|| {
+        let finished = self.finished(cx);
+        let close = (!finished && self.can_hide(cx)).then(|| {
             Button::round("party-lobby-close", Icon::Close, "Close watch party")
                 .compact()
                 .focus(&self.close, look.keyboard)
@@ -127,22 +133,65 @@ impl Render for PartyLobby {
                     cx.listener(|lobby, _, window, cx| lobby.act(Command::Escape, window, cx)),
                 )
         });
-        let head = head(title.as_deref().filter(|_| !room_title), close, look.theme);
-        let mut body = div().px(px(GUTTER)).flex().flex_col();
-        if let Some(view) = &party {
-            body = body.child(self.people(view, look, cx));
-        }
-        body = match &self.side {
-            Side::Host(_) => body.child(self.source(look, window, cx)),
-            Side::Member => body.child(self.follow(party.as_ref(), look, window, cx)),
+        let head = if self.changing {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .px(px(GUTTER))
+                .py(px(16.))
+                .child(
+                    Button::round("party-source-back", Icon::ArrowLeft, "Back to watch party")
+                        .compact()
+                        .focus(&self.change, look.keyboard)
+                        .tab_stop(!closing)
+                        .on_click(cx.listener(|lobby, _, window, cx| {
+                            lobby.set_changing(false, window, cx)
+                        })),
+                )
+                .child(TITLE.apply(div()).child("Change source"))
+        } else {
+            head(title.as_deref().filter(|_| !room_title), close, look.theme)
         };
-        let footer = self.footer(party.as_ref(), look, cx);
+        let mut body = div().px(px(GUTTER)).flex().flex_col();
+        if finished {
+            if let Some(reason) = party.as_ref().and_then(|p| p.ended()) {
+                body = body.child(
+                    LABEL
+                        .apply(div())
+                        .py(px(20.))
+                        .child(crate::party::lobby_ended_text(reason, !member)),
+                );
+            }
+        } else if self.changing {
+            body = self.choices(look, window, cx);
+        } else {
+            if let Some(view) = &party {
+                body = body.child(self.people(view, look, cx));
+            }
+            body = match &self.side {
+                Side::Host(_) => body.child(self.source(look, window, cx)),
+                Side::HostIdle => body.child(
+                    section("Film", None, look.theme, false)
+                        .child(
+                            LABEL
+                                .apply(div())
+                                .child("Choose a film to watch with your party."),
+                        )
+                        .child(self.pick(look, cx, "Choose film")),
+                ),
+                Side::Member => body.child(self.follow(party.as_ref(), look, window, cx)),
+            };
+        }
+        let footer = (!self.changing).then(|| self.footer(party.as_ref(), look, cx));
         let shift = if look.reduced {
             0.0
         } else {
             24.0 * (1.0 - progress)
         };
         let panel = div()
+            .id("party-lobby-drawer")
+            .occlude()
             .absolute()
             .top_0()
             .bottom_0()
@@ -166,17 +215,19 @@ impl Render for PartyLobby {
                 blur_radius: px(48.0),
                 spread_radius: px(0.0),
             }])
+            .child(head.flex_none())
             .child(
-                div()
-                    .id("party-lobby-scroll")
+                body.id("party-lobby-scroll")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .child(head)
-                    .child(body),
+                    .track_scroll(if self.changing {
+                        &self.source_scroll
+                    } else {
+                        &self.scroll
+                    }),
             )
-            .child(footer);
+            .children(footer);
         let label = if member {
             "Watch party"
         } else {
@@ -191,6 +242,13 @@ impl Render for PartyLobby {
             .track_focus(&self.root)
             .role(gpui::Role::Dialog)
             .aria_label(label)
+            .on_key_down(
+                cx.listener(|lobby, event: &gpui::KeyDownEvent, window, cx| {
+                    if lobby.changing && matches!(event.keystroke.key.as_str(), "up" | "down") {
+                        lobby.move_source(event.keystroke.key == "up", window, cx);
+                    }
+                }),
+            )
             .on_action(cx.listener(|lobby, _: &super::NextControl, window, cx| {
                 lobby.cycle(false, window, cx)
             }))
@@ -202,7 +260,7 @@ impl Render for PartyLobby {
             .on_action(cx.listener(|lobby, _: &super::CloseLobby, window, cx| {
                 lobby.act(Command::Escape, window, cx)
             }))
-            .when(!member, |root| {
+            .when(!member && !finished, |root| {
                 root.child(
                     div()
                         .id("party-lobby-scrim")
@@ -246,7 +304,7 @@ fn head(title: Option<&str>, close: Option<Button>, theme: Theme) -> Div {
         });
     div()
         .px(px(GUTTER))
-        .pt(px(28.0))
+        .pt(px(20.0))
         .pb(px(8.0))
         .flex()
         .items_start()
@@ -350,27 +408,56 @@ impl PartyLobby {
         let mut section = section(
             "People",
             Some(match count {
-                0 | 1 => "Just you so far".to_owned(),
-                count => format!("{count} in the party"),
+                _ if self
+                    .state
+                    .read(cx)
+                    .party
+                    .as_ref()
+                    .is_some_and(|p| p.reconnecting()) =>
+                {
+                    "Reconnecting…".to_owned()
+                }
+                _ if matches!(self.side, Side::HostIdle) => format!("{count} in party"),
+                0 => "Connecting…".to_owned(),
+                1 if view.is_host() => "Just you so far".to_owned(),
+                _ => {
+                    let present = view
+                        .roster
+                        .iter()
+                        .filter(|row| row.member.state != panorama_core::party::MemberState::Away)
+                        .count();
+                    let ready = view
+                        .roster
+                        .iter()
+                        .filter(|row| super::is_ready(row.member.state))
+                        .count();
+                    if present < count {
+                        format!("{ready} of {present} ready · {} away", count - present)
+                    } else {
+                        format!("{ready} of {count} ready")
+                    }
+                }
             }),
             theme,
             true,
         );
         for row in &view.roster {
-            section = section.child(crate::party::person::row(
-                row,
-                view,
-                false,
-                theme,
-                look.reduced,
-            ));
+            section = section.child(
+                crate::party::person::row(row, view, false, theme, look.reduced)
+                    .flex_none()
+                    .when(look.compact, |row| row.min_h(px(36.)).py(px(2.))),
+            );
         }
-        if let Side::Host(_) = self.side {
+        if self.is_host() {
             let link = invite(Some(view));
             let ready = link.is_some();
             section = section.child(
                 div().mt(px(10.0)).flex().child(
-                    Button::glass(
+                    (if count <= 1 {
+                        Button::primary
+                    } else {
+                        Button::glass
+                    })(
                         "party-lobby-copy",
                         match (ready, self.copied) {
                             (false, _) => "Getting invite link…",
@@ -401,30 +488,18 @@ impl PartyLobby {
             return div();
         };
         let current = source_rows::current(selection);
-        let choices = if self.changing {
-            source_rows::choices(selection)
-        } else {
-            Vec::new()
-        };
-        let count = choices.iter().map(|group| group.rows.len()).sum::<usize>();
-        while self.sources.len() < count {
-            self.sources.push(cx.focus_handle());
-        }
-        let change = quiet(
-            "party-lobby-change",
-            "Change",
-            Some("chevron-down.svg"),
-            &self.change,
-            look,
-            self.exit.is_none(),
-            window,
-        )
-        .aria_expanded(self.changing)
-        .on_click(cx.listener(|lobby, _, _, cx| {
-            lobby.changing = !lobby.changing;
-            cx.notify();
-        }));
         let row = div()
+            .id("party-lobby-change")
+            .role(gpui::Role::Button)
+            .aria_label(format!(
+                "Change source, currently {}",
+                current
+                    .as_ref()
+                    .map_or("unavailable", |source| source.label.as_str())
+            ))
+            .cursor_pointer()
+            .hover(move |style| style.bg(theme.hover))
+            .on_click(cx.listener(|lobby, _, window, cx| lobby.set_changing(true, window, cx)))
             .min_h(px(56.0))
             .px(px(14.0))
             .py(px(10.0))
@@ -473,9 +548,59 @@ impl PartyLobby {
                         )
                     }),
             )
-            .child(change);
-        let mut list = div().flex().flex_col();
+            .child(BUTTON.apply(div()).flex_none().child("Change"));
+        let row = focus_ring(
+            row,
+            &self.change,
+            theme,
+            self.exit.is_none(),
+            look.keyboard,
+            0.,
+            window,
+        );
+        section("Source", None, theme, false)
+            .child(row)
+            .child(self.pick(look, cx, "Pick another film"))
+    }
+
+    fn pick(&self, look: Look, cx: &mut Context<Self>, label: &'static str) -> Div {
+        div().mt(px(12.)).flex().child(
+            Button::glass("party-lobby-pick-film", label)
+                .compact()
+                .focus(&self.pick_film, look.keyboard)
+                .tab_stop(self.exit.is_none())
+                .on_click(cx.listener(|lobby, _, window, cx| {
+                    lobby.act(Command::PickAnotherFilm, window, cx)
+                })),
+        )
+    }
+
+    fn choices(&mut self, look: Look, window: &Window, cx: &mut Context<Self>) -> Div {
+        let Side::Host(selection) = &self.side else {
+            return div();
+        };
+        let theme = look.theme;
+        let choices = source_rows::choices(selection);
+        self.selected_slot = 0;
+        let mut list = div().px(px(GUTTER)).pb(px(20.)).child(
+            LABEL
+                .apply(div())
+                .text_color(theme.ink_muted)
+                .child("Changing the source reloads the film for everyone."),
+        );
+        if choices.is_empty() {
+            self.sources.clear();
+            return list.child(
+                LABEL
+                    .apply(div())
+                    .mt(px(16.))
+                    .child("No sources available."),
+            );
+        }
+        let mut enabled = 0;
+
         let mut slot = 0;
+        let mut child = 1;
         for group in choices {
             list = list.child(
                 SMALL
@@ -485,23 +610,28 @@ impl PartyLobby {
                     .text_color(theme.ink_muted)
                     .child(group.addon),
             );
+            child += 1;
             for choice in group.rows {
-                let handle = self.sources[slot].clone();
+                let handle = if choice.disabled {
+                    cx.focus_handle().tab_stop(false)
+                } else {
+                    if choice.selected {
+                        self.selected_slot = enabled;
+                    }
+                    if enabled == self.sources.len() {
+                        self.sources.push((cx.focus_handle(), child));
+                    }
+                    self.sources[enabled].1 = child;
+                    enabled += 1;
+                    self.sources[enabled - 1].0.clone()
+                };
                 list = list.child(self.choice(slot, choice, &handle, look, window, cx));
                 slot += 1;
+                child += 1;
             }
         }
-        let pick_film = Button::glass("party-lobby-pick-film", "Pick another film")
-            .compact()
-            .focus(&self.pick_film, look.keyboard)
-            .tab_stop(self.exit.is_none())
-            .on_click(
-                cx.listener(|lobby, _, window, cx| lobby.act(Command::PickAnotherFilm, window, cx)),
-            );
-        section("Source", None, theme, false)
-            .child(row)
-            .when(self.changing, |section| section.child(list))
-            .child(div().mt(px(12.0)).flex().child(pick_film))
+        self.sources.truncate(enabled);
+        list
     }
 
     fn choice(
@@ -536,7 +666,9 @@ impl PartyLobby {
             .when(enabled, |row| {
                 row.cursor_pointer()
                     .hover(move |style| style.bg(theme.hover))
-                    .on_click(cx.listener(move |lobby, _, _, cx| lobby.choose_source(source, cx)))
+                    .on_click(cx.listener(move |lobby, _, window, cx| {
+                        lobby.choose_source(source, window, cx)
+                    }))
             })
             .child(
                 div()
@@ -590,12 +722,12 @@ impl PartyLobby {
             .and_then(|tracks| tracks.subtitle.as_ref())
             .and_then(|track| track.title.clone().or_else(|| track.language.clone()));
         let subtitles = match (sync.subtitles, picked) {
-            (true, Some(track)) => format!("{track}, as {host} picks them"),
-            (true, None) => format!("As {host} picks them"),
+            (true, Some(track)) => track,
+            (true, None) => format!("Match {host}’s subtitles"),
             (false, _) => "Choose your own subtitles".to_owned(),
         };
         let audio = if sync.audio {
-            format!("As {host} picks it")
+            format!("Match {host}’s audio language")
         } else {
             "Choose your own audio track".to_owned()
         };
@@ -616,7 +748,7 @@ impl PartyLobby {
             ))
             .child(self.switch(
                 "party-lobby-audio",
-                "Audio",
+                "Audio language",
                 audio,
                 sync.audio,
                 &self.audio,
@@ -705,6 +837,59 @@ impl PartyLobby {
         let theme = look.theme;
         let open = self.exit.is_none();
         let readiness = view.map_or_else(Readiness::default, |view| Readiness::of(&view.roster));
+        if self.finished(cx) {
+            return div()
+                .flex()
+                .flex_none()
+                .justify_end()
+                .gap(px(10.))
+                .px(px(GUTTER))
+                .py(px(16.))
+                .border_t_1()
+                .border_color(theme.rule)
+                .child(
+                    Button::glass("party-done", "Done")
+                        .focus(&self.leave, look.keyboard)
+                        .tab_stop(open)
+                        .on_click(cx.listener(|lobby, _, window, cx| {
+                            lobby.act(Command::LeaveParty, window, cx)
+                        })),
+                )
+                .when(self.is_host(), |row| {
+                    row.child(
+                        Button::primary("party-retry-host", "Try again")
+                            .focus(&self.start, look.keyboard)
+                            .tab_stop(open)
+                            .on_click(cx.listener(|lobby, _, _, cx| {
+                                lobby
+                                    .state
+                                    .update(cx, |state, cx| state.start_party(None, cx));
+                                lobby.copied = false;
+                                lobby.announce(cx);
+                                cx.notify();
+                            })),
+                    )
+                })
+                .when_some(
+                    self.state
+                        .read(cx)
+                        .party
+                        .as_ref()
+                        .and_then(|party| party.rejoin_invite().map(str::to_owned)),
+                    |row, invite| {
+                        row.child(
+                            Button::primary("party-lobby-rejoin", "Rejoin")
+                                .focus(&self.start, look.keyboard)
+                                .tab_stop(open)
+                                .on_click(cx.listener(move |lobby, _, window, cx| {
+                                    let _ = lobby.shell.update(cx, |shell, cx| {
+                                        shell.join_party_now(&invite, None, window, cx)
+                                    });
+                                })),
+                        )
+                    },
+                );
+        }
         let status = div()
             .min_w_0()
             .flex()
@@ -719,7 +904,8 @@ impl PartyLobby {
             || (self.state.read(cx).party.as_ref())
                 .is_some_and(|party| party.rejoin_invite().is_some());
         let (status, actions) = match &self.side {
-            Side::Host(_) => {
+            Side::Host(_) | Side::HostIdle => {
+                let live = view.is_some_and(|view| view.link == Link::Live);
                 let anyway = readiness.offers_start_anyway();
                 let start = Button::primary(
                     "party-lobby-start",
@@ -732,9 +918,9 @@ impl PartyLobby {
                 .leading(Icon::Play)
                 .reduced_motion(look.reduced)
                 .focus(&self.start, look.keyboard)
-                .tab_stop(open && readiness.friends > 0)
+                .tab_stop(open && live && readiness.friends > 0)
                 // Nobody to start for yet: the People list says it is just you.
-                .disabled(readiness.friends == 0)
+                .disabled(!live || readiness.friends == 0)
                 .on_click(cx.listener(move |lobby, _, window, cx| {
                     let command = if anyway {
                         Command::StartAnyway
@@ -757,7 +943,7 @@ impl PartyLobby {
                                     lobby.act(Command::LeaveParty, window, cx)
                                 })),
                         )
-                        .child(start),
+                        .when(matches!(self.side, Side::Host(_)), |row| row.child(start)),
                 )
             }
             Side::Member => {
@@ -778,21 +964,6 @@ impl PartyLobby {
                             })),
                     )
                 });
-                let rejoin = (self.state.read(cx).party.as_ref())
-                    .and_then(|party| party.rejoin_invite().map(str::to_owned))
-                    .map(|invite| {
-                        Button::primary("party-lobby-rejoin", "Rejoin")
-                            .reduced_motion(look.reduced)
-                            .focus(&self.start, look.keyboard)
-                            .tab_stop(open)
-                            .on_click(cx.listener(move |lobby, _, window, cx| {
-                                let shell = lobby.shell.clone();
-                                let invite = invite.clone();
-                                let _ = shell.update(cx, |shell, cx| {
-                                    shell.join_party_now(&invite, None, window, cx)
-                                });
-                            }))
-                    });
                 let line: SharedString = match self.state.read(cx).party_blocked_line() {
                     Some(line) => line.into(),
                     None => member_status(
@@ -822,8 +993,7 @@ impl PartyLobby {
                                     lobby.act(Command::LeaveParty, window, cx)
                                 })),
                         )
-                        .children(fix)
-                        .children(rejoin),
+                        .children(fix),
                 )
             }
         };
@@ -848,7 +1018,8 @@ impl PartyLobby {
 
 fn section(title: &'static str, aside: Option<String>, theme: Theme, first: bool) -> Div {
     div()
-        .py(px(18.0))
+        .flex_none()
+        .py(px(14.0))
         .when(!first, |section| {
             section.border_t_1().border_color(theme.rule)
         })
@@ -860,49 +1031,17 @@ fn section(title: &'static str, aside: Option<String>, theme: Theme, first: bool
                 .flex()
                 .items_baseline()
                 .justify_between()
-                .child(LABEL.apply(div()).line_height(relative(1.0)).child(title))
+                .child(
+                    SMALL
+                        .apply(div())
+                        .text_color(theme.ink_muted)
+                        .line_height(relative(1.0))
+                        .child(caps(title)),
+                )
                 .when_some(aside, |head, aside| {
-                    head.child(
-                        CAPTION
-                            .apply(div())
-                            .text_color(theme.ink_muted)
-                            .child(aside),
-                    )
+                    head.child(SMALL.apply(div()).text_color(theme.ink).child(aside))
                 }),
         )
-}
-
-/// A text-only pill for the lesser action beside a main one.
-fn quiet(
-    id: &'static str,
-    label: &'static str,
-    trailing: Option<&'static str>,
-    handle: &FocusHandle,
-    look: Look,
-    active: bool,
-    window: &Window,
-) -> Stateful<Div> {
-    let theme = look.theme;
-    let button = BUTTON
-        .apply(div())
-        .id(id)
-        .role(gpui::Role::Button)
-        .aria_label(label)
-        .h(px(40.0))
-        .px(px(10.0))
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(6.0))
-        .rounded_full()
-        .text_color(theme.ink_muted)
-        .cursor_pointer()
-        .hover(move |style| style.text_color(theme.ink).bg(theme.hover))
-        .child(title_case(label))
-        .when_some(trailing, |button, path| {
-            button.child(svg().path(path).size(px(16.0)).text_color(theme.ink_muted))
-        });
-    focus_ring(button, handle, theme, active, look.keyboard, 20.0, window)
 }
 
 /// Host: only what the People list can't show, the party starting or ending. Who is ready or
@@ -928,11 +1067,12 @@ pub(super) fn member_status(view: Option<&PartyView>, has_film: bool) -> SharedS
         .map(|row| row.member.name.clone());
     match (view.link, host) {
         (Link::Ended(reason), _) => crate::party::lobby_ended_text(reason, false).into(),
+        (Link::Live, _) if super::host_started(view) => "Opening the film…".into(),
         (Link::Live, Some(host)) if !has_film => format!("{host} is choosing a film").into(),
         (Link::Live, Some(host)) if view.gate.is_some_and(|gate| gate != Gate::Lobby) => {
             format!("{host} is loading the film").into()
         }
-        (Link::Live, Some(host)) => format!("{host} starts the film when everyone is ready").into(),
+        (Link::Live, Some(host)) => format!("Waiting for {host} to start").into(),
         _ => "Joining the party".into(),
     }
 }

@@ -22,11 +22,19 @@ use tokio::sync::mpsc::UnboundedSender;
 
 const NAME: &str = "party.name";
 
+#[derive(Clone)]
+struct RejoinPlayback {
+    media: PartyMedia,
+    release_matched: bool,
+}
+
 /// The party this window is in, from start until the user leaves. An ended party stays, so
 /// its reason shows, until left.
 pub struct Party {
     pub view: PartyView,
+    pub(crate) lobby_selection: Option<Box<crate::playback::selection::PlaybackSelection>>,
     inputs: UnboundedSender<Input>,
+    service: Option<tokio::task::JoinHandle<()>>,
     /// Host: the media last announced. Member: the media last loaded.
     media: Option<PartyMedia>,
     /// Member: the host's latest track choice, once it has named its tracks.
@@ -51,6 +59,7 @@ pub struct Party {
     reported: std::cell::Cell<Option<(MemberState, f64, Option<f64>)>>,
     /// Member: joins made on their own since the link was last live.
     rejoins: u8,
+    resume_on_rejoin: Option<RejoinPlayback>,
     _rejoin: Option<Task<()>>,
     _events: Task<()>,
 }
@@ -139,7 +148,9 @@ impl Party {
         Self {
             view,
             inputs,
+            service: None,
             media: None,
+            lobby_selection: None,
             host_tracks: None,
             switches: 0,
             lookup_failed: false,
@@ -151,9 +162,14 @@ impl Party {
             told_blocked: false,
             reported: Default::default(),
             rejoins: 0,
+            resume_on_rejoin: None,
             _rejoin: None,
             _events: Task::ready(()),
         }
+    }
+
+    pub(crate) fn shutdown(self) -> Option<tokio::task::JoinHandle<()>> {
+        self.service
     }
 
     pub fn media(&self) -> Option<&PartyMedia> {
@@ -164,9 +180,26 @@ impl Party {
         self.host_tracks.as_ref()
     }
 
+    pub fn reconnecting(&self) -> bool {
+        self.view.ended() == Some(EndReason::Reconnecting)
+            || (self.rejoins > 0
+                && matches!(
+                    self.view.link,
+                    super::Link::Starting | super::Link::Connecting
+                ))
+    }
+
+    pub(crate) fn same_invite(&self, raw: &str) -> bool {
+        match &self.view.role {
+            Role::Host { invite, .. } => invite.as_ref().map(|link| link.as_str()),
+            Role::Member => self.invite.as_deref(),
+        }
+        .is_some_and(|current| super::handoff::same_party(current, raw))
+    }
+
     /// Whether the user's play, pause and seek go through the party instead of the player.
     pub fn steers_playback(&self) -> bool {
-        self.view.ended().is_none() && (!self.view.is_host() || self.media.is_some())
+        self.view.link == super::Link::Live && (!self.view.is_host() || self.media.is_some())
     }
 
     /// Whether opening this video would take a friend off what the party is watching.
@@ -216,6 +249,23 @@ impl Party {
         }
     }
 
+    fn take_resume(&mut self, media: &PartyMedia) -> Option<bool> {
+        let previous = self.resume_on_rejoin.take()?;
+        (previous.media == *media
+            && matches!(
+                self.reported.get(),
+                Some((
+                    MemberState::Playing
+                        | MemberState::Paused
+                        | MemberState::Ready
+                        | MemberState::Buffering,
+                    _,
+                    _
+                ))
+            ))
+        .then_some(previous.release_matched)
+    }
+
     fn rejoin_after(&self) -> Option<Duration> {
         self.rejoin_invite()?;
         if self.view.me.is_none() && self.rejoins == 0 {
@@ -239,6 +289,7 @@ impl Party {
     /// The host's player opened `media` with no lobby to press Start in, so the party starts
     /// with it. Without this, friends wait in the lobby for a Start nobody can press.
     fn announce_playing(&mut self, media: PartyMedia, at: f64) {
+        self.lobby_selection = None;
         self.announce(media, at);
         self.send(Input::Start);
     }
@@ -261,28 +312,23 @@ enum Stage {
 }
 
 impl AppState {
+    pub(crate) fn active_party(&self) -> Option<&Party> {
+        self.party
+            .as_ref()
+            .filter(|party| party.view.ended().is_none() || party.reconnecting())
+    }
+
     /// The name this install shows in a party.
-    pub fn party_name(&self) -> String {
+    fn party_name(&self, requested: Option<String>) -> String {
+        if let Some(name) = requested.as_deref().and_then(display_name) {
+            return name;
+        }
         let stored = (|| {
             let key = Key::pref(NAME).ok()?;
             let bytes = self.services.as_ref()?.store.as_ref()?.get(&key).ok()??;
             display_name(&String::from_utf8(bytes).ok()?)
         })();
         stored.unwrap_or_else(default_name)
-    }
-
-    /// Keep a display name for later parties. `false` when it is empty once trimmed.
-    pub fn set_party_name(&mut self, name: &str) -> bool {
-        let Some(name) = display_name(name) else {
-            return false;
-        };
-        if let (Some(store), Ok(key)) = (
-            self.services.as_ref().and_then(|s| s.store.as_ref()),
-            Key::pref(NAME),
-        ) {
-            let _ = store.set(&key, name.as_bytes());
-        }
-        true
     }
 
     /// Whether this install's subtitles and audio follow the host's.
@@ -320,9 +366,7 @@ impl AppState {
         let Some(services) = self.services.clone() else {
             return;
         };
-        let name = name
-            .and_then(|name| display_name(&name))
-            .unwrap_or_else(|| self.party_name());
+        let name = self.party_name(name);
         let settings = HostSettings::default();
         let sync = self.party_sync();
         let spawned = service::host(
@@ -347,14 +391,12 @@ impl AppState {
         name: Option<String>,
         cx: &mut Context<Self>,
     ) -> Result<(), InviteError> {
-        let raw = invite.trim().to_owned();
+        let raw = invite.trim();
         let invite = parse_invite(invite)?;
         let Some(services) = self.services.clone() else {
             return Ok(());
         };
-        let name = name
-            .and_then(|name| display_name(&name))
-            .unwrap_or_else(|| self.party_name());
+        let name = self.party_name(name);
         let sync = self.party_sync();
         let spawned = service::member(
             &services.runtime,
@@ -365,7 +407,7 @@ impl AppState {
         );
         self.attach_party(spawned, Role::Member, cx);
         if let Some(party) = self.party.as_mut() {
-            party.invite = Some(raw);
+            party.invite = Some(raw.to_owned());
             party.joined_as = Some(name);
         }
         Ok(())
@@ -391,11 +433,31 @@ impl AppState {
                     .party
                     .as_ref()
                     .is_some_and(|party| party.view.ended() == Some(EndReason::Reconnecting));
-                if still
-                    && state.join_party(&invite, name, cx).is_ok()
+                if !still {
+                    return;
+                }
+                let Some(previous) = state.party.as_ref() else {
+                    return;
+                };
+                let resume = previous.resume_on_rejoin.clone().or_else(|| {
+                    let matched = previous
+                        .view
+                        .roster
+                        .iter()
+                        .find(|row| Some(row.member.member_id) == previous.view.me)
+                        .is_none_or(|row| row.member.release_matched);
+                    Some(RejoinPlayback {
+                        media: previous.media.clone()?,
+                        release_matched: matched,
+                    })
+                });
+                let report = previous.reported.get();
+                if state.join_party(&invite, name, cx).is_ok()
                     && let Some(party) = state.party.as_mut()
                 {
                     party.rejoins = tries;
+                    party.resume_on_rejoin = resume;
+                    party.reported.set(report);
                 }
             });
         }));
@@ -457,6 +519,7 @@ impl AppState {
     /// does nothing.
     pub fn party_media(&mut self, media: PartyMedia, at: f64) {
         if let Some(party) = self.party.as_mut().filter(|party| party.view.is_host()) {
+            party.lobby_selection = None;
             party.announce(media, at);
         }
     }
@@ -470,9 +533,13 @@ impl AppState {
 
     /// Host: leave the lobby. The party plays once everyone is ready, or after the host's
     /// wait runs out.
-    pub fn party_start(&self) {
+    pub fn party_start(&self, anyway: bool) {
         if let Some(party) = self.party.as_ref().filter(|party| party.view.is_host()) {
-            party.send(Input::Start);
+            party.send(if anyway {
+                Input::StartAnyway
+            } else {
+                Input::Start
+            });
         }
     }
 
@@ -492,6 +559,7 @@ impl AppState {
         if let Some(party) = self.party.as_mut().filter(|party| party.view.is_host())
             && party.media.take().is_some()
         {
+            party.lobby_selection = None;
             party.send(Input::Stop);
         }
     }
@@ -697,7 +765,9 @@ impl AppState {
         self.party = Some(Party {
             view: PartyView::new(role, super::Link::Starting),
             inputs: spawned.inputs,
+            service: Some(spawned.task),
             media: None,
+            lobby_selection: None,
             host_tracks: None,
             switches: 0,
             lookup_failed: false,
@@ -709,6 +779,7 @@ impl AppState {
             told_blocked: false,
             reported: Default::default(),
             rejoins: 0,
+            resume_on_rejoin: None,
             _rejoin: None,
             _events: task,
         });
@@ -738,6 +809,7 @@ impl AppState {
             }
             Event::Tracks(tracks) => party.host_tracks = Some(tracks),
             Event::Stop => {
+                party.resume_on_rejoin = None;
                 party.lookup_failed = false;
                 party.source_failed = false;
                 party.trouble = None;
@@ -747,6 +819,24 @@ impl AppState {
                 self.drop_party_play();
             }
             Event::Load(media) => {
+                if let Some(matched) = party.take_resume(&media)
+                    && self.player.is_some()
+                    && self.playback.as_ref().is_some_and(|playing| {
+                        playing.film.id == media.film_id && playing.video_id == media.video_id
+                    })
+                {
+                    party.media = Some(media);
+                    party.send(Input::Release { matched });
+                    let (state, position, duration) = party.report_for(party.told_blocked);
+                    party.send(Input::Report {
+                        state,
+                        position,
+                        duration,
+                    });
+                    party.send(Input::Reopened);
+                    cx.notify();
+                    return;
+                }
                 if super::switched_source(party.media.as_ref(), &media) {
                     party.switches += 1;
                 }
@@ -801,7 +891,9 @@ mod tests {
         let party = Party {
             view: PartyView::new(role, Link::Live),
             inputs,
+            service: None,
             media: None,
+            lobby_selection: None,
             host_tracks: None,
             switches: 0,
             lookup_failed: false,
@@ -813,6 +905,7 @@ mod tests {
             told_blocked: false,
             reported: Default::default(),
             rejoins: 0,
+            resume_on_rejoin: None,
             _rejoin: None,
             _events: Task::ready(()),
         };
@@ -845,6 +938,22 @@ mod tests {
             ..media()
         });
         party
+    }
+
+    #[tokio::test]
+    async fn shutdown_closes_the_input_before_waiting_for_the_goodbye() {
+        let (mut party, mut received) = hosting();
+        let (sent, goodbye) = tokio::sync::oneshot::channel();
+        party.service = Some(tokio::spawn(async move {
+            assert!(received.recv().await.is_none());
+            sent.send(()).unwrap();
+        }));
+        let task = party.shutdown().unwrap();
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(goodbye.await.is_ok());
     }
 
     #[test]
@@ -961,6 +1070,57 @@ mod tests {
     fn a_host_is_never_asked_to_leave_their_own_party() {
         let (party, _) = hosting();
         assert!(!party.pulls_friend_away("tt2", "tt2"));
+    }
+
+    #[test]
+    fn only_reuse_the_open_release_once_after_a_reconnect() {
+        let (mut party, _) = hosting();
+        party.reported.set(Some((MemberState::Playing, 42., None)));
+        party.resume_on_rejoin = Some(RejoinPlayback {
+            media: media(),
+            release_matched: false,
+        });
+        assert_eq!(party.take_resume(&media()), Some(false));
+        assert_eq!(party.take_resume(&media()), None);
+        party.resume_on_rejoin = Some(RejoinPlayback {
+            media: media(),
+            release_matched: true,
+        });
+        let mut changed = media();
+        changed.release.label.push_str("other");
+        assert_eq!(party.take_resume(&changed), None);
+        party.resume_on_rejoin = Some(RejoinPlayback {
+            media: media(),
+            release_matched: true,
+        });
+        party.reported.set(Some((MemberState::Away, 42., None)));
+        assert_eq!(party.take_resume(&media()), None);
+    }
+
+    #[test]
+    fn reconnecting_keeps_controls_local_until_the_link_is_live() {
+        let mut party = member_watching("film");
+        party.rejoins = 1;
+        for link in [
+            Link::Ended(EndReason::Reconnecting),
+            Link::Starting,
+            Link::Connecting,
+        ] {
+            party.view.link = link;
+            assert!(party.reconnecting());
+            assert!(!party.steers_playback());
+        }
+        party.view.link = Link::Live;
+        assert!(!party.reconnecting());
+        assert!(party.steers_playback());
+    }
+
+    #[test]
+    fn playing_the_same_film_after_hiding_the_drawer_starts_the_party() {
+        let (mut party, received) = hosting();
+        party.announce(media(), 0.);
+        party.announce_playing(media(), 0.);
+        assert_eq!(gate_after(received), Gate::Ready);
     }
 
     #[test]

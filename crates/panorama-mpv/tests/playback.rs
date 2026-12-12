@@ -36,7 +36,10 @@ fn player(extra: &[(&str, &str)]) -> Option<(Player, Receiver<PlayerEvent>)> {
     Some((player, events))
 }
 
-fn wait(events: &Receiver<PlayerEvent>, predicate: impl Fn(&PlayerEvent) -> bool) -> PlayerEvent {
+fn wait(
+    events: &Receiver<PlayerEvent>,
+    mut predicate: impl FnMut(&PlayerEvent) -> bool,
+) -> PlayerEvent {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let event = events
@@ -134,6 +137,8 @@ fn generated_media_clock_pause_seek_tracks_eof_and_close() {
             _ => {}
         }
     }
+    player.set_property("audio-delay", -0.15_f64).unwrap();
+    player.set_property("audio-delay", 0.0_f64).unwrap();
     player.set_pause(true).unwrap();
     let next = || {
         events
@@ -417,4 +422,35 @@ fn a_seek_mpv_refuses_is_not_a_playback_error() {
         matches!(event, PlayerEvent::TimePos(Some(_)))
     });
     close(player);
+}
+
+#[test]
+fn device_language_and_buffer_controls_initialize_together() {
+    let Some((player, _events)) = player(&[
+        ("sid", "no"),
+        ("alang", "id,ind,en,eng"),
+        ("cache-secs", "120"),
+        ("cache-pause-wait", "4"),
+    ]) else {
+        return;
+    };
+    close(player);
+}
+
+#[test]
+fn software_playback_reports_the_active_decoder() {
+    let (_media, video, _) = media();
+    let Some((player, events)) = player(&[("hwdec", "no")]) else {
+        return;
+    };
+    player.load(video.to_str().unwrap()).unwrap();
+    let mut decoder = None;
+    wait(&events, |event| {
+        if let PlayerEvent::HwdecCurrent(value) = event {
+            decoder = value.clone();
+        }
+        matches!(event, PlayerEvent::TimePos(Some(time)) if *time > 0.25)
+    });
+    close(player);
+    assert_eq!(decoder.as_deref(), Some("no"));
 }

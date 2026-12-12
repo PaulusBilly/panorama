@@ -234,3 +234,13 @@ fn reach_tells_an_answering_server_from_one_that_cannot_be_reached() {
         );
     });
 }
+
+#[test]
+fn a_connection_that_never_opens_is_unreachable_not_slow() {
+    use crate::addons::Health;
+    use crate::stremio::fetch::failure;
+    assert_eq!(failure(true, true), Health::Unreachable);
+    assert_eq!(failure(true, false), Health::Unreachable);
+    assert_eq!(failure(false, true), Health::Slow);
+    assert_eq!(failure(false, false), Health::Unreachable);
+}

@@ -33,10 +33,13 @@ async fn with_resolver(
     let mut options = ProxyOptions::default();
     options.cache.directory = dir.path().to_owned();
     options.cache.reserve_free_bytes = 0;
-    let mut proxy = MediaProxy::with_fetch(options, Arc::new(fixture.clone()), Some(resolver))
+    let mut proxy = MediaProxy::with_fetch(options, Arc::new(fixture.clone()), None)
         .await
         .unwrap();
-    let handle = proxy.create_session(Fixture::source()).await.unwrap();
+    let handle = proxy
+        .create_session_with_resolver(Fixture::source(), Some(resolver))
+        .await
+        .unwrap();
     (dir, proxy, handle, hits)
 }
 #[tokio::test(start_paused = true)]

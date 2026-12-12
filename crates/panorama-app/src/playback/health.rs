@@ -1,5 +1,20 @@
 //! Port of `components/usePlaybackHealth.ts`: wait estimate and heavy-source detection.
 
+use std::time::{Duration, Instant};
+
+/// A short-lived hint for the next automatic HTTP pick. Never persisted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Capacity {
+    at: Instant,
+    mbps: f64,
+}
+
+impl Capacity {
+    pub fn budget(self, now: Instant) -> Option<f64> {
+        (now.duration_since(self.at) < Duration::from_secs(600)).then_some(self.mbps * 0.8)
+    }
+}
+
 /// Media that must be buffered ahead before mpv resumes (`cache-pause-wait`).
 const RESUME_BUFFER_SECONDS: f64 = 5.0;
 const RATE_SAMPLES: usize = 10;
@@ -74,6 +89,7 @@ pub fn format_wait(seconds: f64) -> String {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Health {
     samples: Vec<f64>,
+    active_rates: std::collections::VecDeque<(Instant, f64)>,
     /// Most recent source bitrate.
     pub source_mbps: Option<f64>,
     /// Average recent demanded download rate.
@@ -85,6 +101,41 @@ pub struct Health {
 }
 
 impl Health {
+    /// Only use consecutive foreground samples taken while filling a low buffer.
+    /// A full player cache can pace the proxy down to the movie's own bitrate.
+    pub fn capacity(&mut self, now: Instant, link: LinkHealth, filling: bool) -> Option<Capacity> {
+        let rates = &mut self.active_rates;
+        let Some(rate) = link.download_mbps.filter(|v| {
+            filling && link.transfer_demanded == Some(true) && v.is_finite() && *v > 0.
+        }) else {
+            rates.clear();
+            return None;
+        };
+        if let Some(&(last, _)) = rates.back() {
+            let gap = now.duration_since(last);
+            if gap < Duration::from_secs(1) {
+                return None;
+            }
+            if gap > Duration::from_secs(3) {
+                rates.clear();
+            }
+        }
+        rates.push_back((now, rate));
+        if rates.len() < 8 {
+            return None;
+        }
+        let mut recent = [0.; 8];
+        for (slot, (_, rate)) in recent.iter_mut().zip(rates.iter()) {
+            *slot = *rate;
+        }
+        rates.pop_front();
+        recent.sort_by(f64::total_cmp);
+        Some(Capacity {
+            at: now,
+            mbps: recent[3],
+        })
+    }
+
     /// Fold one host measurement with the player state it was taken in.
     pub fn observe(
         &mut self,
@@ -113,6 +164,19 @@ impl Health {
             .flatten();
     }
 
+    pub fn loading_caption(&self, cache_seconds: Option<f64>) -> Option<String> {
+        let speed = self
+            .download_mbps
+            .map(|rate| format!("{} Mbps", format_mbps(rate)));
+        let buffer = cache_seconds
+            .filter(|s| s.is_finite() && *s >= 0.)
+            .map(|s| format!("{s:.1} s buffered"));
+        match (speed, buffer) {
+            (Some(rate), Some(buffer)) => Some(format!("{rate} · {buffer}")),
+            (rate, buffer) => rate.or(buffer),
+        }
+    }
+
     /// The Buffering label, with the wait once it is long enough to matter.
     pub fn buffering_label(&self) -> String {
         match self.wait_seconds {
@@ -135,6 +199,25 @@ impl Health {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loading_caption_shows_only_measured_values() {
+        let mut health = Health::default();
+        assert_eq!(health.loading_caption(None), None);
+        assert_eq!(
+            health.loading_caption(Some(0.)).as_deref(),
+            Some("0.0 s buffered")
+        );
+        health.download_mbps = Some(8.7);
+        assert_eq!(
+            health.loading_caption(Some(2.3)).as_deref(),
+            Some("8.7 Mbps · 2.3 s buffered")
+        );
+        assert_eq!(
+            health.loading_caption(Some(f64::NAN)).as_deref(),
+            Some("8.7 Mbps")
+        );
+    }
 
     #[test]
     fn wait_estimate_cases() {
@@ -217,4 +300,31 @@ mod tests {
         health.observe(idle, false, Some(10.0), 1);
         assert_eq!(health.download_mbps, Some(0.1));
     }
+}
+
+#[test]
+fn capacity_requires_sustained_demand_and_expires() {
+    let mut health = Health::default();
+    let start = Instant::now();
+    let at = |s| start + Duration::from_secs(s);
+    let link = LinkHealth {
+        download_mbps: Some(20.),
+        transfer_demanded: Some(true),
+        ..Default::default()
+    };
+    for s in 0..7 {
+        assert!(health.capacity(at(s), link, true).is_none());
+    }
+    assert!(health.capacity(at(7), link, false).is_none());
+    for s in 8..15 {
+        assert!(health.capacity(at(s), link, true).is_none());
+    }
+    let burst = LinkHealth {
+        download_mbps: Some(1000.),
+        ..link
+    };
+    let estimate = health.capacity(at(15), burst, true).unwrap();
+    assert_eq!(estimate.budget(at(16)), Some(16.));
+    assert_eq!(estimate.budget(at(615)), None);
+    assert!(health.capacity(at(30), link, true).is_none());
 }

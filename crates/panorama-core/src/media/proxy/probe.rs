@@ -109,9 +109,10 @@ impl Session {
                     self.spawn(async move {
                         loop {
                             if session.stopped() { return; }
+                            let capacity = session.capacity.notified();
                             let pending = { let state = lock(&session.state); state.chunks.values().filter(|chunk| chunk.running.load(std::sync::atomic::Ordering::SeqCst)).count() };
                             if pending < lock(&session.state).parallel() { session.chunk(last, None); return; }
-                            tokio::select! { _ = cancelled(session.stop_signal.subscribe()) => return, _ = tokio::time::sleep(Duration::from_millis(25)) => {} }
+                            tokio::select! { _ = cancelled(session.stop_signal.subscribe()) => return, _ = capacity => {} }
                         }
                     });
                 }

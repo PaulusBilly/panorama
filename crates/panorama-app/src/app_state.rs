@@ -80,6 +80,7 @@ pub struct AppState {
     health: Option<Task<()>>,
     /// The card a film page just shrank onto.
     pub quiet: Option<crate::zoom::Quiet>,
+    pub capacity: Option<crate::playback::health::Capacity>,
     /// Source lookups by film, reused between the hover prefetch and the film page.
     pub source_lookups: crate::source_lookup::SourceLookups,
     /// The film whose lookup feeds `streams`; a prefetch must not overwrite an open Player's.
@@ -94,6 +95,7 @@ pub struct AppState {
     pub launch: Option<crate::playback::launch::Launch>,
     pub closing: bool,
     pub player: Option<crate::playback::shell::ShellPlayerState>,
+    pub last_decoder: Option<String>,
     pub playback_host: Option<crate::playback::host::PlaybackHost>,
     /// The watch party this window is in.
     pub party: Option<crate::party::Party>,
@@ -115,6 +117,10 @@ pub struct AppState {
 const HEALTH_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 
 impl AppState {
+    pub(crate) fn checking_addons(&self) -> bool {
+        self.health.is_some()
+    }
+
     /// Ask each installed addon's server whether it answers, after `delay`. A newer check
     /// replaces one still running. Fixture runs have no addons to ask.
     pub fn check_addons(&mut self, delay: std::time::Duration, cx: &mut Context<Self>) {
@@ -125,6 +131,9 @@ impl AppState {
             return;
         };
         if !matches!(self.account, Account::SignedIn(_)) {
+            self.health = None;
+            self.addon_health.clear();
+            self.stream_trouble = false;
             return;
         }
         let addons = self.installed.clone();
@@ -139,10 +148,12 @@ impl AppState {
                 let addons = addons.clone();
                 async move { client.health(&addons).await }
             });
-            let Ok(results) = job.await else {
-                return;
-            };
+            let mut job = Job(job);
+            let result = (&mut job.0).await;
             let _ = state.update(cx, |state, cx| {
+                state.health = None;
+                cx.notify();
+                let Ok(results) = result else { return };
                 // The addons changed while this ran; their own check is on its way.
                 if state.installed != addons {
                     return;
@@ -151,7 +162,6 @@ impl AppState {
                     *health != panorama_core::addons::Health::Reachable && streaming.contains(key)
                 });
                 state.addon_health = results.into_iter().collect();
-                cx.notify();
             });
         }));
     }
@@ -182,12 +192,14 @@ impl AppState {
             stream_trouble: false,
             health: None,
             quiet: None,
+            capacity: None,
             source_lookups: Default::default(),
             streams_for: None,
             prefetch: Default::default(),
             streams: None,
             playback: None,
             launch: None,
+            last_decoder: None,
             playback_host: None,
             party: None,
             pending_play: None,

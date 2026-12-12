@@ -206,7 +206,7 @@ impl AddonClient {
             .filter(|installation| installation.descriptor.transport_url.scheme() == "https")
             .map(|installation| async move {
                 let url = installation.descriptor.transport_url.clone();
-                let health = crate::stremio::reach(url, Duration::from_secs(8)).await;
+                let health = crate::stremio::reach(url, crate::addons::HEALTH_DEADLINE).await;
                 (installation.key, health)
             })
             .collect::<Vec<_>>();

@@ -7,16 +7,10 @@ pub const DURATION_FAST: Duration = Duration::from_millis(160);
 pub const DURATION_STANDARD: Duration = Duration::from_millis(220);
 /// CSS deliberate motion duration.
 pub const DURATION_DELIBERATE: Duration = Duration::from_millis(320);
-/// Header color and pressed-trigger transition.
-pub const HEADER_COLOR: Duration = Duration::from_millis(150);
-/// Sticky header translation.
-pub const HEADER_SLIDE: Duration = Duration::from_millis(200);
 /// Account popup entrance.
 pub const MENU_ENTER: Duration = Duration::from_millis(180);
 /// Account popup exit.
 pub const MENU_EXIT: Duration = Duration::from_millis(150);
-/// CSS ease-in-out.
-pub const EASE_IN_OUT: [f64; 4] = [0.42, 0.0, 0.58, 1.0];
 /// CSS ease-in.
 pub const EASE_IN: [f64; 4] = [0.42, 0.0, 1.0, 1.0];
 /// CSS ease-out.

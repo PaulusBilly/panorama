@@ -256,7 +256,8 @@ impl Film {
                 let services = state.services.as_ref()?;
                 services.last_source(id)?.find(&self.groups)
             });
-            self.selected = last.or_else(|| crate::playback::selection::first_source(&self.groups));
+            self.selected = last
+                .or_else(|| crate::playback::selection::automatic(&self.groups, state.capacity));
         }
         self.sources_error = lookup.failed
             || self

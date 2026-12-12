@@ -326,11 +326,15 @@ pub enum StreamsEvent {
 /// Uncached stream delivery; call again to retry expired links or failures.
 pub type StreamsStream = Pin<Box<dyn Stream<Item = StreamsEvent> + Send>>;
 
+/// How long the background check waits for an addon's manifest. Longer than the connection
+/// limit, so a connection that never opens is told apart from a server that's slow to answer.
+pub const HEALTH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// Whether an addon's server answers, from this machine's network.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Health {
     Reachable,
-    /// No connection: down, or blocked by this network.
+    /// No connection, or one that never finished opening: down, or blocked by this network.
     Unreachable,
     /// Connected but didn't answer in time.
     Slow,

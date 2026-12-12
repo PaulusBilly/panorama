@@ -17,7 +17,7 @@ use std::{cell::Cell, rc::Rc, time::Instant};
 
 /// Resources and interaction state for one fixed-size tile.
 pub struct CardProps<'a> {
-    pub(crate) film: Option<&'a FilmDetails>,
+    pub(crate) films: &'a std::sync::Arc<[FilmDetails]>,
     pub(crate) image: Option<CachedImage>,
     pub(crate) poster: bool,
     pub(crate) unavailable: bool,
@@ -54,6 +54,7 @@ pub fn render<V: GridHost>(
     let theme = view.theme;
     let height = grid.height();
     let index = props.index;
+    let film = props.films.get(index);
     let zoom = props
         .image
         .as_ref()
@@ -77,7 +78,7 @@ pub fn render<V: GridHost>(
     tile = tile.children(props.trailer);
     let fade = theme
         .scrim
-        .opacity(if props.film.is_some() { 0.58 } else { 0.28 });
+        .opacity(if film.is_some() { 0.58 } else { 0.28 });
     tile = tile.child(
         div()
             .absolute()
@@ -91,9 +92,9 @@ pub fn render<V: GridHost>(
                 linear_color_stop(fade, 1.0),
             )),
     );
-    if let Some(film) = props.film {
+    if let Some(film) = film {
         tile = tile.child(caption(film, props.note, 1.0, theme).opacity(props.caption));
-        let target = film.clone();
+        let films = props.films.clone();
         let note = props.note.map(str::to_owned);
         let on_screen = Rc::new(Cell::new(gpui::Bounds::default()));
         tile = tile.child(
@@ -133,6 +134,7 @@ pub fn render<V: GridHost>(
                 }))
                 .on_click(cx.listener(move |host: &mut V, _, window, cx| {
                     host.film_grid().hover(index, false);
+                    let target = &films[index];
                     let Some((image, poster)) = zoom.clone() else {
                         return host.open_film(target.clone(), window, cx);
                     };

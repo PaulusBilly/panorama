@@ -234,7 +234,7 @@ impl AccountMenu {
                     .on_click(cx.listener(move |shell, _, window, cx| {
                         shell.menu.set_open(false);
                         match entry {
-                            MenuEntry::Update => shell.restart_to_update(cx),
+                            MenuEntry::Update => shell.request_quit(true, window, cx),
                             MenuEntry::LogOut => {
                                 shell.state.update(cx, |state, cx| state.sign_out(cx));
                                 shell.sidebar.account.focus(window, cx);

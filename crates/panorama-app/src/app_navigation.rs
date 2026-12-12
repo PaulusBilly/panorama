@@ -208,9 +208,7 @@ impl AppShell {
                 let closing = shell.zoom.as_ref().is_some_and(|zoom| {
                     zoom.direction == Direction::Close && zoom.card.film.id == id
                 });
-                if closing
-                    && let Some(trailer) = film.update(cx, |film, _| film.take_trailer())
-                {
+                if closing && let Some(trailer) = film.update(cx, |film, _| film.take_trailer()) {
                     let shown = trailer.shown();
                     crate::trailer_preview::Handoff::give(trailer, window, cx);
                     if shown {
@@ -279,7 +277,7 @@ impl AppShell {
         self.cache.retain(|entry| {
             self.history.contains(entry.id) && !matches!(entry.route, Route::Player { .. })
         });
-        if !matches!(mounted.route, Route::Player { .. }) {
+        if !matches!(mounted.route, Route::Player { .. } | Route::Settings(_)) {
             self.cache.push_back(mounted.clone());
         }
         while self.cache.len() > 8 {
@@ -314,6 +312,9 @@ impl AppShell {
                 if !input && !modifiers.control && !modifiers.alt && !modifiers.platform =>
             {
                 self.back(window, cx)
+            }
+            "," if (modifiers.platform || modifiers.control) && sidebar => {
+                self.go(Destination::Settings, window, cx)
             }
             "k" if modifiers.control && sidebar => self.go(Destination::Search, window, cx),
             "/" if sidebar

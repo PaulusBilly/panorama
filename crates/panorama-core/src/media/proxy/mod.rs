@@ -28,13 +28,13 @@ use tokio::{sync::watch, task::JoinHandle};
 pub const CHUNK_BYTES: u64 = 2 * 1_048_576;
 
 /// Proxy cache, policy and timeout configuration.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProxyOptions {
     /// Cache budgets and parent directory.
     pub cache: MediaCacheOptions,
     /// Per-byte inactivity timeout (default eight seconds).
     pub stall_timeout: Duration,
-    /// Enables the measured BufferingPolicy instead of fixed buffer thresholds.
+    /// Defaults to measured buffering. Set PANORAMA_ADAPTIVE_BUFFERING=0 for fixed thresholds.
     pub adaptive: bool,
     /// Deadline for draining accepted connections before aborting them.
     pub shutdown_timeout: Duration,
@@ -49,7 +49,7 @@ impl Default for ProxyOptions {
                 reserve_free_bytes: 1_073_741_824,
             },
             stall_timeout: Duration::from_secs(8),
-            adaptive: std::env::var("PANORAMA_ADAPTIVE_BUFFERING").is_ok_and(|value| value == "1"),
+            adaptive: std::env::var("PANORAMA_ADAPTIVE_BUFFERING").as_deref() != Ok("0"),
             shutdown_timeout: Duration::from_millis(250),
         }
     }
@@ -108,6 +108,12 @@ impl SessionHandle {
     /// Feeds player measurements and updates upstream demand.
     pub fn set_read_ahead(&self, sample: BufferingSample) {
         self.session.set_read_ahead(sample);
+    }
+    /// Limit new range requests while another window has focus.
+    pub fn set_background(&self, background: bool) {
+        lock(&self.session.state).background = background;
+        self.session.capacity.notify_waiters();
+        self.session.schedule();
     }
     /// Returns diagnostics for this session.
     pub fn stats(&self) -> MediaProxyStats {
@@ -191,11 +197,15 @@ impl MediaProxy {
             observer: Arc::new(Mutex::new(None)),
         })
     }
-    fn session(&self, source: MediaSource) -> Result<Arc<Session>, MediaError> {
+    fn session(
+        &self,
+        source: MediaSource,
+        resolver: Option<Arc<dyn MediaResolver>>,
+    ) -> Result<Arc<Session>, MediaError> {
         Session::new(
             source,
             self.fetch.clone(),
-            self.resolver.clone(),
+            resolver.or_else(|| self.resolver.clone()),
             self.cache.clone(),
             &self.options,
             self.observer.clone(),
@@ -205,6 +215,16 @@ impl MediaProxy {
     pub async fn create_session(
         &mut self,
         source: MediaSource,
+    ) -> Result<SessionHandle, MediaError> {
+        self.create_session_with_resolver(source, None).await
+    }
+
+    /// Bind link refresh to this selection only. A prewarmed session may
+    /// belong to a different installation, even for the same initial URL.
+    pub async fn create_session_with_resolver(
+        &mut self,
+        source: MediaSource,
+        resolver: Option<Arc<dyn MediaResolver>>,
     ) -> Result<SessionHandle, MediaError> {
         if *self.shared.stop.borrow() {
             return Err(MediaError::Closed);
@@ -216,9 +236,10 @@ impl MediaProxy {
         for session in previous {
             session.close().await;
         }
-        let adopted = self.warmed.as_ref().is_some_and(|warm| {
-            warm.source == source && tokio::time::Instant::now() < warm.expires
-        });
+        let adopted = resolver.is_none()
+            && self.warmed.as_ref().is_some_and(|warm| {
+                warm.source == source && tokio::time::Instant::now() < warm.expires
+            });
         let session = if adopted {
             if let Some(timer) = self.warm_timer.take() {
                 timer.abort();
@@ -229,7 +250,8 @@ impl MediaProxy {
                 .map(|warm| warm.session)
                 .ok_or(MediaError::Closed)?
         } else {
-            self.session(source)?
+            self.discard_warm().await;
+            self.session(source, resolver)?
         };
         let token = token()?;
         lock(&self.shared.sessions).insert(token.clone(), session.clone());
@@ -251,7 +273,7 @@ impl MediaProxy {
             .is_some_and(|warm| warm.source == source && tokio::time::Instant::now() < warm.expires)
         {
             self.discard_warm().await;
-            let session = self.session(source.clone())?;
+            let session = self.session(source.clone(), None)?;
             let expires = tokio::time::Instant::now() + Duration::from_secs(600);
             let weak = Arc::downgrade(&session);
             self.warm_timer = Some(tokio::spawn(async move {
@@ -311,9 +333,9 @@ impl MediaProxy {
     pub fn set_event_sink(&self, sink: Option<EventSink>) {
         *lock(&self.observer) = sink;
     }
-    /// Cache root supplied by the caller.
-    pub fn cache_directory(&self) -> &std::path::Path {
-        &self.options.cache.directory
+    /// Whether this proxy can be reused with the requested playback settings.
+    pub fn matches_options(&self, options: &ProxyOptions) -> bool {
+        &self.options == options
     }
 }
 impl Drop for MediaProxy {

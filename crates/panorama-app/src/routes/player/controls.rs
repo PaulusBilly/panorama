@@ -395,6 +395,9 @@ impl Player {
                 cx,
             )))
             .child(label(time::remaining(self.model.duration, shown)))
+            .when(self.controls.show_clock, |bar| {
+                bar.child(label(chrono::Local::now().format("%H:%M").to_string()))
+            })
             .child(ring(theme, 0.12));
         div()
             .absolute()

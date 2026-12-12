@@ -14,6 +14,10 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::time::Instant;
 
 pub enum Command {
+    External(
+        Box<PlaybackSelection>,
+        mpsc::UnboundedSender<super::external::Status>,
+    ),
     Start {
         window: RawWindow,
         selection: Box<PlaybackSelection>,
@@ -27,12 +31,14 @@ pub enum Command {
     RetryTorrent,
     SetPaused(bool),
     TogglePause,
+    Background(bool),
     Seek(f64),
     SeekRelative(f64),
     SetVolume(u8),
     SetMuted(bool),
     /// Playback rate, clamped to 0.9..=1.1; a new source starts at 1.0.
     SetSpeed(f64),
+    SetAudioDelay(i32),
     SelectAudio(i64),
     SelectSubtitle(Option<i64>),
     /// Subtitle preferences and which renderer draws the selected track.
@@ -63,7 +69,7 @@ impl PlaybackHost {
                 Arc::new(FakeBackend::new(fixture))
             } else {
                 Arc::new(NativeBackend::new(
-                    services.data_dir.clone(),
+                    Arc::downgrade(&services),
                     file,
                     services.addons.is_none(),
                 ))
@@ -119,6 +125,8 @@ struct Runner {
     selection: Option<PlaybackSelection>,
     window: Option<RawWindow>,
     active: Option<Box<dyn Playback>>,
+    external: Option<tokio::task::JoinHandle<()>>,
+    background: bool,
     pending: FuturesUnordered<Opening>,
     cancel: Option<CancellationToken>,
     generation: u64,
@@ -164,6 +172,8 @@ impl Runner {
             selection: None,
             window: None,
             active: None,
+            external: None,
+            background: false,
             pending: FuturesUnordered::new(),
             cancel: None,
             generation: 0,
@@ -201,12 +211,16 @@ impl Runner {
     }
 
     async fn stop(&mut self) {
+        self.source_since = None;
         self.generation = self.generation.wrapping_add(1);
         if let Some(active) = self.active.take() {
             close(active).await;
         }
         if let Some(cancel) = self.cancel.take() {
             cancel.cancel();
+        }
+        if let Some(job) = self.external.take() {
+            let _ = job.await;
         }
         if self.begun
             && let Some(selection) = &self.selection
@@ -313,6 +327,9 @@ impl Runner {
         if let Some(output) = &self.output {
             let _ = active.command(&Command::Output(output.clone()));
         }
+        if self.background {
+            let _ = active.command(&Command::Background(true));
+        }
         if let Some(setup) = &self.subtitles {
             let _ = active.command(&Command::Subtitles(Box::new(setup.clone())));
         }
@@ -333,6 +350,12 @@ impl Runner {
 
     async fn control(&mut self, command: Command) {
         match command {
+            Command::Background(background) => {
+                self.background = background;
+                if let Some(active) = &mut self.active {
+                    let _ = active.command(&Command::Background(background));
+                }
+            }
             Command::Subtitles(setup) => {
                 self.subtitles = Some((*setup).clone());
                 if let Some(active) = &mut self.active {
@@ -365,6 +388,19 @@ impl Runner {
                 self.window = None;
                 self.emit(HostEvent::Closed);
                 let _ = done.send(());
+            }
+            Command::External(selection, events) => {
+                self.stop().await;
+                self.selection = None;
+                self.window = None;
+                let cancel = CancellationToken::new();
+                self.cancel = Some(cancel.clone());
+                self.external = Some(tokio::spawn(super::external::play(
+                    self.backend.clone(),
+                    *selection,
+                    cancel,
+                    events,
+                )));
             }
             Command::Start { window, selection } => {
                 self.start(*selection, Some(window), false).await
@@ -413,6 +449,8 @@ impl Runner {
     async fn run(mut self, mut incoming: tokio::sync::mpsc::UnboundedReceiver<Command>) {
         let mut poll = tokio::time::interval(Duration::from_millis(10));
         let mut stats = tokio::time::interval(Duration::from_secs(1));
+        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        stats.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 command = incoming.recv() => match command {
@@ -420,8 +458,8 @@ impl Runner {
                     None => break,
                 },
                 Some((generation, result)) = self.pending.next(), if !self.pending.is_empty() => self.opened(generation, result).await,
-                _ = poll.tick() => self.tick().await,
-                _ = stats.tick() => self.poll_stats(),
+                _ = poll.tick(), if self.active.is_some() => self.tick().await,
+                _ = stats.tick(), if self.source_since.is_some() || self.active.is_some() => self.poll_stats(),
             }
             if self.fallback_due.is_some() {
                 self.fall_back().await;

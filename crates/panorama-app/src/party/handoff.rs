@@ -12,6 +12,14 @@ const FRESH: Duration = Duration::from_secs(60);
 /// How often the open window looks for a handed-off link.
 pub const POLL: Duration = Duration::from_secs(2);
 
+pub(crate) fn same_party(a: &str, b: &str) -> bool {
+    use panorama_core::party::transport::parse_invite;
+    parse_invite(a)
+        .ok()
+        .zip(parse_invite(b).ok())
+        .is_some_and(|(a, b)| a.addr.id == b.addr.id && a.secret == b.secret)
+}
+
 /// Leaves `link` for the open window. The file appears whole, so a poll never reads half a link.
 pub fn deliver(dir: &Path, link: &str) -> io::Result<()> {
     let staged = dir.join(format!("{FILE}.tmp"));
@@ -127,6 +135,16 @@ mod tests {
             "{}#{ticket}.{secret}",
             panorama_core::party::transport::WEB_INVITE
         )
+    }
+
+    #[test]
+    fn a_repeat_invite_matches_across_link_formats() {
+        assert!(same_party(SAMPLE_INVITE, &https_sample()));
+        let mut other = https_sample();
+        other.pop();
+        other.push('2');
+        assert!(!same_party(SAMPLE_INVITE, &other));
+        assert!(!same_party("bad", "bad"));
     }
 
     #[test]

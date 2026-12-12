@@ -23,6 +23,7 @@ gpui::actions!(panorama_lobby, [NextControl, PreviousControl, CloseLobby]);
 /// Whose lobby this is. The host's carries what Start watching plays.
 pub enum Side {
     Host(Box<PlaybackSelection>),
+    HostIdle,
     Member,
 }
 
@@ -43,6 +44,7 @@ pub enum Command {
 /// How the lobby closed, decided once.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Exit {
+    Hide,
     /// Host: the party leaves the lobby and the player opens.
     Start,
     /// Leave the party, or as the host, end it for everyone.
@@ -101,7 +103,7 @@ pub fn is_ready(state: MemberState) -> bool {
 /// Member: the party left the lobby and the host's film is open, so the friend's shows. While
 /// the host's player is still opening it, the friend waits here rather than on a paused frame.
 pub fn host_started(view: &PartyView) -> bool {
-    view.gate.is_some_and(|gate| gate != Gate::Lobby)
+    view.link == crate::party::Link::Live && view.gate.is_some_and(|gate| gate != Gate::Lobby)
         // Only a listed host counts: a friend joining mid-start hears the state first.
         && view.roster.iter().any(|row| {
             row.member.is_host
@@ -116,8 +118,7 @@ pub fn host_started(view: &PartyView) -> bool {
 pub fn decide(host: bool, readiness: &Readiness, command: Command) -> Option<Exit> {
     match command {
         // Closing only hides the lobby: the party and its invite link stay until End party.
-        Command::Escape if host => Some(Exit::Browse),
-        // A friend's waiting room has nothing behind it to close to; Leave party is explicit.
+        Command::Escape if host => Some(Exit::Hide),
         Command::Escape => None,
         Command::LeaveParty => Some(Exit::Leave),
         Command::PickAnotherFilm if host => Some(Exit::Browse),
@@ -140,12 +141,14 @@ pub struct PartyLobby {
     copy: FocusHandle,
     change: FocusHandle,
     pick_film: FocusHandle,
-    sources: Vec<FocusHandle>,
+    sources: Vec<(FocusHandle, usize)>,
+    selected_slot: usize,
     subtitles: FocusHandle,
     audio: FocusHandle,
     start: FocusHandle,
     leave: FocusHandle,
     scroll: ScrollHandle,
+    source_scroll: ScrollHandle,
     /// The host's Change list is open.
     changing: bool,
     copied: bool,
@@ -189,11 +192,13 @@ impl PartyLobby {
             change: cx.focus_handle(),
             pick_film: cx.focus_handle(),
             sources: Vec::new(),
+            selected_slot: 0,
             subtitles: cx.focus_handle(),
             audio: cx.focus_handle(),
             start: cx.focus_handle(),
             leave: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            source_scroll: ScrollHandle::new(),
             changing: false,
             copied: false,
             presence,
@@ -207,8 +212,19 @@ impl PartyLobby {
         lobby
     }
 
+    fn can_hide(&self, cx: &gpui::App) -> bool {
+        self.is_host()
+            || self.state.read(cx).active_party().is_some_and(|party| {
+                party.view.link == crate::party::Link::Live && party.media().is_none()
+            })
+    }
+
+    fn finished(&self, cx: &gpui::App) -> bool {
+        self.state.read(cx).active_party().is_none()
+    }
+
     fn is_host(&self) -> bool {
-        matches!(self.side, Side::Host(_))
+        !matches!(self.side, Side::Member)
     }
 
     fn party<'a>(&self, cx: &'a gpui::App) -> Option<&'a PartyView> {
@@ -252,18 +268,66 @@ impl PartyLobby {
         });
     }
 
-    /// Host: play another source; friends reload the new release.
-    fn choose_source(&mut self, source: SourceRef, cx: &mut Context<Self>) {
-        if let Side::Host(selection) = &mut self.side {
-            selection.source = source;
+    pub(crate) fn set_changing(
+        &mut self,
+        changing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if changing
+            && let Side::Host(selection) = &mut self.side
+            && let Some(lookup) = self.state.read(cx).source_lookups.get(&selection.video_id)
+        {
+            for group in lookup.groups.iter() {
+                if !matches!(&group.state, StreamState::Ready(streams) if !streams.is_empty()) {
+                    continue;
+                }
+                if let Some(existing) = selection.groups.iter_mut().find(|g| g.addon == group.addon)
+                {
+                    if !matches!(&existing.state, StreamState::Ready(streams) if !streams.is_empty())
+                    {
+                        *existing = group.clone();
+                    }
+                } else {
+                    selection.groups.push(group.clone());
+                }
+            }
         }
-        self.changing = false;
-        self.announce(cx);
+        self.changing = changing;
+        self.change.focus(window, cx);
         cx.notify();
     }
 
+    /// Host: play another source; friends reload the new release.
+    fn choose_source(&mut self, source: SourceRef, window: &mut Window, cx: &mut Context<Self>) {
+        if let Side::Host(selection) = &mut self.side {
+            selection.source = source;
+        }
+        self.set_changing(false, window, cx);
+        self.announce(cx);
+    }
+
     fn follow_party(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let started = self.party(cx).is_some_and(host_started);
+        let state = self.state.read(cx);
+        if self.finished(cx) {
+            self.changing = false;
+        }
+        let started = !self.is_host()
+            && self.party(cx).is_some_and(host_started)
+            && state.pending_play.is_none()
+            && state.party_blocked().is_none()
+            && state
+                .party
+                .as_ref()
+                .and_then(|party| party.media())
+                .is_some_and(|media| {
+                    state.playback.as_ref().is_some_and(|playing| {
+                        playing.film.id == media.film_id && playing.video_id == media.video_id
+                    }) && self
+                        .shell
+                        .upgrade()
+                        .is_some_and(|shell| shell.read(cx).playing_film(&media.film_id))
+                });
         if self.state.read(cx).party.is_none() {
             self.leave_quietly(window, cx);
         } else if started {
@@ -283,17 +347,54 @@ impl PartyLobby {
         if self.exit.is_some() {
             return;
         }
-        if command == Command::LeaveParty && self.is_host() && self.readiness(cx).friends > 0 {
+        let command = if command == Command::Escape && self.finished(cx) {
+            Command::LeaveParty
+        } else {
+            command
+        };
+        if self.changing && command == Command::Escape {
+            self.set_changing(false, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if matches!(command, Command::StartWatching | Command::StartAnyway)
+            && (!matches!(self.side, Side::Host(_))
+                || self.changing
+                || !self
+                    .party(cx)
+                    .is_some_and(|view| view.link == crate::party::Link::Live))
+        {
+            return;
+        }
+        if command == Command::LeaveParty
+            && !self.finished(cx)
+            && self.is_host()
+            && self.readiness(cx).friends > 0
+        {
             let shell = self.shell.clone();
             let _ = shell.update(cx, |shell, cx| shell.leave_or_ask(window, cx));
             return;
         }
-        let Some(exit) = decide(self.is_host(), &self.readiness(cx), command) else {
+        let exit = if command == Command::Escape && self.can_hide(cx) {
+            Some(Exit::Hide)
+        } else {
+            decide(self.is_host(), &self.readiness(cx), command)
+        };
+        let Some(exit) = exit else {
             return;
         };
         self.exit = Some(exit);
         match exit {
-            Exit::Start => self.start(window, cx),
+            Exit::Hide => {
+                if let Side::Host(selection) = &self.side {
+                    self.state.update(cx, |state, _| {
+                        if let Some(party) = state.party.as_mut() {
+                            party.lobby_selection = Some(selection.clone());
+                        }
+                    });
+                }
+            }
+            Exit::Start => self.start(command == Command::StartAnyway, window, cx),
             Exit::Leave => {
                 self.state.update(cx, |state, cx| state.leave_party(cx));
                 let shell = self.shell.clone();
@@ -308,7 +409,7 @@ impl PartyLobby {
 
     /// Host: the party leaves the lobby, held on the host's own player loading, and the
     /// player opens on the chosen source.
-    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn start(&mut self, anyway: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Side::Host(selection) = &self.side else {
             return;
         };
@@ -317,7 +418,7 @@ impl PartyLobby {
         let at = selection.start.seconds();
         self.state.update(cx, |state, _| {
             state.party_report(MemberState::Loading, at, None);
-            state.party_start();
+            state.party_start(anyway);
             state.playback = Some(selection);
         });
         let shell = self.shell.clone();
@@ -368,23 +469,50 @@ impl PartyLobby {
     /// The tab order, top to bottom, of the controls showing now.
     fn tab_order(&self, cx: &gpui::App) -> Vec<FocusHandle> {
         let mut order = Vec::new();
+        if self.finished(cx) {
+            order.push(self.leave.clone());
+            if self.is_host()
+                || self
+                    .state
+                    .read(cx)
+                    .party
+                    .as_ref()
+                    .is_some_and(|p| p.rejoin_invite().is_some())
+            {
+                order.push(self.start.clone());
+            }
+            return order;
+        }
         match &self.side {
-            Side::Host(_) => {
+            Side::Host(_) if self.changing => {
+                order.push(self.change.clone());
+                if let Some((handle, _)) = self.sources.get(self.selected_slot) {
+                    order.push(handle.clone());
+                }
+            }
+            Side::Host(_) | Side::HostIdle => {
                 order.push(self.close.clone());
                 if invite(self.party(cx)).is_some() {
                     order.push(self.copy.clone());
                 }
-                order.push(self.change.clone());
-                if self.changing {
-                    order.extend(self.sources.iter().cloned());
+                if matches!(self.side, Side::Host(_)) {
+                    order.push(self.change.clone());
                 }
                 order.push(self.pick_film.clone());
                 order.push(self.leave.clone());
-                if self.readiness(cx).friends > 0 {
+                if matches!(self.side, Side::Host(_))
+                    && self.readiness(cx).friends > 0
+                    && self
+                        .party(cx)
+                        .is_some_and(|view| view.link == crate::party::Link::Live)
+                {
                     order.push(self.start.clone());
                 }
             }
             Side::Member => {
+                if self.can_hide(cx) {
+                    order.push(self.close.clone());
+                }
                 order.push(self.subtitles.clone());
                 order.push(self.audio.clone());
                 order.push(self.leave.clone());
@@ -404,7 +532,36 @@ impl PartyLobby {
         order
     }
 
+    fn move_source(&self, backward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sources.is_empty() {
+            return;
+        }
+        let next = match self
+            .sources
+            .iter()
+            .position(|(handle, _)| handle.is_focused(window))
+        {
+            None => self.selected_slot,
+            Some(i) if backward => i.saturating_sub(1),
+            Some(i) => (i + 1).min(self.sources.len() - 1),
+        };
+        let (handle, row) = &self.sources[next];
+        handle.focus(window, cx);
+        self.source_scroll.scroll_to_item(*row);
+        cx.notify();
+        cx.stop_propagation();
+    }
+
     fn cycle(&self, backward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.changing && !self.sources.is_empty() {
+            if self.change.is_focused(window) {
+                self.move_source(false, window, cx);
+            } else {
+                self.change.focus(window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
         let handles = self.tab_order(cx);
         let next = match handles.iter().position(|handle| handle.is_focused(window)) {
             Some(current) if backward => (current + handles.len() - 1) % handles.len(),

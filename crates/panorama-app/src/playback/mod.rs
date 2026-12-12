@@ -1,5 +1,8 @@
 pub mod backend;
+pub mod controls;
 pub mod debug;
+mod diagnostics;
+pub mod external;
 pub mod fake;
 pub mod health;
 pub mod host;

@@ -13,7 +13,10 @@ impl Home {
         if let Some(last) = self.row.cards.len().checked_sub(1) {
             self.focus_row(last, window, cx);
         } else {
-            let (signed_in, together) = (self.signed_in(cx), self.state.read(cx).party.is_none());
+            let (signed_in, together) = (
+                self.signed_in(cx),
+                self.state.read(cx).active_party().is_none(),
+            );
             self.hero.last(signed_in, together).focus(window, cx);
             self.scroll.set_offset(point(px(0.0), px(0.0)));
         }
@@ -46,8 +49,10 @@ impl Home {
     ) {
         match (forward, index) {
             (false, 0) => {
-                let (signed_in, together) =
-                    (self.signed_in(cx), self.state.read(cx).party.is_none());
+                let (signed_in, together) = (
+                    self.signed_in(cx),
+                    self.state.read(cx).active_party().is_none(),
+                );
                 self.hero.last(signed_in, together).focus(window, cx);
             }
             (false, _) => self.focus_row(index - 1, window, cx),

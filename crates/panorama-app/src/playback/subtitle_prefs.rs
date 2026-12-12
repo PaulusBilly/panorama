@@ -101,6 +101,8 @@ pub enum Field {
     Delay,
     /// Font size in pixels.
     FontSize,
+    /// Width of the text outline in pixels.
+    Outline,
     /// Vertical position, percent of the video height from the bottom.
     VerticalPosition,
     /// Horizontal padding in pixels.
@@ -117,8 +119,9 @@ pub enum Field {
 
 impl Field {
     /// Every stepper in display order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::TextOpacity,
+        Self::Outline,
         Self::Delay,
         Self::FontSize,
         Self::VerticalPosition,
@@ -135,6 +138,7 @@ impl Field {
             Self::TextOpacity => "Text opacity",
             Self::Delay => "Delay",
             Self::FontSize => "Font size",
+            Self::Outline => "Outline",
             Self::VerticalPosition => "Vertical Position",
             Self::PaddingX => "Horizontal Padding",
             Self::PaddingY => "Vertical Padding",
@@ -156,6 +160,7 @@ impl Field {
             Self::TextOpacity | Self::BoxOpacity | Self::VerticalPosition => (0.0, 100.0),
             Self::Delay => (-10.0, 10.0),
             Self::FontSize => (12.0, 96.0),
+            Self::Outline => (0.0, 3.0),
             Self::PaddingX | Self::PaddingY => (0.0, 64.0),
             Self::LineHeight => (1.0, 2.0),
             Self::BoxRounding => (0.0, 32.0),
@@ -181,7 +186,11 @@ impl Field {
     pub fn suffix(self) -> &'static str {
         match self {
             Self::TextOpacity | Self::BoxOpacity | Self::VerticalPosition => "%",
-            Self::FontSize | Self::PaddingX | Self::PaddingY | Self::BoxRounding => "px",
+            Self::Outline
+            | Self::FontSize
+            | Self::PaddingX
+            | Self::PaddingY
+            | Self::BoxRounding => "px",
             Self::Delay | Self::LineHeight => "",
         }
     }
@@ -221,6 +230,14 @@ pub struct SubtitlePreferences {
     pub text_opacity: f64,
     /// Font size in pixels.
     pub font_size: f64,
+    /// Outline width for text cues. Zero leaves the glyphs unchanged.
+    pub outline: f64,
+    /// Glyph outline colour.
+    pub outline_color: Rgb,
+    /// Cue background, with opacity controlled separately.
+    pub box_color: Rgb,
+    /// Draw ASS/SSA dialogue as plain text using this appearance.
+    pub style_ass: bool,
     /// Font weight.
     pub font_weight: FontWeight,
     /// Horizontal padding in pixels.
@@ -239,6 +256,10 @@ pub struct SubtitlePreferences {
     pub vertical_position: f64,
     /// The language last chosen in the panel, turned on for the next film; `None` is off.
     pub language: Option<crate::routes::player::subtitles::Lang>,
+    /// Fallback when there is no track in the primary language.
+    pub secondary_language: Option<crate::routes::player::subtitles::Lang>,
+    /// Restrict the language picker to preferred languages.
+    pub preferred_only: bool,
     /// Where the last track picked in the panel came from, preferred for the next film.
     pub source: Option<crate::routes::player::subtitles::Source>,
 }
@@ -249,6 +270,10 @@ impl Default for SubtitlePreferences {
             text_color: [0xff, 0xff, 0xff],
             text_opacity: 100.0,
             font_size: 38.0,
+            outline: 0.0,
+            outline_color: [0; 3],
+            box_color: [0; 3],
+            style_ass: false,
             font_weight: FontWeight::Regular,
             padding_x: 20.0,
             padding_y: 0.0,
@@ -258,6 +283,8 @@ impl Default for SubtitlePreferences {
             delay: 0.0,
             vertical_position: 15.0,
             language: None,
+            secondary_language: None,
+            preferred_only: false,
             source: None,
         }
     }
@@ -270,6 +297,7 @@ impl SubtitlePreferences {
             Field::TextOpacity => self.text_opacity,
             Field::Delay => self.delay,
             Field::FontSize => self.font_size,
+            Field::Outline => self.outline,
             Field::VerticalPosition => self.vertical_position,
             Field::PaddingX => self.padding_x,
             Field::PaddingY => self.padding_y,
@@ -289,6 +317,7 @@ impl SubtitlePreferences {
             Field::TextOpacity => self.text_opacity = value,
             Field::Delay => self.delay = value,
             Field::FontSize => self.font_size = value,
+            Field::Outline => self.outline = value,
             Field::VerticalPosition => self.vertical_position = value,
             Field::PaddingX => self.padding_x = value,
             Field::PaddingY => self.padding_y = value,
@@ -316,12 +345,25 @@ impl SubtitlePreferences {
                 .filter(|value| value.is_finite())
                 .map_or_else(|| defaults.get(field), |value| field.normalise(value))
         };
-        Self {
-            text_color: record
-                .get("textColor")
+        let color = |name: &str, fallback| {
+            record
+                .get(name)
                 .and_then(Value::as_str)
                 .and_then(parse_hex)
-                .unwrap_or(defaults.text_color),
+                .unwrap_or(fallback)
+        };
+        let language = |name: &str| {
+            record
+                .get(name)
+                .and_then(Value::as_str)
+                .and_then(crate::routes::player::subtitles::Lang::parse)
+        };
+        let enabled = |name: &str| record.get(name).and_then(Value::as_bool).unwrap_or(false);
+        Self {
+            text_color: color("textColor", defaults.text_color),
+            outline_color: color("outlineColor", defaults.outline_color),
+            box_color: color("backgroundColor", defaults.box_color),
+            style_ass: enabled("styleAss"),
             text_opacity: number("textOpacity", Field::TextOpacity),
             font_size: number("fontSizePx", Field::FontSize),
             font_weight: record
@@ -333,13 +375,13 @@ impl SubtitlePreferences {
             padding_y: number("paddingY", Field::PaddingY),
             line_height: number("lineHeight", Field::LineHeight),
             box_opacity: number("backgroundOpacity", Field::BoxOpacity),
+            outline: number("outline", Field::Outline),
             box_rounding: number("borderRadius", Field::BoxRounding),
             delay: 0.0,
             vertical_position: number("verticalPosition", Field::VerticalPosition),
-            language: record
-                .get("language")
-                .and_then(Value::as_str)
-                .and_then(crate::routes::player::subtitles::Lang::parse),
+            language: language("language"),
+            secondary_language: language("secondaryLanguage"),
+            preferred_only: enabled("preferredOnly"),
             source: record
                 .get("source")
                 .and_then(Value::as_str)
@@ -357,6 +399,11 @@ impl SubtitlePreferences {
     pub fn to_bytes(&self) -> Vec<u8> {
         let value = json!({
             "textColor": hex(self.text_color),
+            "outlineColor": hex(self.outline_color),
+            "backgroundColor": hex(self.box_color),
+            "styleAss": self.style_ass,
+            "secondaryLanguage": self.secondary_language.map(|lang| lang.code()),
+            "preferredOnly": self.preferred_only,
             "textOpacity": self.text_opacity,
             "fontSizePx": self.font_size,
             "fontWeight": self.font_weight.name(),
@@ -365,6 +412,7 @@ impl SubtitlePreferences {
             "lineHeight": self.line_height,
             "backgroundOpacity": self.box_opacity,
             "borderRadius": self.box_rounding,
+            "outline": self.outline,
             "verticalPosition": self.vertical_position,
             "language": self.language.map(|lang| lang.code()),
             "source": self.source.as_ref().map(|source| source.key()),

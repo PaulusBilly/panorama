@@ -477,3 +477,21 @@ async fn subtitles_come_from_every_offering_addon_and_failures_add_nothing() {
             .is_empty()
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_connection_failure_does_not_restart_the_stream_deadline() {
+    let fake = Fake::default();
+    let client = client(&fake).await;
+    fake.set(
+        "offline.test",
+        "stream",
+        "tt1",
+        Reply::error(FailureKind::Offline).delayed(15),
+    );
+    let events = client
+        .streams(&[home_addon("offline.test")], Kind::Movie, "tt1")
+        .collect::<Vec<_>>()
+        .await;
+    assert_eq!(events, [StreamsEvent::Failed(FailureKind::Offline)]);
+    assert_eq!(fake.hosts(), ["offline.test"]);
+}

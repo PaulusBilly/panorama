@@ -10,8 +10,6 @@ use gpui::{Div, div, prelude::*, px, relative};
 use panorama_core::addons::Episode;
 use std::time::Duration;
 
-/// How long before the end the next episode is offered.
-const OFFER_SECS: f64 = 30.0;
 /// How long the countdown runs after the episode ends.
 const COUNTDOWN: Duration = Duration::from_secs(10);
 /// Shorter videos are not offered early, so a brief episode is not covered for its whole length.
@@ -29,9 +27,20 @@ pub(super) enum UpNext {
 
 impl UpNext {
     /// `left` is the time remaining of a video `length` long.
-    fn advance(self, left: Option<f64>, length: Option<f64>, ended: bool, now: Instant) -> Self {
-        let closing = left.is_some_and(|left| left <= OFFER_SECS)
-            && length.is_some_and(|length| length >= OFFER_FROM_SECS);
+    fn advance(
+        self,
+        left: Option<f64>,
+        length: Option<f64>,
+        ended: bool,
+        now: Instant,
+        controls: crate::playback::controls::Controls,
+    ) -> Self {
+        if !controls.autoplay {
+            return Self::Hidden;
+        }
+        let closing = left.zip(length).is_some_and(|(left, length)| {
+            length >= OFFER_FROM_SECS && left <= f64::from(controls.popup_seconds).min(length / 2.)
+        });
         match self {
             Self::Dismissed if ended || closing => self,
             Self::Counting(_) if ended => self,
@@ -55,17 +64,24 @@ impl UpNext {
 impl Player {
     /// Keep the card in step with the playhead; the countdown runs out into the next episode.
     pub(super) fn advance_up_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.next.is_none() || !self.up_next_allowed(cx) {
+        if !self.ui.loaded || self.next.is_none() || !self.up_next_allowed(cx) {
+            self.up_next = UpNext::Hidden;
             return;
         }
         let now = Instant::now();
         let (time, duration) = (self.model.time, self.model.duration);
         let left = time.zip(duration).map(|(time, duration)| duration - time);
         let ended = self.model.status == Status::Ended;
-        self.up_next = self.up_next.advance(left, duration, ended, now);
+        self.up_next = self
+            .up_next
+            .advance(left, duration, ended, now, self.controls);
         if let UpNext::Counting(_) = self.up_next {
             if self.up_next.seconds_left(now) == Some(0) {
-                cx.on_next_frame(window, |player, _, cx| player.play_next(cx));
+                cx.on_next_frame(window, |player, _, cx| {
+                    if player.counting_down() && player.model.status == Status::Ended {
+                        player.play_next(cx);
+                    }
+                });
             } else {
                 cx.on_next_frame(window, |_, _, cx| cx.notify());
                 window.request_animation_frame();
@@ -195,14 +211,15 @@ mod tests {
     #[test]
     fn the_card_follows_the_closing_stretch_and_the_end() {
         let now = Instant::now();
-        let at = |state: UpNext, left| state.advance(Some(left), LONG, false, now);
+        let at =
+            |state: UpNext, left| state.advance(Some(left), LONG, false, now, Default::default());
         assert_eq!(at(UpNext::Hidden, 60.0), UpNext::Hidden);
         assert_eq!(at(UpNext::Hidden, 30.0), UpNext::Offered);
         assert_eq!(at(UpNext::Offered, 60.0), UpNext::Hidden, "seeked back");
-        let counting = UpNext::Offered.advance(Some(0.0), LONG, true, now);
+        let counting = UpNext::Offered.advance(Some(0.0), LONG, true, now, Default::default());
         assert_eq!(counting, UpNext::Counting(now));
         assert_eq!(
-            counting.advance(Some(0.0), LONG, true, now + COUNTDOWN),
+            counting.advance(Some(0.0), LONG, true, now + COUNTDOWN, Default::default()),
             counting,
             "the countdown keeps its start"
         );
@@ -210,13 +227,35 @@ mod tests {
     }
 
     #[test]
+    fn the_configured_popup_lead_time_never_forces_autoplay() {
+        let now = Instant::now();
+        let mut controls = crate::playback::controls::Controls {
+            popup_seconds: 15,
+            ..Default::default()
+        };
+        let at =
+            |left, ended, controls| UpNext::Hidden.advance(Some(left), LONG, ended, now, controls);
+        assert_eq!(at(16., false, controls), UpNext::Hidden);
+        assert_eq!(at(15., false, controls), UpNext::Offered);
+        controls.autoplay = false;
+        assert_eq!(at(15., false, controls), UpNext::Hidden);
+        assert_eq!(at(0., true, controls), UpNext::Hidden);
+    }
+
+    #[test]
     fn a_cancel_holds_until_the_viewer_seeks_out_of_the_end() {
         let now = Instant::now();
         let dismissed = UpNext::Dismissed;
-        assert_eq!(dismissed.advance(Some(0.0), LONG, true, now), dismissed);
-        assert_eq!(dismissed.advance(Some(10.0), LONG, false, now), dismissed);
         assert_eq!(
-            dismissed.advance(Some(600.0), LONG, false, now),
+            dismissed.advance(Some(0.0), LONG, true, now, Default::default()),
+            dismissed
+        );
+        assert_eq!(
+            dismissed.advance(Some(10.0), LONG, false, now, Default::default()),
+            dismissed
+        );
+        assert_eq!(
+            dismissed.advance(Some(600.0), LONG, false, now, Default::default()),
             UpNext::Hidden
         );
     }
@@ -224,7 +263,7 @@ mod tests {
     #[test]
     fn a_short_video_is_not_offered_early() {
         let now = Instant::now();
-        let brief = UpNext::Hidden.advance(Some(20.0), Some(60.0), false, now);
+        let brief = UpNext::Hidden.advance(Some(20.0), Some(60.0), false, now, Default::default());
         assert_eq!(brief, UpNext::Hidden);
     }
 

@@ -54,8 +54,14 @@ pub enum Ask {
     StopFilm,
     /// The host is ending the party with friends in it.
     EndParty,
-    /// An invite arrived while already in a party.
-    JoinOther { invite: String, hosting: bool },
+    Quit {
+        restart: bool,
+    },
+    /// A delayed invite can outlive the party that was open when it arrived.
+    JoinOther {
+        invite: String,
+        hosting: Option<bool>,
+    },
     /// The host started a film while this friend was browsing.
     JoinFilm(Box<(FilmDetails, String, Pick)>),
 }
@@ -102,6 +108,13 @@ impl Ask {
                 stay: "Keep watching",
                 destructive: true,
             },
+            Self::Quit { restart } => Wording {
+                title: if *restart { "End the party and restart?" } else { "End the party and quit?" }.into(),
+                body: "Your friends can keep watching on their own. The invite link will stop working.".into(),
+                confirm: if *restart { "End and restart" } else { "End and quit" },
+                stay: "Keep the party",
+                destructive: true,
+            },
             Self::EndParty => Wording {
                 title: "End the party?".into(),
                 body: "Everyone is disconnected and the invite link stops working. Friends can keep watching on their own."
@@ -110,14 +123,21 @@ impl Ask {
                 stay: "Keep the party",
                 destructive: true,
             },
-            Self::JoinOther { hosting: true, .. } => Wording {
+            Self::JoinOther { hosting: None, .. } => Wording {
+                title: "Join a watch party?".into(),
+                body: "You received a watch party invite. Joining will stop anything you’re playing.".into(),
+                confirm: "Join party",
+                stay: "Not now",
+                destructive: false,
+            },
+            Self::JoinOther { hosting: Some(true), .. } => Wording {
                 title: "End your party and join?".into(),
                 body: "Joining this invite ends the party you're hosting for everyone in it.".into(),
                 confirm: "End and join",
                 stay: "Keep my party",
                 destructive: true,
             },
-            Self::JoinOther { hosting: false, .. } => Wording {
+            Self::JoinOther { hosting: Some(false), .. } => Wording {
                 title: "Switch parties?".into(),
                 body: "Joining this invite takes you out of the party you're in.".into(),
                 confirm: "Switch parties",
@@ -175,6 +195,23 @@ impl PartyPrompt {
         }
     }
 
+    pub(crate) fn asks_about(&self, incoming: &str) -> bool {
+        matches!(&self.ask, Some(Ask::JoinOther { invite, .. }) if crate::party::handoff::same_party(invite, incoming))
+    }
+
+    pub(crate) fn obsolete(&self, state: &crate::app_state::AppState) -> bool {
+        match &self.ask {
+            Some(Ask::JoinFilm(_) | Ask::StopFilm) => state
+                .active_party()
+                .and_then(|party| party.media())
+                .is_none(),
+            Some(Ask::EndParty | Ask::LeaveToHost(_) | Ask::LeaveToPlay(_)) => {
+                state.active_party().is_none()
+            }
+            _ => false,
+        }
+    }
+
     /// The party moved on while it asked to join a film, so it asks about the newer one.
     pub(crate) fn swap_film(&mut self, next: Ask, cx: &mut Context<Self>) {
         if matches!(self.ask, Some(Ask::JoinFilm(_))) {
@@ -185,10 +222,11 @@ impl PartyPrompt {
     }
 
     fn answer(&mut self, yes: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let ask = self.ask.take().filter(|_| yes);
-        let back = self.back.take().filter(|_| !yes);
         let shell = self.shell.clone();
         let _ = shell.update(cx, |shell, cx| {
+            shell.collect_handoff(Some(self), cx);
+            let ask = self.ask.take().filter(|_| yes);
+            let back = self.back.take().filter(|_| !yes);
             shell.answer_party_prompt(ask, back, window, cx)
         });
         cx.stop_propagation();
@@ -390,6 +428,27 @@ impl AppShell {
         asks
     }
 
+    pub(crate) fn request_quit(
+        &mut self,
+        restart: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.read(cx).closing || self.prompt.is_some() {
+            return;
+        }
+        if self
+            .state
+            .read(cx)
+            .active_party()
+            .is_some_and(|party| party.view.is_host())
+        {
+            self.ask_party(Ask::Quit { restart }, window, cx);
+        } else {
+            self.finish_quit(restart, cx);
+        }
+    }
+
     /// Leaves the party, asking first when that ends it for friends.
     pub(crate) fn leave_or_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.host_with_friends(cx) {
@@ -401,6 +460,9 @@ impl AppShell {
 
     pub(crate) fn ask_party(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
         let shell = cx.weak_entity();
+        if self.prompt.is_some() || self.state.read(cx).closing {
+            return;
+        }
         self.prompt = Some(cx.new(|cx| PartyPrompt::new(shell, ask, window, cx)));
         cx.notify();
     }
@@ -440,6 +502,7 @@ impl AppShell {
                 }
                 self.leave_party_route(window, cx);
             }
+            Some(Ask::Quit { restart }) => self.finish_quit(restart, cx),
             Some(Ask::EndParty) => self.state.update(cx, |state, cx| state.leave_party(cx)),
             Some(Ask::JoinOther { invite, .. }) => {
                 if let Err(error) = self.join_party_now(&invite, None, window, cx) {
@@ -460,6 +523,7 @@ impl AppShell {
             }
             _ => cx.notify(),
         }
+        self.offer_pending_invite(window, cx);
     }
 }
 
@@ -502,7 +566,27 @@ mod tests {
     }
 
     #[test]
+    fn delayed_invite_uses_the_current_partys_consequences() {
+        for (hosting, confirm, destructive) in [
+            (Some(true), "End and join", true),
+            (Some(false), "Switch parties", false),
+            (None, "Join party", false),
+        ] {
+            let words = Ask::JoinOther {
+                invite: String::new(),
+                hosting,
+            }
+            .wording();
+            assert_eq!(words.confirm, confirm);
+            assert_eq!(words.destructive, destructive);
+        }
+    }
+
+    #[test]
     fn only_questions_that_end_something_for_others_look_destructive() {
+        for restart in [true, false] {
+            assert!(Ask::Quit { restart }.wording().destructive);
+        }
         assert!(Ask::EndParty.wording().destructive);
         assert!(Ask::StopFilm.wording().destructive);
         let film = crate::fixtures::films().remove(0);

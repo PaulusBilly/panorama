@@ -53,29 +53,33 @@ impl Channels {
 /// Video output colour handling.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Video {
-    /// Pass the source colours to the display.
+    /// Use the renderer and display defaults.
     Auto,
     /// Map to SDR (BT.709 / BT.1886).
     Sdr,
+    /// Request source colour signalling even when display detection is unavailable.
+    Hdr,
 }
 
 impl Video {
     /// The select items in display order.
-    pub const ALL: [Self; 2] = [Self::Auto, Self::Sdr];
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Sdr, Self::Hdr];
 
     /// The stored name.
     pub fn name(self) -> &'static str {
         match self {
             Self::Auto => "auto",
             Self::Sdr => "sdr",
+            Self::Hdr => "hdr",
         }
     }
 
     /// The select label.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Auto => "Auto",
-            Self::Sdr => "SDR",
+            Self::Auto => "Automatic",
+            Self::Sdr => "SDR compatibility",
+            Self::Hdr => "Native HDR",
         }
     }
 
@@ -250,16 +254,31 @@ pub fn properties(
             4,
             (
                 "target-colorspace-hint",
-                text(if sdr { "no" } else { "auto" }),
+                text(match settings.video {
+                    Video::Auto => "auto",
+                    Video::Sdr => "no",
+                    Video::Hdr => "yes",
+                }),
             ),
         );
+        // macvk uses source-dynamic at startup. D3D11 defaults to the display
+        // target, which must be restored after leaving native passthrough.
+        properties.push((
+            "target-colorspace-hint-mode",
+            text(
+                if cfg!(target_os = "macos") || settings.video == Video::Hdr {
+                    "source-dynamic"
+                } else {
+                    "target"
+                },
+            ),
+        ));
     }
     properties
 }
 
-/// Whether this build's renderer takes `target-colorspace-hint`: the d3d11 backend of the
-/// Windows build (`gpu-api=d3d11` in the panorama-mpv options).
-pub const HINT_SUPPORTED: bool = cfg!(windows);
+/// Both D3D11 and macvk support swapchain colour signalling.
+pub const HINT_SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));
 
 /// Settings against the devices now present: a saved device that vanished falls back to the
 /// system default with a notice (`poll`/`initialize` in the controller).

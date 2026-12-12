@@ -251,10 +251,18 @@ impl AddonClient {
                         };
                         // A quick failure, as a dropped connection, gets one more try; a
                         // timeout does not, since a second wait would double it.
+                        let started = tokio::time::Instant::now();
                         let answer = match ask().await {
-                            Err(FailureKind::Offline | FailureKind::Network) => {
+                            Err(FailureKind::Offline | FailureKind::Network)
+                                if started.elapsed() < Duration::from_secs(5) =>
+                            {
                                 tokio::time::sleep(Duration::from_secs(1)).await;
-                                ask().await
+                                tokio::time::timeout_at(
+                                    started + Duration::from_secs(STREAM_SECONDS),
+                                    ask(),
+                                )
+                                .await
+                                .unwrap_or(Err(FailureKind::Timeout))
                             }
                             answer => answer,
                         };

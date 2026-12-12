@@ -1,13 +1,15 @@
 //! "Installed": rows in account order with move, configure and remove controls.
 use super::{
     Addons, Slot,
+    actions::ROW_STRIDE,
     model::{InstalledRow, RowPending, Screen, error_copy},
-    widgets::{View, logo, panel, section, spinner, tnum},
+    widgets::{View, logo, panel, section_title, spinner, tnum},
 };
 use crate::{
+    a11y,
     alert_row::AlertRow,
     button::{Button, Icon},
-    theme::Typography,
+    theme::{Typography, focus_ring},
 };
 use gpui::{Context, Div, KeyDownEvent, Window, div, prelude::*, px};
 use panorama_core::addons::Health;
@@ -22,10 +24,81 @@ impl Addons {
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = view.theme;
-        let count = self.rows.len();
-        let trailing = (current == Screen::Ready)
-            .then(|| format!("{count} addon{}", if count == 1 { "" } else { "s" }));
-        let section = section(view, "Installed", trailing);
+        let count = self.rows.len().saturating_sub(self.leaving.len());
+        let ready = current == Screen::Ready;
+        let mut header = div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(section_title(theme, "Installed"));
+        if ready {
+            header = header
+                .child(
+                    div()
+                        .body()
+                        .font_features(tnum())
+                        .text_color(theme.ink_muted)
+                        .child(count.to_string()),
+                )
+                .child(div().flex_1());
+            if count > 0 {
+                let checking = self.state.read(cx).checking_addons();
+                let check = self.handle(Slot::Check, cx);
+                header = header.child(
+                    Button::glass(
+                        "check-addons",
+                        if checking { "Checking" } else { "Check status" },
+                    )
+                    .leading(Icon::Retry)
+                    .compact()
+                    .busy(checking)
+                    .reduced_motion(view.reduced)
+                    .focus(&check, view.keyboard)
+                    .tab_stop(view.active)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.update(cx, |state, cx| {
+                            if !state.checking_addons() {
+                                state.check_addons(std::time::Duration::ZERO, cx);
+                                cx.notify();
+                            }
+                        });
+                    })),
+                );
+            }
+            if count > 1 {
+                let focus = self.handle(Slot::Reorder, cx);
+                let toggle = if self.reordering {
+                    Button::primary("reorder", "Done")
+                } else {
+                    Button::glass("reorder", "Reorder")
+                };
+                header = header.child(
+                    toggle
+                        .compact()
+                        .focus(&focus, view.keyboard)
+                        .tab_stop(view.active)
+                        .disabled(
+                            self.busy_rows()
+                                || self
+                                    .rows
+                                    .iter()
+                                    .any(|row| row.pending == RowPending::ConfirmRemove),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.reordering = !this.reordering;
+                            cx.notify();
+                        })),
+                );
+            }
+        }
+        let section = div()
+            .mt(px(32.))
+            .child(header)
+            .when(self.reordering, |section| {
+                section.child(div().mt(px(10.)).body().text_color(theme.ink_muted).child(
+                    "Move addons up or down to set their priority. Changes save automatically.",
+                ))
+            });
         match current {
             Screen::Loading => section.child(skeletons(view)),
             Screen::Failed => {
@@ -44,6 +117,13 @@ impl Addons {
                     .render(cx.listener(|this, _, _, cx| this.reload(cx))),
                 )
             }
+            Screen::Ready if count == 0 && self.leaving.is_empty() => section.child(
+                panel(theme)
+                    .py(px(20.))
+                    .body()
+                    .text_color(theme.ink_muted)
+                    .child("No addons installed. Paste a link above to preview your first addon."),
+            ),
             _ => {
                 let now = Instant::now();
                 let rows = self.rows.clone();
@@ -51,11 +131,39 @@ impl Addons {
                 let mut list = panel(theme)
                     .id("addon-list")
                     .role(gpui::Role::List)
-                    .aria_label("Installed addons");
+                    .aria_label("Installed addons")
+                    .when(self.reordering, |list| {
+                        list.on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                            if event.keystroke.key == "escape" {
+                                this.reordering = false;
+                                this.handle(Slot::Reorder, cx).focus(window, cx);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        }))
+                    });
                 for (index, row) in rows.iter().enumerate() {
                     list = list.child(self.render_row(index, last, row, now, view, window, cx));
                 }
-                section.child(list)
+                let state = self.state.read(cx);
+                let results = rows
+                    .iter()
+                    .filter(|row| !self.leaving.contains(&row.key))
+                    .filter_map(|row| state.addon_health.get(&row.key).copied());
+                let (summary, help) = status_summary(results, state.checking_addons());
+                section
+                    .child(list)
+                    .child(a11y::status("addon-health-summary", summary))
+                    .when_some(help, |section, text| {
+                        section.child(
+                            div()
+                                .mt(px(12.))
+                                .body()
+                                .text_size(px(14.))
+                                .text_color(theme.ink_muted)
+                                .child(text),
+                        )
+                    })
             }
         }
     }
@@ -85,8 +193,9 @@ impl Addons {
         let capabilities = row
             .capabilities
             .iter()
-            .map(|capability| capability.label().to_uppercase())
-            .collect::<Vec<_>>();
+            .map(|capability| capability.label())
+            .collect::<Vec<_>>()
+            .join("  ·  ");
         let mut column = div()
             .flex_1()
             .min_w_0()
@@ -107,7 +216,7 @@ impl Addons {
                     )
                     .child(
                         div()
-                            .caption()
+                            .label()
                             .flex_shrink_0()
                             .font_features(tnum())
                             .text_color(theme.ink_muted)
@@ -116,53 +225,69 @@ impl Addons {
             )
             .child(
                 div()
-                    .mt(px(4.0))
-                    .caption()
-                    .text_color(theme.ink_muted)
-                    .flex()
-                    .gap(px(12.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .children(capabilities),
+                    .mt(px(4.))
+                    .body()
+                    .text_size(px(14.))
+                    .text_color(theme.ink.opacity(0.76))
+                    .truncate()
+                    .child(capabilities),
             );
-        let health = self.state.read(cx).addon_health.get(&row.key).copied();
-        if let Some((text, trouble)) = health.map(health_line) {
-            column = column.child(
-                div()
-                    .id(("row-health", index))
-                    .mt(px(4.0))
-                    .caption()
-                    .text_color(if trouble {
-                        theme.danger
-                    } else {
-                        theme.ink_muted
-                    })
-                    .child(text),
-            );
-        }
+        let state = self.state.read(cx);
+        let health = state.addon_health.get(&row.key).copied();
+        let (text, trouble) = health.map(health_line).unwrap_or_else(|| {
+            if state.checking_addons() {
+                ("Checking", false)
+            } else {
+                ("Not checked", false)
+            }
+        });
+        let dot = if trouble {
+            theme.danger
+        } else if health.is_some() {
+            crate::theme::hex(0x62c99b)
+        } else {
+            theme.ink_muted
+        };
+        let status = div()
+            .id(("row-health", index))
+            .flex_none()
+            .w(px(132.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .label()
+            .text_size(px(14.))
+            .text_color(if trouble {
+                theme.danger
+            } else {
+                theme.ink.opacity(0.82)
+            })
+            .child(div().size(px(8.)).rounded_full().bg(dot))
+            .child(text);
         if let RowPending::Error(error) = row.pending {
             column = column.child(
                 div()
                     .id(("row-error", index))
                     .mt(px(4.0))
-                    .caption()
+                    .label()
                     .text_color(theme.danger)
                     .role(gpui::Role::Alert)
                     .child(error_copy(&error)),
             );
         }
-        let controls = self.controls(index, last, row, view, cx);
+        let controls = self.controls(index, last, row, view, window, cx);
         div()
             .id(("addon-row", index))
+            .role(gpui::Role::ListItem)
             .relative()
             .top(px(slide))
             .opacity(present)
             .when(leaving, |outer| {
-                outer.h(px(76.0 * present)).overflow_hidden()
+                outer.h(px(ROW_STRIDE * present)).overflow_hidden()
             })
             .child(
                 div()
-                    .min_h(px(76.0))
+                    .min_h(px(ROW_STRIDE))
                     .py(px(16.0))
                     .when(index != last, |row| {
                         row.border_b_1().border_color(theme.rule)
@@ -172,7 +297,17 @@ impl Addons {
                     .gap(px(16.0))
                     .child(logo(40.0, &row.name, image, false, theme))
                     .child(column)
-                    .child(controls),
+                    .when(!matches!(row.pending, RowPending::ConfirmRemove), |r| {
+                        r.child(status)
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .justify_end()
+                            .min_w(px(204.))
+                            .child(controls),
+                    ),
             )
     }
 
@@ -182,6 +317,7 @@ impl Addons {
         last: usize,
         row: &InstalledRow,
         view: View,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = view.theme;
@@ -209,7 +345,7 @@ impl Addons {
                             .child(format!("Remove {name}?")),
                     )
                     .child(
-                        Button::primary(("addon-confirm", index), "Remove")
+                        Button::danger(("addon-confirm", index), "Remove")
                             .compact()
                             .aria_label(format!("Remove {name}"))
                             .focus(&confirm, view.keyboard)
@@ -232,12 +368,12 @@ impl Addons {
                 .child(spinner(14.0, theme.ink_muted, view))
                 .child(div().label().text_color(theme.ink_muted).child("Removing")),
             _ => {
-                let up = self.handle(Slot::Up(key.clone()), cx);
-                let down = self.handle(Slot::Down(key.clone()), cx);
-                let (up_key, down_key) = (key.clone(), key.clone());
-                let idle = !self.busy_rows();
-                let mut strip =
-                    strip
+                if self.reordering {
+                    let up = self.handle(Slot::Up(key.clone()), cx);
+                    let down = self.handle(Slot::Down(key.clone()), cx);
+                    let (up_key, down_key) = (key.clone(), key.clone());
+                    let idle = !self.busy_rows();
+                    return strip
                         .child(
                             Button::round(
                                 ("addon-up", index),
@@ -266,6 +402,8 @@ impl Addons {
                                 move |this, _, _, cx| this.move_by(down_key.clone(), 1, cx),
                             )),
                         );
+                }
+                let mut strip = strip;
                 if row.configurable {
                     let focus = self.handle(Slot::Configure(key.clone()), cx);
                     let configure_key = key.clone();
@@ -280,24 +418,36 @@ impl Addons {
                     );
                 }
                 if row.protected {
-                    strip.child(
-                        div()
-                            .caption()
-                            .text_color(theme.ink_muted)
-                            .child("Built in"),
-                    )
+                    strip.child(div().label().text_color(theme.ink_muted).child("Built in"))
                 } else {
                     let focus = self.handle(Slot::Remove(key.clone()), cx);
-                    strip.child(
-                        Button::glass(("addon-remove", index), "Remove")
-                            .compact()
-                            .aria_label(format!("Remove {name}"))
-                            .focus(&focus, view.keyboard)
-                            .tab_stop(view.active)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.ask_remove(&key, window, cx)
-                            })),
-                    )
+                    let remove = div()
+                        .id(("addon-remove", index))
+                        .role(gpui::Role::Button)
+                        .aria_label(format!("Remove {name}"))
+                        .cursor_pointer()
+                        .h(px(32.))
+                        .px(px(12.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .label()
+                        .text_color(theme.ink_muted)
+                        .hover(|s| s.bg(theme.danger.opacity(0.14)).text_color(theme.danger))
+                        .active(|s| s.bg(theme.danger.opacity(0.24)))
+                        .child("Remove")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.ask_remove(&key, window, cx)
+                        }));
+                    strip.child(focus_ring(
+                        remove,
+                        &focus,
+                        theme,
+                        view.active,
+                        view.keyboard,
+                        16.,
+                        window,
+                    ))
                 }
             }
         }
@@ -324,16 +474,41 @@ impl Addons {
     }
 }
 
+fn status_summary(
+    results: impl Iterator<Item = Health>,
+    checking: bool,
+) -> (String, Option<&'static str>) {
+    if checking {
+        return ("Checking addon connections.".into(), None);
+    }
+    let mut total = 0;
+    let mut reachable = 0;
+    let mut unreachable = false;
+    for health in results {
+        total += 1;
+        reachable += usize::from(health == Health::Reachable);
+        unreachable |= health == Health::Unreachable;
+    }
+    if total == 0 {
+        return ("No connection results yet.".into(), None);
+    }
+    let help = if unreachable {
+        Some("If an addon stays unreachable, try another network and check its status again.")
+    } else if reachable < total {
+        Some("An addon server is having trouble. Check again in a few minutes.")
+    } else {
+        None
+    };
+    (format!("{reachable} of {total} addons reachable."), help)
+}
+
 /// What the last check found for an addon's server, and whether that's a problem.
 pub(super) fn health_line(health: Health) -> (&'static str, bool) {
     match health {
         Health::Reachable => ("Reachable", false),
-        Health::Unreachable => (
-            "Can't reach this addon. This network may be blocking it.",
-            true,
-        ),
-        Health::Slow => ("Didn't answer within 8 seconds.", true),
-        Health::Failing => ("Its server answered with an error.", true),
+        Health::Unreachable => ("Unreachable", true),
+        Health::Slow => ("Timed out (20s)", true),
+        Health::Failing => ("Server error", true),
     }
 }
 
@@ -344,7 +519,7 @@ fn skeletons(view: View) -> gpui::Stateful<Div> {
     for index in 0..3 {
         list = list.child(
             div()
-                .min_h(px(76.0))
+                .min_h(px(ROW_STRIDE))
                 .py(px(16.0))
                 .when(index != 2, |row| row.border_b_1().border_color(theme.rule))
                 .flex()
@@ -367,6 +542,25 @@ fn skeletons(view: View) -> gpui::Stateful<Div> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checks_announce_only_completed_results_and_offer_one_next_step() {
+        let results = [Health::Reachable, Health::Slow, Health::Unreachable];
+        assert_eq!(status_summary(results.into_iter(), true).1, None);
+        let (summary, help) = status_summary(results.into_iter(), false);
+        assert_eq!(summary, "1 of 3 addons reachable.");
+        assert!(help.unwrap().contains("network"));
+        assert!(
+            status_summary([Health::Reachable].into_iter(), false)
+                .1
+                .is_none()
+        );
+        assert!(
+            status_summary([Health::Failing].into_iter(), false)
+                .1
+                .is_some()
+        );
+    }
 
     #[test]
     fn only_a_server_that_fails_reads_as_a_problem() {

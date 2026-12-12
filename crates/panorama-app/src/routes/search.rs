@@ -140,7 +140,12 @@ impl Search {
             return;
         }
         // Enter again on the same words keeps what's there; only a failed search runs again.
-        if !needs_search(&value, &self.query, self.request.is_some(), self.error.is_some()) {
+        if !needs_search(
+            &value,
+            &self.query,
+            self.request.is_some(),
+            self.error.is_some(),
+        ) {
             return;
         }
         self.record(value, cx);
@@ -430,16 +435,14 @@ impl Render for Search {
                 cx,
             ));
         } else if self.loading && self.grid.films.is_empty() {
-            section = section.child(
-                div().pt(px(96.0)).flex().justify_center().child(
-                    crate::cascade_loader::render(
-                        self.loading_since.elapsed().as_secs_f32(),
-                        view.reduced,
-                        theme.ink_muted,
-                        0.4,
-                    ),
+            section = section.child(div().pt(px(96.0)).flex().justify_center().child(
+                crate::cascade_loader::render(
+                    self.loading_since.elapsed().as_secs_f32(),
+                    view.reduced,
+                    theme.ink_muted,
+                    0.4,
                 ),
-            );
+            ));
         } else if !self.query.is_empty() || recent {
             let top = -f32::from(self.scroll.offset().y);
             let offset = Self::grid_top(view.width) - top;

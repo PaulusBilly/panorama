@@ -15,7 +15,7 @@ use panorama_core::addons::{
 use std::time::{Duration, Instant};
 
 /// Distance a swapped row travels: its height, the rule included.
-const ROW_STRIDE: f32 = 76.0;
+pub(super) const ROW_STRIDE: f32 = 84.0;
 
 impl Addons {
     /// Run `work` against a oneshot reply and hand its value to `then` on the UI thread.
@@ -57,6 +57,8 @@ impl Addons {
             return;
         }
         self.seeded = true;
+        self.reordering =
+            self.args.fixtures && self.args.addons_reorder && !self.args.addons_confirm_remove;
         if self.args.addons_confirm_remove
             && let Some(row) = self.rows.get_mut(1)
         {

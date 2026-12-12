@@ -81,6 +81,8 @@ pub enum HostInput {
     },
     /// Leave the lobby: the party plays once everyone is ready. Nothing to start before media.
     Start,
+    /// Leave the lobby as soon as the host is ready.
+    StartAnyway,
     /// The host left the film. Members close it and wait in the lobby until the next `SetMedia`.
     Stop,
     /// The host's player changed track, or named its tracks for new media. Send it after
@@ -157,6 +159,7 @@ enum Phase {
     /// Everyone opens the media paused; the party starts once all are ready.
     WaitingForReady {
         since: i64,
+        skip_guests: bool,
     },
     Playing,
     Paused,
@@ -341,11 +344,14 @@ impl HostSession {
                 }
             }
             HostInput::SetMedia { media, at } => self.load(now_ms, media, at, &mut out),
-            HostInput::Start => {
+            HostInput::Start | HostInput::StartAnyway => {
                 if let Some(showing) = &mut self.showing
                     && showing.phase == Phase::Lobby
                 {
-                    let ready = Phase::WaitingForReady { since: now_ms };
+                    let ready = Phase::WaitingForReady {
+                        since: now_ms,
+                        skip_guests: matches!(input, HostInput::StartAnyway),
+                    };
                     showing.set(now_ms, ready, showing.anchor_position, self.host.duration);
                 }
             }
@@ -491,6 +497,13 @@ impl HostSession {
             ] {
                 out.push(HostOutput::Send { conn, msg });
             }
+        } else if self.revision > 0 {
+            out.push(HostOutput::Send {
+                conn,
+                msg: Down::Stop {
+                    revision: self.revision,
+                },
+            });
         }
         self.notify(NoticeKind::Joined, name, None, out);
     }
@@ -535,7 +548,10 @@ impl HostSession {
         let phase = match self.showing.as_ref().map(|showing| showing.phase) {
             None | Some(Phase::Lobby) => Phase::Lobby,
             Some(Phase::Paused) => Phase::Paused,
-            Some(_) => Phase::WaitingForReady { since: now },
+            Some(_) => Phase::WaitingForReady {
+                since: now,
+                skip_guests: false,
+            },
         };
         self.tracks = None;
         self.switched_ms = None;
@@ -589,7 +605,10 @@ impl HostSession {
         let position = showing.playback().expected_at(now);
         let (phase, position, kind) = match (action, showing.phase) {
             (Action::Play, Phase::Paused) if unready => (
-                Phase::WaitingForReady { since: now },
+                Phase::WaitingForReady {
+                    since: now,
+                    skip_guests: false,
+                },
                 position,
                 NoticeKind::Played,
             ),
@@ -601,7 +620,10 @@ impl HostSession {
                 Action::Seek { to },
                 Phase::Playing | Phase::WaitingFor { .. } | Phase::WaitingForReady { .. },
             ) if self.settings.wait_for_everyone => (
-                Phase::WaitingForReady { since: now },
+                Phase::WaitingForReady {
+                    since: now,
+                    skip_guests: false,
+                },
                 to,
                 NoticeKind::Seeked,
             ),
@@ -645,8 +667,8 @@ impl HostSession {
         let mut notices = Vec::new();
         let mut stopped_at = None;
         let next = match phase {
-            Phase::WaitingForReady { since } => {
-                let timed_out = now - since > READY_TIMEOUT_MS;
+            Phase::WaitingForReady { since, skip_guests } => {
+                let timed_out = skip_guests || now - since > READY_TIMEOUT_MS;
                 let anchor = self.showing.as_ref().map(|showing| showing.anchor_position);
                 let (mut friends_held, mut host_held) = (false, false);
                 for member in self

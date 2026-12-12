@@ -89,8 +89,7 @@ impl Render for AppShell {
         let route = self.history.current();
         let account = self.state.read(cx).account.clone();
         let update = (self.state.read(cx).update.as_ref()).map(|ready| ready.version.clone());
-        let in_party =
-            (self.state.read(cx).party.as_ref()).is_some_and(|party| party.view.ended().is_none());
+        let in_party = self.state.read(cx).active_party().is_some();
         let sidebar = route.has_sidebar().then(|| {
             self.sidebar.render(
                 route.destination(),
@@ -125,9 +124,8 @@ impl Render for AppShell {
                 .render(view, &account, update.as_deref(), anchor, window, cx)
         });
         let pill = (!matches!(route, Route::Player { .. }) && self.lobby.is_none())
-            .then(|| self.state.read(cx).party.as_ref())
+            .then(|| self.state.read(cx).active_party())
             .flatten()
-            .filter(|party| party.view.ended().is_none())
             .map(|party| {
                 let label = party.pill_label();
                 div()
@@ -147,7 +145,7 @@ impl Render for AppShell {
         let join = self
             .join
             .visible(self.reduced_motion)
-            .then(|| self.join_popover(view, in_party, window, cx));
+            .then(|| self.join_popover(view, window, cx));
         div()
             .id("panorama-shell")
             .relative()
@@ -177,6 +175,21 @@ impl Render for AppShell {
             })
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|shell, event: &KeyDownEvent, window, cx| {
+                if shell.state.read(cx).closing {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                if event.keystroke.key == "q"
+                    && (event.keystroke.modifiers.platform || event.keystroke.modifiers.control)
+                    && !event.keystroke.modifiers.alt
+                    && !event.keystroke.modifiers.shift
+                {
+                    shell.request_quit(false, window, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 if crate::routes::player::pointer::is_sentinel(event) {
                     // The idle-pointer hide key: consumed here, seen by nothing else.
                     window.prevent_default();
@@ -264,5 +277,18 @@ impl Render for AppShell {
             .when_some(self.lobby.clone(), |shell, lobby| shell.child(lobby))
             .when_some(self.login.clone(), |shell, login| shell.child(login))
             .when_some(self.prompt.clone(), |shell, prompt| shell.child(prompt))
+            .when(self.state.read(cx).closing, |shell| {
+                shell.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .bg(self.theme.scrim.opacity(0.72))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child("Closing Panorama…"),
+                )
+            })
     }
 }

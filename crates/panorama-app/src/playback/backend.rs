@@ -11,11 +11,9 @@ use panorama_core::{
     media::{
         MediaError,
         policy::BufferingSample,
-        proxy::{MediaProxy, ProxyOptions, SessionHandle},
+        proxy::{MediaProxy, SessionHandle},
     },
-    torrent::{
-        CancellationToken, TorrentEngine, TorrentError, TorrentOptions, TorrentStats, TorrentStream,
-    },
+    torrent::{CancellationToken, TorrentEngine, TorrentError, TorrentStats, TorrentStream},
 };
 use panorama_mpv::{
     CacheState, MpvLibrary, Player, PlayerEvent, PlayerOptions, RawWindow, SeekMode,
@@ -43,6 +41,9 @@ pub trait Backend: Send + Sync + 'static {
 }
 
 pub trait Playback: Send {
+    fn local_stream(&self) -> Option<&str> {
+        None
+    }
     fn load(
         &mut self,
         window: Option<RawWindow>,
@@ -65,23 +66,29 @@ pub trait Playback: Send {
 }
 
 pub struct NativeBackend {
-    directory: PathBuf,
+    services: std::sync::Weak<crate::services::Services>,
     file: Option<PathBuf>,
     diagnostics: bool,
+    stats: OnceCell<Option<super::diagnostics::Diagnostics>>,
     library: OnceCell<MpvLibrary>,
     proxy: Mutex<Option<MediaProxy>>,
-    torrent: OnceCell<Arc<TorrentEngine>>,
+    torrent: Mutex<Option<Arc<TorrentEngine>>>,
 }
 
 impl NativeBackend {
-    pub fn new(directory: PathBuf, file: Option<PathBuf>, diagnostics: bool) -> Self {
+    pub fn new(
+        services: std::sync::Weak<crate::services::Services>,
+        file: Option<PathBuf>,
+        diagnostics: bool,
+    ) -> Self {
         Self {
-            directory,
+            services,
             file,
             diagnostics,
+            stats: OnceCell::new(),
             library: OnceCell::new(),
             proxy: Mutex::new(None),
-            torrent: OnceCell::new(),
+            torrent: Mutex::new(None),
         }
     }
 
@@ -114,10 +121,32 @@ impl Backend for NativeBackend {
             } else {
                 None
             };
+            let services = self
+                .services
+                .upgrade()
+                .ok_or(PlaybackError::SourceUnavailable)?;
             let library = self.library().await?;
+            let (settings, cache_dir) = tokio::task::spawn_blocking({
+                let services = services.clone();
+                move || {
+                    let settings = services.settings();
+                    let dir = settings.available_cache_dir(&services.data_dir);
+                    (settings, dir)
+                }
+            })
+            .await
+            .map_err(|_| PlaybackError::Unknown)?;
             if cancel.is_cancelled() {
                 return Err(PlaybackError::SourceUnavailable);
             }
+            let stats = self
+                .stats
+                .get_or_init(|| async {
+                    services.addons.as_ref()?;
+                    super::diagnostics::Diagnostics::start(services.data_dir.clone())
+                })
+                .await
+                .clone();
             let (url, transport) = if let Some(file) = &self.file {
                 let path = file.clone();
                 let path = tokio::task::spawn_blocking(move || path.canonicalize())
@@ -129,14 +158,26 @@ impl Backend for NativeBackend {
                 match resolved.ok_or(PlaybackError::SourceUnavailable)? {
                     ResolvedSource::Http(source) => {
                         let mut slot = self.proxy.lock().await;
+                        if cancel.is_cancelled() {
+                            return Err(PlaybackError::SourceUnavailable);
+                        }
+                        let options = settings.proxy_options(&cache_dir);
+                        if slot
+                            .as_ref()
+                            .is_some_and(|proxy| !proxy.matches_options(&options))
+                            && let Some(mut old) = slot.take()
+                        {
+                            old.close().await;
+                        }
                         if slot.is_none() {
-                            let mut options = ProxyOptions::default();
-                            options.cache.directory = self.directory.join("media-cache");
                             *slot = Some(
                                 MediaProxy::start(options, None)
                                     .await
                                     .map_err(media_error)?,
                             );
+                            if let (Some(proxy), Some(log)) = (slot.as_ref(), stats.clone()) {
+                                proxy.set_event_sink(Some(Arc::new(move |event| log.proxy(event))));
+                            }
                         }
                         if cancel.is_cancelled() {
                             return Err(PlaybackError::SourceUnavailable);
@@ -144,21 +185,31 @@ impl Backend for NativeBackend {
                         let session = slot
                             .as_mut()
                             .ok_or(PlaybackError::Network)?
-                            .create_session(source)
+                            .create_session_with_resolver(
+                                source,
+                                source::refresh(&services, &selection),
+                            )
                             .await
                             .map_err(media_error)?;
                         (session.url.clone(), Transport::Http(session))
                     }
                     ResolvedSource::Torrent(source) => {
-                        let engine = self
-                            .torrent
-                            .get_or_init(|| async {
-                                Arc::new(TorrentEngine::new(TorrentOptions {
-                                    cache_dir: self.directory.join("torrent-cache"),
-                                    ..Default::default()
-                                }))
-                            })
-                            .await;
+                        let options = settings.torrent_options(&cache_dir);
+                        let engine = {
+                            let mut slot = self.torrent.lock().await;
+                            if cancel.is_cancelled() {
+                                return Err(PlaybackError::SourceUnavailable);
+                            }
+                            if slot
+                                .as_ref()
+                                .is_some_and(|engine| !engine.matches_options(&options))
+                                && let Some(old) = slot.take()
+                            {
+                                old.shutdown().await.map_err(torrent_error)?;
+                            }
+                            slot.get_or_insert_with(|| Arc::new(TorrentEngine::new(options)))
+                                .clone()
+                        };
                         let stream = engine
                             .open(source, cancel.clone())
                             .await
@@ -167,7 +218,7 @@ impl Backend for NativeBackend {
                     }
                 }
             };
-            let fonts = self.directory.join("fonts");
+            let fonts = services.data_dir.join("fonts");
             let fonts = tokio::task::spawn_blocking(move || {
                 crate::assets::write_fonts(&fonts).map(|()| fonts)
             })
@@ -176,6 +227,8 @@ impl Backend for NativeBackend {
             .and_then(Result::ok);
             let playback: Box<dyn Playback> = Box::new(NativePlayback {
                 library,
+                hardware: settings.hardware,
+                device: settings.device,
                 fonts,
                 url,
                 transport,
@@ -184,6 +237,8 @@ impl Backend for NativeBackend {
                 cancel,
                 shutdown: false,
                 diagnostics: self.diagnostics,
+                stats,
+                last_sample: std::cell::Cell::new(None),
                 pending_seek: None,
                 reported_time: false,
                 close_started: None,
@@ -199,7 +254,7 @@ impl Backend for NativeBackend {
             if let Some(mut proxy) = self.proxy.lock().await.take() {
                 proxy.close().await;
             }
-            if let Some(engine) = self.torrent.get() {
+            if let Some(engine) = self.torrent.lock().await.take() {
                 let _ = engine.shutdown().await;
             }
         })
@@ -212,6 +267,8 @@ fn media_error(error: MediaError) -> PlaybackError {
         | MediaError::ResolverFailed
         | MediaError::ResolveLimit
         | MediaError::Representation(_) => PlaybackError::SourceExpired,
+        MediaError::Status(429) => PlaybackError::RateLimited,
+        MediaError::Status(500..=599) => PlaybackError::VideoServerUnavailable,
         MediaError::InvalidDestination => PlaybackError::SourceUnavailable,
         _ => PlaybackError::Network,
     }
@@ -231,4 +288,17 @@ pub(super) async fn close(mut playback: Box<dyn Playback>) {
     playback.stop();
     playback.close_session().await;
     playback.close_player().await;
+}
+
+#[test]
+fn provider_errors_are_distinct_from_link_loss() {
+    assert_eq!(
+        media_error(MediaError::Status(429)),
+        PlaybackError::RateLimited
+    );
+    assert_eq!(
+        media_error(MediaError::Status(503)),
+        PlaybackError::VideoServerUnavailable
+    );
+    assert_eq!(media_error(MediaError::Transport), PlaybackError::Network);
 }

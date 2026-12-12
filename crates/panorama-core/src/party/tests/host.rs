@@ -848,6 +848,17 @@ fn a_new_party_waits_in_the_lobby_until_start() {
 }
 
 #[test]
+fn start_anyway_waits_only_for_the_host() {
+    let (mut host, _) = lobby();
+    local(&mut host, 1_500, MemberState::Loading);
+    let out = host.handle(2_000, HostInput::StartAnyway);
+    assert_eq!(playing(&out, SAM), Some(false));
+    let out = local(&mut host, 2_100, MemberState::Ready);
+    assert_eq!(playing(&out, SAM), Some(true));
+    assert!(roster(&out).unwrap()[1].late);
+}
+
+#[test]
 fn start_leaves_the_lobby_and_waits_for_members_still_loading() {
     let (mut host, out) = lobby();
     assert_eq!(gate(&out, SAM), Some(Gate::Lobby));
@@ -1048,6 +1059,7 @@ fn a_friend_joining_after_the_stop_waits_in_the_lobby_with_nothing_to_load() {
     host.handle(5_000, HostInput::Stop);
     let out = join(&mut host, 6_000, KIM, "Kim");
     let sent = sent_to(&out, KIM);
+    assert_eq!(stops(&out, KIM), 1);
     assert!(sent.iter().any(|msg| matches!(msg, Down::Welcome { .. })));
     assert!(
         !sent

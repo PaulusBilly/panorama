@@ -147,6 +147,74 @@ pub fn first_source(groups: &[StreamGroup]) -> Option<SourceRef> {
     ranked(groups).first().copied()
 }
 
+/// Keep the normal ranking unless its first direct link exceeds the recent budget.
+/// A label without an explicit bitrate is insufficient evidence to demote a source.
+pub fn automatic(
+    groups: &[StreamGroup],
+    capacity: Option<super::health::Capacity>,
+) -> Option<SourceRef> {
+    let Some(limit) = capacity.and_then(|c| c.budget(std::time::Instant::now())) else {
+        return first_source(groups);
+    };
+    within_budget(groups, limit)
+}
+
+fn within_budget(groups: &[StreamGroup], limit: f64) -> Option<SourceRef> {
+    let mut choices = ranked(groups).into_iter();
+    let best = choices.next()?;
+    let bitrate = |at: SourceRef| {
+        let StreamState::Ready(streams) = &groups[at.group].state else {
+            return None;
+        };
+        let source = &streams[at.stream];
+        if !matches!(
+            super::source::resolve(source),
+            Ok(super::source::ResolvedSource::Http(_))
+        ) {
+            return None;
+        }
+        [&source.description, &source.title, &source.name]
+            .into_iter()
+            .flatten()
+            .find_map(|label| label_mbps(label))
+    };
+    let mut fallback = best;
+    if let Some(mut lowest) = bitrate(best)
+        && lowest > limit
+    {
+        for at in choices {
+            let Some(rate) = bitrate(at) else { continue };
+            if rate <= limit {
+                return Some(at);
+            }
+            if rate < lowest {
+                lowest = rate;
+                fallback = at;
+            }
+        }
+    }
+    Some(fallback)
+}
+
+fn label_mbps(label: &str) -> Option<f64> {
+    for unit in ["Mbps", "mbps", "Mb/s", "Mbit/s", "ᴹᵇᵖˢ"] {
+        if let Some((prefix, suffix)) = label.split_once(unit)
+            && !suffix.starts_with(char::is_alphanumeric)
+        {
+            let number = prefix
+                .trim_end()
+                .rsplit(|c: char| !c.is_ascii_digit() && c != '.' && c != ',')
+                .next()?;
+            if let Ok(rate) = number.replace(',', ".").parse::<f64>()
+                && (0.1..=1000.).contains(&rate)
+            {
+                return Some(rate);
+            }
+        }
+    }
+    None
+}
+
 /// The best stream in an addon's binge group, so an episode continues the last one's release.
 pub fn binge_source(groups: &[StreamGroup], group: &str) -> Option<SourceRef> {
     ranked(groups).into_iter().find(|source| {
@@ -245,6 +313,24 @@ fn after(text: &str, marker: &str) -> Option<f32> {
 mod ranking {
     use super::*;
     use panorama_core::addons::AddonKey;
+
+    #[test]
+    fn automatic_quality_preserves_the_best_viable_direct_release() {
+        let sources = groups(vec![vec![
+            link("4K 45 Mbps"),
+            link("4K 16.2 ᴹᵇᵖˢ"),
+            link("1080p 8 Mb/s"),
+            torrent('a', "720p 2 Mbps"),
+        ]]);
+        assert_eq!(automatic(&sources, None), Some(at(0, 0)));
+        assert_eq!(within_budget(&sources, 20.), Some(at(0, 1)));
+        assert_eq!(within_budget(&sources, 12.), Some(at(0, 2)));
+        assert_eq!(within_budget(&sources, 4.), Some(at(0, 2)));
+        assert_eq!(label_mbps("16,2 Mbps"), Some(16.2));
+        assert_eq!(label_mbps("2160p 24 GB 8 MB/s"), None);
+        let unknown = groups(vec![vec![link("4K"), link("720p 4 Mbps")]]);
+        assert_eq!(within_budget(&unknown, 8.), Some(at(0, 0)));
+    }
 
     fn torrent(hash: char, label: &str) -> StreamSource {
         source(

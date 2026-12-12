@@ -94,7 +94,7 @@ impl Player {
             });
             self.follow_host_tracks(cx);
         }
-        self.report(cx);
+        self.report(host, cx);
     }
 
     /// Host: tell the party which audio and subtitle tracks are on, whenever they change. The
@@ -161,11 +161,12 @@ impl Player {
         self.host_tracks(cx).is_some_and(|(_, sync)| sync.subtitles)
     }
 
-    fn report(&mut self, cx: &mut Context<Self>) {
+    fn report(&mut self, host: bool, cx: &mut Context<Self>) {
         let Some((state, position, duration)) = member_state(&self.model) else {
             return;
         };
         let state = self.hold_for_subtitles(state, cx);
+        let state = reported_state(state, host, self.background, self.model.advancing());
         let now = Instant::now();
         let due = self.party.reported.is_none_or(|(last, at_position, at)| {
             last != state
@@ -225,6 +226,7 @@ impl Player {
             .read(cx)
             .party
             .as_ref()
+            .filter(|party| party.lobby_selection.is_none())
             .and_then(|party| party.media());
         let picked = self.party.picked == Some(self.model.source);
         if picked {
@@ -304,4 +306,23 @@ impl Player {
     pub(super) fn up_next_allowed(&self, cx: &gpui::App) -> bool {
         crate::party::up_next_allowed(self.state.read(cx).party.as_ref().map(|party| &party.view))
     }
+}
+
+fn reported_state(state: MemberState, host: bool, background: bool, started: bool) -> MemberState {
+    if !host && background && started && state == MemberState::Buffering {
+        MemberState::Away
+    } else {
+        state
+    }
+}
+
+#[test]
+fn only_a_background_guest_can_buffer_without_holding_the_party() {
+    use MemberState::*;
+    assert_eq!(reported_state(Buffering, false, true, true), Away);
+    assert_eq!(reported_state(Buffering, true, true, true), Buffering);
+    assert_eq!(reported_state(Buffering, false, false, true), Buffering);
+    assert_eq!(reported_state(Buffering, false, true, false), Buffering);
+    assert_eq!(reported_state(Playing, false, true, true), Playing);
+    assert_eq!(reported_state(Failed, false, true, true), Failed);
 }

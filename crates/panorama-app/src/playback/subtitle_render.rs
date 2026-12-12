@@ -46,7 +46,7 @@ impl Renderer {
 }
 
 /// The codec to renderer table. No selected track counts as GPUI (nothing is drawn either way).
-pub fn renderer_for(codec: Option<&str>) -> Renderer {
+pub fn renderer_for(codec: Option<&str>, style_ass: bool) -> Renderer {
     let Some(codec) = codec else {
         return Renderer::Gpui;
     };
@@ -55,15 +55,16 @@ pub fn renderer_for(codec: Option<&str>) -> Renderer {
         "hdmv_pgs_subtitle" | "dvd_subtitle" | "dvb_subtitle" | "pgssub" | "dvdsub" => {
             Renderer::Mpv(Limitation::Bitmap)
         }
-        // ass and ssa are authored; any codec the table does not know keeps mpv's own look.
+        "ass" | "ssa" if style_ass => Renderer::Gpui,
         _ => Renderer::Mpv(Limitation::Authored),
     }
 }
 
 /// Whether GPUI shows a cue: only while a text subtitle track is selected. `selected` is the
 /// selected track's codec, `None` when no track is selected.
-pub fn draws_cue(selected: Option<Option<&str>>) -> bool {
-    selected.is_some_and(|codec| codec.is_some() && renderer_for(codec) == Renderer::Gpui)
+pub fn draws_cue(selected: Option<Option<&str>>, style_ass: bool) -> bool {
+    selected
+        .is_some_and(|codec| codec.is_some() && renderer_for(codec, style_ass) == Renderer::Gpui)
 }
 
 /// What to send mpv when the preferences or the selected track's renderer change: the new
@@ -148,6 +149,12 @@ pub fn sanitize_cue(text: &str) -> Option<String> {
 pub struct Appearance {
     /// Font size in pixels.
     pub font_px: f32,
+    /// Width of the glyph outline.
+    pub outline: f32,
+    /// Glyph outline colour.
+    pub outline_color: [u8; 3],
+    /// Cue background colour.
+    pub box_color: [u8; 3],
     /// CSS font weight.
     pub weight: f32,
     /// Unitless line height.
@@ -158,7 +165,7 @@ pub struct Appearance {
     pub padding_y: f32,
     /// Text colour and its alpha (text opacity).
     pub text: ([u8; 3], f32),
-    /// Box colour (black) alpha.
+    /// Box colour alpha.
     pub background_alpha: f32,
     /// Corner radius in pixels.
     pub radius: f32,
@@ -169,6 +176,9 @@ impl Appearance {
     pub fn from(prefs: &SubtitlePreferences) -> Self {
         Self {
             font_px: prefs.font_size as f32,
+            outline: prefs.outline as f32,
+            outline_color: prefs.outline_color,
+            box_color: prefs.box_color,
             weight: prefs.font_weight.css(),
             line_height: prefs.line_height as f32,
             padding_x: prefs.padding_x as f32,
@@ -229,7 +239,7 @@ pub fn mpv_style(prefs: &SubtitlePreferences) -> SubtitleStyle {
         position: (100.0 - prefs.vertical_position).clamp(0.0, 100.0),
         delay: prefs.delay,
         color: argb(prefs.text_color, prefs.text_opacity / 100.0),
-        background_color: argb([0, 0, 0], prefs.box_opacity / 100.0),
+        background_color: argb(prefs.box_color, prefs.box_opacity / 100.0),
         bold: prefs.font_weight == FontWeight::Bold,
         ..SubtitleStyle::default()
     }
@@ -242,23 +252,23 @@ mod tests {
     #[test]
     fn the_codec_table_splits_text_bitmap_and_authored() {
         for codec in ["subrip", "webvtt", "mov_text", "text", "SubRip"] {
-            assert_eq!(renderer_for(Some(codec)), Renderer::Gpui, "{codec}");
+            assert_eq!(renderer_for(Some(codec), false), Renderer::Gpui, "{codec}");
         }
         for codec in ["hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle"] {
             assert_eq!(
-                renderer_for(Some(codec)),
+                renderer_for(Some(codec), false),
                 Renderer::Mpv(Limitation::Bitmap),
                 "{codec}"
             );
         }
         for codec in ["ass", "ssa", "microdvd", "unheard_of"] {
             assert_eq!(
-                renderer_for(Some(codec)),
+                renderer_for(Some(codec), false),
                 Renderer::Mpv(Limitation::Authored),
                 "{codec}"
             );
         }
-        assert_eq!(renderer_for(None), Renderer::Gpui);
+        assert_eq!(renderer_for(None, false), Renderer::Gpui);
         assert_eq!(Renderer::Gpui.limitation(), None);
         assert_eq!(
             Renderer::Mpv(Limitation::Bitmap)
@@ -314,12 +324,20 @@ mod tests {
 
     #[test]
     fn a_cue_shows_only_for_a_selected_text_track() {
-        assert!(!draws_cue(None), "no track selected");
-        assert!(draws_cue(Some(Some("subrip"))));
-        assert!(draws_cue(Some(Some("webvtt"))));
-        assert!(!draws_cue(Some(Some("hdmv_pgs_subtitle"))));
-        assert!(!draws_cue(Some(Some("ass"))));
-        assert!(!draws_cue(Some(None)), "an unknown codec is left to mpv");
+        for codec in ["ass", "SSA"] {
+            assert!(draws_cue(Some(Some(codec)), true));
+            assert!(!draws_cue(Some(Some(codec)), false));
+        }
+        assert!(!draws_cue(Some(Some("dvd_subtitle")), true));
+        assert!(!draws_cue(None, false), "no track selected");
+        assert!(draws_cue(Some(Some("subrip")), false));
+        assert!(draws_cue(Some(Some("webvtt")), false));
+        assert!(!draws_cue(Some(Some("hdmv_pgs_subtitle")), false));
+        assert!(!draws_cue(Some(Some("ass")), false));
+        assert!(
+            !draws_cue(Some(None), false),
+            "an unknown codec is left to mpv"
+        );
     }
 
     #[test]
@@ -331,18 +349,22 @@ mod tests {
                 .map(|(prefs, renderer)| SubtitleSetup::new(prefs, *renderer).mpv_visible)
         };
         // First sync with nothing selected: GPUI draws, mpv hidden.
-        let mut applied = plan(None, &prefs, renderer_for(None));
+        let mut applied = plan(None, &prefs, renderer_for(None, false));
         assert_eq!(visible(&applied), Some(false));
         // A text track is selected: renderer unchanged, nothing to send.
         assert_eq!(
-            plan(applied.as_ref(), &prefs, renderer_for(Some("subrip"))),
+            plan(
+                applied.as_ref(),
+                &prefs,
+                renderer_for(Some("subrip"), false)
+            ),
             None
         );
         // Switching to a PGS track turns mpv rendering on.
         let pgs = plan(
             applied.as_ref(),
             &prefs,
-            renderer_for(Some("hdmv_pgs_subtitle")),
+            renderer_for(Some("hdmv_pgs_subtitle"), false),
         );
         assert_eq!(visible(&pgs), Some(true));
         applied = pgs;
@@ -351,12 +373,12 @@ mod tests {
             plan(
                 applied.as_ref(),
                 &prefs,
-                renderer_for(Some("hdmv_pgs_subtitle"))
+                renderer_for(Some("hdmv_pgs_subtitle"), false)
             ),
             None
         );
         // A new source clears the tracks: back to GPUI, mpv hidden again.
-        let cleared = plan(applied.as_ref(), &prefs, renderer_for(None));
+        let cleared = plan(applied.as_ref(), &prefs, renderer_for(None, false));
         assert_eq!(visible(&cleared), Some(false));
         applied = cleared;
         // Delay edits resend; the renderer stays.
@@ -383,6 +405,8 @@ mod tests {
     fn appearance_follows_the_preferences() {
         let prefs = SubtitlePreferences {
             text_opacity: 50.0,
+            outline_color: [4, 5, 6],
+            box_color: [9, 8, 7],
             box_opacity: 0.0,
             font_weight: FontWeight::Bold,
             ..Default::default()
@@ -392,6 +416,8 @@ mod tests {
             (look.font_px, look.weight, look.padding_x),
             (38.0, 700.0, 20.0)
         );
+        assert_eq!(look.outline_color, [4, 5, 6]);
+        assert_eq!(look.box_color, [9, 8, 7]);
         assert_eq!((look.text.1, look.background_alpha), (0.5, 0.0));
         assert!((look.line_height - 1.24).abs() < 1e-6);
     }

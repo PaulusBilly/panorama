@@ -1,10 +1,10 @@
 //! "TMDB titles": the user's own TMDB key, which puts English and original titles on film pages.
 use super::{
     Addons, Slot,
-    widgets::{View, section},
+    widgets::{View, field, section},
 };
-use crate::{assets::Weighted, button::Button, theme::Typography};
-use gpui::{Context, Div, Entity, FontWeight, Window, div, prelude::*, px, relative};
+use crate::{button::Button, theme::Typography};
+use gpui::{Context, Div, Entity, Window, div, prelude::*, px};
 use gpui_component::input::{Input, InputState};
 use panorama_core::tmdb::TmdbError;
 
@@ -105,8 +105,7 @@ impl Addons {
                 .body()
                 .text_color(theme.ink_muted)
                 .child(
-                    "With your own TMDB key, film pages show the English title with the \
-                     original or romanized title under it. The key stays on this computer.",
+                    "Show the original or romanized title below the English title. Your TMDB key stays on this device.",
                 ),
         );
         let section = match self.tmdb.saved.clone() {
@@ -149,43 +148,31 @@ impl Addons {
                 let input_focus = gpui::Focusable::focus_handle(&self.tmdb.input, cx);
                 let focused = input_focus.is_focused(window);
                 section.child(
-                    div()
-                        .relative()
-                        .mt(px(16.0))
-                        .w_full()
-                        .min_h(px(48.0))
-                        .pb(px(if focused { 9.0 } else { 10.0 }))
-                        .border_b(px(if focused { 2.0 } else { 1.0 }))
-                        .border_color(theme.ink)
-                        .flex()
-                        .flex_col()
-                        .justify_end()
+                    field(theme, focused)
+                        .mt(px(16.))
                         .child(
-                            Input::new(&self.tmdb.input)
-                                .appearance(false)
-                                .bordered(false)
-                                .focus_bordered(false)
-                                .aria_label("TMDB API key")
-                                .map(|input| gpui::Styled::h(input, px(28.0)))
-                                .p_0()
-                                .pr(px(120.0))
-                                .text_size(px(24.0))
-                                .weight(FontWeight::MEDIUM)
-                                .line_height(relative(1.15))
-                                .text_color(theme.ink),
+                            div().flex_1().min_w_0().child(
+                                Input::new(&self.tmdb.input)
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .focus_bordered(false)
+                                    .aria_label("TMDB API key")
+                                    .map(|input| gpui::Styled::h(input, px(28.)))
+                                    .p_0()
+                                    .body()
+                                    .text_color(theme.ink),
+                            ),
                         )
                         .child(
-                            div().absolute().right_0().bottom(px(4.0)).child(
-                                Button::glass("tmdb-save", if busy { "Checking" } else { "Save" })
-                                    .compact()
-                                    .busy(busy)
-                                    .reduced_motion(view.reduced)
-                                    .focus(&focus, view.keyboard)
-                                    .tab_stop(view.active)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.save_tmdb_key(false, window, cx)
-                                    })),
-                            ),
+                            Button::glass("tmdb-save", if busy { "Checking" } else { "Save" })
+                                .compact()
+                                .busy(busy)
+                                .reduced_motion(view.reduced)
+                                .focus(&focus, view.keyboard)
+                                .tab_stop(view.active)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.save_tmdb_key(false, window, cx)
+                                })),
                         ),
                 )
             }
@@ -193,7 +180,7 @@ impl Addons {
         let section = section.child(
             div()
                 .mt(px(8.0))
-                .caption()
+                .label()
                 .text_color(theme.ink_muted)
                 .child("Get a free key at themoviedb.org → Settings → API."),
         );

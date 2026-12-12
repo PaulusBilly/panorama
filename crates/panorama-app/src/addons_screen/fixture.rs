@@ -48,9 +48,8 @@ const SPECS: [Spec; 3] = [
     },
 ];
 
-/// The three installed addons, in account order.
-/// A health check where the fixture's stream addon can't be reached and the rest answer.
-pub fn trouble() -> Vec<(AddonKey, panorama_core::addons::Health)> {
+/// A fixture check can simulate a failed streaming addon.
+pub fn health(trouble: bool) -> Vec<(AddonKey, panorama_core::addons::Health)> {
     use panorama_core::addons::Health;
     rows()
         .into_iter()
@@ -58,7 +57,7 @@ pub fn trouble() -> Vec<(AddonKey, panorama_core::addons::Health)> {
             let streams = row.capabilities.contains(&Capability::Streams);
             (
                 row.key,
-                if streams {
+                if trouble && streams {
                     Health::Unreachable
                 } else {
                     Health::Reachable

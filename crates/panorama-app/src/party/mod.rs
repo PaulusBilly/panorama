@@ -375,6 +375,9 @@ pub(crate) fn ended_text(reason: EndReason, host: bool) -> &'static str {
         }
         EndReason::Lost => "Lost the connection to the host. You can keep watching.",
         EndReason::Reconnecting => "Lost the connection to the host. Reconnecting…",
+        EndReason::Failed(_) if host => {
+            "Couldn’t start the party. Check your connection and try again."
+        }
         EndReason::Failed(_) => {
             "Couldn't reach the host. Check your connection, or ask for a new invite link."
         }

@@ -334,7 +334,7 @@ impl FilmGrid {
                 });
                 tiles = tiles.child(film_card::render(
                     CardProps {
-                        film,
+                        films: &films,
                         image,
                         poster,
                         unavailable,

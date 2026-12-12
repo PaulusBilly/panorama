@@ -24,6 +24,15 @@ fn defaults_map_to_the_controllers_auto_properties() {
             ("target-colorspace-hint", "auto".into()),
             ("target-prim", "auto".into()),
             ("target-trc", "auto".into()),
+            (
+                "target-colorspace-hint-mode",
+                if cfg!(target_os = "macos") {
+                    "source-dynamic"
+                } else {
+                    "target"
+                }
+                .into()
+            ),
         ]
     );
 }
@@ -140,7 +149,7 @@ fn stored_settings_round_trip_and_reject_malformed_input() {
         b"{",
         b"[]",
         br#"{"device":"a","channels":"9.1","video":"auto","receivers":[]}"#,
-        br#"{"device":"a","channels":"auto","video":"hdr","receivers":[]}"#,
+        br#"{"device":"a","channels":"auto","video":"unknown","receivers":[]}"#,
         br#"{"device":"a","channels":"auto","video":"auto","receivers":["auto"]}"#,
         br#"{"device":"a","channels":"auto","video":"auto","receivers":[1]}"#,
         br#"{"device":7,"channels":"auto","video":"auto","receivers":[]}"#,
@@ -166,6 +175,23 @@ fn the_colorspace_hint_is_only_set_for_a_renderer_that_takes_it() {
             .iter()
             .any(|(name, _)| *name == "target-colorspace-hint")
     );
-    assert_eq!(with.len(), without.len() + 1);
+    assert_eq!(with.len(), without.len() + 2);
     assert!(without.contains(&("target-prim", "bt.709".into())));
+}
+
+#[test]
+fn native_hdr_requests_signalling_without_forcing_sdr_movies_to_pq() {
+    let settings = PlaybackSettings {
+        video: Video::Hdr,
+        ..Default::default()
+    };
+    assert_eq!(PlaybackSettings::from_bytes(&settings.to_bytes()), settings);
+    let props = properties(&settings, &[], true);
+    assert_eq!(props[4], ("target-colorspace-hint", "yes".into()));
+    assert_eq!(
+        props[7],
+        ("target-colorspace-hint-mode", "source-dynamic".into())
+    );
+    assert_eq!(props[5], ("target-prim", "auto".into()));
+    assert_eq!(props[6], ("target-trc", "auto".into()));
 }

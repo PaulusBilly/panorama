@@ -17,6 +17,8 @@ pub enum PlaybackError {
     NoSource,
     SourceUnavailable,
     SourceExpired,
+    RateLimited,
+    VideoServerUnavailable,
     NoPeers,
     NoVideoFile,
     /// The torrent cache could not be used (disk full or unwritable).
@@ -32,6 +34,12 @@ impl PlaybackError {
             Self::Runtime(problem) => problem.message(),
             Self::NoSource => "None of your addons has a playable source for this film.",
             Self::SourceUnavailable => "This source could not be played. Try another source.",
+            Self::RateLimited => {
+                "The video provider is limiting requests. Wait a moment or choose another source."
+            }
+            Self::VideoServerUnavailable => {
+                "The video server is temporarily unavailable. Try another source."
+            }
             Self::SourceExpired => "This source has expired. Try another source.",
             Self::NoPeers => "No one is sharing this torrent right now. Try another source.",
             Self::NoVideoFile => "This source does not contain a video. Try another source.",
@@ -128,6 +136,7 @@ pub struct PlaybackModel {
     pub devices: Vec<super::output::Device>,
     pub source: SourceRef,
     pub hwdec: Option<String>,
+    video_codec: Option<&'static str>,
     pub fullscreen: bool,
     /// Set from the start for a torrent source, then updated from the engine's stats.
     pub torrent: Option<TorrentHealth>,
@@ -196,6 +205,34 @@ impl std::fmt::Debug for HostEvent {
 }
 
 impl PlaybackModel {
+    /// A reported backend only counts once this source has displayed a frame.
+    pub fn decoder_label(&self) -> Option<String> {
+        if self.picture != Picture::Shown {
+            return None;
+        }
+        let backend = match self.hwdec.as_deref()? {
+            "no" => "Software (CPU)",
+            "videotoolbox" => "VideoToolbox",
+            "videotoolbox-copy" => "VideoToolbox (copy)",
+            "d3d11va" => "D3D11VA",
+            "d3d11va-copy" => "D3D11VA (copy)",
+            "dxva2" => "DXVA2",
+            "dxva2-copy" => "DXVA2 (copy)",
+            "nvdec" => "NVDEC",
+            "nvdec-copy" => "NVDEC (copy)",
+            "vaapi" => "VA-API",
+            "vaapi-copy" => "VA-API (copy)",
+            "vulkan" => "Vulkan Video",
+            "vulkan-copy" => "Vulkan Video (copy)",
+            "" | "none" | "auto" | "auto-safe" => return None,
+            _ => "Hardware",
+        };
+        Some(match self.video_codec {
+            Some(codec) => format!("{backend} · {codec}"),
+            None => backend.to_owned(),
+        })
+    }
+
     pub fn new(title: String, source: SourceRef) -> Self {
         Self {
             status: Status::Idle,
@@ -216,6 +253,7 @@ impl PlaybackModel {
             devices: vec![],
             source,
             hwdec: None,
+            video_codec: None,
             fullscreen: false,
             torrent: None,
             known_file: false,
@@ -263,6 +301,7 @@ impl PlaybackModel {
                 self.subtitles.clear();
                 self.cue = None;
                 self.hwdec = None;
+                self.video_codec = None;
                 self.torrent = None;
                 if self.picture == Picture::Shown {
                     self.picture = Picture::Replacing;
@@ -407,6 +446,20 @@ impl PlaybackModel {
                     .collect();
             }
             PlayerEvent::TrackList(tracks) => {
+                self.video_codec = tracks
+                    .iter()
+                    .find(|track| track.kind == TrackKind::Video && track.selected)
+                    .and_then(|track| match track.codec.as_deref()? {
+                        "hevc" | "h265" => Some("HEVC"),
+                        "h264" => Some("H.264"),
+                        "av1" => Some("AV1"),
+                        "vp9" => Some("VP9"),
+                        "vp8" => Some("VP8"),
+                        "mpeg2video" => Some("MPEG-2"),
+                        "mpeg4" => Some("MPEG-4"),
+                        "vc1" => Some("VC-1"),
+                        _ => None,
+                    });
                 self.audio = tracks
                     .iter()
                     .filter(|track| track.kind == TrackKind::Audio)

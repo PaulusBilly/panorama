@@ -1,5 +1,7 @@
 //! Measured buffering policy.
 
+pub(super) const MAX_PARALLEL: usize = 4;
+
 /// Player and transport measurements for one policy update.
 #[derive(Clone, Debug)]
 pub struct BufferingSample {
@@ -26,7 +28,7 @@ pub struct BufferingSample {
 /// Connection cap and player buffer thresholds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BufferingDecision {
-    /// Requested parallelism, between one and six.
+    /// Requested parallelism, between one and four.
     pub parallel: usize,
     /// Forward buffer target, between 60 and 120 seconds.
     pub target_ahead_seconds: u32,
@@ -37,7 +39,6 @@ pub struct BufferingDecision {
 }
 
 struct Probe {
-    previous: usize,
     rate: f64,
     until: u64,
 }
@@ -46,9 +47,10 @@ struct Probe {
 pub struct BufferingPolicy {
     parallel: usize,
     target: u32,
-    changed_at: u64,
+    next_probe: u64,
     active_since: Option<u64>,
-    rates: std::collections::VecDeque<f64>,
+    comfortable: bool,
+    refill: bool,
     probe: Option<Probe>,
     was_buffering: bool,
 }
@@ -58,9 +60,10 @@ impl Default for BufferingPolicy {
         Self {
             parallel: 3,
             target: 60,
-            changed_at: 0,
+            next_probe: 10_000,
             active_since: None,
-            rates: Default::default(),
+            comfortable: false,
+            refill: false,
             probe: None,
             was_buffering: false,
         }
@@ -73,83 +76,85 @@ impl BufferingPolicy {
         Self::default()
     }
 
-    /// Applies one measurement with the original probe and cooldown rules.
+    /// The proxy supplies a rolling five-second rate. Compare complete windows
+    /// before and after a probe so that startup and the old rate don't bias it.
     pub fn update(&mut self, sample: &BufferingSample) -> BufferingDecision {
+        let now = sample.now_ms;
+        let speed = sample.playback_speed.max(0.25);
+        let ahead = sample
+            .buffered_seconds
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map(|seconds| seconds / speed);
         let demand = sample
             .source_mbps
-            .map(|rate| rate * sample.playback_speed.max(0.25));
-        if sample.throttled {
-            self.parallel = self.parallel.saturating_sub(1).max(1);
-            self.changed_at = sample.now_ms;
-            self.probe = None;
-            self.active_since = None;
-            self.rates.clear();
-        } else if !sample.transfer_demanded || sample.paused {
-            if let Some(probe) = &self.probe {
-                self.parallel = probe.previous;
-                self.changed_at = sample.now_ms;
-            }
-            self.active_since = None;
-            self.rates.clear();
-            self.probe = None;
+            .map(|rate| rate * speed)
+            .filter(|rate| rate.is_finite() && *rate > 0.0);
+        let rate = sample
+            .download_mbps
+            .filter(|rate| rate.is_finite() && *rate > 0.0);
+        let comfort_threshold = if self.comfortable || sample.paused {
+            20.0
         } else {
-            let active_since = *self.active_since.get_or_insert(sample.now_ms);
-            if let Some(rate) = sample.download_mbps.filter(|rate| rate.is_finite()) {
-                self.rates.push_back(rate);
-                if self.rates.len() > 50 {
-                    self.rates.pop_front();
-                }
-            }
-            let rate = if self.rates.is_empty() {
-                0.0
-            } else {
-                self.rates.iter().sum::<f64>() / self.rates.len() as f64
-            };
-            if sample.buffering
-                && !self.was_buffering
-                && demand.is_some_and(|demand| rate > demand * 1.1)
-            {
+            30.0
+        };
+        self.comfortable =
+            !sample.buffering && ahead.is_some_and(|seconds| seconds >= comfort_threshold);
+
+        if !self.comfortable || sample.paused || ahead.is_some_and(|s| s >= 50.) {
+            self.refill = false;
+        } else if sample.transfer_demanded
+            && !sample.throttled
+            && rate
+                .zip(demand)
+                .is_some_and(|(rate, demand)| rate < demand * 1.1)
+        {
+            self.refill = true;
+        }
+
+        let measurement = rate.zip(demand).filter(|_| {
+            sample.transfer_demanded && !sample.paused && !sample.throttled && !self.comfortable
+        });
+        if let Some((rate, demand)) = measurement {
+            let since = *self.active_since.get_or_insert(now);
+            if sample.buffering && !self.was_buffering && rate > demand * 1.1 {
                 self.target = (self.target + 15).min(120);
             }
-            if self
-                .probe
-                .as_ref()
-                .is_some_and(|probe| sample.now_ms >= probe.until)
-            {
-                if let Some(probe) = self.probe.take()
-                    && rate < probe.rate * 1.1
-                {
-                    self.parallel = probe.previous;
+            if let Some(probe) = &self.probe {
+                if now >= probe.until {
+                    if rate < probe.rate * 1.1 {
+                        self.parallel = 3;
+                    }
+                    self.probe = None;
+                    self.next_probe = now.saturating_add(60_000);
                 }
-                self.changed_at = sample.now_ms;
-            } else if self.probe.is_none()
-                && sample.now_ms.saturating_sub(self.changed_at) >= 10_000
-                && sample.now_ms.saturating_sub(active_since) >= 5000
-                && self.rates.len() >= 5
+            } else if self.parallel < MAX_PARALLEL
+                && now >= self.next_probe
+                && now.saturating_sub(since) >= 5000
+                && ahead.is_some_and(|seconds| seconds < 20.0)
+                && rate < demand * 1.2
             {
-                if sample
-                    .buffered_seconds
-                    .is_some_and(|buffer| buffer >= f64::from(self.target + 15))
-                    && demand.is_some_and(|demand| rate >= demand * 1.2)
-                {
-                    self.parallel = 1;
-                    self.changed_at = sample.now_ms;
-                } else if sample.buffered_seconds.unwrap_or(0.0) < f64::from(self.target) - 15.0
-                    && self.parallel < 6
-                {
-                    self.probe = Some(Probe {
-                        previous: self.parallel,
-                        rate,
-                        until: sample.now_ms + 5000,
-                    });
-                    self.parallel += 1;
-                    self.rates.clear();
-                }
+                self.probe = Some(Probe {
+                    rate,
+                    until: now.saturating_add(5000),
+                });
+                self.parallel = MAX_PARALLEL;
             }
+        } else {
+            self.active_since = None;
+            if self.probe.take().is_some() || sample.throttled {
+                self.next_probe = now.saturating_add(60_000);
+            }
+            self.parallel = 3;
         }
         self.was_buffering = sample.buffering;
         BufferingDecision {
-            parallel: self.parallel,
+            parallel: if self.refill {
+                2
+            } else if self.comfortable {
+                1
+            } else {
+                self.parallel
+            },
             target_ahead_seconds: self.target,
             initial_buffer_seconds: 5,
             resume_buffer_seconds: 5,

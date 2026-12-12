@@ -56,9 +56,6 @@ pub struct JoinParty {
     input: Option<Entity<InputState>>,
     problem: Option<Problem>,
     submit: FocusHandle,
-    leave: FocusHandle,
-    copy: FocusHandle,
-    copied: bool,
     _events: Option<Subscription>,
 }
 
@@ -70,9 +67,6 @@ impl JoinParty {
             input: None,
             problem: None,
             submit: cx.focus_handle(),
-            leave: cx.focus_handle(),
-            copy: cx.focus_handle(),
-            copied: false,
             _events: None,
         }
     }
@@ -80,7 +74,6 @@ impl JoinParty {
     fn set_open(&mut self, open: bool) {
         self.open = open;
         self.problem = None;
-        self.copied = false;
         self.presence.retarget(
             if open { 1.0 } else { 0.0 },
             if open { MENU_ENTER } else { MENU_EXIT },
@@ -167,11 +160,6 @@ impl AppShell {
         cx.notify();
     }
 
-    fn leave_party_from_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_join(window, cx);
-        self.leave_or_ask(window, cx);
-    }
-
     /// While open, a full-window transparent layer under the popover: a press or wheel outside
     /// it closes it without reaching the page.
     pub(crate) fn join_catcher(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -191,12 +179,9 @@ impl AppShell {
             }))
     }
 
-    /// The popover beside the sidebar's party item: the invite field, or, in a party that has
-    /// not opened a film yet, a way out of it.
     pub(crate) fn join_popover(
         &self,
         view: ViewSettings,
-        in_party: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -211,41 +196,8 @@ impl AppShell {
         };
         let mut shadow = popover_shadow();
         shadow[0].color = theme.rule.into();
-        let hosting = in_party
-            && self
-                .state
-                .read(cx)
-                .party
-                .as_ref()
-                .is_some_and(|party| party.view.is_host());
-        let invite = (self.state.read(cx).party.as_ref())
-            .filter(|_| hosting)
-            .and_then(|party| match &party.view.role {
-                crate::party::Role::Host { invite, .. } => invite.clone(),
-                crate::party::Role::Member => None,
-            });
-        let people = (self.state.read(cx).party.as_ref())
-            .filter(|_| hosting)
-            .map(|party| match party.view.roster.len() {
-                0 | 1 => "Just you so far".to_owned(),
-                count => format!("{count} in the party"),
-            });
-        let (title, detail) = if hosting {
-            (
-                "Watch party",
-                "Your party is still open. Open a film and press Play to start it for everyone.",
-            )
-        } else if in_party {
-            (
-                "Watch party",
-                "You're in a watch party. It opens here when the host starts the film.",
-            )
-        } else {
-            (
-                "Join a watch party",
-                "Paste the invite link the host sent you.",
-            )
-        };
+        let title = "Join a watch party";
+        let detail = "Paste the invite link the host sent you.";
         let has_sidebar = self.history.current().has_sidebar();
         let popover = div()
             .id("join-party")
@@ -257,7 +209,6 @@ impl AppShell {
                     .left(px(SIDEBAR_WIDTH + 8.0))
                     .bottom(viewport.height - anchor.bottom() - px(rise))
             })
-            // Without a sidebar it opens from the party pill.
             .when(!has_sidebar, |popover| {
                 popover
                     .right(px(24.0))
@@ -273,15 +224,6 @@ impl AppShell {
             .occlude()
             .shadow(shadow)
             .child(div().label().weight(FontWeight::MEDIUM).child(title))
-            .when_some(people, |popover, people| {
-                popover.child(
-                    div()
-                        .mt(px(2.0))
-                        .caption()
-                        .text_color(theme.ink)
-                        .child(people),
-                )
-            })
             .child(
                 div()
                     .mt(px(4.0))
@@ -289,46 +231,6 @@ impl AppShell {
                     .text_color(theme.ink_muted)
                     .child(detail),
             );
-        if in_party {
-            let copied = self.join.copied;
-            let copy = invite.map(|link| {
-                Button::primary(
-                    "join-party-copy",
-                    if copied { "Link copied" } else { "Copy invite" },
-                )
-                .compact()
-                .reduced_motion(view.reduced)
-                .focus(&self.join.copy, view.keyboard)
-                .tab_stop(self.join.open)
-                .on_click(cx.listener(move |shell, _, _, cx| {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                        link.as_str().to_owned(),
-                    ));
-                    shell.join.copied = true;
-                    cx.notify();
-                }))
-            });
-            return popover.child(
-                div()
-                    .mt(px(16.0))
-                    .flex()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .child(
-                        Button::glass(
-                            "join-party-leave",
-                            if hosting { "End party" } else { "Leave party" },
-                        )
-                        .compact()
-                        .focus(&self.join.leave, view.keyboard)
-                        .tab_stop(self.join.open)
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            shell.leave_party_from_sidebar(window, cx)
-                        })),
-                    )
-                    .children(copy),
-            );
-        }
         let Some(input) = self.join.input.clone() else {
             return popover;
         };

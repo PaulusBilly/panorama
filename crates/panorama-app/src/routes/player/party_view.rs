@@ -1,7 +1,7 @@
 //! The watch party in the player: its panel page, and a toast for what others do.
 use super::{
     Player,
-    panel_widgets::{note, slot},
+    panel_widgets::{detail, group, slot},
     time::format_time,
 };
 use crate::{
@@ -88,7 +88,7 @@ impl Player {
         self.party_ui.switches = Some(party.switches);
         // Reconnecting is not an end: the panel says so, and a party that comes back can still
         // end later.
-        let reconnecting = view.ended() == Some(EndReason::Reconnecting);
+        let reconnecting = party.reconnecting();
         if reconnecting && !self.party_ui.reconnecting {
             // What others did before the link dropped is stale now; the banner says what holds.
             toast = None;
@@ -132,6 +132,10 @@ impl Player {
 
     /// The toast at the top centre: it fades in, holds, then fades out. It never takes clicks.
     pub(super) fn party_toast(&self, theme: Theme, reduced: bool, now: Instant) -> Option<Div> {
+        let in_party_panel = self.panels.active() == Some(super::panel::PanelId::Party);
+        if in_party_panel && (self.party_ui.reconnecting || self.party_ui.ended) {
+            return None;
+        }
         if self.party_ui.reconnecting {
             return Some(self.party_reconnecting(theme, reduced));
         }
@@ -153,7 +157,11 @@ impl Player {
                 .absolute()
                 .top(px(84.0 - rise))
                 .left_0()
-                .right_0()
+                .right(if in_party_panel {
+                    px(super::panel_view::DETAIL_WIDTH + 20.)
+                } else {
+                    px(0.)
+                })
                 .flex()
                 .justify_center()
                 .opacity(opacity)
@@ -219,13 +227,7 @@ impl Player {
         window: &Window,
         cx: &mut gpui::Context<Self>,
     ) -> AnyElement {
-        let section = |label: &'static str| {
-            note(label, theme, 0.62)
-                .px(px(20.0))
-                .pt(px(16.0))
-                .pb(px(4.0))
-        };
-        let helper = |text: SharedString| note(text, theme, 0.62).px(px(20.0)).pb(px(8.0));
+        let helper = |text: SharedString| detail(text, theme);
         let body = div()
             .id("player-party-body")
             .flex_1()
@@ -234,7 +236,7 @@ impl Player {
             .track_scroll(&self.scrolls[PARTY_SCROLL])
             .flex()
             .flex_col()
-            .pb(px(12.0));
+            .pb(px(10.0));
         let view = self
             .state
             .read(cx)
@@ -245,11 +247,11 @@ impl Player {
             return body
                 .child(
                     helper(
-                        "Watch this in sync with friends. Everyone streams their own copy from \
+                        "Invite friends to watch in sync. Everyone streams from \
                          their own addons."
                             .into(),
                     )
-                    .pt(px(4.0)),
+                    .pt(px(16.0)),
                 )
                 .child(actions().child(self.party_button(
                     Button::primary("party-start", "Start a party").leading(Icon::Users),
@@ -266,7 +268,11 @@ impl Player {
                 .into_any_element();
         };
         let host = view.is_host();
-        if let Some(reason) = view.ended() {
+        if let Some(reason) = view.ended().or(self
+            .party_ui
+            .reconnecting
+            .then_some(EndReason::Reconnecting))
+        {
             let rejoin = self
                 .state
                 .read(cx)
@@ -276,7 +282,7 @@ impl Player {
             let reconnecting = reason == EndReason::Reconnecting;
             let status = div()
                 .px(px(20.0))
-                .pt(px(4.0))
+                .pt(px(16.0))
                 .pb(px(8.0))
                 .flex()
                 .items_start()
@@ -366,19 +372,51 @@ impl Player {
             },
             cx,
         ));
-        let mut body = body
-            .child(helper(status_line(&view).into()).pt(px(4.0)))
-            .child(row);
-        if !view.roster.is_empty() {
-            let reduced = self.reduced;
-            body = body
-                .child(section("People"))
-                .children(view.roster.iter().map(|row| {
-                    div()
-                        .px(px(20.0))
-                        .child(crate::party::person::row(row, &view, true, theme, reduced))
-                }));
-        }
+        let summary = waiting_text(&view, self.model.paused).unwrap_or_else(|| status_line(&view));
+        let compact = window.viewport_size().height < px(680.);
+        let header = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .px(px(20.))
+            .pt(px(if compact { 8. } else { 14. }))
+            .pb(px(6.))
+            .child(
+                div()
+                    .flex_none()
+                    .caption()
+                    .text_color(theme.ink.opacity(0.72))
+                    .child(format!("PEOPLE · {}", view.roster.len())),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.))
+                    .text_color(theme.ink.opacity(0.88))
+                    .child(summary),
+            );
+        let people = body.pb_0().children(view.roster.iter().map(|person| {
+            div().flex_none().px(px(20.)).child(
+                crate::party::person::row(person, &view, true, theme, self.reduced)
+                    .when(compact, |row| row.min_h(px(37.)).py(px(2.))),
+            )
+        }));
+        let people = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .child(people)
+            .when(
+                super::panel_view::more_below(&self.scrolls[PARTY_SCROLL]),
+                |people| people.child(super::panel_view::bottom_fade(theme).h(px(14.))),
+            );
+        let section =
+            |title| group(title, theme).when(compact, |g| g.mt(px(3.)).pt(px(10.)).pb(px(2.)));
+        let mut body = div().flex_none().pb(px(8.));
         if let Role::Host { settings, .. } = &view.role {
             let settings = *settings;
             body = body
@@ -404,13 +442,12 @@ impl Player {
                     cx,
                 ))
                 .child(helper(
-                    "Holds everyone while someone catches up, for up to 30 seconds at a time."
-                        .into(),
+                    "Pause for up to 30 seconds while others catch up.".into(),
                 ))
                 .child(self.checkbox(
                     "party-control",
                     slot::PARTY_CONTROL,
-                    "Let everyone control",
+                    "Let everyone control playback",
                     settings.anyone_controls,
                     false,
                     theme,
@@ -426,9 +463,6 @@ impl Player {
                         )
                     },
                     cx,
-                ))
-                .child(helper(
-                    "Anyone can play, pause or seek. Otherwise only you can.".into(),
                 ));
         } else {
             let sync = view.sync;
@@ -457,7 +491,7 @@ impl Player {
                 .child(self.checkbox(
                     "party-follow-audio",
                     slot::PARTY_FOLLOW_AUDIO,
-                    "Audio",
+                    "Audio language",
                     sync.audio,
                     false,
                     theme,
@@ -475,11 +509,30 @@ impl Player {
                     cx,
                 ))
                 .child(helper(
-                    "Uses the host's subtitles and audio language. Turn off to choose your own."
-                        .into(),
+                    if view.anyone_controls {
+                        "Everyone can play, pause and seek."
+                    } else {
+                        "Only the host can play, pause and seek."
+                    }
+                    .into(),
                 ));
         }
-        body.into_any_element()
+        div()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .child(header)
+            .child(people)
+            .child(body)
+            .child(
+                row.flex_none()
+                    .border_t_1()
+                    .border_color(theme.ink.opacity(0.13))
+                    .py(px(if compact { 8. } else { 12. }))
+                    .when(host, |b| b.justify_between())
+                    .when(!host, |b| b.justify_end()),
+            )
+            .into_any_element()
     }
 
     fn set_party_settings(&mut self, settings: HostSettings, cx: &mut gpui::Context<Self>) {
@@ -499,6 +552,9 @@ impl Player {
 
     /// "Waiting for <name>" while the party holds everyone for someone else.
     pub(super) fn party_waiting(&self, cx: &gpui::App) -> Option<String> {
+        if self.panels.active() == Some(super::panel::PanelId::Party) {
+            return None;
+        }
         waiting_text(&self.state.read(cx).party.as_ref()?.view, self.model.paused)
     }
 
@@ -559,10 +615,24 @@ fn status_line(view: &PartyView) -> String {
         Link::Starting | Link::Connecting => "Connecting to the host…".into(),
         Link::Ended(EndReason::Reconnecting) => "Reconnecting…".into(),
         Link::Ended(_) => "Party ended".into(),
+        Link::Live if view.roster.is_empty() => "Connecting…".into(),
         Link::Live => {
-            let count = view.roster.len().max(1);
-            if count == 1 {
+            let count = view
+                .roster
+                .iter()
+                .filter(|row| row.member.state == MemberState::Playing)
+                .count();
+            if view.roster.len() == 1 && is_me(view, &view.roster[0]) {
                 "Just you so far".to_owned()
+            } else if count == 0
+                && view
+                    .roster
+                    .iter()
+                    .any(|row| row.member.state == MemberState::Paused)
+            {
+                "Paused".to_owned()
+            } else if count == 0 {
+                "Waiting".to_owned()
             } else {
                 format!("{count} watching")
             }
@@ -705,7 +775,7 @@ pub(super) fn preview(kind: &str) -> PartyView {
             at: Instant::now(),
         }],
         sync: PartySync::default(),
-        me: None,
+        me: Some(if host { 0 } else { 1 }),
         gate: matches!(kind, "host" | "member").then_some(Gate::Waiting(2)),
     })
 }
@@ -722,6 +792,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn roster_summary_only_counts_people_actually_playing() {
+        let mut view = preview("host");
+        view.roster.truncate(4);
+        for (row, state) in view.roster.iter_mut().zip([
+            MemberState::Playing,
+            MemberState::Playing,
+            MemberState::Buffering,
+            MemberState::Away,
+        ]) {
+            row.member.state = state;
+        }
+        assert_eq!(status_line(&view), "2 watching");
+        for row in &mut view.roster {
+            row.member.state = MemberState::Paused;
+        }
+        assert_eq!(status_line(&view), "Paused");
+    }
     #[test]
     fn notices_read_as_sentences() {
         assert_eq!(

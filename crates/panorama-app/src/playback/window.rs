@@ -1,28 +1,50 @@
 use crate::app_state::AppState;
-use gpui::{App, Entity, Window};
+use gpui::{App, Entity};
 
-pub fn close(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
-    if state.read(cx).closing {
-        return;
-    }
-    let done = state.update(cx, |state, _| {
-        state.closing = true;
-        state.playback_host.as_ref().map(|host| host.shutdown())
-    });
-    if let Some(done) = done {
-        let handle = window.window_handle();
-        cx.spawn(async move |cx| {
-            wait_for_shutdown(done, |duration| cx.background_executor().timer(duration)).await;
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
-        })
-        .detach();
-    } else {
-        window.remove_window();
+/// Close both producers before waiting. The party can send its goodbye while mpv exits.
+pub fn begin_shutdown(state: &mut AppState) -> impl Future<Output = ()> + use<> {
+    let first = !std::mem::replace(&mut state.closing, true);
+    let party = state.party.take().and_then(|party| party.shutdown());
+    let player = state
+        .playback_host
+        .as_ref()
+        .filter(|_| first)
+        .map(|host| host.shutdown());
+    async move {
+        futures::join!(
+            async {
+                if let Some(task) = party {
+                    let _ = task.await;
+                }
+            },
+            async {
+                if let Some(done) = player {
+                    let _ = done.await;
+                }
+            }
+        );
     }
 }
 
+pub fn quit(state: Entity<AppState>, cx: &mut App) {
+    if state.read(cx).closing {
+        return;
+    }
+    let done = state.update(cx, |state, cx| {
+        cx.notify();
+        begin_shutdown(state)
+    });
+    cx.spawn(async move |cx| {
+        wait_for_shutdown(done, |duration| cx.background_executor().timer(duration)).await;
+        #[cfg(target_os = "macos")]
+        crate::window_controls::native_quit::allow();
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
 pub async fn wait_for_shutdown<F: std::future::Future<Output = ()>>(
-    done: tokio::sync::oneshot::Receiver<()>,
+    done: impl Future,
     timer: impl FnOnce(std::time::Duration) -> F,
 ) {
     let deadline = timer(std::time::Duration::from_secs(3));
@@ -38,7 +60,7 @@ mod tests {
 
     #[tokio::test]
     async fn stuck_shutdown_releases_window_at_three_seconds() {
-        let (_host, done) = tokio::sync::oneshot::channel();
+        let (_host, done) = tokio::sync::oneshot::channel::<()>();
         let (deadline, elapsed) = tokio::sync::oneshot::channel();
         let wait = wait_for_shutdown(done, |duration| {
             assert_eq!(duration, Duration::from_secs(3));

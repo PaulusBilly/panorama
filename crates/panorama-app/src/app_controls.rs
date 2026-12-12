@@ -12,8 +12,6 @@ impl AppShell {
         }
         cx.notify();
     }
-    /// Quit into the downloaded update; Velopack's updater reopens Panorama once it's applied.
-    /// If the updater can't start, Panorama stays open and still tries again when it quits.
     /// Open or close the sidebar popup for `kind`; from the keyboard, focus its row.
     pub(crate) fn open_menu(
         &mut self,
@@ -35,23 +33,47 @@ impl AppShell {
             crate::account_menu::MenuKind::Update => &self.sidebar.update,
         }
     }
-    pub fn restart_to_update(&mut self, cx: &mut Context<Self>) {
-        let Some(ready) = self.state.read(cx).update.clone() else {
-            return;
-        };
-        if crate::updater::apply_after_exit(&ready, true) {
-            self.state
-                .update(cx, |state, _| state.update_restarting = true);
-            cx.quit();
+    pub(crate) fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .state
+            .read(cx)
+            .services
+            .as_ref()
+            .is_some_and(|s| !s.device.get().quit_on_close)
+        {
+            window.minimize_window();
+        } else {
+            self.request_quit(false, window, cx);
         }
     }
+
+    pub(crate) fn finish_quit(&mut self, restart: bool, cx: &mut Context<Self>) {
+        if restart {
+            let Some(ready) = self.state.read(cx).update.clone() else {
+                return;
+            };
+            if !crate::updater::apply_after_exit(&ready, true) {
+                return;
+            }
+            self.state
+                .update(cx, |state, _| state.update_restarting = true);
+        }
+        crate::playback::window::quit(self.state.clone(), cx);
+    }
+
     /// A dialog above the lobby holds the focus.
     pub(crate) fn covers_lobby(&self) -> bool {
         self.login.is_some() || self.prompt.is_some()
     }
     pub fn finish_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prompt.is_none() {
+            self.collect_handoff(None, cx);
+        }
         self.login = None;
-        self.sidebar.account.focus(window, cx);
+        if self.prompt.is_none() {
+            self.sidebar.account.focus(window, cx);
+        }
+        self.offer_pending_invite(window, cx);
         cx.notify();
     }
 
@@ -90,6 +112,15 @@ impl AppShell {
             return;
         };
         let mut view = crate::party_lobby::preview(host);
+        if self.args.party_preview.as_deref() == Some("ended") {
+            view.link = crate::party::Link::Ended(if host {
+                crate::party::EndReason::Failed(
+                    panorama_core::party::transport::TransportError::Timeout,
+                )
+            } else {
+                crate::party::EndReason::Bye(panorama_core::party::ByeReason::HostLeft)
+            });
+        }
         if alone {
             view.roster.retain(|row| row.member.is_host);
         }
@@ -120,9 +151,15 @@ impl AppShell {
             crate::party_lobby::Side::Member
         };
         self.open_party_lobby(side, Some(film), window, cx);
+        if host
+            && self.args.open_panel == Some(routes::player::panel::PanelId::Sources)
+            && let Some(lobby) = self.lobby.as_ref()
+        {
+            lobby.update(cx, |lobby, cx| lobby.set_changing(true, window, cx));
+        }
     }
 
-    fn open_party_lobby(
+    pub(crate) fn open_party_lobby(
         &mut self,
         side: crate::party_lobby::Side,
         film: Option<panorama_core::addons::FilmDetails>,
@@ -149,13 +186,28 @@ impl AppShell {
         }
     }
 
-    pub(crate) fn finish_party_lobby(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn finish_party_lobby(
+        &mut self,
+        id: gpui::EntityId,
+        exit: crate::party_lobby::Exit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .lobby
+            .as_ref()
+            .is_none_or(|current| current.entity_id() != id)
+        {
+            return;
+        }
         self.lobby = None;
         // The host closed the film while this lobby was still fading out.
-        if self.state.read(cx).party_stopped() {
+        if exit == crate::party_lobby::Exit::Started && self.state.read(cx).party_stopped() {
             return self.open_party_lobby_as_member(window, cx);
         }
-        window.focus(&self.focus, cx);
+        if !self.covers_lobby() {
+            window.focus(&self.focus, cx);
+        }
         cx.notify();
     }
 }

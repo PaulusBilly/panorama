@@ -16,6 +16,7 @@ use std::time::Instant;
 
 /// The page title bar.
 const HEADER: f32 = 52.0;
+pub(super) const DETAIL_WIDTH: f32 = 392.0;
 /// Height of a section label: caption line plus its 12 px top and 4 px bottom padding.
 const LABEL_HEIGHT: f32 = 11.0 * 1.4 + 12.0 + 4.0;
 /// A stuck label sits 8 px above the list's top edge, under the sticky header.
@@ -127,13 +128,13 @@ impl Player {
         let (title, width, body, sticky): (&str, f32, AnyElement, Option<Div>) = match id {
             PanelId::Settings => (
                 "Playback settings",
-                super::content::PANEL_WIDTH.min(window_width - 16.0),
+                DETAIL_WIDTH.min(window_width - 40.0),
                 self.settings_body(theme, keyboard, window, cx),
                 None,
             ),
             PanelId::Party => (
                 "Watch party",
-                super::content::PANEL_WIDTH.min(window_width - 16.0),
+                DETAIL_WIDTH.min(window_width - 40.0),
                 self.party_body(theme, keyboard, window, cx),
                 None,
             ),
@@ -154,11 +155,11 @@ impl Player {
                 }
             }
         };
-        // Audio and Sources only: Settings and Subtitles lay out their own scrolling bodies.
-        let fade = !matches!(id, PanelId::Settings | PanelId::Subtitles | PanelId::Party)
+        let fade = !matches!(id, PanelId::Subtitles | PanelId::Party)
             && more_below(&self.scrolls[id as usize]);
         let (x, opacity) = slide.map_or((0.0, 1.0), |(x, opacity)| (x * width, opacity));
-        let max_height = 448.0f32.min(window_height - 160.0);
+        let detailed = matches!(id, PanelId::Settings | PanelId::Party);
+        let max_height = (if detailed { 548.0_f32 } else { 448.0 }).min(window_height - 160.0);
         let page = div()
             .id(("player-panel-page", id as usize))
             .role(gpui::Role::Dialog)
@@ -185,11 +186,16 @@ impl Player {
                     .flex()
                     .items_center()
                     .bg(theme.player_canvas)
+                    .when(detailed, |header| {
+                        header.border_b_1().border_color(theme.ink.opacity(0.13))
+                    })
                     .heading()
                     .child(title),
             )
             .child(body)
-            .when(fade, |page| page.child(bottom_fade(theme)));
+            .when(fade, |page| {
+                page.child(bottom_fade(theme).when(detailed, |fade| fade.h(px(14.))))
+            });
         Some(match sticky {
             Some(overlay) => page.child(overlay),
             None => page,
@@ -357,14 +363,14 @@ fn label_text(label: &str, multiline: bool) -> Div {
 }
 
 /// Whether the list has rows hidden below its bottom edge, as of the last layout.
-fn more_below(scroll: &ScrollHandle) -> bool {
+pub(super) fn more_below(scroll: &ScrollHandle) -> bool {
     let max = f32::from(scroll.max_offset().y);
     max - -f32::from(scroll.offset().y) > 1.0
 }
 
 /// A canvas fade over the list's bottom edge, saying the list goes on. It takes no input, so
 /// rows under it stay clickable and the wheel still scrolls.
-fn bottom_fade(theme: Theme) -> Div {
+pub(super) fn bottom_fade(theme: Theme) -> Div {
     div()
         .absolute()
         .left_0()

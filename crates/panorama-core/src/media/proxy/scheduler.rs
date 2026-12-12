@@ -100,6 +100,7 @@ impl Session {
                 }
             }
             work.running.store(false, Ordering::SeqCst);
+            session.capacity.notify_waiters();
             work.notify.notify_waiters();
             session.schedule();
         });
@@ -203,7 +204,11 @@ impl Session {
             .map(|(id, reader)| (*id, reader.position / CHUNK_BYTES, reader.foreground))
             .collect();
         readers.sort_by_key(|(id, _, foreground)| (!foreground, *id));
-        let window = state.window;
+        let window = if state.background {
+            state.window.min(3)
+        } else {
+            state.window
+        };
         let removed: Vec<_> = state
             .chunks
             .iter()
@@ -327,8 +332,8 @@ impl ReadGuard {
             }
             self.session.cache.pin(&key);
             self.pin = Some(key);
+            self.session.schedule();
         }
-        self.session.schedule();
         let chunk = self.session.chunk(index, None);
         let offset = (self.position % CHUNK_BYTES) as usize;
         let expected_length = lock(&self.session.state)
@@ -350,7 +355,11 @@ impl ReadGuard {
                     if offset + length == expected_length && data.complete.is_none() {
                         data.error.clone().map(Err)
                     } else {
-                        Some(Ok(Bytes::copy_from_slice(&bytes[offset..offset + length])))
+                        let range = offset..offset + length;
+                        Some(Ok(match &data.complete {
+                            Some(complete) => complete.slice(range),
+                            None => Bytes::copy_from_slice(&bytes[range]),
+                        }))
                     }
                 } else {
                     data.error.clone().map(Err)

@@ -2,6 +2,7 @@
 
 use super::{CHUNK_BYTES, MediaProxyStats, ProxyOptions};
 use super::{EventSink, MediaProxyEvent};
+use crate::media::policy::MAX_PARALLEL;
 use crate::media::{
     MediaError,
     cache::MediaCache,
@@ -69,6 +70,7 @@ pub(super) struct State {
     pub next_reader: u64,
     pub ever_served: bool,
     pub demand: usize,
+    pub background: bool,
     pub stall_cap: usize,
     pub target: u32,
     pub window: u64,
@@ -77,6 +79,7 @@ pub(super) struct State {
     pub cooldown: Duration,
     pub last_stall: Instant,
     pub active: usize,
+    sampling_since: Instant,
     pub samples: VecDeque<(Instant, usize)>,
     pub policy: BufferingPolicy,
     pub resolves: VecDeque<Instant>,
@@ -86,7 +89,20 @@ pub(super) struct State {
 }
 impl State {
     pub fn parallel(&self) -> usize {
-        self.demand.min(self.stall_cap)
+        let limit = if self.background { 2 } else { MAX_PARALLEL };
+        self.demand.min(self.stall_cap).min(limit)
+    }
+    pub fn start_transfer(&mut self) {
+        if self.active == 0
+            && self
+                .samples
+                .back()
+                .is_none_or(|(last, _)| last.elapsed() > Duration::from_millis(250))
+        {
+            self.samples.clear();
+            self.sampling_since = Instant::now();
+        }
+        self.active += 1;
     }
     pub fn rate(&mut self) -> Option<f64> {
         let now = Instant::now();
@@ -97,13 +113,16 @@ impl State {
         {
             self.samples.pop_front();
         }
-        (self.active > 0).then(|| {
+        let elapsed = now
+            .duration_since(self.sampling_since)
+            .min(Duration::from_secs(5));
+        (self.active > 0 && elapsed >= Duration::from_millis(250)).then(|| {
             self.samples
                 .iter()
                 .map(|(_, bytes)| *bytes as f64)
                 .sum::<f64>()
                 * 8.0
-                / 5.0
+                / elapsed.as_secs_f64()
                 / 1_000_000.0
         })
     }
@@ -118,6 +137,7 @@ pub(super) struct Session {
     pub state: Mutex<State>,
     pub stop_signal: watch::Sender<bool>,
     pub tasks: Mutex<Vec<JoinHandle<()>>>,
+    pub capacity: Notify,
     pub prepare_lock: AsyncMutex<()>,
     pub resolve_lock: AsyncMutex<()>,
     pub stall_timeout: Duration,
@@ -178,8 +198,9 @@ impl Session {
                 readers: Default::default(),
                 next_reader: 0,
                 ever_served: false,
-                demand: if options.adaptive { 3 } else { 6 },
-                stall_cap: 6,
+                demand: 3,
+                background: false,
+                stall_cap: MAX_PARALLEL,
                 target: 60,
                 window: 48,
                 prefetch: true,
@@ -187,6 +208,7 @@ impl Session {
                 cooldown: base_cooldown,
                 last_stall: now,
                 active: 0,
+                sampling_since: now,
                 samples: Default::default(),
                 policy: BufferingPolicy::new(),
                 resolves: Default::default(),
@@ -196,6 +218,7 @@ impl Session {
             }),
             stop_signal,
             tasks: Default::default(),
+            capacity: Notify::new(),
             prepare_lock: AsyncMutex::new(()),
             resolve_lock: AsyncMutex::new(()),
             stall_timeout: options.stall_timeout,
@@ -287,39 +310,67 @@ impl Session {
     }
     pub fn set_read_ahead(self: &Arc<Self>, mut sample: BufferingSample) {
         let mut state = lock(&self.state);
-        state.demand =
-            if sample.buffering || sample.buffered_seconds.is_none_or(|seconds| seconds < 20.0) {
-                6
-            } else if sample
-                .buffered_seconds
-                .is_some_and(|seconds| seconds < 60.0)
-            {
-                3
-            } else {
-                1
-            };
-        if state.stall_cap < 6 && state.last_stall.elapsed() > Duration::from_secs(60) {
+        let previous = state.parallel();
+        if state.stall_cap < MAX_PARALLEL
+            && Instant::now() >= state.paused_until
+            && state.last_stall.elapsed() > Duration::from_secs(60)
+        {
             state.stall_cap += 1;
             state.last_stall = Instant::now();
         }
         if self.adaptive {
             sample.download_mbps = state.rate();
-            sample.transfer_demanded = state.active > 0 && !state.readers.is_empty();
+            sample.transfer_demanded = state.active > 0
+                && !state.readers.is_empty()
+                && !state.background
+                && state.stall_cap == MAX_PARALLEL;
             sample.throttled = Instant::now() < state.paused_until;
             let decision = state.policy.update(&sample);
             state.demand = decision.parallel;
             state.target = decision.target_ahead_seconds;
-            state.window = sample
-                .source_mbps
-                .filter(|rate| *rate > 0.0)
-                .map(|rate| {
-                    (rate * 125000.0 * f64::from(state.target) / CHUNK_BYTES as f64)
-                        .ceil()
-                        .clamp(3.0, 48.0) as u64
-                })
-                .unwrap_or(30);
+            state.window = if decision.parallel == 1 {
+                3
+            } else {
+                sample
+                    .source_mbps
+                    .filter(|rate| rate.is_finite() && *rate > 0.0)
+                    .map(|rate| {
+                        (rate * 125000.0 * f64::from(state.target) / CHUNK_BYTES as f64)
+                            .ceil()
+                            .clamp(3.0, 48.0) as u64
+                    })
+                    .unwrap_or(30)
+            };
+        } else {
+            state.demand = if sample.paused
+                && !sample.buffering
+                && sample
+                    .buffered_seconds
+                    .is_some_and(|seconds| seconds >= 20.0)
+            {
+                1
+            } else if sample.buffering
+                || sample
+                    .buffered_seconds
+                    .is_some_and(|seconds| seconds < 10.0)
+            {
+                MAX_PARALLEL
+            } else if sample.buffered_seconds.is_none_or(|seconds| seconds < 20.0) {
+                3
+            } else if sample
+                .buffered_seconds
+                .is_some_and(|seconds| seconds < 60.0)
+            {
+                2
+            } else {
+                1
+            };
         }
+        let increased = state.parallel() > previous;
         drop(state);
+        if increased {
+            self.capacity.notify_waiters();
+        }
         self.schedule();
     }
     pub async fn cooldown(&self) -> Result<(), MediaError> {
@@ -343,8 +394,15 @@ impl Session {
             .map(|deadline| Duration::from_millis(deadline.saturating_sub(unix_ms)))
             .unwrap_or_default();
         let mut state = lock(&self.state);
-        state.stall_cap = state.stall_cap.saturating_sub(1).max(1);
-        state.last_stall = Instant::now();
+        let now = Instant::now();
+        if now < state.paused_until {
+            if let Some(until) = now.checked_add(server_wait) {
+                state.paused_until = state.paused_until.max(until);
+            }
+            return;
+        }
+        state.stall_cap = state.parallel().saturating_sub(1).max(1);
+        state.last_stall = now;
         let wait = server_wait.max(state.cooldown);
         if let Some(until) = Instant::now().checked_add(wait) {
             state.paused_until = state.paused_until.max(until);

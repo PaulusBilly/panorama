@@ -35,34 +35,30 @@ pub fn spinner(size: f32, color: Rgba, view: View) -> Svg {
         })
 }
 
-/// A hairline-topped section with its uppercase heading row.
-pub fn section(view: View, heading: &str, trailing: Option<String>) -> Div {
-    let theme = view.theme;
+pub fn section_title(theme: Theme, text: &'static str) -> Div {
     div()
-        .mt(px(56.0))
-        .border_t_1()
-        .border_color(theme.rule)
-        .child(
-            div()
-                .mt(px(24.0))
-                .flex()
-                .items_baseline()
-                .justify_between()
-                .child(
-                    div()
-                        .label()
-                        .text_color(theme.ink)
-                        .child(heading.to_uppercase()),
-                )
-                .when_some(trailing, |row, text| {
-                    row.child(div().caption().text_color(theme.ink_muted).child(text))
-                }),
-        )
+        .title()
+        .text_size(px(21.))
+        .text_color(theme.ink)
+        .child(text)
 }
 
-/// The `surface` panel a section's rows sit in; rows divide themselves with `rule`.
+pub fn section(view: View, heading: &'static str, trailing: Option<String>) -> Div {
+    let theme = view.theme;
+    div().mt(px(32.0)).child(
+        div()
+            .flex()
+            .items_baseline()
+            .justify_between()
+            .child(section_title(theme, heading))
+            .when_some(trailing, |row, text| {
+                row.child(div().label().text_color(theme.ink_muted).child(text))
+            }),
+    )
+}
+
 pub fn panel(theme: Theme) -> Div {
-    div().mt(px(16.0)).px(px(20.0)).bg(theme.surface)
+    div().mt(px(12.)).px(px(20.)).bg(theme.surface)
 }
 
 pub fn logo(size: f32, name: &str, image: Option<CachedImage>, large: bool, theme: Theme) -> Div {
@@ -96,4 +92,22 @@ pub fn logo(size: f32, name: &str, image: Option<CachedImage>, large: bool, them
             .border_1()
             .border_color(theme.image_outline),
     )
+}
+
+pub fn field(theme: Theme, focused: bool) -> Div {
+    div()
+        .relative()
+        .w_full()
+        .h(px(56.))
+        .px(px(16.))
+        .bg(theme.surface)
+        .border_1()
+        .border_color(if focused {
+            theme.accent_text
+        } else {
+            theme.rule
+        })
+        .flex()
+        .items_center()
+        .gap(px(12.))
 }

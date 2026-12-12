@@ -10,7 +10,7 @@ use std::time::Duration;
 
 const ROW: f32 = 44.0;
 const SMALL: TypeStyle = TypeStyle {
-    size: 11.0,
+    size: 12.0,
     ..LABEL
 };
 
@@ -108,7 +108,11 @@ pub fn row(row: &RosterRow, view: &PartyView, playing: bool, theme: Theme, reduc
         Marker::Spinner => spinner(member.member_id, theme, reduced),
         Marker::None => div().into_any_element(),
     };
-    let ready = status.marker == Marker::On;
+    let prominent = if playing {
+        status.marker == Marker::On
+    } else {
+        status.marker == Marker::Spinner
+    };
     let name = div()
         .flex_1()
         .min_w_0()
@@ -121,7 +125,7 @@ pub fn row(row: &RosterRow, view: &PartyView, playing: bool, theme: Theme, reduc
                 .flex()
                 .items_baseline()
                 .gap(px(6.0))
-                .child(div().truncate().child(member.name.clone()))
+                .child(div().min_w_0().truncate().child(member.name.clone()))
                 .when_some(role(row, view), |name, role| {
                     name.child(
                         SMALL
@@ -141,14 +145,18 @@ pub fn row(row: &RosterRow, view: &PartyView, playing: bool, theme: Theme, reduc
                 name.child(
                     SMALL
                         .apply(div())
-                        .text_color(theme.danger)
-                        .truncate()
+                        .text_color(if member.problem.is_some() {
+                            theme.danger
+                        } else {
+                            theme.ink_muted
+                        })
                         .child(note),
                 )
             },
         );
     div()
         .min_h(px(ROW))
+        .py(px(5.))
         .flex()
         .items_center()
         .gap(px(12.0))
@@ -174,12 +182,20 @@ pub fn row(row: &RosterRow, view: &PartyView, playing: bool, theme: Theme, reduc
                 .gap(px(7.0))
                 .text_color(if status.alert {
                     theme.danger
-                } else if ready {
+                } else if prominent {
                     theme.ink
                 } else {
                     theme.ink_muted
                 })
-                .child(marker)
+                .w(px(108.))
+                .child(
+                    div()
+                        .w(px(14.))
+                        .flex_none()
+                        .flex()
+                        .justify_center()
+                        .child(marker),
+                )
                 .child(status.label),
         )
 }

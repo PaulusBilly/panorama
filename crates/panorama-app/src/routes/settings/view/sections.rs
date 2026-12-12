@@ -1,0 +1,480 @@
+use super::*;
+use crate::playback::subtitle_render::{Appearance, bottom_inset};
+
+impl Controls<'_, '_> {
+    pub(super) fn picker(
+        &mut self,
+        title: &'static str,
+        detail: &str,
+        value: &str,
+        choices: impl IntoIterator<Item = (String, Action)>,
+    ) -> Div {
+        let view = self.view;
+        let t = view.theme;
+        let open = self.expanded == Some(title);
+        let button = self
+            .click(
+                title,
+                format!("{title}, {value}"),
+                Action::Expand(title),
+                false,
+            )
+            .aria_expanded(open)
+            .bg(t.glass)
+            .w(px(172.))
+            .gap(px(12.))
+            .child(value.to_owned())
+            .child(
+                gpui::svg()
+                    .path(if open {
+                        "arrow-up.svg"
+                    } else {
+                        "chevron-down-thin.svg"
+                    })
+                    .size(px(14.))
+                    .text_color(t.ink_muted),
+            );
+        let mut group = div().child(row(view, title, detail, button));
+        if open {
+            group = group.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap(px(6.))
+                    .py(px(12.))
+                    .children(choices.into_iter().map(|(label, action)| {
+                        let selected = label == value;
+                        self.click(format!("{title}-{label}"), label.clone(), action, false)
+                            .aria_selected(selected)
+                            .px(px(14.))
+                            .bg(t.glass)
+                            .when(selected, |b| b.bg(t.ink).text_color(t.canvas))
+                            .child(label)
+                    })),
+            );
+        }
+        group
+    }
+    pub(super) fn seconds(
+        &mut self,
+        title: &'static str,
+        detail: &str,
+        value: u32,
+        values: &[u32],
+        action: impl Fn(u32) -> Action,
+    ) -> Div {
+        let label = |n| format!("{n} s");
+        self.picker(
+            title,
+            detail,
+            &label(value),
+            values.iter().map(|&n| (label(n), action(n))),
+        )
+    }
+    pub(super) fn storage(&mut self, s: &Settings, services: Option<&Services>) -> Div {
+        let view = self.view;
+        let t = view.theme;
+        let path = match services {
+            Some(service) if service.store.is_some() || s.cache_root.is_some() => {
+                s.cache_dir(&service.data_dir).display().to_string()
+            }
+            _ => "Panorama app data".into(),
+        };
+        let mut buttons = div().flex().gap(px(8.));
+        if s.cache_root.is_some() {
+            buttons = buttons.child(self.pill("reset", "Use default", Action::Reset, false));
+        }
+        buttons = buttons.child(self.pill("choose", "Choose folder", Action::Choose, false));
+        let label = |n| {
+            if n == 0 {
+                "Infinite".to_string()
+            } else {
+                format!("{n} GiB")
+            }
+        };
+        let sizes = |action: fn(u64) -> Action| {
+            [1, 2, 4, 5, 8, 10, 16, 50, 100, 200, 0].map(|n| (label(n), action(n)))
+        };
+        use TorrentProfile::*;
+        let profiles = [
+            ("default", "Default", Default),
+            ("soft", "Soft", Soft),
+            ("fast", "Fast", Fast),
+            ("ultra", "Ultra Fast", UltraFast),
+        ]
+        .map(|(id, name, p)| (id, name, s.torrent_profile == p, Action::Profile(p)));
+        let adaptive = self.switch(
+            "adaptive",
+            "Adaptive buffering",
+            s.adaptive,
+            Action::Adaptive,
+        );
+        let streams = self.picker(
+            "Stream cache",
+            "Space for direct video streams.",
+            &label(s.cache_gib),
+            sizes(Action::Cache),
+        );
+        let torrents = self.picker(
+            "Torrent cache",
+            "Allow enough space for the entire video file.",
+            &label(s.torrent_cache_gib),
+            sizes(Action::TorrentCache),
+        );
+        let note=div().mt(px(18.)).body().text_color(t.ink_muted).max_w(px(670.)).child(
+            "Infinite leaves 1 GiB free on the drive. Changes apply to the next video. Existing files stay in place. If the drive is disconnected, Panorama uses app storage."
+        );
+        div()
+            .child(section("Downloads", t))
+            .child(row(
+                view,
+                "Adaptive buffering",
+                "Adjust parallel downloads for direct streams to your connection.",
+                adaptive,
+            ))
+            .child(row(
+                view,
+                "Torrent profile",
+                "Faster profiles allow more peers and may use more bandwidth.",
+                self.options(profiles),
+            ))
+            .child(section("Disk cache", t))
+            .child(row(view, "Cache location", path, buttons))
+            .child(streams)
+            .child(torrents)
+            .child(note)
+    }
+    pub(super) fn controls(
+        &mut self,
+        c: controls::Controls,
+        d: Device,
+        discord: Option<&prefs::DiscordView>,
+    ) -> Div {
+        let v = self.view;
+        let t = v.theme;
+        let steps = &[1, 3, 5, 10, 15, 30, 60];
+        let mut page = div()
+            .child(section("Seeking", t))
+            .child(self.seconds("Arrow keys", "", c.seek_seconds, steps, |n| {
+                Action::Controls(controls::Controls {
+                    seek_seconds: n,
+                    ..c
+                })
+            }))
+            .child(
+                self.seconds("Shift + arrow keys", "", c.shift_seek_seconds, steps, |n| {
+                    Action::Controls(controls::Controls {
+                        shift_seek_seconds: n,
+                        ..c
+                    })
+                }),
+            )
+            .child(section("Player", t));
+        for (title, detail, on, next) in [
+            (
+                "Show clock",
+                "",
+                c.show_clock,
+                controls::Controls {
+                    show_clock: !c.show_clock,
+                    ..c
+                },
+            ),
+            (
+                "Show statistics while loading",
+                "",
+                c.loading_stats,
+                controls::Controls {
+                    loading_stats: !c.loading_stats,
+                    ..c
+                },
+            ),
+            (
+                "Pause when minimized",
+                "Only when watching alone.",
+                c.pause_minimized,
+                controls::Controls {
+                    pause_minimized: !c.pause_minimized,
+                    ..c
+                },
+            ),
+            (
+                "Escape exits full screen",
+                "",
+                c.escape_fullscreen,
+                controls::Controls {
+                    escape_fullscreen: !c.escape_fullscreen,
+                    ..c
+                },
+            ),
+        ] {
+            page = page.child(row(
+                v,
+                title,
+                detail,
+                self.switch(title, title, on, Action::Controls(next)),
+            ));
+        }
+        page = page
+            .child(section("Episodes", t))
+            .child(row(
+                v,
+                "Autoplay next episode",
+                "",
+                self.switch(
+                    "autoplay",
+                    "Autoplay next episode",
+                    c.autoplay,
+                    Action::Controls(controls::Controls {
+                        autoplay: !c.autoplay,
+                        ..c
+                    }),
+                ),
+            ))
+            .child(self.seconds(
+                "Show next episode",
+                "Time before the episode ends.",
+                c.popup_seconds,
+                &[5, 10, 15, 20, 30, 35, 45, 60, 90],
+                |n| {
+                    Action::Controls(controls::Controls {
+                        popup_seconds: n,
+                        ..c
+                    })
+                },
+            ))
+            .child(section("Desktop", t))
+            .child(row(
+                v,
+                "Quit on close",
+                "When off, closing the window minimizes Panorama. Use Ctrl+Q or ⌘Q to quit.",
+                self.switch(
+                    "quit",
+                    "Quit on close",
+                    d.quit_on_close,
+                    Action::Device(Device {
+                        quit_on_close: !d.quit_on_close,
+                        ..d
+                    }),
+                ),
+            ));
+        if let Some(a) = discord {
+            self.disabled |= a.busy || !a.available;
+            page = page.child(row(
+                v,
+                "Share activity on Discord",
+                a.error.unwrap_or_else(|| a.helper()),
+                self.switch(
+                    "discord",
+                    "Share activity on Discord",
+                    a.enabled,
+                    Action::Discord,
+                ),
+            ));
+        }
+        page
+    }
+
+    fn colors(
+        &mut self,
+        title: &'static str,
+        current: Option<Rgb>,
+        change: fn(Option<Rgb>) -> Sub,
+        transparent: bool,
+    ) -> Div {
+        let t = self.view.theme;
+        let colors = [
+            ("White", Some([255, 255, 255])),
+            ("Yellow", Some([255, 230, 80])),
+            ("Mint", Some([132, 255, 201])),
+            ("Sky", Some([130, 204, 255])),
+            ("Black", Some([0, 0, 0])),
+            ("Transparent", None),
+        ];
+        let mut swatches = div().flex().items_center().gap(px(6.));
+        for (name, rgb) in colors {
+            if rgb.is_none() && !transparent {
+                continue;
+            }
+            let selected = current == rgb;
+            let paint = rgb.map(|[r, g, b]| gpui::rgb(u32::from_be_bytes([0, r, g, b])));
+            swatches = swatches.child(
+                self.click(
+                    format!("{title}-{name}"),
+                    format!("{title}, {name}"),
+                    Action::Subtitle(change(rgb)),
+                    false,
+                )
+                .aria_selected(selected)
+                .w(px(36.))
+                .when(selected, |b| b.border_2().border_color(t.ink))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(24.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(t.rule)
+                        .when_some(paint, |b, p| b.bg(p))
+                        .when(rgb.is_none(), |b| b.child("∕")),
+                ),
+            );
+        }
+        row(self.view, title, "", swatches)
+    }
+
+    pub(super) fn preview(&self, p: &SubtitlePreferences) -> Div {
+        let v = self.view;
+        let t = v.theme;
+        let look = Appearance::from(p);
+        let height = (v.height * 0.27).clamp(140., 240.);
+        let bottom = bottom_inset(
+            height,
+            look.font_px * look.line_height + look.padding_y * 2.,
+            p.vertical_position as f32,
+        );
+        div()
+            .mt(px(24.))
+            .relative()
+            .overflow_hidden()
+            .h(px(height))
+            .w_full()
+            .bg(t.surface_strong)
+            .child(
+                gpui::img("preview.jpg")
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Cover),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(bottom))
+                    .flex()
+                    .justify_center()
+                    .child(crate::routes::player::styled_cue("See you soon.", &look)),
+            )
+    }
+    pub(super) fn subtitles(&mut self, p: &SubtitlePreferences) -> Div {
+        let v = self.view;
+        let t = v.theme;
+        let langs = [None, Some(Lang::En), Some(Lang::Id)];
+        let mut page = div().child(section("Appearance", t));
+        for (field, ids) in [
+            (Field::FontSize, ["size-down", "size-up"]),
+            (Field::VerticalPosition, ["position-down", "position-up"]),
+            (Field::Outline, ["outline-down", "outline-up"]),
+        ] {
+            page = page.child(row(
+                v,
+                if field == Field::VerticalPosition {
+                    "Vertical position"
+                } else {
+                    field.label()
+                },
+                "",
+                self.subtitle(p, field, ids),
+            ));
+        }
+        let weights = [
+            ("regular", "Regular", FontWeight::Regular),
+            ("medium", "Medium", FontWeight::Medium),
+            ("bold", "Bold", FontWeight::Bold),
+        ]
+        .map(|(id, name, w)| {
+            (
+                id,
+                name,
+                p.font_weight == w,
+                Action::Subtitle(Sub::Weight(w)),
+            )
+        });
+        page = page
+            .child(row(v, "Font weight", "", self.options(weights)))
+            .child(self.colors(
+                "Text color",
+                Some(p.text_color),
+                |c| Sub::Text(c.unwrap_or([255; 3])),
+                false,
+            ))
+            .child(self.colors(
+                "Outline color",
+                Some(p.outline_color),
+                |c| Sub::Edge(c.unwrap_or([0; 3])),
+                false,
+            ))
+            .child(self.colors(
+                "Background",
+                (p.box_opacity > 0.).then_some(p.box_color),
+                Sub::Background,
+                true,
+            ))
+            .child(row(
+                v,
+                "Background opacity",
+                "",
+                self.subtitle(p, Field::BoxOpacity, ["bg-down", "bg-up"]),
+            ))
+            .child(row(
+                v,
+                "Style ASS subtitles",
+                "Replace the track’s original layout and effects with your text style.",
+                self.switch(
+                    "ass",
+                    "Style ASS subtitles",
+                    p.style_ass,
+                    Action::Subtitle(Sub::Ass),
+                ),
+            ))
+            .child(section("Languages", t))
+            .child(row(
+                v,
+                "Default subtitles",
+                "",
+                self.options(langs.map(|l| {
+                    (
+                        l.map_or("off", Lang::code),
+                        l.map_or("Off", Lang::name),
+                        p.language == l,
+                        Action::Subtitle(Sub::Primary(l)),
+                    )
+                })),
+            ));
+        if p.language.is_some() {
+            page = page
+                .child(row(
+                    v,
+                    "Fallback language",
+                    "",
+                    self.options(langs.into_iter().filter(|l| *l != p.language).map(|l| {
+                        (
+                            match l {
+                                None => "no-sub",
+                                Some(Lang::En) => "sub-en",
+                                Some(Lang::Id) => "sub-id",
+                            },
+                            l.map_or("None", Lang::name),
+                            p.secondary_language == l,
+                            Action::Subtitle(Sub::Secondary(l)),
+                        )
+                    })),
+                ))
+                .child(row(
+                    v,
+                    "Only show preferred languages",
+                    "",
+                    self.switch(
+                        "preferred",
+                        "Only show preferred languages",
+                        p.preferred_only,
+                        Action::Subtitle(Sub::Filter),
+                    ),
+                ));
+        }
+        page
+    }
+}

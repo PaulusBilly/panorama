@@ -69,8 +69,17 @@ current policy (refresh probes are separate), with one-connection and urgent tes
 
 ## Preserved behavior and changes
 
-- Preserved: 2 MiB chunks; fixed demand of 6/3/1 at buffering, 20 and 60 seconds;
-  opt-in adaptive policy; 48-chunk foreground window; eight readers; seven total
+- Ranged playback starts with three concurrent requests. With less than 20
+  seconds buffered and throughput below 1.2 times demand, the policy can try
+  a fourth for five seconds. It keeps the extra request only for a gain of at
+  least 10%. At 30 seconds buffered it drops to one request and three chunks
+  ahead. If that cannot keep up, a second request helps refill to 50 seconds.
+  Below 20 seconds it resumes normal demand. Paused playback uses a single
+  request once 20 seconds are buffered. Both policies cap new background requests at two and
+  read at most three chunks ahead while another window has focus. Each burst
+  of throttled responses counts once, honoring the longest Retry-After.
+- Preserved 2 MiB chunks, up to 48 chunks ahead in the foreground,
+  eight readers, seven total
   chunk/probe attempts; eight-second inactivity and 90-second probe limits;
   scaled exponential stall cooldown; Retry-After precedence; 60-second stall-cap
   recovery; five-second rate window; 250 ms reader-gap grace; first three chunks
@@ -82,7 +91,7 @@ current policy (refresh probes are separate), with one-connection and urgent tes
   fs4 allocation/free-space queries; strict Host and loopback-peer checks returning
   404; caller resolver and refresh budget; redacted source/session diagnostics;
   URL-free structured events; fully tracked connection shutdown. Adaptive mode
-  retains the `PANORAMA_ADAPTIVE_BUFFERING=1` default and can be set explicitly.
+  is on by default. Set `PANORAMA_ADAPTIVE_BUFFERING=0` to use fixed thresholds.
 - Demonstrated TS bug fixed: exhausted prefetch chunks can be re-created by
   `schedule()`, restarting their retry budget. Rust makes exhausted transfer
   errors terminal. Regression:
@@ -181,8 +190,9 @@ transitive package. No unsafe code or native TLS was added to panorama-core.
 1. Start `MediaProxy::start(options, Some(resolver)).await` once per player host.
 2. Optionally call `set_event_sink` for sanitized transport diagnostics and
    `warm(MediaSource::new(url)?).await` before playback.
-3. Call `create_session(source).await`; pass `SessionHandle.url` to MPV. This
-   replaces prior playback and adopts a matching warm-up.
+3. Call `create_session_with_resolver` to bind a fresh link lookup to one
+   release and installation, or `create_session` to reuse a matching warm-up.
+   Pass `SessionHandle.url` to MPV. Both replace prior playback.
 4. Feed `SessionHandle::set_read_ahead(BufferingSample)` with monotonic `now_ms`,
    buffered seconds, source Mbps, paused/buffering flags and playback speed.
    Download rate, transfer demand and throttling are measured internally.

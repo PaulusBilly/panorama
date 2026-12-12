@@ -58,7 +58,7 @@ impl Home {
                 logo_pending: logo_url.is_some() && logo.is_none(),
                 logo,
                 signed_in,
-                together: self.state.read(cx).party.is_none(),
+                together: self.state.read(cx).active_party().is_none(),
                 saved: self.saved,
                 saving: self.save_task.is_some(),
             };

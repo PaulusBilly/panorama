@@ -20,13 +20,40 @@ use std::{
     time::Duration,
 };
 
+/// Maximum concurrency per torrent. Upload limits are independent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum TorrentProfile {
+    /// Keep the library's default peer limit.
+    #[default]
+    Default,
+    /// Reduce the number of simultaneous connections.
+    Soft,
+    /// Allow more peers on a fast connection.
+    Fast,
+    /// Highest concurrency for well-connected swarms.
+    UltraFast,
+}
+
+impl TorrentProfile {
+    pub(super) fn peer_limit(self) -> Option<usize> {
+        match self {
+            Self::Default => None,
+            Self::Soft => Some(32),
+            Self::Fast => Some(192),
+            Self::UltraFast => Some(256),
+        }
+    }
+}
+
 /// Cache and network settings; constructing an engine performs no I/O.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TorrentOptions {
     /// Dedicated, initially absent directory owned and removed by this engine.
     pub cache_dir: PathBuf,
     /// Maximum allocated cache data bytes, shared by all torrents.
     pub max_cache_bytes: u64,
+    /// Controls peer concurrency for the lifetime of the engine.
+    pub profile: TorrentProfile,
     /// Stop the library session after this interval without open streams.
     pub idle_stop_after: Duration,
     /// Maximum metadata and initialization wait.
@@ -46,6 +73,7 @@ impl fmt::Debug for TorrentOptions {
         f.debug_struct("TorrentOptions")
             .field("cache_dir", &format_args!("<redacted>"))
             .field("max_cache_bytes", &self.max_cache_bytes)
+            .field("profile", &self.profile)
             .field("idle_stop_after", &self.idle_stop_after)
             .field("metadata_timeout", &self.metadata_timeout)
             .field("no_peers_timeout", &self.no_peers_timeout)
@@ -63,6 +91,7 @@ impl Default for TorrentOptions {
         Self {
             cache_dir: PathBuf::from("panorama-torrent-cache"),
             max_cache_bytes: 10 * 1024 * 1024 * 1024,
+            profile: TorrentProfile::Default,
             idle_stop_after: Duration::from_secs(300),
             metadata_timeout: Duration::from_secs(45),
             no_peers_timeout: Duration::from_secs(60),

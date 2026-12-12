@@ -19,6 +19,7 @@ const FRESH: Duration = Duration::from_secs(10 * 60);
 /// What the addons have answered for one film so far.
 pub struct SourceLookup {
     pub groups: Arc<Vec<StreamGroup>>,
+    pub(crate) quality: std::cell::OnceCell<crate::ticket::SourceQuality>,
     pub finished: bool,
     /// The lookup itself failed, as when offline.
     pub failed: bool,
@@ -36,8 +37,21 @@ impl SourceLookups {
         self.films.get(id)
     }
     fn fresh(&self, id: &str, now: Instant) -> bool {
-        self.get(id)
-            .is_some_and(|lookup| now.duration_since(lookup.started) < FRESH)
+        self.get(id).is_some_and(|lookup| {
+            let failed = lookup.failed
+                || (lookup.finished
+                    && !lookup.groups.is_empty()
+                    && lookup
+                        .groups
+                        .iter()
+                        .all(|g| matches!(g.state, panorama_core::addons::StreamState::Failed(_))));
+            let ttl = if failed {
+                Duration::from_secs(15)
+            } else {
+                FRESH
+            };
+            now.duration_since(lookup.started) < ttl
+        })
     }
     /// Background lookups run one at a time: AIOStreams takes seconds and a pause costs a request.
     fn busy(&self) -> bool {
@@ -104,6 +118,7 @@ impl AppState {
         self.source_lookups.films.insert(
             id.to_owned(),
             SourceLookup {
+                quality: Default::default(),
                 groups: Arc::default(),
                 finished: false,
                 failed: false,
@@ -149,6 +164,7 @@ fn lookup_task(
                 let Some(lookup) = state.source_lookups.films.get_mut(&id) else {
                     return;
                 };
+                lookup.quality.take();
                 match event {
                     StreamsEvent::Groups(groups) => {
                         lookup.groups = Arc::new(groups);
@@ -167,6 +183,7 @@ fn lookup_task(
         }
         let _ = state.update(cx, |state, cx| {
             if let Some(lookup) = state.source_lookups.films.get_mut(&id) {
+                lookup.quality.take();
                 lookup.finished = true;
             }
             cx.notify();
@@ -190,12 +207,23 @@ mod tests {
 
     fn lookup(age: Duration, finished: bool, now: Instant) -> SourceLookup {
         SourceLookup {
+            quality: Default::default(),
             groups: Arc::default(),
             finished,
             failed: false,
             started: now - age,
             _task: Task::ready(()),
         }
+    }
+
+    #[test]
+    fn a_failed_hover_can_recover_on_the_next_visit() {
+        let now = Instant::now();
+        let mut lookups = SourceLookups::default();
+        let mut failed = lookup(Duration::from_secs(16), true, now);
+        failed.failed = true;
+        lookups.films.insert("a".into(), failed);
+        assert!(!lookups.fresh("a", now));
     }
 
     #[test]

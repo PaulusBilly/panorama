@@ -12,6 +12,11 @@ use super::{CoreError, CoreErrorKind, env::State};
 
 pub(super) const BODY_LIMIT: usize = 8 * 1024 * 1024;
 pub(super) const TIMEOUT: Duration = Duration::from_secs(30);
+/// How long finding, connecting to and shaking hands with a server may take. A network that
+/// filters a host by name often lets the connection open and then drops the handshake, which
+/// would otherwise look like a server that's slow to answer. Longer than the secure lookups
+/// so the system resolver still gets its turn.
+pub(super) const CONNECT: Duration = Duration::from_secs(15);
 
 pub(super) fn redirect_error(
     url: &Url,
@@ -86,6 +91,7 @@ pub(super) fn client_builder(api_base: Option<&Url>) -> Result<reqwest::ClientBu
                 None => attempt.follow(),
             },
         ))
+        .connect_timeout(CONNECT)
         .timeout(TIMEOUT))
 }
 
@@ -151,7 +157,7 @@ pub(super) async fn fetch<
 
 fn network_error(error: reqwest::Error) -> EnvError {
     EnvError::Fetch(
-        if error.is_timeout() {
+        if error.is_timeout() && !error.is_connect() {
             "request timed out"
         } else {
             "request failed"
@@ -167,7 +173,7 @@ pub(super) async fn manifest(
     use crate::addons::manage::InstallError;
     const LIMIT: usize = 256 * 1024;
     let mut response = state.client.get(url).send().await.map_err(|error| {
-        if error.is_timeout() {
+        if error.is_timeout() && !error.is_connect() {
             InstallError::Timeout
         } else {
             InstallError::Network
@@ -202,7 +208,15 @@ pub(super) async fn reach(
     match state.client.get(url).timeout(deadline).send().await {
         Ok(response) if response.status().is_success() => Health::Reachable,
         Ok(_) => Health::Failing,
-        Err(error) if error.is_timeout() => Health::Slow,
-        Err(_) => Health::Unreachable,
+        Err(error) => failure(error.is_connect(), error.is_timeout()),
+    }
+}
+
+pub(super) fn failure(connect: bool, timeout: bool) -> crate::addons::Health {
+    use crate::addons::Health;
+    if timeout && !connect {
+        Health::Slow
+    } else {
+        Health::Unreachable
     }
 }

@@ -56,8 +56,7 @@ pub struct AppShell {
     lobby: Option<Entity<crate::party_lobby::PartyLobby>>,
     /// A question the party needs answered, over everything else.
     pub(crate) prompt: Option<Entity<crate::party_prompt::PartyPrompt>>,
-    /// The friend asked to go back to the party, so its film opens without asking.
-    follow_next_film: bool,
+    pending_invite: Option<String>,
     party_pill: FocusHandle,
     args: Args,
     viewport: gpui::Size<gpui::Pixels>,
@@ -91,6 +90,10 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        #[cfg(target_os = "macos")]
+        if args.screenshot.is_none() && !args.bench_scroll {
+            crate::window_controls::native_quit::install(window, cx);
+        }
         let focus = cx.focus_handle().tab_stop(false);
         window.focus(&focus, cx);
         let window_handle = window.window_handle();
@@ -129,7 +132,7 @@ impl AppShell {
             login: None,
             lobby: None,
             prompt: None,
-            follow_next_film: false,
+            pending_invite: None,
             party_pill: cx.focus_handle(),
             args: args.clone(),
             viewport: window.viewport_size(),
@@ -141,7 +144,7 @@ impl AppShell {
             returning: None,
             focus,
             _keystrokes: keystrokes,
-            titlebar: Titlebar::new(cx, state.clone()),
+            titlebar: Titlebar::new(cx),
             launched: Instant::now(),
             screenshot: args.screenshot,
             capture_scheduled: false,
@@ -151,13 +154,10 @@ impl AppShell {
             invite_written: false,
             _handoff: handoff,
         };
-        let close_state = shell.state.clone();
+        let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
-            if close_state.read(cx).playback_host.is_none() {
-                return true;
-            }
-            crate::playback::window::close(close_state.clone(), window, cx);
-            false
+            weak.update(cx, |shell, cx| shell.request_close(window, cx))
+                .is_err()
         });
         shell.present(window, cx);
         if args.signed_out && args.fixtures {
@@ -221,9 +221,10 @@ impl AppShell {
             let ask = match kind {
                 "stop" => Ask::StopFilm,
                 "end" => Ask::EndParty,
+                "quit" => Ask::Quit { restart: false },
                 "switch" => Ask::JoinOther {
                     invite: String::new(),
-                    hosting: true,
+                    hosting: Some(true),
                 },
                 "next" => Ask::JoinFilm(Box::new((
                     film.clone(),
@@ -273,16 +274,42 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) -> Result<(), panorama_core::party::transport::InviteError> {
         panorama_core::party::transport::parse_invite(invite)?;
-        let current = (self.state.read(cx).party.as_ref())
-            .filter(|party| party.view.ended().is_none())
-            .map(|party| party.view.is_host());
+        if self.state.read(cx).closing {
+            return Ok(());
+        }
+        let active = self.state.read(cx).active_party();
+        if active.is_some_and(|party| party.same_invite(invite)) {
+            if self.lobby.is_none()
+                && !self.covers_lobby()
+                && !matches!(self.history.current(), Route::Player { .. })
+            {
+                self.open_party_panel(window, cx);
+            }
+            cx.activate(true);
+            window.activate_window();
+            return Ok(());
+        }
+        if self.covers_lobby() {
+            if !self
+                .prompt
+                .as_ref()
+                .is_some_and(|prompt| prompt.read(cx).asks_about(invite))
+            {
+                self.pending_invite = Some(invite.to_owned());
+            }
+            return Ok(());
+        }
+        let current = active.map(|party| party.view.is_host());
         if let Some(hosting) = current {
             if self.join.open {
                 self.close_join(window, cx);
             }
             let invite = invite.to_owned();
             self.ask_party(
-                crate::party_prompt::Ask::JoinOther { invite, hosting },
+                crate::party_prompt::Ask::JoinOther {
+                    invite,
+                    hosting: Some(hosting),
+                },
                 window,
                 cx,
             );
@@ -291,6 +318,25 @@ impl AppShell {
             return Ok(());
         }
         self.join_party_now(invite, name, window, cx)
+    }
+
+    pub(crate) fn offer_pending_invite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.covers_lobby() || self.state.read(cx).closing {
+            return;
+        }
+        let Some(invite) = self.pending_invite.take() else {
+            return;
+        };
+        let current = self.state.read(cx).active_party();
+        if current.is_some_and(|party| party.same_invite(&invite)) {
+            return;
+        }
+        let hosting = current.map(|party| party.view.is_host());
+        self.ask_party(
+            crate::party_prompt::Ask::JoinOther { invite, hosting },
+            window,
+            cx,
+        );
     }
 
     /// Joins `invite`, closing whatever this window was playing on its own.
@@ -314,42 +360,53 @@ impl AppShell {
         Ok(())
     }
 
-    /// The sidebar's Watch party: back to the party's film with its panel open. Before the
-    /// party has opened a film, the popover says so and offers a way out.
+    pub(crate) fn playing_film(&self, film_id: &str) -> bool {
+        matches!(self.history.current(), Route::Player { id } if id == film_id)
+    }
+
     pub(crate) fn open_party_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::party_lobby::Side;
+        self.join.dismiss();
         let state = self.state.read(cx);
-        // A friend whose party moved on while they browsed goes to what it plays now.
-        let moved_on = state.party.as_ref().is_some_and(|party| {
-            !party.view.is_host()
-                && party.media().is_some_and(|media| {
-                    state
-                        .playback
-                        .as_ref()
-                        .is_none_or(|playing| playing.video_id != media.video_id)
-                })
-        });
-        if moved_on {
-            self.follow_next_film = true;
-            self.join.dismiss();
-            self.state
-                .update(cx, |state, cx| state.retry_party_film(cx));
-            return;
-        }
-        let state = self.state.read(cx);
-        // A host who closed the film keeps the party, with nothing to go back to: reopening
-        // the last film would play it for everyone.
-        let between_films = state
-            .party
-            .as_ref()
-            .is_some_and(|party| party.view.is_host() && party.media().is_none());
-        let Some(id) = (state.playback.as_ref())
-            .filter(|_| !between_films)
-            .map(|playing| playing.film.id.clone())
-        else {
-            self.toggle_join(window, cx);
+        let Some(party) = state.party.as_ref() else {
             return;
         };
-        self.join.dismiss();
+        if party.view.is_host() && (party.lobby_selection.is_some() || party.media().is_none()) {
+            let selection = self
+                .state
+                .update(cx, |state, _| state.party.as_mut()?.lobby_selection.take());
+            self.open_party_lobby(
+                selection.map_or(Side::HostIdle, Side::Host),
+                None,
+                window,
+                cx,
+            );
+            return;
+        }
+        if !party.view.is_host() {
+            let Some(media) = party.media() else {
+                self.open_party_lobby_as_member(window, cx);
+                return;
+            };
+            let moved_on = state.playback.as_ref().is_none_or(|playing| {
+                playing.film.id != media.film_id || playing.video_id != media.video_id
+            });
+            let waiting = party.view.gate == Some(panorama_core::party::Gate::Lobby);
+            if moved_on || waiting || state.party_blocked().is_some() {
+                self.open_party_lobby_as_member(window, cx);
+                self.state
+                    .update(cx, |state, cx| state.retry_party_film(cx));
+                return;
+            }
+        }
+        let state = self.state.read(cx);
+        let Some(id) = state
+            .playback
+            .as_ref()
+            .map(|playing| playing.film.id.clone())
+        else {
+            return;
+        };
         self.navigate(Route::Player { id }, window, cx);
         if let Some(player) = self.mounted.as_ref().and_then(|mounted| {
             mounted
@@ -362,19 +419,34 @@ impl AppShell {
         }
     }
 
-    /// Joins a party whose link a second launch handed over, as "Join watch party" does.
+    fn read_handoff(&self, cx: &gpui::App) -> Option<String> {
+        let state = self.state.read(cx);
+        if state.closing {
+            return None;
+        }
+        let services = state.services.as_ref().filter(|s| s.store.is_some())?;
+        crate::party::handoff::take(&services.data_dir, std::time::SystemTime::now())
+    }
+
+    pub(crate) fn collect_handoff(
+        &mut self,
+        prompt: Option<&crate::party_prompt::PartyPrompt>,
+        cx: &gpui::App,
+    ) {
+        if let Some(invite) = self.read_handoff(cx)
+            && !prompt.is_some_and(|prompt| prompt.asks_about(&invite))
+            && !self
+                .state
+                .read(cx)
+                .active_party()
+                .is_some_and(|party| party.same_invite(&invite))
+        {
+            self.pending_invite = Some(invite);
+        }
+    }
+
     fn take_handoff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(dir) = self
-            .state
-            .read(cx)
-            .services
-            .as_ref()
-            .filter(|services| services.store.is_some())
-            .map(|services| services.data_dir.clone())
-        else {
-            return;
-        };
-        let Some(invite) = crate::party::handoff::take(&dir, std::time::SystemTime::now()) else {
+        let Some(invite) = self.read_handoff(cx) else {
             return;
         };
         if let Err(error) = self.join_party_from_invite(&invite, None, window, cx) {
@@ -385,6 +457,9 @@ impl AppShell {
     /// Opens what the party (or `--party-play`) asks for once its details are in, and hands a
     /// debug run the host's invite.
     fn follow_party(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.read(cx).closing {
+            return;
+        }
         if !self.invite_written
             && let Some(path) = self.args.party_invite_file.clone()
             && let Some(invite) = self
@@ -401,7 +476,20 @@ impl AppShell {
                 crate::party::handoff::write_private(&path, invite.as_str()).is_ok();
         }
         self.state.update(cx, |state, _| state.sync_party_blocked());
-        if self.state.read(cx).party_stopped() {
+        if self
+            .prompt
+            .as_ref()
+            .is_some_and(|prompt| prompt.read(cx).obsolete(self.state.read(cx)))
+        {
+            let previous = self.prompt.take();
+            self.collect_handoff(previous.as_ref().map(|prompt| prompt.read(cx)), cx);
+            window.focus(&self.focus, cx);
+            self.offer_pending_invite(window, cx);
+            cx.notify();
+        }
+        if self.state.read(cx).party_stopped()
+            && matches!(self.history.current(), Route::Player { .. })
+        {
             self.leave_party_route(window, cx);
             if self.lobby.is_none() {
                 self.open_party_lobby_as_member(window, cx);
@@ -415,7 +503,7 @@ impl AppShell {
         let browsing = !matches!(self.history.current(), Route::Player { .. })
             && self.lobby.is_none()
             && (self.state.read(cx).party.as_ref()).is_some_and(|party| !party.view.is_host());
-        if browsing && !std::mem::take(&mut self.follow_next_film) {
+        if browsing {
             // Until they say yes, the party starts without them.
             self.state
                 .read(cx)
@@ -427,7 +515,6 @@ impl AppShell {
             }
             return;
         }
-        self.follow_next_film = false;
         let id = film.id.clone();
         if *self.history.current() == (Route::Player { id: id.clone() })
             && let Some(player) = self.mounted.as_ref().and_then(|mounted| {

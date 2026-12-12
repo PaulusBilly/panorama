@@ -96,6 +96,23 @@ impl Runner {
             {
                 continue;
             }
+            // The proxy can identify a provider error that mpv sees only as a failed read.
+            if matches!(
+                event,
+                PlayerEvent::Error(_)
+                    | PlayerEvent::EndFile {
+                        reason: panorama_mpv::EndReason::Error(_),
+                        ..
+                    }
+            ) && let Some(
+                error @ (PlaybackError::RateLimited
+                | PlaybackError::VideoServerUnavailable
+                | PlaybackError::SourceExpired),
+            ) = self.active.as_ref().and_then(|active| active.error())
+            {
+                self.emit(HostEvent::Failed(error));
+                continue;
+            }
             // mpv failing to open the source before any frame is the source's failure, the
             // same as the host failing to reach it: another source may play.
             if let PlayerEvent::Error(error)
@@ -191,7 +208,13 @@ impl Runner {
             && self.fallbacks < MAX_FALLBACKS
             && matches!(
                 error,
-                SourceUnavailable | SourceExpired | NoPeers | NoVideoFile | Network | Decode
+                SourceUnavailable
+                    | SourceExpired
+                    | VideoServerUnavailable
+                    | NoPeers
+                    | NoVideoFile
+                    | Network
+                    | Decode
             )
             && self.next_source().is_some()
     }

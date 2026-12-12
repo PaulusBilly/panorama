@@ -204,7 +204,13 @@ impl Player {
         cx.notify();
     }
 
-    fn step_range(&mut self, id: RangeId, key: &str, cx: &mut Context<Self>) -> bool {
+    fn step_range(
+        &mut self,
+        id: RangeId,
+        key: &str,
+        seek_step: f64,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let sign = match key {
             "left" | "down" => -1.0,
             "right" | "up" => 1.0,
@@ -230,7 +236,7 @@ impl Player {
                     _ => {
                         // Presses before the host echoes the last seek build on it.
                         let base = self.seek_target.unwrap_or(self.model.time.unwrap_or(0.0));
-                        self.scrub.shown(base) + sign * KEY_STEP
+                        self.scrub.shown(base) + sign * seek_step
                     }
                 };
                 self.scrub.preview(seconds, Some(duration));
@@ -290,6 +296,15 @@ impl Player {
                 }
                 return Some(KeyAction::Handled);
             }
+            if window.is_fullscreen() {
+                if self.controls.escape_fullscreen && !event.is_held {
+                    self.toggle_fullscreen(window, cx);
+                }
+                return Some(KeyAction::Handled);
+            }
+            if event.is_held {
+                return Some(KeyAction::Handled);
+            }
             return Some(KeyAction::Close);
         }
         let zone = if self.focus.panel.contains_focused(window, cx) {
@@ -309,16 +324,19 @@ impl Player {
         } else {
             FocusZone::Nothing
         };
+        let seek_step = self.controls.seek_step(event.keystroke.modifiers.shift);
         match keyboard::route(key, zone, self.panels.active().is_some()) {
             Route::Panel => return self.panel_key(key, window, cx),
             // Keys a range does not step, Space among them, fall through to the shortcuts.
-            Route::Range(id) if self.step_range(id, key, cx) => return Some(KeyAction::Handled),
+            Route::Range(id) if self.step_range(id, key, seek_step, cx) => {
+                return Some(KeyAction::Handled);
+            }
             Route::Range(_) => {}
             // The focused button activates itself when the key is released.
             Route::Button => return None,
             Route::Shortcut => {}
         }
-        match keyboard::shortcut(key, &self.model)? {
+        match keyboard::shortcut(key, &self.model, seek_step)? {
             Shortcut::Command(Command::TogglePause) => self.toggle_pause(cx),
             Shortcut::Command(command) => self.send(command, cx),
             Shortcut::Fullscreen => self.toggle_fullscreen(window, cx),
@@ -415,7 +433,11 @@ impl Player {
                 Some(content)
             }
             PanelId::Subtitles => Some(Rc::new(content::subtitles(
-                &self.ui.subs.view(&self.model.subtitles),
+                &self
+                    .ui
+                    .subs
+                    .view(&self.model.subtitles)
+                    .for_preferences(&self.ui.prefs),
                 self.follows_host_subtitles(cx),
             ))),
             PanelId::Settings | PanelId::Party => None,

@@ -40,6 +40,7 @@ async fn signed_out_core_progress_changes_no_library_and_emits_no_actions() {
         ),
         images: None,
         store: None,
+        device: Default::default(),
         prefs_writer: None,
         fixture_file: None,
         credits: None,

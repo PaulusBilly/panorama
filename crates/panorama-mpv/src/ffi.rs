@@ -5,7 +5,11 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
-use crate::{MpvError, PlayerOptions, PropertyValue, RawWindow, error::check, options::OPTIONS};
+use crate::{
+    MpvError, PlayerOptions, PropertyValue, RawWindow,
+    error::check,
+    options::{OPTIONS, PLATFORM_OPTIONS},
+};
 pub(crate) mod clip;
 mod nodes;
 mod receive;
@@ -97,7 +101,7 @@ pub(crate) struct Client {
 
 impl Client {
     pub(crate) fn initialize(&self, options: &PlayerOptions) -> Result<(), MpvError> {
-        for &(key, value, best_effort) in OPTIONS {
+        for &(key, value, best_effort) in OPTIONS.iter().chain(PLATFORM_OPTIONS) {
             let result = self.option(key, value);
             if !best_effort {
                 result?;
@@ -151,6 +155,19 @@ impl Client {
     }
 
     pub(crate) fn set(&self, name: &str, value: &mut PropertyValue) -> Result<(), MpvError> {
+        // Forcing PQ on low-headroom Mac panels can repeatedly recreate the
+        // swapchain and leave the picture black. Keep the startup fallback.
+        #[cfg(target_os = "macos")]
+        if name == "target-colorspace-hint"
+            && let PropertyValue::String(hint) = value
+            && (hint == "auto" || hint == "yes")
+            && self
+                ._surface
+                .as_ref()
+                .is_some_and(|window| window.lease.low_headroom())
+        {
+            *hint = "no".into();
+        }
         let name = cstring(name)?;
         let mut flag;
         let text;

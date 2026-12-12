@@ -13,6 +13,7 @@ use std::sync::atomic::Ordering;
 async fn serves_exact_byte_ranges_assembled_from_parallel_upstream_requests() {
     let fixture = Fixture::new();
     let (_dir, mut proxy, handle) = drive(setup(&fixture, false)).await;
+    assert_eq!(handle.stats().parallel, 3);
     let whole = drive(async {
         reqwest::get(&handle.url)
             .await
@@ -133,7 +134,7 @@ async fn uses_one_connection_when_the_player_has_plenty_buffered_and_several_whe
             .unwrap(),
         fixture.0.bytes
     );
-    assert!(fixture.0.peak.load(Ordering::SeqCst) > 2);
+    assert!((3..=4).contains(&fixture.0.peak.load(Ordering::SeqCst)));
     drive(proxy.close()).await;
 }
 #[tokio::test(start_paused = true)]
@@ -327,5 +328,68 @@ async fn rejects_unknown_and_replaced_sessions() {
         "0".repeat(32)
     );
     assert_eq!(drive(reqwest::get(unknown)).await.unwrap().status(), 404);
+    drive(proxy.close()).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn range_demand_tracks_focus_and_collapses_a_burst_of_throttles() {
+    let fixture = Fixture::new();
+    let (_dir, mut proxy, handle) = drive(setup(&fixture, false)).await;
+    assert_eq!(handle.stats().parallel, 3);
+    handle.set_read_ahead(sample(3.0, true));
+    assert_eq!(handle.stats().parallel, 4);
+    handle.set_background(true);
+    assert_eq!(handle.stats().parallel, 2);
+    assert_eq!(
+        drive(read(&handle, 0, CHUNK_BYTES * 2 - 1)).await.unwrap(),
+        fixture.0.bytes.slice(..(CHUNK_BYTES * 2) as usize)
+    );
+    assert!(fixture.0.peak.load(Ordering::SeqCst) <= 2);
+    handle.set_background(false);
+    assert_eq!(handle.stats().parallel, 4);
+    handle.session.throttle(None);
+    handle.session.throttle(Some("10"));
+    handle.session.throttle(None);
+    assert_eq!(handle.stats().parallel, 3);
+    let now = tokio::time::Instant::now();
+    handle.session.cooldown().await.unwrap();
+    assert!(now.elapsed() >= Duration::from_secs(10));
+    tokio::time::advance(Duration::from_secs(61)).await;
+    handle.set_read_ahead(sample(4.0, true));
+    assert_eq!(handle.stats().parallel, 4);
+    let mut paused = sample(25.0, false);
+    paused.paused = true;
+    handle.set_read_ahead(paused);
+    assert_eq!(handle.stats().parallel, 1);
+    drive(proxy.close()).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn adaptive_read_ahead_limits_speculation_and_samples_only_current_burst() {
+    let fixture = Fixture::new();
+    let (_dir, mut proxy, handle) = drive(setup(&fixture, true)).await;
+    handle.set_read_ahead(sample(35.0, false));
+    assert_eq!(handle.stats().parallel, 1);
+    assert_eq!(lock(&handle.session.state).window, 3);
+    let mut input = sample(10.0, false);
+    input.source_mbps = Some(8.0);
+    handle.set_read_ahead(input);
+    assert_eq!(lock(&handle.session.state).window, 29);
+    assert_eq!(handle.stats().parallel, 3);
+    for bytes in [1_000_000, 2_000_000] {
+        lock(&handle.session.state).start_transfer();
+        assert_eq!(handle.stats().download_mbps, None);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        lock(&handle.session.state)
+            .samples
+            .push_back((tokio::time::Instant::now(), bytes));
+        assert_eq!(
+            handle.stats().download_mbps,
+            Some(bytes as f64 * 8.0 / 1_000_000.0)
+        );
+        lock(&handle.session.state).active -= 1;
+        assert_eq!(handle.stats().download_mbps, None);
+        tokio::time::advance(Duration::from_secs(2)).await;
+    }
     drive(proxy.close()).await;
 }

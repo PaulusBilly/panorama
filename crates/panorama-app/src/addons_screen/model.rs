@@ -36,9 +36,7 @@ pub fn error_copy(error: &AddonError) -> &'static str {
     match error {
         AddonError::Expired => "This preview expired. Preview the addon again.",
         AddonError::Core(error) => match error {
-            E::InvalidUrl => {
-                "That isn't an addon URL. Use the https:// or stremio:// link that ends in manifest.json."
-            }
+            E::InvalidUrl => "Use an https:// or stremio:// link ending in manifest.json.",
             E::InvalidManifest => "This addon's manifest is incomplete, so it can't be installed.",
             E::TooLarge => "This addon's manifest is too large to install.",
             E::Network => "Couldn't reach the addon. Check the link and your connection.",

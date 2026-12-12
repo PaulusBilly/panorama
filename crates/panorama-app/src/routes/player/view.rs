@@ -31,6 +31,56 @@ impl Render for Player {
         self.sync_party(cx);
         self.ui_settled = self.debug_ui_settled(Instant::now());
         self.mount(window, cx);
+        if let Some(status) = self.external {
+            use crate::{playback::external::Status, theme::Typography};
+            let message = match status {
+                Status::Opening => "Opening VLC…",
+                Status::Playing => "Playing in VLC",
+                Status::Failed => "Couldn’t open this video in VLC. Check that VLC is installed.",
+                Status::Finished => "Playback ended",
+            };
+            let button = |id: &'static str| {
+                div()
+                    .id(id)
+                    .role(gpui::Role::Button)
+                    .aria_label(id)
+                    .cursor_pointer()
+                    .rounded_full()
+                    .px(px(18.))
+                    .py(px(10.))
+                    .bg(theme.glass)
+                    .hover(|b| b.bg(theme.glass_hover))
+                    .child(id)
+            };
+            return div()
+                .size_full()
+                .bg(theme.canvas)
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(18.))
+                .text_color(theme.ink)
+                .child(div().heading().child(message))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(12.))
+                        .child(button("Play in Panorama").on_click(cx.listener(
+                            |player, _, _, cx| {
+                                player.use_internal = true;
+                                player.events = None;
+                                player.external = None;
+                                player.mounted = false;
+                                player.send(Command::Stop, cx);
+                                cx.notify();
+                            },
+                        )))
+                        .child(button("Back to details").on_click(
+                            cx.listener(|player, _, window, cx| player.close(window, cx)),
+                        )),
+                );
+        }
         self.advance_up_next(window, cx);
         self.sync_surface(window, cx);
         self.apply_debug_ui(window, cx);
@@ -70,10 +120,11 @@ impl Render for Player {
         crate::window_controls::set_opacity(window, fade);
         self.sync_emphasis(window, now);
         self.schedule_chrome_wake(now, cx);
+        self.schedule_clock_wake(cx);
         let animated = preparing
             || matches!(status, Status::Preparing(_) | Status::Buffering)
             || (status == Status::Ready && self.party_waiting(cx).is_some());
-        if (!reduced && animated)
+        if (!self.background && !reduced && animated)
             || self.motion.iter().any(|motion| motion.moving(now, reduced))
             || self.emphasis.iter().any(|tween| tween.moving(now, reduced))
             || self.chrome_fade.moving(now, reduced)
@@ -149,9 +200,7 @@ impl Render for Player {
                                     theme.ink,
                                     1.0,
                                 ))
-                                .when(self.model.torrent.is_some(), |loader| {
-                                    loader.child(self.torrent_preparing_text(theme))
-                                }),
+                                .children(self.preparing_text(theme)),
                         ),
                 )
             })
@@ -207,6 +256,24 @@ impl Player {
         }
     }
 
+    fn schedule_clock_wake(&mut self, cx: &mut Context<Self>) {
+        if !self.controls.show_clock || !self.shown.bottom || !self.model.paused || self.background
+        {
+            self.clock_wake = None;
+        } else if self.clock_wake.is_none() {
+            let ms = 60_000 - chrono::Utc::now().timestamp_millis().rem_euclid(60_000);
+            self.clock_wake = Some(cx.spawn(async move |entity, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(ms as u64))
+                    .await;
+                let _ = entity.update(cx, |player, cx| {
+                    player.clock_wake = None;
+                    cx.notify();
+                });
+            }));
+        }
+    }
+
     /// Wake once when the auto-hide timer runs out; moves only push the deadline.
     fn schedule_chrome_wake(&mut self, now: Instant, cx: &mut Context<Self>) {
         let Some(left) = self.chrome.deadline(now) else {
@@ -233,8 +300,10 @@ impl Player {
                     || (self.panels.active().is_some()
                         && !self.panel_motion.moving(now, self.reduced)))
                 && (self.args.open_panel != Some(PanelId::Settings) || self.ui.discord.is_some())
-                && (matches!(self.args.open_control.as_deref(), None | Some("scroll"))
-                    || self.ui.edit.is_some()
+                && (matches!(
+                    self.args.open_control.as_deref(),
+                    None | Some("scroll" | "appearance")
+                ) || self.ui.edit.is_some()
                     || (self.ui.select.is_some() && self.measures.popup.get().is_some()))
                 && (!self.args.fullscreen || self.model.fullscreen))
     }

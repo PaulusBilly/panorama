@@ -62,7 +62,24 @@ fn preferences_load_from_and_save_to_the_store() {
         &subtitles.to_bytes()
     ));
     assert!(save(&store, super::super::output::KEY, &output.to_bytes()));
-    assert_eq!(load(Some(&store)), Loaded { subtitles, output });
+    let controls = crate::playback::controls::Controls {
+        show_clock: true,
+        autoplay: false,
+        ..Default::default()
+    };
+    assert!(save(
+        &store,
+        crate::playback::controls::KEY,
+        &controls.to_bytes()
+    ));
+    assert_eq!(
+        load(Some(&store)),
+        Loaded {
+            subtitles,
+            output,
+            controls
+        }
+    );
     let key = Key::pref("subtitlePreferences").expect("key");
     assert!(store.get(&key).expect("get").is_some());
     store.set(&key, b"not json").expect("set");

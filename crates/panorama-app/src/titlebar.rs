@@ -15,20 +15,17 @@ pub const SAFE_TOP: f32 = 32.0;
 /// Retained keyboard focus for native caption controls.
 pub struct Titlebar {
     #[cfg(not(target_os = "macos"))]
-    state: gpui::Entity<crate::app_state::AppState>,
+    shell: gpui::WeakEntity<crate::app::AppShell>,
     #[cfg(not(target_os = "macos"))]
     controls: [FocusHandle; 3],
 }
 
 impl Titlebar {
     /// Allocate caption focus independently of route views.
-    pub fn new<T: 'static>(
-        _cx: &mut Context<T>,
-        _state: gpui::Entity<crate::app_state::AppState>,
-    ) -> Self {
+    pub fn new(_cx: &mut Context<crate::app::AppShell>) -> Self {
         Self {
             #[cfg(not(target_os = "macos"))]
-            state: _state,
+            shell: _cx.weak_entity(),
             #[cfg(not(target_os = "macos"))]
             controls: std::array::from_fn(|_| _cx.focus_handle()),
         }
@@ -103,7 +100,7 @@ impl Titlebar {
         window: &Window,
     ) -> gpui::Stateful<Div> {
         let (theme, keyboard_navigation) = theme;
-        let state = self.state.clone();
+        let shell = self.shell.clone();
         focus_ring(
             div()
                 .id(("caption", index))
@@ -129,7 +126,7 @@ impl Titlebar {
                         || matches!(event, gpui::ClickEvent::Keyboard(_))
                     {
                         if area == WindowControlArea::Close {
-                            crate::playback::window::close(state.clone(), window, cx);
+                            let _ = shell.update(cx, |shell, cx| shell.request_close(window, cx));
                         } else {
                             control_window(area, window, cx);
                         }
@@ -169,7 +166,7 @@ fn control_window(area: WindowControlArea, window: &mut Window, _: &mut App) {
     match area {
         WindowControlArea::Min => window.minimize_window(),
         WindowControlArea::Max => window.zoom_window(),
-        WindowControlArea::Close => window.remove_window(),
+        WindowControlArea::Close => unreachable!("handled by the shell"),
         WindowControlArea::Drag => {}
     }
 }

@@ -148,16 +148,13 @@ fn main() -> ExitCode {
                     {
                         panorama_app::updater::apply_after_exit(ready, false);
                     }
-                    let done = quitting.playback_host.as_ref().map(|host| host.shutdown());
+                    let done = quit_state.update(cx, |state, _| {
+                        panorama_app::playback::window::begin_shutdown(state)
+                    });
                     let executor = cx.background_executor().clone();
-                    async move {
-                        if let Some(done) = done {
-                            panorama_app::playback::window::wait_for_shutdown(done, |duration| {
-                                executor.timer(duration)
-                            })
-                            .await;
-                        }
-                    }
+                    panorama_app::playback::window::wait_for_shutdown(done, move |duration| {
+                        executor.timer(duration)
+                    })
                 })
                 .detach();
                 let view = cx.new(|cx| AppShell::new(args, state, outcome, window, cx));
@@ -178,7 +175,7 @@ fn main() -> ExitCode {
                         let _ = handle.update(cx, |root, window, cx| {
                             if let Ok(shell) = root.view().clone().downcast::<AppShell>() {
                                 let state = shell.read(cx).state.clone();
-                                panorama_app::playback::window::close(state, window, cx);
+                                panorama_app::playback::window::quit(state, cx);
                             } else {
                                 window.remove_window();
                             }

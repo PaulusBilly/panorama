@@ -45,6 +45,8 @@ use widgets::View;
 /// One focusable control, keyed so handles survive reordering.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 enum Slot {
+    Check,
+    Reorder,
     Preview,
     Install,
     Cancel,
@@ -79,6 +81,7 @@ pub struct Addons {
     load_failed: bool,
     seeded: bool,
     rows: Vec<InstalledRow>,
+    reordering: bool,
     meta: MetaState,
     previews: Latest,
     focus_after: Option<AddonKey>,
@@ -110,7 +113,9 @@ impl Addons {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Paste an addon link"));
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Paste an addon link ending in manifest.json")
+        });
         let input_events =
             cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.submit(window, cx),
@@ -132,8 +137,11 @@ impl Addons {
             if now != this.signed_in {
                 this.signed_in = now;
                 this.rows.clear();
+                this.reordering = false;
                 this.leaving.clear();
                 this.flow = InstallFlow::Idle;
+                this.pending_input = Some(String::new());
+                this.notice = None;
                 this.previews.next();
                 this.input
                     .update(cx, |input, cx| input.set_readonly(false, cx));
@@ -150,9 +158,9 @@ impl Addons {
         // Opening the screen asks every server again, so what it shows is fresh.
         state.update(cx, |state, cx| {
             state.check_addons(std::time::Duration::ZERO, cx);
-            if args.fixtures && args.addon_trouble {
-                state.addon_health = fixture::trouble().into_iter().collect();
-                state.stream_trouble = true;
+            if args.fixtures && signed_in(state) {
+                state.addon_health = fixture::health(args.addon_trouble).into_iter().collect();
+                state.stream_trouble = args.addon_trouble;
             }
         });
         let current = state.read(cx);
@@ -183,6 +191,7 @@ impl Addons {
             load_failed: false,
             seeded: false,
             rows: vec![],
+            reordering: false,
             meta: MetaState::default(),
             previews: Latest::default(),
             focus_after: None,
@@ -306,17 +315,6 @@ impl Render for Addons {
                     .role(gpui::Role::Heading)
                     .aria_label("Addons")
                     .child(caps("Addons")),
-            )
-            .child(
-                div()
-                    .body()
-                    .text_color(theme.ink_muted)
-                    .mt(px(12.0))
-                    .max_w(px(560.0))
-                    .child(
-                        "Addons supply catalogs, film details and streams. \
-                         Panorama asks them in the order below.",
-                    ),
             );
         if let Some(message) = runtime_error {
             let focus = self.handle(Slot::Retry, cx);

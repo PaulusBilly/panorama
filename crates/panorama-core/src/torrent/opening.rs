@@ -53,6 +53,7 @@ async fn session(
                 enable_upnp_port_forwarding: false,
                 ..Default::default()
             }),
+        peer_limit: shared.options.profile.peer_limit(),
         ratelimits: librqbit::limits::LimitsConfig {
             upload_bps: shared
                 .options

@@ -29,19 +29,35 @@ fn with_alpha(rgb: [u8; 3], alpha: f32) -> gpui::Rgba {
 }
 
 /// A cue styled by the preferences: text colour, box colour, padding, rounding and type.
-pub(super) fn styled_cue(text: &str, look: &Appearance) -> Div {
+pub(crate) fn styled_cue(text: &str, look: &Appearance) -> Div {
+    let text = gpui::SharedString::from(text.to_owned());
+    let mut glyphs = div().relative().max_w_full();
+    if look.outline > 0.0 {
+        for i in 0..8 {
+            let angle = i as f32 * std::f32::consts::FRAC_PI_4;
+            glyphs = glyphs.child(
+                div()
+                    .absolute()
+                    .w_full()
+                    .left(px(angle.cos() * look.outline))
+                    .top(px(angle.sin() * look.outline))
+                    .text_color(with_alpha(look.outline_color, look.text.1))
+                    .child(text.clone()),
+            );
+        }
+    }
     div()
         .max_w_full()
         .px(px(look.padding_x))
         .py(px(look.padding_y))
         .rounded(px(look.radius))
-        .bg(with_alpha([0, 0, 0], look.background_alpha))
+        .bg(with_alpha(look.box_color, look.background_alpha))
         .text_color(with_alpha(look.text.0, look.text.1))
         .text_size(px(look.font_px))
         .weight(FontWeight(look.weight))
         .line_height(relative(look.line_height))
         .text_center()
-        .child(text.to_owned())
+        .child(glyphs.child(div().relative().child(text)))
 }
 
 impl Player {

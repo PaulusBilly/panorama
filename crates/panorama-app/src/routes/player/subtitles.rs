@@ -1,5 +1,5 @@
 //! Language and track choices of the Subtitles panel (`PlayerSubtitlesPopover.tsx`).
-use crate::playback::model::Track;
+use crate::playback::{model::Track, subtitle_prefs::SubtitlePreferences};
 use panorama_core::addons::SubtitleSource;
 use std::collections::HashMap;
 
@@ -192,6 +192,25 @@ pub struct View {
     pub selected: Option<i64>,
 }
 
+impl View {
+    /// Keep an active host selection visible even when it is outside the local preferences.
+    pub fn for_preferences(mut self, prefs: &SubtitlePreferences) -> Self {
+        if prefs.preferred_only
+            && let Some(primary) = prefs.language
+        {
+            self.languages.retain(|choice| match *choice {
+                Choice::Off => true,
+                Choice::Lang(lang) => {
+                    lang == primary
+                        || Some(lang) == prefs.secondary_language
+                        || *choice == self.active
+                }
+            });
+        }
+        self
+    }
+}
+
 /// `embeddedSubtitleSourceLabel`.
 fn source_label(index: usize, codec: Option<&str>) -> String {
     match codec {
@@ -241,7 +260,8 @@ impl State {
     /// arrives. Returns the track to select.
     pub fn restore(
         &mut self,
-        lang: Lang,
+        primary: Lang,
+        secondary: Option<Lang>,
         source: Option<&Source>,
         tracks: &[Track],
     ) -> Option<i64> {
@@ -249,13 +269,21 @@ impl State {
         if started && !self.restored {
             return None;
         }
+        let lang = if tracks
+            .iter()
+            .any(|track| track_lang(track) == Some(primary))
+        {
+            primary
+        } else {
+            secondary?
+        };
         let mut candidates = tracks
             .iter()
             .filter(|track| track_lang(track) == Some(lang));
         let preferred = candidates
             .clone()
             .find(|track| source.is_some_and(|source| Source::of(track) == *source));
-        let target = if self.restored {
+        let target = if self.restored && self.choice == Some(Choice::Lang(lang)) {
             preferred?
         } else {
             preferred.or_else(|| candidates.next())?

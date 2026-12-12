@@ -12,6 +12,7 @@ use std::{
 };
 
 pub(super) const BLOCK: u64 = 64 * 1024;
+const RESERVE_FREE_BYTES: u64 = 1 << 30;
 
 pub(super) struct Budget {
     pub used: u64,
@@ -47,7 +48,11 @@ impl Budget {
             .unwrap_or_else(|| fs4::available_space(path));
         #[cfg(not(test))]
         let free = fs4::available_space(path);
-        if free.map_err(TorrentError::from)? < bytes {
+        if free
+            .map_err(TorrentError::from)?
+            .saturating_sub(RESERVE_FREE_BYTES)
+            < bytes
+        {
             return Err(TorrentError::Disk(DiskError::Full));
         }
         Ok(())
@@ -292,6 +297,19 @@ mod tests {
         cache.retire().unwrap();
         assert_eq!(lock(&budget).used, 0);
         assert!(cache.write(0, 0, &[1]).is_err());
+    }
+
+    #[test]
+    fn unlimited_cache_still_leaves_a_gib_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let budget = Budget::new(dir.path(), u64::MAX).unwrap();
+        let mut budget = lock(&budget);
+        budget.free_override = Some(RESERVE_FREE_BYTES + BLOCK);
+        assert_eq!(budget.available(dir.path(), BLOCK), Ok(()));
+        assert_eq!(
+            budget.available(dir.path(), BLOCK + 1),
+            Err(TorrentError::Disk(DiskError::Full))
+        );
     }
 
     #[test]

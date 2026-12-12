@@ -19,6 +19,7 @@ struct Active(Arc<Session>);
 impl Drop for Active {
     fn drop(&mut self) {
         lock(&self.0.state).active -= 1;
+        self.0.capacity.notify_waiters();
     }
 }
 
@@ -30,21 +31,21 @@ impl Session {
         mut initial: Option<FetchResponse>,
         length: u64,
     ) -> Result<(), MediaError> {
-        loop {
-            {
-                let mut state = lock(&self.state);
-                if state.active < state.parallel() {
-                    state.active += 1;
-                    break;
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        let _active = Active(self.clone());
         let start = index * CHUNK_BYTES;
         let end = start + length - 1;
         for attempt in 0_u32..=6 {
-            self.cooldown().await?;
+            let active = loop {
+                self.cooldown().await?;
+                let capacity = self.capacity.notified();
+                {
+                    let mut state = lock(&self.state);
+                    if state.active < state.parallel() {
+                        state.start_transfer();
+                        break Active(self.clone());
+                    }
+                }
+                capacity.await;
+            };
             if attempt > 0 && lock(&chunk.data).data.len() as u64 == length {
                 lock(&chunk.data).data.clear();
             }
@@ -197,7 +198,7 @@ impl Session {
             if attempt == 6 {
                 return Err(error);
             }
-            self.cooldown().await?;
+            drop(active);
             if !throttled {
                 tokio::time::sleep(Duration::from_millis(500 * 2_u64.pow(attempt.min(3)))).await;
             }

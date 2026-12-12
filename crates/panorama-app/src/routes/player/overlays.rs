@@ -115,7 +115,7 @@ impl Player {
             .justify_center();
         match self.model.status {
             Status::Preparing(_) | Status::Buffering => {
-                let caption = self.model.torrent_caption();
+                let caption = self.loading_caption();
                 let label = if self.model.status == Status::Buffering {
                     self.health.buffering_label()
                 } else if self.model.falling_back {
@@ -251,28 +251,44 @@ impl Player {
         )
     }
 
-    /// Under the cascade loader of a torrent's first preparation: what it is waiting for.
-    pub(super) fn torrent_preparing_text(&self, theme: Theme) -> Div {
+    fn loading_caption(&self) -> Option<String> {
+        if !self.controls.loading_stats {
+            return None;
+        }
+        if self.model.torrent.is_some() {
+            self.model.torrent_caption()
+        } else {
+            self.health.loading_caption(self.model.cache_seconds)
+        }
+    }
+
+    pub(super) fn preparing_text(&self, theme: Theme) -> Option<Div> {
+        let caption = self.loading_caption();
+        if self.model.torrent.is_none() && caption.is_none() {
+            return None;
+        }
         let label = if self.model.finding_peers() {
             "Finding peers"
         } else {
             "Loading video"
         };
-        div()
-            .absolute()
-            .top(px(110.0))
-            .left(px(-144.0))
-            .w(px(480.0))
-            .text_center()
-            .child(div().body().child(label))
-            .when_some(self.model.torrent_caption(), |text, caption| {
-                text.child(
-                    div()
-                        .caption()
-                        .text_color(theme.ink.opacity(0.65))
-                        .child(caption),
-                )
-            })
+        Some(
+            div()
+                .absolute()
+                .top(px(110.0))
+                .left(px(-144.0))
+                .w(px(480.0))
+                .text_center()
+                .child(div().body().child(label))
+                .when_some(caption, |text, caption| {
+                    text.child(
+                        div()
+                            .caption()
+                            .text_color(theme.ink.opacity(0.65))
+                            .child(caption),
+                    )
+                }),
+        )
     }
 
     fn no_peers_buttons(

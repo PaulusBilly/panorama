@@ -199,16 +199,16 @@ fn the_remembered_language_turns_on_once_until_the_viewer_chooses() {
     let mut tracks = vec![track(1, Some("fra"), "French", "subrip", false)];
     let mut state = State::default();
     // Not there yet: an addon's files arrive after the built-in tracks.
-    assert_eq!(state.restore(Lang::En, None, &tracks), None);
+    assert_eq!(state.restore(Lang::En, None, None, &tracks), None);
     tracks.push(track(8, Some("eng"), "OpenSubtitles", "subrip", false));
-    assert_eq!(state.restore(Lang::En, None, &tracks), Some(8));
+    assert_eq!(state.restore(Lang::En, None, None, &tracks), Some(8));
     select(&mut tracks, Some(8));
     // Later track lists leave the selection and any choice alone.
-    assert_eq!(state.restore(Lang::En, None, &tracks), None);
+    assert_eq!(state.restore(Lang::En, None, None, &tracks), None);
     let mut chose_off = State::default();
     chose_off.choose(Choice::Off, &tracks);
     select(&mut tracks, None);
-    assert_eq!(chose_off.restore(Lang::En, None, &tracks), None);
+    assert_eq!(chose_off.restore(Lang::En, None, None, &tracks), None);
 }
 
 #[test]
@@ -221,23 +221,41 @@ fn the_remembered_source_wins_when_it_arrives_unless_the_viewer_chose() {
     let mut tracks = vec![track(1, Some("eng"), "English", "subrip", false)];
     let mut state = State::default();
     // The built-in track plays while the addon's files load.
-    assert_eq!(state.restore(Lang::En, Some(&community), &tracks), Some(1));
+    assert_eq!(
+        state.restore(Lang::En, None, Some(&community), &tracks),
+        Some(1)
+    );
     select(&mut tracks, Some(1));
     tracks.push(addon(8, "AIOSubtitles"));
-    assert_eq!(state.restore(Lang::En, Some(&community), &tracks), None);
+    assert_eq!(
+        state.restore(Lang::En, None, Some(&community), &tracks),
+        None
+    );
     tracks.push(addon(9, "OpenSubtitles"));
-    assert_eq!(state.restore(Lang::En, Some(&community), &tracks), Some(9));
+    assert_eq!(
+        state.restore(Lang::En, None, Some(&community), &tracks),
+        Some(9)
+    );
     select(&mut tracks, Some(9));
-    assert_eq!(state.restore(Lang::En, Some(&community), &tracks), None);
+    assert_eq!(
+        state.restore(Lang::En, None, Some(&community), &tracks),
+        None
+    );
 
     // A pick in the panel ends the automatic switching for this film.
     let mut tracks = vec![track(1, Some("eng"), "English", "subrip", false)];
     let mut state = State::default();
-    assert_eq!(state.restore(Lang::En, Some(&community), &tracks), Some(1));
+    assert_eq!(
+        state.restore(Lang::En, None, Some(&community), &tracks),
+        Some(1)
+    );
     select(&mut tracks, Some(1));
     state.choose_track(1, &tracks);
     tracks.push(addon(9, "OpenSubtitles"));
-    assert_eq!(state.restore(Lang::En, Some(&community), &tracks), None);
+    assert_eq!(
+        state.restore(Lang::En, None, Some(&community), &tracks),
+        None
+    );
 
     // Embedded is a source too.
     let tracks = vec![
@@ -245,7 +263,7 @@ fn the_remembered_source_wins_when_it_arrives_unless_the_viewer_chose() {
         track(2, Some("eng"), "English", "subrip", false),
     ];
     assert_eq!(
-        State::default().restore(Lang::En, Some(&Source::Embedded), &tracks),
+        State::default().restore(Lang::En, None, Some(&Source::Embedded), &tracks),
         Some(2)
     );
     assert_eq!(Source::of(&tracks[0]), community);
@@ -263,10 +281,10 @@ fn a_pick_mpv_has_not_applied_yet_is_shown_and_not_asked_for_again() {
     let mut tracks = vec![track(1, Some("eng"), "OpenSubtitles", "subrip", false)];
     let mut state = State::default();
     assert!(!state.showing(&tracks));
-    assert_eq!(state.restore(Lang::En, None, &tracks), Some(1));
+    assert_eq!(state.restore(Lang::En, None, None, &tracks), Some(1));
     assert!(state.showing(&tracks));
     tracks.push(track(2, Some("eng"), "OpenSubtitles", "subrip", false));
-    assert_eq!(state.restore(Lang::En, None, &tracks), None);
+    assert_eq!(state.restore(Lang::En, None, None, &tracks), None);
     state.choose(Choice::Off, &tracks);
     select(&mut tracks, Some(1));
     assert!(!state.showing(&tracks));
@@ -302,4 +320,48 @@ fn addon_files_keep_the_panel_languages_with_the_auto_pick_first() {
         ["ind OpenSubtitles", "eng AIOSubtitles", "eng OpenSubtitles"]
     );
     assert_eq!(order(None, None).len(), 3);
+}
+
+#[test]
+fn secondary_is_a_fallback_until_the_primary_arrives_or_the_viewer_chooses() {
+    let mut tracks = vec![track(3, Some("ind"), "Indonesian", "subrip", false)];
+    let restore =
+        |state: &mut State, tracks: &[Track]| state.restore(Lang::En, Some(Lang::Id), None, tracks);
+    let mut auto = State::default();
+    assert_eq!(restore(&mut auto, &tracks), Some(3));
+    select(&mut tracks, Some(3));
+    let mut manual = auto.clone();
+    manual.choose_track(3, &tracks);
+    tracks.push(track(4, Some("eng"), "English", "subrip", false));
+    assert_eq!(restore(&mut auto, &tracks), Some(4));
+    assert_eq!(restore(&mut auto, &tracks), None);
+    assert_eq!(restore(&mut manual, &tracks), None);
+}
+
+#[test]
+fn filtering_keeps_off_and_never_hides_the_host_track() {
+    let mut prefs = SubtitlePreferences {
+        language: Some(Lang::Id),
+        preferred_only: true,
+        ..Default::default()
+    };
+    let mut tracks = tracks();
+    let languages = |prefs: &SubtitlePreferences, tracks: &[Track]| {
+        State::default()
+            .view(tracks)
+            .for_preferences(prefs)
+            .languages
+    };
+    assert_eq!(
+        languages(&prefs, &tracks),
+        [Choice::Off, Choice::Lang(Lang::Id)]
+    );
+    prefs.secondary_language = Some(Lang::En);
+    assert_eq!(languages(&prefs, &tracks).len(), 3);
+    prefs.secondary_language = None;
+    select(&mut tracks, Some(1));
+    assert_eq!(languages(&prefs, &tracks).len(), 3);
+    select(&mut tracks, None);
+    prefs.language = None;
+    assert_eq!(languages(&prefs, &tracks).len(), 3);
 }

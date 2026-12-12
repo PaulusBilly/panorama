@@ -2,7 +2,7 @@
 use super::{
     Player,
     measure::probe,
-    panel_widgets::{color, note, slot},
+    panel_widgets::{color, detail, group, note, slot},
     picker::{Hsv, Part},
     prefs_ui::{SelectId, select_items},
     widgets::tabular,
@@ -56,6 +56,14 @@ pub(super) fn place_menu(
     }
 }
 
+fn next_delay(ms: i32, button: usize) -> i32 {
+    match button {
+        0 => (ms - 50).max(-5000),
+        2 => (ms + 50).min(5000),
+        _ => 0,
+    }
+}
+
 impl Player {
     fn device_label(&self) -> String {
         output::select_devices(&self.model.devices)
@@ -86,18 +94,7 @@ impl Player {
                 .map(|item| item.label.clone())
                 .unwrap_or_default()
         };
-        let helper = if available {
-            "Sends the original audio to your receiver. Set the volume there."
-        } else {
-            "Needs an output with a confirmed receiver."
-        };
-        let section = |label: &'static str| {
-            note(label, theme, 0.55)
-                .px(px(20.0))
-                .pt(px(12.0))
-                .pb(px(4.0))
-        };
-        let helper_line = |text: &'static str| note(text, theme, 0.55).px(px(20.0)).pb(px(8.0));
+        let helper_line = |text: &'static str| detail(text, theme);
         let mut body = div()
             .id("player-settings-body")
             .flex_1()
@@ -106,12 +103,11 @@ impl Player {
             .track_scroll(&self.scrolls[3])
             .flex()
             .flex_col()
-            .px(px(0.0))
-            .pb(px(8.0))
-            .child(section("Audio"))
+            .pb(px(12.))
+            .child(group("Audio", theme).mt_0().border_t_0())
             .child(self.select_trigger(
                 SelectId::Device,
-                "Output",
+                "Device",
                 self.device_label(),
                 theme,
                 keyboard,
@@ -127,19 +123,22 @@ impl Player {
                 window,
                 cx,
             ))
-            .child(self.checkbox(
-                "settings-passthrough",
-                slot::PASSTHROUGH,
-                "Receiver passthrough",
-                passthrough,
-                !available,
-                theme,
-                keyboard,
-                window,
-                |player, cx| player.toggle_passthrough(cx),
-                cx,
-            ))
-            .child(helper_line(helper))
+            .child(self.audio_delay_row(theme, keyboard, window, cx))
+            .when(available, |body| {
+                body.child(self.checkbox(
+                    "settings-passthrough",
+                    slot::PASSTHROUGH,
+                    "Receiver passthrough",
+                    passthrough,
+                    false,
+                    theme,
+                    keyboard,
+                    window,
+                    |player, cx| player.toggle_passthrough(cx),
+                    cx,
+                ))
+                .child(helper_line("Use the receiver to adjust volume."))
+            })
             .when_some(self.ui.notice, |body, notice| {
                 body.child(
                     div()
@@ -148,20 +147,88 @@ impl Player {
                         .child(helper_line(notice)),
                 )
             })
-            .child(section("Video"))
+            .child(group("Video", theme))
             .child(self.select_trigger(
                 SelectId::Video,
-                "Output",
+                "HDR output",
                 label_of(SelectId::Video),
                 theme,
                 keyboard,
                 window,
                 cx,
+            ))
+            .when(self.ui.output.video == output::Video::Hdr, |body| {
+                body.child(helper_line(if cfg!(target_os = "macos") {
+                    "Mac displays with limited HDR brightness use SDR."
+                } else {
+                    "Turn on HDR in Windows display settings."
+                }))
+            });
+        for (name, value) in [
+            ("Decoder", self.model.decoder_label()),
+            (
+                "Stream",
+                self.health.loading_caption(self.model.cache_seconds),
+            ),
+        ] {
+            if let Some(value) = value {
+                body = body.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .px(px(20.))
+                        .h(px(32.))
+                        .text_size(px(14.))
+                        .child(name)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(theme.ink.opacity(0.78))
+                                .font_features(tabular())
+                                .child(value),
+                        ),
+                );
+            }
+        }
+        body = body
+            .child(group("Player", theme))
+            .child(self.checkbox(
+                "player-clock",
+                slot::CLOCK,
+                "Show clock",
+                self.controls.show_clock,
+                !self.ui.loaded,
+                theme,
+                keyboard,
+                window,
+                |player, cx| {
+                    player.controls.show_clock = !player.controls.show_clock;
+                    player.save_controls(cx);
+                },
+                cx,
+            ))
+            .child(self.checkbox(
+                "player-stats",
+                slot::STATS,
+                "Show statistics while loading",
+                self.controls.loading_stats,
+                !self.ui.loaded,
+                theme,
+                keyboard,
+                window,
+                |player, cx| {
+                    player.controls.loading_stats = !player.controls.loading_stats;
+                    player.save_controls(cx);
+                },
+                cx,
             ));
         if let Some(discord) = &self.ui.discord {
             let enabled = discord.enabled;
             body = body
-                .child(section("Sharing"))
                 .child(self.checkbox(
                     "settings-discord",
                     slot::DISCORD,
@@ -174,7 +241,7 @@ impl Player {
                     move |player, cx| player.set_discord(!enabled, cx),
                     cx,
                 ))
-                .child(helper_line(discord.helper()))
+                .when(enabled, |body| body.child(helper_line(discord.helper())))
                 .when_some(discord.error, |body, error| {
                     body.child(
                         div()
@@ -185,6 +252,115 @@ impl Player {
                 });
         }
         body.into_any_element()
+    }
+
+    fn save_controls(&self, cx: &mut gpui::Context<Self>) {
+        if let Some(services) = self.services(cx)
+            && let Some(writer) = &services.prefs_writer
+        {
+            writer.save(crate::playback::controls::KEY, self.controls.to_bytes());
+        }
+        cx.notify();
+    }
+
+    fn audio_delay_row(
+        &self,
+        theme: Theme,
+        keyboard: bool,
+        window: &Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Div {
+        let ms = self.audio_delay_ms;
+        let mut buttons = div()
+            .flex()
+            .items_center()
+            .rounded_full()
+            .bg(theme.ink.opacity(0.08));
+        for (i, label) in [
+            "Play audio earlier",
+            "Reset audio delay",
+            "Play audio later",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let index = slot::AUDIO_SYNC + i;
+            let enabled = matches!(
+                self.model.status,
+                crate::playback::model::Status::Ready | crate::playback::model::Status::Buffering
+            ) && (i == 1 || next_delay(ms, i) != ms);
+            let button = div()
+                .id(("audio-sync", i))
+                .role(gpui::Role::Button)
+                .aria_label(label)
+                .h(px(34.))
+                .w(px(if i == 1 { 80. } else { 36. }))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(!enabled, |b| b.opacity(0.45))
+                .when(enabled, |b| {
+                    b.cursor_pointer()
+                        .hover(|s| s.bg(theme.ink.opacity(0.12)))
+                        .on_click(cx.listener(move |player, _, _, cx| {
+                            player.audio_delay_ms = next_delay(player.audio_delay_ms, i);
+                            player.send(
+                                crate::playback::host::Command::SetAudioDelay(
+                                    player.audio_delay_ms,
+                                ),
+                                cx,
+                            );
+                            cx.notify();
+                        }))
+                });
+            let button = if i == 1 {
+                button.font_features(tabular()).child(if ms == 0 {
+                    "0 ms".to_owned()
+                } else {
+                    format!("{ms:+} ms")
+                })
+            } else {
+                button.child(
+                    svg()
+                        .path(if i == 0 { "minus.svg" } else { "plus.svg" })
+                        .size(px(16.))
+                        .text_color(theme.ink),
+                )
+            };
+            buttons = buttons.child(crate::theme::focus_ring(
+                button,
+                &self.focus.pool[index],
+                super::widgets::focus_theme(theme),
+                enabled,
+                keyboard,
+                17.,
+                window,
+            ));
+        }
+        div()
+            .flex_none()
+            .px(px(20.))
+            .py(px(6.))
+            .flex()
+            .justify_between()
+            .items_center()
+            .text_size(px(14.))
+            .child(
+                div().child("Audio delay").child(
+                    note(
+                        if ms == 0 {
+                            "− earlier   + later"
+                        } else {
+                            "Click the value to reset"
+                        },
+                        theme,
+                        0.72,
+                    )
+                    .text_size(px(12.)),
+                ),
+            )
+            .child(buttons)
     }
 
     fn popup_origin(&self, anchor: Bounds<Pixels>) -> (f32, f32) {
@@ -491,6 +667,15 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_delay_moves_in_fifty_millisecond_steps_and_resets() {
+        assert_eq!(next_delay(0, 0), -50);
+        assert_eq!(next_delay(0, 2), 50);
+        assert_eq!(next_delay(3450, 1), 0);
+        assert_eq!(next_delay(-5000, 0), -5000);
+        assert_eq!(next_delay(5000, 2), 5000);
+    }
 
     #[test]
     fn menus_open_below_unless_there_is_more_room_above() {

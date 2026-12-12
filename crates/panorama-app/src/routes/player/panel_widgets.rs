@@ -11,20 +11,23 @@ use gpui::{Div, Stateful, Window, div, prelude::*, px, relative, rgb, svg};
 /// Slots of `Focuses::pool`: three per stepper, then the other controls.
 pub(super) mod slot {
     pub const STEPPERS: usize = 0;
-    pub const SWATCHES: usize = 27;
-    pub const CHOOSE: usize = 32;
-    pub const WEIGHTS: usize = 33;
-    pub const TABS: usize = 36;
-    pub const SELECTS: usize = 39;
-    pub const PASSTHROUGH: usize = 42;
-    pub const DISCORD: usize = 43;
-    pub const PARTY_PRIMARY: usize = 44;
-    pub const PARTY_WAIT: usize = 45;
-    pub const PARTY_CONTROL: usize = 46;
-    pub const PARTY_EXIT: usize = 47;
-    pub const PARTY_FOLLOW_SUBTITLES: usize = 48;
-    pub const PARTY_FOLLOW_AUDIO: usize = 49;
-    pub const COUNT: usize = 50;
+    pub const SWATCHES: usize = 30;
+    pub const CHOOSE: usize = 35;
+    pub const WEIGHTS: usize = 36;
+    pub const TABS: usize = 39;
+    pub const SELECTS: usize = 42;
+    pub const PASSTHROUGH: usize = 45;
+    pub const DISCORD: usize = 46;
+    pub const PARTY_PRIMARY: usize = 47;
+    pub const PARTY_WAIT: usize = 48;
+    pub const PARTY_CONTROL: usize = 49;
+    pub const PARTY_EXIT: usize = 50;
+    pub const PARTY_FOLLOW_SUBTITLES: usize = 51;
+    pub const PARTY_FOLLOW_AUDIO: usize = 52;
+    pub const AUDIO_SYNC: usize = 53;
+    pub const CLOCK: usize = 56;
+    pub const STATS: usize = 57;
+    pub const COUNT: usize = 58;
 }
 
 /// The text colour presets (`textColors`).
@@ -253,7 +256,12 @@ impl Player {
     ) -> Stateful<Div> {
         let ink = theme.ink;
         let row = setting_row(id, theme)
-            .role(gpui::Role::CheckBox)
+            .role(gpui::Role::Switch)
+            .aria_toggled(if checked {
+                gpui::accesskit::Toggled::True
+            } else {
+                gpui::accesskit::Toggled::False
+            })
             .aria_label(label)
             .when(disabled, |row| row.opacity(0.5))
             .when(!disabled, |row| {
@@ -302,7 +310,8 @@ impl Player {
         let open = self.ui.select.is_some_and(|open| open.id == select);
         let row = setting_row(("select", index), theme)
             .role(gpui::Role::ComboBox)
-            .aria_label(select.label())
+            .aria_label(format!("{}, {value}", select.label()))
+            .aria_expanded(open)
             .cursor_pointer()
             .when(open, |row| row.bg(ink.opacity(0.1)))
             .when(!open, |row| {
@@ -321,14 +330,14 @@ impl Player {
                     .items_center()
                     .justify_end()
                     .gap(px(4.0))
-                    .text_color(ink.opacity(0.6))
+                    .text_color(ink.opacity(0.8))
                     .child(div().min_w_0().truncate().child(value))
                     .child(
                         svg()
                             .path("chevron-down.svg")
                             .size(px(14.0))
                             .flex_shrink_0()
-                            .text_color(ink.opacity(0.6)),
+                            .text_color(ink.opacity(0.8)),
                     ),
             );
         focus_ring(
@@ -343,6 +352,28 @@ impl Player {
     }
 }
 
+pub(super) fn group(title: &str, theme: Theme) -> Div {
+    div()
+        .flex_none()
+        .mx(px(20.))
+        .mt(px(10.))
+        .border_t_1()
+        .border_color(theme.ink.opacity(0.13))
+        .pt(px(14.))
+        .pb(px(5.))
+        .caption()
+        .text_color(theme.ink.opacity(0.72))
+        .child(crate::theme::caps(title))
+}
+pub(super) fn detail(text: impl Into<gpui::SharedString>, theme: Theme) -> Div {
+    note(text, theme, 0.72)
+        .flex_none()
+        .text_size(px(13.))
+        .line_height(px(18.))
+        .px(px(20.))
+        .pb(px(6.))
+}
+
 /// The shared shape of a settings row, matching the option rows of the other panels.
 pub(super) fn setting_row(id: impl Into<gpui::ElementId>, theme: Theme) -> Stateful<Div> {
     div()
@@ -351,7 +382,8 @@ pub(super) fn setting_row(id: impl Into<gpui::ElementId>, theme: Theme) -> State
         .flex()
         .items_center()
         .gap(px(12.0))
-        .min_h(px(44.0))
+        .flex_none()
+        .min_h(px(40.0))
         .px(px(20.0))
         .text_size(px(14.0))
         .line_height(relative(1.43))

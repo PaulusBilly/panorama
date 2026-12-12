@@ -349,3 +349,47 @@ fn rebuffers_count_stalls_after_the_first_playable_frame() {
     model.apply(HostEvent::Resolving);
     assert_eq!((model.rebuffers, model.cache_seconds), (0, None));
 }
+
+#[test]
+fn decoder_tracks_the_displayed_source_and_runtime_fallback() {
+    let mut model = PlaybackModel::new("Film".into(), SourceRef::default());
+    model.apply(HostEvent::Loading);
+    model.apply(HostEvent::Mpv(PlayerEvent::HwdecCurrent(Some(
+        "videotoolbox".into(),
+    ))));
+    assert_eq!(model.decoder_label(), None);
+    model.apply(HostEvent::Mpv(PlayerEvent::PlaybackRestart));
+    assert_eq!(model.decoder_label().as_deref(), Some("VideoToolbox"));
+    model.apply(HostEvent::Mpv(PlayerEvent::TrackList(vec![
+        panorama_mpv::Track {
+            id: 1,
+            kind: TrackKind::Video,
+            title: None,
+            lang: None,
+            codec: Some("hevc".into()),
+            default: true,
+            forced: false,
+            external: false,
+            source: None,
+            hearing_impaired: false,
+            selected: true,
+        },
+    ])));
+    for (value, expected) in [
+        ("d3d11va-copy", "D3D11VA (copy) · HEVC"),
+        ("no", "Software (CPU) · HEVC"),
+    ] {
+        model.apply(HostEvent::Mpv(PlayerEvent::HwdecCurrent(Some(
+            value.into(),
+        ))));
+        assert_eq!(model.decoder_label().as_deref(), Some(expected));
+    }
+    model.apply(HostEvent::Resolving);
+    model.apply(HostEvent::Loading);
+    model.apply(HostEvent::Mpv(PlayerEvent::PlaybackRestart));
+    assert_eq!(model.decoder_label(), None);
+    model.apply(HostEvent::Mpv(PlayerEvent::HwdecCurrent(Some(
+        "nvdec".into(),
+    ))));
+    assert_eq!(model.decoder_label().as_deref(), Some("NVDEC"));
+}

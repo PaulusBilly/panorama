@@ -21,7 +21,7 @@ impl RangeId {
 
 /// Pointer hit height of every range.
 pub const HIT_HEIGHT: f32 = 20.0;
-/// Keyboard step for both ranges (seconds for seek, percent for volume).
+/// Keyboard volume step, in percent.
 pub const KEY_STEP: f64 = 5.0;
 
 /// The two ranges' fixed dimensions.

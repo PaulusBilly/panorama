@@ -36,6 +36,56 @@ pub fn resolve(stream: &StreamSource) -> Result<ResolvedSource, PlaybackError> {
     Err(PlaybackError::SourceUnavailable)
 }
 
+pub(super) fn refresh(
+    services: &std::sync::Arc<crate::services::Services>,
+    selection: &super::selection::PlaybackSelection,
+) -> Option<std::sync::Arc<dyn panorama_core::media::fetch::MediaResolver>> {
+    use futures::{StreamExt, future::BoxFuture};
+    use panorama_core::{addons::StreamsEvent, media::MediaError};
+    use std::sync::Arc;
+
+    let addon = selection.groups.get(selection.source.group)?.addon.clone();
+    let selected = super::selection::LastSource::of(selection)?;
+    let video = selection.video_id.clone();
+    let kind = selection.film.kind;
+    let services = Arc::downgrade(services);
+    Some(Arc::new(
+        move |original: MediaSource| -> BoxFuture<'static, Result<MediaSource, MediaError>> {
+            let services = services.clone();
+            let selected = selected.clone();
+            let addon = addon.clone();
+            let video = video.clone();
+            Box::pin(async move {
+                let Some(services) = services.upgrade() else {
+                    return Ok(original);
+                };
+                let (Some(client), Some(session)) = (&services.addons, &services.session) else {
+                    return Ok(original);
+                };
+                let installed = session.lock().await.installed_addons();
+                let Some(descriptor) = installed
+                    .into_iter()
+                    .find(|d| client.addon_key(d).is_ok_and(|key| key == addon))
+                else {
+                    return Ok(original);
+                };
+                let mut events = client.streams(&[descriptor], kind, &video);
+                while let Some(event) = events.next().await {
+                    if let StreamsEvent::Groups(groups) = event
+                        && let Some(at) = selected.find(&groups)
+                        && let panorama_core::addons::StreamState::Ready(streams) =
+                            &groups[at.group].state
+                        && let Ok(ResolvedSource::Http(fresh)) = resolve(&streams[at.stream])
+                    {
+                        return Ok(fresh);
+                    }
+                }
+                Ok(original)
+            })
+        },
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

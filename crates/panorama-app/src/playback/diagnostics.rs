@@ -1,0 +1,101 @@
+use panorama_core::media::proxy::MediaProxyEvent;
+use std::{
+    fs::OpenOptions,
+    io::Write,
+    path::PathBuf,
+    sync::mpsc::{SyncSender, sync_channel},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Clone)]
+pub(super) struct Diagnostics(SyncSender<String>);
+
+impl Diagnostics {
+    pub(super) fn start(directory: PathBuf) -> Option<Self> {
+        let (tx, rx) = sync_channel::<String>(64);
+        std::thread::Builder::new()
+            .name("playback-stats".into())
+            .spawn(move || {
+                let path = directory.join("playback.log");
+                while let Ok(line) = rx.recv() {
+                    let mut options = OpenOptions::new();
+                    options.create(true).write(true);
+                    if path.metadata().is_ok_and(|m| m.len() >= 512 * 1024) {
+                        options.truncate(true);
+                    } else {
+                        options.append(true);
+                    }
+                    if let Ok(mut file) = options.open(&path) {
+                        let now = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .unwrap_or_default();
+                        let _ = writeln!(file, "{} {line}", now.as_millis());
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self(tx))
+    }
+
+    pub(super) fn proxy(&self, event: MediaProxyEvent) {
+        let line = match event {
+            MediaProxyEvent::Probe {
+                result, status, ms, ..
+            } => format!("probe={result:?} status={status:?} ms={ms}"),
+            MediaProxyEvent::RangeRetry {
+                attempt,
+                status,
+                stalled,
+                parallel,
+                ..
+            } => format!("retry={attempt} status={status:?} stalled={stalled} parallel={parallel}"),
+            MediaProxyEvent::Warm { .. } => return,
+        };
+        let _ = self.0.try_send(line);
+    }
+
+    pub(super) fn sample(
+        &self,
+        cache: &panorama_mpv::CacheState,
+        link: super::health::LinkHealth,
+        parallel: usize,
+        target_seconds: u32,
+    ) {
+        let _ = self.0.try_send(format!(
+            "buffer_s={:.1?} buffering={} source_mbps={:.1?} download_mbps={:.1?} parallel={parallel} target_s={target_seconds} paused={} demanded={:?}",
+            cache.buffered_seconds, cache.buffering, link.source_mbps, link.download_mbps, cache.paused, link.transfer_demanded,
+        ));
+    }
+
+    pub(super) fn hardware(&self, accelerated: bool) {
+        let _ = self.0.try_send(format!("hardware_decode={accelerated}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn records_only_the_approved_proxy_fields() {
+        let (tx, rx) = sync_channel(2);
+        let stats = Diagnostics(tx);
+        stats.proxy(MediaProxyEvent::RangeRetry {
+            index: 123456,
+            attempt: 2,
+            status: Some(429),
+            stalled: false,
+            parallel: 2,
+        });
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            "retry=2 status=Some(429) stalled=false parallel=2"
+        );
+        stats.proxy(MediaProxyEvent::Probe {
+            result: panorama_core::media::proxy::ProbeResult::Failed,
+            status: None,
+            ms: 20,
+            error: Some(panorama_core::media::MediaError::Representation("private")),
+        });
+        assert_eq!(rx.try_recv().unwrap(), "probe=Failed status=None ms=20");
+    }
+}

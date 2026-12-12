@@ -289,7 +289,10 @@ mod tests {
         // No trailer: nothing to give way, and the caption keeps its old timing.
         let plain = Quiet::new("tt1".into());
         assert_eq!(plain.trailer_at("tt1", landed), 0.0);
-        assert_eq!(plain.opacity_at("tt1", plain.shows + DURATION_STANDARD), 1.0);
+        assert_eq!(
+            plain.opacity_at("tt1", plain.shows + DURATION_STANDARD),
+            1.0
+        );
         assert_eq!(trailer_opacity(None, "tt1"), 0.0);
     }
     #[test]

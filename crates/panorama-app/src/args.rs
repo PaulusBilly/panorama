@@ -101,6 +101,8 @@ pub struct Args {
     pub subtitle_prefs: Option<crate::playback::subtitle_prefs::SubtitlePreferences>,
     /// Show the fixture addon preview on the Addons screen.
     pub addons_preview: bool,
+    /// Show the fixture list in reorder mode.
+    pub addons_reorder: bool,
     /// Show Sourcebox's inline remove confirmation.
     pub addons_confirm_remove: bool,
     /// Show the invalid-link error on the Addons screen.
@@ -171,6 +173,7 @@ impl Args {
             open_control: None,
             playback_settings: None,
             addons_preview: false,
+            addons_reorder: false,
             addons_confirm_remove: false,
             addons_error: false,
             open_catalog_menu: false,
@@ -346,9 +349,14 @@ impl Args {
                         .next()
                         .and_then(|value| value.to_str().map(str::to_owned))
                         .filter(|value| {
-                            matches!(value.as_str(), "leave" | "stop" | "end" | "switch" | "next")
+                            matches!(
+                                value.as_str(),
+                                "leave" | "stop" | "end" | "quit" | "switch" | "next"
+                            )
                         })
-                        .ok_or("--open-party-prompt needs leave, stop, end, switch or next")?;
+                        .ok_or(
+                            "--open-party-prompt needs leave, stop, end, quit, switch or next",
+                        )?;
                     result.open_party_prompt = Some(kind);
                 }
                 "--signed-out" => result.signed_out = true,
@@ -424,6 +432,7 @@ impl Args {
                         },
                     );
                 }
+                "--addons-reorder" => result.addons_reorder = true,
                 "--addons-preview" => result.addons_preview = true,
                 "--addons-confirm-remove" => result.addons_confirm_remove = true,
                 "--addons-error" => result.addons_error = true,

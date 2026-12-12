@@ -43,18 +43,6 @@ pub const TITLE: TypeStyle = TypeStyle {
     weight: 500.0,
     line_height: 1.15,
 };
-/// The CSS text-2xl token; display overrides its line height.
-pub const TEXT_2XL: TypeStyle = TypeStyle {
-    size: 36.0,
-    weight: 500.0,
-    line_height: 1.1,
-};
-/// The CSS text-3xl token.
-pub const TEXT_3XL: TypeStyle = TypeStyle {
-    size: 52.0,
-    weight: 500.0,
-    line_height: 1.05,
-};
 /// Film titles over artwork. The interface never goes above medium (500); the 700 face is
 /// bundled only for subtitles.
 pub const DISPLAY: TypeStyle = TypeStyle {
@@ -67,12 +55,6 @@ pub const SECTION: TypeStyle = TypeStyle {
     size: 16.0,
     weight: 500.0,
     line_height: 1.2,
-};
-/// Director, origin and year lines.
-pub const CREDIT: TypeStyle = TypeStyle {
-    size: 13.0,
-    weight: 500.0,
-    line_height: 1.3,
 };
 /// Lead-in before a credited name: "Directed by".
 pub const CREDIT_LEAD: TypeStyle = TypeStyle {

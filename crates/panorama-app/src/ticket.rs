@@ -69,7 +69,9 @@ impl SourceQuality {
     /// The best resolution any playable source offers, and surround if any offers it.
     pub fn of(lookup: Option<&SourceLookup>) -> Self {
         lookup.map_or(Self::Unasked, |lookup| {
-            Self::from_groups(&lookup.groups, lookup.finished || lookup.failed)
+            *lookup
+                .quality
+                .get_or_init(|| Self::from_groups(&lookup.groups, lookup.finished || lookup.failed))
         })
     }
 

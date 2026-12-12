@@ -34,6 +34,11 @@ impl TorrentEngine {
         }
     }
 
+    /// Whether the existing engine can be reused for a new playback.
+    pub fn matches_options(&self, options: &TorrentOptions) -> bool {
+        &self.options == options
+    }
+
     #[cfg(test)]
     pub(super) fn offline(options: TorrentOptions, peers: Vec<std::net::SocketAddr>) -> Self {
         let mut engine = Self::new(options);

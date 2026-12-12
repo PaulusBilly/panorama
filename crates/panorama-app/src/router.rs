@@ -7,17 +7,19 @@ pub enum Destination {
     Search,
     Home,
     Addons,
+    Settings,
 }
 
 impl Destination {
     /// The single ordered list: sidebar items, focus handles and key bindings derive from it.
-    pub const ALL: [Self; 3] = [Self::Search, Self::Home, Self::Addons];
+    pub const ALL: [Self; 4] = [Self::Search, Self::Home, Self::Addons, Self::Settings];
     /// Accessible name of the sidebar item.
     pub fn label(self) -> &'static str {
         match self {
             Self::Search => "Search",
             Self::Home => "Home",
             Self::Addons => "Addons",
+            Self::Settings => "Settings",
         }
     }
     pub fn icon(self) -> Icon {
@@ -25,6 +27,7 @@ impl Destination {
             Self::Search => Icon::Search,
             Self::Home => Icon::Home,
             Self::Addons => Icon::Addons,
+            Self::Settings => Icon::Settings,
         }
     }
     /// The route a fresh visit opens; Search starts empty.
@@ -35,8 +38,18 @@ impl Destination {
             },
             Self::Home => Route::Home,
             Self::Addons => Route::Addons,
+            Self::Settings => Route::Settings(SettingsTab::Playback),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsTab {
+    Playback,
+    Subtitles,
+    Controls,
+    Storage,
+    Diagnostics,
 }
 
 /// A native destination; identifiers remain opaque.
@@ -68,6 +81,7 @@ pub enum Route {
         /// Opaque playback identifier.
         id: String,
     },
+    Settings(SettingsTab),
     /// Addon management.
     Addons,
 }
@@ -80,6 +94,11 @@ impl Route {
             .map_or((value, None), |(a, b)| (a, Some(b)));
         match (name, argument) {
             ("home", None) => Ok(Self::Home),
+            ("settings", None | Some("playback")) => Ok(Self::Settings(SettingsTab::Playback)),
+            ("settings", Some("subtitles")) => Ok(Self::Settings(SettingsTab::Subtitles)),
+            ("settings", Some("controls")) => Ok(Self::Settings(SettingsTab::Controls)),
+            ("settings", Some("streaming" | "storage")) => Ok(Self::Settings(SettingsTab::Storage)),
+            ("settings", Some("diagnostics")) => Ok(Self::Settings(SettingsTab::Diagnostics)),
             ("addons", None) => Ok(Self::Addons),
             ("search", query) => Ok(Self::Search {
                 query: query.unwrap_or_default().into(),
@@ -122,6 +141,7 @@ impl Route {
             Self::Home => Some(Destination::Home),
             Self::Search { .. } => Some(Destination::Search),
             Self::Addons => Some(Destination::Addons),
+            Self::Settings(_) => Some(Destination::Settings),
             Self::Film { .. } | Self::Festival { .. } | Self::Player { .. } => None,
         }
     }
@@ -384,6 +404,25 @@ mod tests {
         history.retitle(id, Route::Search { query: "x".into() });
         assert_eq!(history.current_id(), id);
         assert_eq!(history.current(), &Route::Search { query: "x".into() });
+    }
+
+    #[test]
+    fn settings_routes_keep_the_same_sidebar_destination() {
+        for tab in [
+            "settings",
+            "settings:playback",
+            "settings:subtitles",
+            "settings:controls",
+            "settings:streaming",
+            "settings:storage",
+            "settings:diagnostics",
+        ] {
+            assert_eq!(
+                Route::parse(tab).unwrap().destination(),
+                Some(Destination::Settings)
+            );
+        }
+        assert!(Route::parse("settings:unknown").is_err());
     }
 
     #[test]

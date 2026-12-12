@@ -31,3 +31,102 @@ pub fn set_opacity(window: &Window, opacity: f32) {
 
 #[cfg(not(target_os = "macos"))]
 pub fn set_opacity(_: &Window, _: f32) {}
+
+/// Distinguish minimizing from ordinary occlusion or switching workspaces.
+#[cfg(any(target_os = "macos", windows))]
+pub fn minimized(window: &Window) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return false;
+    };
+    match handle.as_raw() {
+        #[cfg(target_os = "macos")]
+        RawWindowHandle::AppKit(handle) => {
+            // SAFETY: GPUI's live NSView is borrowed on the main thread.
+            let view = unsafe { handle.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
+            view.window().is_some_and(|window| window.isMiniaturized())
+        }
+        #[cfg(windows)]
+        RawWindowHandle::Win32(handle) => {
+            use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::IsIconic};
+            // SAFETY: The GPUI window is borrowed for the duration of this query.
+            unsafe { IsIconic(HWND(handle.hwnd.get() as *mut _)).as_bool() }
+        }
+        _ => false,
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+pub fn minimized(_: &Window) -> bool {
+    false
+}
+
+/// Dock Quit bypasses both the window's close callback and the keyboard shortcut.
+/// GPUI 0.3.9 exposes only the non-cancellable applicationWillTerminate notification.
+#[cfg(target_os = "macos")]
+pub(crate) mod native_quit {
+    use crate::app::AppShell;
+    use futures::{StreamExt, channel::mpsc};
+    use gpui::{Context, Window};
+    use objc2::{
+        ffi,
+        runtime::{AnyClass, AnyObject, Imp, Sel},
+        sel,
+    };
+    use std::cell::RefCell;
+
+    thread_local! {
+        static REQUEST: RefCell<Option<mpsc::UnboundedSender<()>>> = const { RefCell::new(None) };
+    }
+
+    extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: &AnyObject) -> usize {
+        let queued =
+            REQUEST.with_borrow(|tx| tx.as_ref().is_some_and(|tx| tx.unbounded_send(()).is_ok()));
+        if queued { 0 } else { 1 }
+    }
+
+    pub fn install(window: &Window, cx: &mut Context<AppShell>) {
+        let Some(class) = AnyClass::get(c"GPUIApplicationDelegate") else {
+            return;
+        };
+        let selector = sel!(applicationShouldTerminate:);
+        if class.instance_method(selector).is_some() {
+            return;
+        }
+        type Handler = extern "C-unwind" fn(&AnyObject, Sel, &AnyObject) -> usize;
+        // SAFETY: AppKit calls the delegate on the main thread with self, _cmd and
+        // NSApplication. NSApplicationTerminateReply is NSUInteger on 64-bit macOS.
+        let installed = unsafe {
+            ffi::class_addMethod(
+                std::ptr::from_ref(class).cast_mut(),
+                selector,
+                std::mem::transmute::<Handler, Imp>(should_terminate),
+                c"Q@:@".as_ptr(),
+            )
+        };
+        if !installed.as_bool() {
+            return;
+        }
+        let (tx, mut rx) = mpsc::unbounded();
+        REQUEST.with_borrow_mut(|slot| *slot = Some(tx));
+        cx.spawn_in(window, async move |shell, cx| {
+            while rx.next().await.is_some() {
+                if shell
+                    .update_in(cx, |shell, window, cx| {
+                        cx.activate(true);
+                        window.activate_window();
+                        shell.request_quit(false, window, cx);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn allow() {
+        REQUEST.with_borrow_mut(|slot| *slot = None);
+    }
+}
