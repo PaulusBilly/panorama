@@ -6513,7 +6513,7 @@ dependencies = [
 
 [[package]]
 name = "panorama-app"
-version = "0.1.11"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "embed-resource",
@@ -6540,7 +6540,7 @@ dependencies = [
 
 [[package]]
 name = "panorama-core"
-version = "0.1.11"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -6579,7 +6579,7 @@ dependencies = [
 
 [[package]]
 name = "panorama-mpv"
-version = "0.1.11"
+version = "0.2.0"
 dependencies = [
  "libloading",
  "objc2 0.6.5",
