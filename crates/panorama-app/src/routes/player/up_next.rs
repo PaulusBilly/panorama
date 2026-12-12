@@ -122,6 +122,7 @@ impl Player {
     /// stays: the next film's announcement replaces this one's.
     pub fn restart(&mut self, cx: &mut Context<Self>) {
         self.release(cx);
+        self.party_ui.ask = None;
         self.up_next = UpNext::Hidden;
         self.late_subtitles = None;
         self.subtitle_queue.clear();

@@ -8,8 +8,8 @@ use crate::{
     },
 };
 use panorama_core::{
-    addons::{AddonKey, StreamState},
-    party::{TorrentRef, TrackChoice},
+    addons::{AddonKey, StreamGroup, StreamSource, StreamState},
+    party::{PartyRelease, TorrentRef, TrackChoice},
 };
 use serde_json::{Value, json};
 
@@ -221,82 +221,94 @@ fn user_commands_become_absolute_actions() {
     assert_eq!(user_action(&Command::SetAudioDelay(150), &playing), None);
 }
 
-#[test]
-fn a_party_launch_holds_out_for_the_release_then_falls_back() {
-    let host = group("com.torbox#host", vec![link("Film 1080p TorBox")]);
-    let pick = Pick::Party(release_of(&host));
-    let first = vec![group(
-        "com.other#a",
-        vec![source(json!({ "infoHash": HASH, "fileIdx": 0 }), "Other")],
-    )];
-    assert_eq!(pick.early(&first, None, None), None);
-    assert_eq!(
-        pick.last(&first, None, None),
-        Some(SourceRef {
-            group: 0,
-            stream: 0
-        })
-    );
-    let mut later = first.clone();
-    later.push(group(
-        "com.torbox#member",
-        vec![link("Film 2160p"), link("Film 1080p TorBox")],
-    ));
-    assert_eq!(
-        pick.early(&later, None, None),
-        Some(SourceRef {
-            group: 1,
-            stream: 1
-        })
-    );
+fn torrent(file: u16, title: &str) -> StreamSource {
+    source(json!({ "infoHash": HASH, "fileIdx": file }), title)
+}
+
+fn hosts(release: PartyRelease) -> Pick {
+    Pick::Party {
+        host: release,
+        accepted: None,
+    }
+}
+
+fn at(group: usize, stream: usize) -> Option<SourceRef> {
+    Some(SourceRef { group, stream })
 }
 
 #[test]
-fn a_member_on_the_hosts_release_matches() {
-    let host = group(
-        "com.torbox#host",
+fn a_party_launch_takes_only_the_hosts_own_file() {
+    let pick = hosts(release_of(&group(
+        "com.host#h",
+        vec![torrent(2, "Film 2160p")],
+    )));
+    let others = vec![group(
+        "com.host#m",
+        vec![torrent(3, "Film 2160p"), link("Film 2160p")],
+    )];
+    assert_eq!(pick.early(&others, None, None), None);
+    assert_eq!(pick.last(&others, None, None), None);
+    let mut later = others;
+    later.push(group("com.other#m", vec![torrent(2, "Another name")]));
+    assert_eq!(pick.early(&later, None, None), at(1, 0));
+}
+
+#[test]
+fn a_look_alike_is_left_for_the_guest_to_choose() {
+    let pick = hosts(release_of(&group(
+        "com.debrid#h",
         vec![source(
-            json!({ "url": "https://a.test/1", "behaviorHints": { "bingeGroup": "tb|1080p" } }),
+            json!({ "url": "https://a.test/1", "behaviorHints": { "bingeGroup": "d|1080p" } }),
             "Film 1080p",
         )],
-    );
-    let release = release_of(&host);
-    let other_addon = group("com.other#m", vec![link("Film 1080p")]);
-    let same = group("com.torbox#m", vec![link("Film 1080p")]);
-    let binge = group(
-        "com.torbox#m",
+    )));
+    let mut groups = vec![group(
+        "com.debrid#m",
         vec![source(
-            json!({ "url": "https://b.test/2", "behaviorHints": { "bingeGroup": "tb|1080p" } }),
-            "Film 1080p REPACK",
+            json!({ "url": "https://b.test/2", "behaviorHints": { "bingeGroup": "d|1080p" } }),
+            "Film 1080p",
         )],
-    );
-    let different = group("com.torbox#m", vec![link("Film 720p")]);
-    let first = |group: &StreamGroup| match &group.state {
-        StreamState::Ready(streams) => streams[0].clone(),
-        _ => unreachable!(),
-    };
-    assert!(release_matches(&release, &same, &first(&same)));
-    assert!(release_matches(&release, &binge, &first(&binge)));
-    assert!(!release_matches(
-        &release,
-        &other_addon,
-        &first(&other_addon)
-    ));
-    assert!(!release_matches(&release, &different, &first(&different)));
+    )];
+    assert_eq!(pick.early(&groups, None, None), None);
+    assert_eq!(pick.settle(&mut groups, None, None), None);
+    assert_eq!(groups.len(), 1, "a host with no torrent has no copy to add");
+}
 
-    let torrent = group(
-        "com.sourcebox#h",
-        vec![source(json!({ "infoHash": HASH, "fileIdx": 2 }), "T")],
-    );
-    let elsewhere = group(
-        "com.other#m",
-        vec![source(json!({ "infoHash": HASH, "fileIdx": 2 }), "Other")],
-    );
-    assert!(release_matches(
-        &release_of(&torrent),
-        &elsewhere,
-        &first(&elsewhere)
-    ));
+#[test]
+fn an_agreed_copy_opens_again_and_the_hosts_file_stands_in_for_it() {
+    let mut groups = vec![
+        group("com.a#m", vec![torrent(2, "Film 2160p")]),
+        group("com.b#m", vec![link("Film 720p"), link("Film 480p")]),
+    ];
+    let host = release_of(&groups[0]);
+    let agreed = |groups: &[StreamGroup]| Pick::Party {
+        host: host.clone(),
+        accepted: copies::describe(groups, at(1, 0).unwrap()).map(Box::new),
+    };
+    let pick = agreed(&groups);
+    assert_eq!(pick.early(&groups, None, None), at(1, 0));
+    // Two links that read the same could be different files.
+    let twins = vec![group("com.b#m", vec![link("Film 720p"), link("Film 720p")])];
+    assert_eq!(pick.early(&twins, None, None), None);
+    groups.truncate(1);
+    assert_eq!(pick.early(&groups, None, None), None, "holds out for it");
+    assert_eq!(pick.settle(&mut groups, None, None), at(0, 0));
+}
+
+#[test]
+fn the_guest_who_is_measured_apart_is_told_about_their_own_copy() {
+    let mut view = crate::party_lobby::preview(false);
+    let notice = |by: &str, kind| Notice {
+        kind,
+        by: by.into(),
+        at: None,
+    };
+    let length = NoticeKind::DifferentLength;
+    assert!(view.measured_apart(&notice("Sam", length)));
+    assert!(!view.measured_apart(&notice("Rina", length)));
+    assert!(!view.measured_apart(&notice("Sam", NoticeKind::Paused)));
+    view.me = None;
+    assert!(!view.measured_apart(&notice("Sam", length)));
 }
 
 #[test]
@@ -611,7 +623,7 @@ fn no_match_with_a_host_torrent_plays_the_torrent() {
         file_idx: Some(2),
     }));
     let mut groups = vec![group("com.other#a", vec![link("Another film")])];
-    let picked = Pick::Party(release.clone())
+    let picked = hosts(release.clone())
         .settle(&mut groups, None, None)
         .expect("a source");
     let chosen = &groups[picked.group];
@@ -621,23 +633,9 @@ fn no_match_with_a_host_torrent_plays_the_torrent() {
     let stream = &streams[picked.stream];
     assert!(matches!(resolve(stream), Ok(ResolvedSource::Torrent(_))));
     assert!(
-        release_matches(&release, chosen, stream),
+        copies::is_hosts_file(&release, &groups, picked),
         "the roster shows the friend as matched"
     );
-}
-
-#[test]
-fn no_match_without_a_host_torrent_plays_the_closest() {
-    let mut groups = vec![group("com.other#a", vec![link("Another film")])];
-    let picked = Pick::Party(hosts_release(None)).settle(&mut groups, None, None);
-    assert_eq!(
-        picked,
-        Some(SourceRef {
-            group: 0,
-            stream: 0
-        })
-    );
-    assert_eq!(groups.len(), 1);
 }
 
 #[test]

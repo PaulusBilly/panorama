@@ -3,20 +3,24 @@ use super::{
     Player,
     panel_widgets::{detail, group, slot},
     time::format_time,
+    widgets::{focus_theme, tabular},
 };
 use crate::{
     button::{Button, Icon},
-    party::{EndReason, Link, PartySync, PartyView, Role, RosterRow},
-    theme::{Theme, Typography},
+    party::{EndReason, Link, Party, PartySync, PartyView, Role, RosterRow},
+    playback::selection::{PlaybackSelection, SourceRef},
+    theme::{Theme, Typography, focus_ring},
 };
 use gpui::{AnyElement, ClipboardItem, Div, SharedString, Window, div, prelude::*, px};
 use panorama_core::party::{
-    ByeReason, Gate, HostSettings, MemberState, Notice, NoticeKind, transport::PathKind,
+    ByeReason, Gate, HostSettings, MemberState, Notice, NoticeKind, PartyMedia, SoundMatch,
+    TimelineOffset, transport::PathKind,
 };
+use panorama_mpv::SoundProblem;
 use std::time::{Duration, Instant};
 
 /// The party page's scroll handle, after the Subtitles tab page.
-const PARTY_SCROLL: usize = 5;
+pub(super) const PARTY_SCROLL: usize = 5;
 const TOAST_FOR: Duration = Duration::from_secs(3);
 const TOAST_FADE: Duration = Duration::from_millis(200);
 const TOAST_QUEUE: usize = 3;
@@ -40,6 +44,10 @@ pub(super) struct PartyUi {
     toast: Option<(SharedString, Instant)>,
     /// What happened while a toast was up, so none goes unread.
     queued: std::collections::VecDeque<SharedString>,
+    /// The row last scrolled to for the keyboard, so the wheel can still move away from it.
+    revealed: std::cell::Cell<Option<usize>>,
+    /// Member: the copy asked about on the Sources page, and the host's media it was asked for.
+    pub(super) ask: Option<(SourceRef, PartyMedia, panorama_core::party::ReleaseMetadata)>,
 }
 
 impl Player {
@@ -57,7 +65,11 @@ impl Player {
         {
             self.party_ui.seen = Some(entry.at);
             if self.party_ui.primed {
-                toast = Some(notice_text(&entry.notice));
+                toast = Some(if view.measured_apart(&entry.notice) {
+                    "Your copy is a different length. See Playback offset.".into()
+                } else {
+                    notice_text(&entry.notice)
+                });
             }
         }
         self.party_ui.primed = true;
@@ -398,75 +410,30 @@ impl Player {
                     .text_color(theme.ink.opacity(0.88))
                     .child(summary),
             );
-        let people = body.pb_0().children(view.roster.iter().map(|person| {
+        let section =
+            |title| group(title, theme).when(compact, |g| g.mt(px(3.)).pt(px(10.)).pb(px(2.)));
+        let mut people = body.pb_0().children(view.roster.iter().map(|person| {
             div().flex_none().px(px(20.)).child(
                 crate::party::person::row(person, &view, true, theme, self.reduced)
                     .when(compact, |row| row.min_h(px(37.)).py(px(2.))),
             )
         }));
-        let people = div()
-            .relative()
-            .flex()
-            .flex_col()
-            .min_h_0()
-            .child(people)
-            .when(
-                super::panel_view::more_below(&self.scrolls[PARTY_SCROLL]),
-                |people| people.child(super::panel_view::bottom_fade(theme).h(px(14.))),
-            );
-        let section =
-            |title| group(title, theme).when(compact, |g| g.mt(px(3.)).pt(px(10.)).pb(px(2.)));
-        let mut body = div().flex_none().pb(px(8.));
-        if let Role::Host { settings, .. } = &view.role {
-            let settings = *settings;
-            body = body
-                .child(section("Host controls"))
-                .child(self.checkbox(
-                    "party-wait",
-                    slot::PARTY_WAIT,
-                    "Wait for everyone",
-                    settings.wait_for_everyone,
-                    false,
-                    theme,
-                    keyboard,
-                    window,
-                    move |player, cx| {
-                        player.set_party_settings(
-                            HostSettings {
-                                wait_for_everyone: !settings.wait_for_everyone,
-                                ..settings
-                            },
-                            cx,
-                        )
-                    },
-                    cx,
-                ))
-                .child(helper(
-                    "Pause for up to 30 seconds while others catch up.".into(),
-                ))
-                .child(self.checkbox(
-                    "party-control",
-                    slot::PARTY_CONTROL,
-                    "Let everyone control playback",
-                    settings.anyone_controls,
-                    false,
-                    theme,
-                    keyboard,
-                    window,
-                    move |player, cx| {
-                        player.set_party_settings(
-                            HostSettings {
-                                anyone_controls: !settings.anyone_controls,
-                                ..settings
-                            },
-                            cx,
-                        )
-                    },
-                    cx,
-                ));
-        } else {
+        if !host {
+            // A guest's controls scroll with the people: in a short window they can't all fit.
+            self.reveal_focused(view.roster.len(), keyboard, window);
             let sync = view.sync;
-            body = body
+            people = people
+                .pb(px(8.))
+                .child(section("Playback offset"))
+                .child(self.offset_controls(
+                    // Once sound finds another cut, its own warning says more.
+                    view.different_length && view.sound != SoundMatch::DifferentCut,
+                    theme,
+                    keyboard,
+                    window,
+                    cx,
+                ))
+                .child(self.sound_controls(&view, theme, keyboard, window, cx))
                 .child(section("Follow the host"))
                 .child(self.checkbox(
                     "party-follow-subtitles",
@@ -517,6 +484,87 @@ impl Player {
                     .into(),
                 ));
         }
+        let people = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .child(people)
+            .when(
+                super::panel_view::more_below(&self.scrolls[PARTY_SCROLL]),
+                |people| people.child(super::panel_view::bottom_fade(theme).h(px(14.))),
+            );
+        let mut body = div().flex_none();
+        if let Role::Host { settings, .. } = &view.role {
+            let settings = *settings;
+            body = body
+                .pb(px(8.))
+                .child(section("Host controls"))
+                .child(self.checkbox(
+                    "party-wait",
+                    slot::PARTY_WAIT,
+                    "Wait for everyone",
+                    settings.wait_for_everyone,
+                    false,
+                    theme,
+                    keyboard,
+                    window,
+                    move |player, cx| {
+                        player.set_party_settings(
+                            HostSettings {
+                                wait_for_everyone: !settings.wait_for_everyone,
+                                ..settings
+                            },
+                            cx,
+                        )
+                    },
+                    cx,
+                ))
+                .child(helper(
+                    "Pause for up to 30 seconds while others catch up.".into(),
+                ))
+                .child(self.checkbox(
+                    "party-control",
+                    slot::PARTY_CONTROL,
+                    "Let everyone control playback",
+                    settings.anyone_controls,
+                    false,
+                    theme,
+                    keyboard,
+                    window,
+                    move |player, cx| {
+                        player.set_party_settings(
+                            HostSettings {
+                                anyone_controls: !settings.anyone_controls,
+                                ..settings
+                            },
+                            cx,
+                        )
+                    },
+                    cx,
+                ))
+                .child(self.checkbox(
+                    "party-share-sound",
+                    slot::PARTY_SOUND,
+                    "Share sound matching",
+                    settings.share_sound,
+                    false,
+                    theme,
+                    keyboard,
+                    window,
+                    move |player, cx| {
+                        player.set_party_settings(
+                            HostSettings {
+                                share_sound: !settings.share_sound,
+                                ..settings
+                            },
+                            cx,
+                        )
+                    },
+                    cx,
+                ))
+                .child(helper(host_sound_text(&view, self.deaf()).into()));
+        }
         div()
             .flex()
             .flex_col()
@@ -533,6 +581,204 @@ impl Player {
                     .when(!host, |b| b.justify_end()),
             )
             .into_any_element()
+    }
+
+    /// Brings a guest's control into view as the keyboard reaches it. Its place counts the
+    /// page's rows: the people, then each section's heading and controls.
+    fn reveal_focused(&self, people: usize, keyboard: bool, window: &Window) {
+        let at = |slot: usize| self.focus.pool[slot].is_focused(window);
+        let row = if (0..OFFSET_STEPS.len()).any(|step| at(slot::PARTY_OFFSET + step)) {
+            Some(1)
+        } else if at(slot::PARTY_SOUND) || at(slot::PARTY_SOUND_AGAIN) {
+            Some(2)
+        } else if at(slot::PARTY_FOLLOW_SUBTITLES) {
+            Some(4)
+        } else if at(slot::PARTY_FOLLOW_AUDIO) {
+            Some(5)
+        } else {
+            None
+        };
+        let row = row.filter(|_| keyboard).map(|row| people + row);
+        if self.party_ui.revealed.replace(row) != row
+            && let Some(row) = row
+        {
+            self.scrolls[PARTY_SCROLL].scroll_to_item(row);
+        }
+    }
+
+    /// Guest: sets this copy apart from the host's, for copies that run ahead or behind.
+    fn offset_controls(
+        &self,
+        different_length: bool,
+        theme: Theme,
+        keyboard: bool,
+        window: &Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Div {
+        let offset = self.guest_copy(cx).map(|copy| copy.offset);
+        let matching = (self.state.read(cx).party.as_ref()).is_some_and(|party| party.matching());
+        let now = offset.unwrap_or_default();
+        let steps = OFFSET_STEPS
+            .iter()
+            .enumerate()
+            .map(|(index, (label, spoken, step))| {
+                let next = step.map_or_else(TimelineOffset::default, |step| now.stepped(step));
+                let enabled = offset.is_some() && next != now;
+                let button = div()
+                    .id(("party-offset", index))
+                    .role(gpui::Role::Button)
+                    .aria_label(*spoken)
+                    .flex_1()
+                    .h(px(34.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(13.))
+                    .font_features(tabular())
+                    .bg(theme.ink.opacity(0.1))
+                    .when(!enabled, |button| button.opacity(0.45))
+                    .when(enabled, |button| {
+                        button
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.ink.opacity(0.15)))
+                            .on_click(cx.listener(move |player, _, _, cx| {
+                                player
+                                    .state
+                                    .update(cx, |state, cx| state.set_party_offset(next, cx));
+                                cx.notify();
+                            }))
+                    })
+                    .child(*label);
+                focus_ring(
+                    button,
+                    &self.focus.pool[slot::PARTY_OFFSET + index],
+                    focus_theme(theme),
+                    enabled,
+                    keyboard,
+                    0.0,
+                    window,
+                )
+            });
+        let hint = "Behind the others? Press +. Ahead of them? Press \u{2212}.";
+        div()
+            .flex_none()
+            .child(
+                div()
+                    .px(px(20.))
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .id("party-offset-value")
+                            .role(gpui::Role::Status)
+                            .aria_label(format!("Playback offset {}", offset_text(now)))
+                            .w(px(68.))
+                            .flex_none()
+                            .text_size(px(14.))
+                            .font_features(tabular())
+                            .text_color(theme.ink)
+                            .child(offset_text(now)),
+                    )
+                    .children(steps),
+            )
+            // While sound sets the offset, its own line below says where things stand.
+            .when(!matching, |section| {
+                section.child(detail(hint, theme).pt(px(6.)))
+            })
+            .when(different_length, |section| {
+                section.child(
+                    detail(
+                        "Your copy is a different length, so scenes may drift.",
+                        theme,
+                    )
+                    .when(matching, |text| text.pt(px(6.)))
+                    .text_color(theme.danger),
+                )
+            })
+    }
+
+    /// Guest: matching this copy by how it sounds, what that found, and the way back to it
+    /// after setting the offset by hand.
+    fn sound_controls(
+        &self,
+        view: &PartyView,
+        theme: Theme,
+        keyboard: bool,
+        window: &Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Div {
+        let matching = (self.state.read(cx).party.as_ref()).is_some_and(|party| party.matching());
+        let by_hand = self.guest_copy(cx).is_some_and(|copy| copy.by_hand);
+        let line = sound_line(matching, view.sound, self.deaf(), by_hand);
+        div()
+            .flex_none()
+            .child(self.checkbox(
+                "party-match-sound",
+                slot::PARTY_SOUND,
+                "Match by sound",
+                matching,
+                false,
+                theme,
+                keyboard,
+                window,
+                move |player, cx| player.set_party_matching(!matching, cx),
+                cx,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .child(
+                        detail(line.text.clone(), theme)
+                            .id("party-sound-status")
+                            .role(gpui::Role::Status)
+                            .aria_label(line.text)
+                            .flex_1()
+                            .min_w_0()
+                            .when(line.warns, |text| text.text_color(theme.danger)),
+                    )
+                    .children(line.again.map(|label| {
+                        div()
+                            .flex_none()
+                            .pr(px(20.))
+                            .pb(px(6.))
+                            .child(self.party_button(
+                                Button::glass("party-sound-again", label),
+                                slot::PARTY_SOUND_AGAIN,
+                                keyboard,
+                                |player, _, cx| player.set_party_matching(true, cx),
+                                cx,
+                            ))
+                    })),
+            )
+    }
+
+    /// Why the player can't listen, or what `--party-sound` pretends.
+    fn deaf(&self) -> Option<SoundProblem> {
+        match self.args.party_sound.as_deref() {
+            Some("passthrough") => Some(SoundProblem::Passthrough),
+            Some("unsupported") => Some(SoundProblem::Unsupported),
+            _ => self.model.deaf,
+        }
+    }
+
+    fn set_party_matching(&mut self, on: bool, cx: &mut gpui::Context<Self>) {
+        self.state
+            .update(cx, |state, cx| state.set_party_matching(on, cx));
+        cx.notify();
+    }
+
+    /// Shows the Sources page, for a guest asked to choose a copy.
+    pub fn open_sources_panel(
+        &mut self,
+        keyboard: bool,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        self.keyboard_active |= keyboard;
+        self.show_panel(super::panel::PanelId::Sources, window, cx);
     }
 
     fn set_party_settings(&mut self, settings: HostSettings, cx: &mut gpui::Context<Self>) {
@@ -594,6 +840,113 @@ impl Player {
                 on_press(player, window, cx);
                 cx.notify();
             }))
+    }
+}
+
+/// The offset buttons: what each shows, what it is called, and how far it moves, or `None` for
+/// back to nothing.
+const OFFSET_STEPS: [(&str, &str, Option<i32>); 5] = [
+    ("\u{2212}1s", "Earlier by 1 second", Some(-1_000)),
+    ("\u{2212}0.1s", "Earlier by 0.1 seconds", Some(-100)),
+    ("+0.1s", "Later by 0.1 seconds", Some(100)),
+    ("+1s", "Later by 1 second", Some(1_000)),
+    ("Reset", "Reset playback offset", None),
+];
+
+/// An offset as signed seconds: "+1.3 s", "\u{2212}0.4 s", "0.0 s".
+fn offset_text(offset: TimelineOffset) -> String {
+    let sign = match offset.millis() {
+        0 => "",
+        millis if millis < 0 => "\u{2212}",
+        _ => "+",
+    };
+    format!("{sign}{:.1} s", offset.seconds().abs())
+}
+
+/// What the page says about matching by sound.
+struct SoundLine {
+    text: SharedString,
+    warns: bool,
+    /// The button that matches again, when there is something to go back to.
+    again: Option<&'static str>,
+}
+
+/// A guest's line under "Match by sound".
+fn sound_line(
+    matching: bool,
+    sound: SoundMatch,
+    deaf: Option<SoundProblem>,
+    by_hand: bool,
+) -> SoundLine {
+    let say = |text: &str| SoundLine {
+        text: text.to_owned().into(),
+        warns: false,
+        again: None,
+    };
+    if !matching {
+        return say(
+            "Compares your sound with the host's and sets the offset for you. \
+             Your audio stays on this computer.",
+        );
+    }
+    if sound == SoundMatch::DifferentCut {
+        return SoundLine {
+            warns: true,
+            again: Some("Check again"),
+            ..say("Different cut, so matching stopped. Set the offset by hand.")
+        };
+    }
+    if by_hand {
+        let text = match sound {
+            SoundMatch::Matched(found) => {
+                format!("Set by hand. Sound matches at {}.", offset_text(found))
+            }
+            _ => "Set by hand, so matching leaves it alone.".to_owned(),
+        };
+        return SoundLine {
+            again: Some("Use automatic"),
+            ..say(&text)
+        };
+    }
+    if sound == SoundMatch::NotShared {
+        return say("The host isn't sharing sound matching. Ask them to turn it on.");
+    }
+    if let Some(problem) = deaf {
+        return say(match problem {
+            SoundProblem::Passthrough => {
+                "Unavailable during audio passthrough. Turn it off in Settings, \
+                 or set the offset by hand."
+            }
+            SoundProblem::Unsupported => "Unavailable for this audio. Set the offset by hand.",
+        });
+    }
+    match sound {
+        SoundMatch::Matched(found) => say(&format!(
+            "Matched at {}. Still checking as you watch.",
+            offset_text(found)
+        )),
+        SoundMatch::Checking(found) => say(&format!(
+            "Checking again. Staying at {} for now.",
+            offset_text(found)
+        )),
+        SoundMatch::NoMatch => {
+            say("No clear match yet. Still listening; you can set the offset by hand.")
+        }
+        _ => say("Listening. This takes about a minute of steady playback."),
+    }
+}
+
+/// A host's line under "Share sound matching".
+fn host_sound_text(view: &PartyView, deaf: Option<SoundProblem>) -> &'static str {
+    match deaf {
+        Some(SoundProblem::Passthrough) if view.wants_sound => {
+            "Unavailable during audio passthrough. Turn it off in Settings."
+        }
+        Some(SoundProblem::Unsupported) if view.wants_sound => "Unavailable for this audio.",
+        _ => {
+            "Helps friends line up a different copy. Sends them a rough outline of the \
+             film's sound, never the audio."
+        }
     }
 }
 
@@ -699,6 +1052,42 @@ fn notice_text(notice: &Notice) -> String {
     }
 }
 
+/// A preview guest's copy: the fixture film against a host on a theatrical cut of its own, set
+/// 1.3 s apart. While choosing there is no copy yet.
+pub(super) fn preview_copy(party: &mut Party, selection: &PlaybackSelection, choosing: bool) {
+    let media = PartyMedia {
+        film_id: selection.film.id.clone(),
+        kind: selection.film.kind,
+        video_id: selection.video_id.clone(),
+        title: selection.film.name.clone(),
+        release: crate::fixtures::party_release(!choosing),
+    };
+    let mine = crate::party::copies::describe(&selection.groups, selection.source);
+    party.preview_copy(
+        media,
+        mine.filter(|_| !choosing),
+        TimelineOffset::from_millis(1_300),
+    );
+}
+
+/// Puts matching by sound in the state `--party-sound` names.
+pub(super) fn preview_sound(view: &mut PartyView, kind: &str) {
+    if let Role::Host { settings, .. } = &mut view.role {
+        settings.share_sound = kind != "unshared";
+        view.wants_sound = settings.share_sound;
+    } else {
+        let found = TimelineOffset::from_millis(1_300);
+        view.sound = match kind {
+            "unshared" => SoundMatch::NotShared,
+            "matched" | "by-hand" => SoundMatch::Matched(found),
+            "checking" => SoundMatch::Checking(found),
+            "no-match" => SoundMatch::NoMatch,
+            "cut" => SoundMatch::DifferentCut,
+            _ => SoundMatch::Listening,
+        };
+    }
+}
+
 /// A made-up party for `--party-preview` captures: four people, one buffering and one on
 /// another release.
 pub(super) fn preview(kind: &str) -> PartyView {
@@ -777,6 +1166,10 @@ pub(super) fn preview(kind: &str) -> PartyView {
         sync: PartySync::default(),
         me: Some(if host { 0 } else { 1 }),
         gate: matches!(kind, "host" | "member").then_some(Gate::Waiting(2)),
+        different_length: kind == "member",
+        sound: SoundMatch::default(),
+        sound_epoch: 0,
+        wants_sound: false,
     })
 }
 
@@ -810,6 +1203,41 @@ mod tests {
         }
         assert_eq!(status_line(&view), "Paused");
     }
+
+    #[test]
+    fn an_offset_reads_as_signed_seconds() {
+        let text = |millis| offset_text(TimelineOffset::from_millis(millis));
+        assert_eq!(text(1_300), "+1.3 s");
+        assert_eq!(text(-400), "\u{2212}0.4 s");
+        assert_eq!(text(0), "0.0 s");
+    }
+
+    #[test]
+    fn the_sound_line_says_who_set_the_offset_and_offers_the_way_back() {
+        let found = SoundMatch::Matched(TimelineOffset::from_millis(1_300));
+        let line = |sound, deaf, by_hand| {
+            let line = sound_line(true, sound, deaf, by_hand);
+            (line.text.to_string(), line.warns, line.again)
+        };
+        let (text, warns, again) = line(found, None, false);
+        assert!(text.starts_with("Matched at +1.3 s.") && !warns && again.is_none());
+        let (text, warns, again) = line(found, None, true);
+        assert!(text.starts_with("Set by hand.") && !warns);
+        assert_eq!(again, Some("Use automatic"));
+        let (_, warns, again) = line(SoundMatch::DifferentCut, None, true);
+        assert!(warns);
+        assert_eq!(again, Some("Check again"));
+        let deaf = Some(SoundProblem::Passthrough);
+        assert!(
+            line(SoundMatch::Listening, deaf, false)
+                .0
+                .contains("passthrough")
+        );
+        // Off, it only says what turning it on would do.
+        let off = sound_line(false, SoundMatch::DifferentCut, deaf, true);
+        assert!(off.text.contains("stays on this computer") && !off.warns);
+    }
+
     #[test]
     fn notices_read_as_sentences() {
         assert_eq!(

@@ -194,6 +194,28 @@ pub enum EndReason {
     Other,
 }
 
+/// Bands in a [`SoundLevel`], from below 250 Hz to 4 kHz.
+pub const SOUND_BANDS: usize = 8;
+
+/// How loud the film's decoded audio is over 50 ms from `at`, per band. The film's own sound
+/// cannot be rebuilt from it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SoundLevel {
+    /// Media seconds, on the clock of `TimePos`. Measured a little ahead of what is heard.
+    pub at: f64,
+    /// Decibels below full scale; negative infinity for silence.
+    pub bands: [f32; SOUND_BANDS],
+}
+
+/// Why a player asked to listen hears nothing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SoundProblem {
+    /// The receiver decodes the audio, so there is none here to hear.
+    Passthrough,
+    /// This runtime refused the filter. Playback is unaffected.
+    Unsupported,
+}
+
 /// Copied events consumed by one GPUI background task.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PlayerEvent {
@@ -237,6 +259,14 @@ pub enum PlayerEvent {
     Error(MpvError),
     /// A subtitle file could not be added; playback is unaffected.
     SubtitleFailed,
+    /// Levels heard since the last of these, in order, while [`crate::Player::listen`] is on.
+    Sound {
+        /// The first after a seek, a track change or a new file: nothing before it joins on.
+        restarted: bool,
+        levels: Vec<SoundLevel>,
+    },
+    /// Listening was asked for and can't be had. Sound arriving later means it can again.
+    SoundUnavailable(SoundProblem),
     /// mpv refused a seek: playback stays where it was, and no restart follows.
     SeekRefused,
     /// mpv is destroyed; the retained child lease has been released.

@@ -5,8 +5,8 @@ const SETTLED: f64 = 0.1;
 /// From this, catching up by speed would take too long.
 const SEEK_FROM: f64 = 2.0;
 /// Covers the time a seek takes to land.
-const SEEK_LEAD: f64 = 0.15;
-const SEEK_COOLDOWN_MS: i64 = 1_500;
+pub(super) const SEEK_LEAD: f64 = 0.15;
+pub(super) const SEEK_COOLDOWN_MS: i64 = 1_500;
 const GAIN: f64 = 0.1;
 const MAX_NUDGE: f64 = 0.05;
 

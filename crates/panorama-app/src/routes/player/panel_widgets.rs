@@ -27,7 +27,13 @@ pub(super) mod slot {
     pub const AUDIO_SYNC: usize = 53;
     pub const CLOCK: usize = 56;
     pub const STATS: usize = 57;
-    pub const COUNT: usize = 58;
+    /// Four steps, then Reset.
+    pub const PARTY_OFFSET: usize = 58;
+    pub const COPY_PLAY: usize = 63;
+    pub const COPY_CANCEL: usize = 64;
+    pub const PARTY_SOUND: usize = 65;
+    pub const PARTY_SOUND_AGAIN: usize = 66;
+    pub const COUNT: usize = 67;
 }
 
 /// The text colour presets (`textColors`).

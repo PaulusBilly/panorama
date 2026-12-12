@@ -2,6 +2,7 @@
 //! subtitle lookups the film page used to run before handing over.
 use super::selection::{
     LastSource, PlaybackSelection, SourceRef, StartMode, SubtitleLookup, automatic, binge_source,
+    ranked,
 };
 use crate::{
     app_state::AppState,
@@ -11,7 +12,7 @@ use futures::{FutureExt, StreamExt, channel::mpsc};
 use gpui::{Context, Task};
 use panorama_core::{
     addons::{AddonKey, FilmDetails, Kind, StreamGroup, StreamSource, StreamState, StreamsEvent},
-    party::PartyRelease,
+    party::{PartyRelease, ReleaseMetadata},
     stremio::{Descriptor, ResumePoint},
     torrent::TorrentSource,
 };
@@ -25,8 +26,12 @@ pub enum Pick {
     Ranked,
     /// The best stream in this binge group, so an episode continues the last one's release.
     Binge(String),
-    /// A watch party's release, found among this install's own streams.
-    Party(PartyRelease),
+    /// A guest's copy of what a watch party plays, found among this install's own streams: the
+    /// one they agreed to, else the host's own file. Any other copy is theirs to choose.
+    Party {
+        host: PartyRelease,
+        accepted: Option<Box<ReleaseMetadata>>,
+    },
 }
 
 impl Pick {
@@ -39,9 +44,14 @@ impl Pick {
     ) -> Option<SourceRef> {
         match (self, last) {
             (Self::Binge(group), _) => binge_source(groups, group),
-            (Self::Party(release), _) => panorama_core::party::find(release, groups)
-                .filter(|&(.., exact)| exact)
-                .map(|(group, stream, _)| SourceRef { group, stream }),
+            (
+                Self::Party {
+                    accepted: Some(mine),
+                    ..
+                },
+                _,
+            ) => crate::party::copies::find(mine, groups),
+            (Self::Party { host, .. }, _) => hosts_file(host, groups),
             (Self::Ranked, Some(last)) => last.find(groups),
             (Self::Ranked, None) => automatic(groups, capacity),
         }
@@ -55,8 +65,12 @@ impl Pick {
         capacity: Option<super::health::Capacity>,
     ) -> Option<SourceRef> {
         let found = match self {
-            Self::Party(release) => panorama_core::party::find(release, groups)
-                .map(|(group, stream, _)| SourceRef { group, stream }),
+            // Never the ranking's pick: it may be another cut.
+            Self::Party { host, .. } => {
+                return self
+                    .early(groups, last, capacity)
+                    .or_else(|| hosts_file(host, groups));
+            }
             Self::Ranked | Self::Binge(_) => last.and_then(|last| last.release(groups)),
         };
         found.or_else(|| automatic(groups, capacity))
@@ -73,9 +87,9 @@ impl Pick {
         last: Option<&LastSource>,
         capacity: Option<super::health::Capacity>,
     ) -> Option<SourceRef> {
-        if let Self::Party(release) = self
-            && panorama_core::party::find(release, groups).is_none()
-            && let Some(group) = host_copy(release)
+        if let Self::Party { host, .. } = self
+            && self.last(groups, last, capacity).is_none()
+            && let Some(group) = host_copy(host)
         {
             groups.push(group);
             return Some(SourceRef {
@@ -85,6 +99,11 @@ impl Pick {
         }
         self.last(groups, last, capacity)
     }
+}
+
+fn hosts_file(host: &PartyRelease, groups: &[StreamGroup]) -> Option<SourceRef> {
+    panorama_core::party::find_exact(host, groups)
+        .map(|(group, stream)| SourceRef { group, stream })
 }
 
 /// The host's torrent as a source of its own, when the release names one.
@@ -120,7 +139,32 @@ pub struct Launch {
     pub failed: bool,
     /// Why, once failed: what went wrong and at which addon.
     pub problem: Option<(panorama_core::party::Problem, Option<String>)>,
+    /// A party guest's copies, when none is certain to be the host's: they choose which one
+    /// plays. Its `source` means nothing until then.
+    pub choice: Option<Box<PlaybackSelection>>,
     _task: Task<()>,
+}
+
+impl Launch {
+    /// A launch waiting on a guest's choice, for `--party-preview choose` captures.
+    pub fn preview_choice(choice: PlaybackSelection) -> Self {
+        Self {
+            id: choice.film.id.clone(),
+            video_id: choice.video_id.clone(),
+            film: choice.film.clone(),
+            resume: None,
+            failed: false,
+            problem: None,
+            choice: Some(Box::new(choice)),
+            _task: Task::ready(()),
+        }
+    }
+
+    pub fn choice_for(&self, film_id: &str, video_id: &str) -> Option<&PlaybackSelection> {
+        self.choice
+            .as_deref()
+            .filter(|_| self.id == film_id && self.video_id == video_id)
+    }
 }
 
 /// Ask the addons for a film's subtitle files. The lookup owns its job, so it keeps running
@@ -158,6 +202,8 @@ impl AppState {
         let Some(services) = self.services.clone() else {
             return;
         };
+        // What a party watches opens by the party's rules, whichever way it was asked for.
+        let pick = self.guest_pick(&film.id, &video_id).unwrap_or(pick);
         let id = film.id.clone();
         let kind = film.kind;
         let kept = film.clone();
@@ -243,28 +289,32 @@ impl AppState {
                     if latest.len() != answered {
                         state.streams = Some((id.clone(), Arc::new(latest.clone())));
                     }
-                    if let Some(source) = fallback
-                        && let Some(film) = film.take()
-                    {
-                        state.playback = Some(PlaybackSelection {
-                            film,
-                            video_id,
-                            groups: latest,
-                            source,
-                            start,
-                            meta_base,
-                            subtitles: vec![],
-                            late_subtitles: Some(subtitles),
-                        });
-                        cx.notify();
+                    let Some(film) = film.take() else {
+                        return;
+                    };
+                    cx.notify();
+                    let playable = !ranked(&latest).is_empty();
+                    if fallback.is_none() && !playable {
+                        if let Some(launch) = state.launch.as_mut().filter(|l| l.id == id) {
+                            launch.failed = true;
+                            launch.problem = crate::film_display::sources_trouble(&latest, gave_up);
+                        }
                         return;
                     }
-                    if film.is_some()
-                        && let Some(launch) = state.launch.as_mut().filter(|l| l.id == id)
-                    {
-                        launch.failed = true;
-                        launch.problem = crate::film_display::sources_trouble(&latest, gave_up);
-                        cx.notify();
+                    let selection = PlaybackSelection {
+                        film,
+                        video_id,
+                        groups: latest,
+                        source: fallback.unwrap_or_default(),
+                        start,
+                        meta_base,
+                        subtitles: vec![],
+                        late_subtitles: Some(subtitles),
+                    };
+                    if fallback.is_some() {
+                        state.playback = Some(selection);
+                    } else if let Some(launch) = state.launch.as_mut().filter(|l| l.id == id) {
+                        launch.choice = Some(Box::new(selection));
                     }
                 });
             }
@@ -277,6 +327,7 @@ impl AppState {
             resume,
             failed: false,
             problem: None,
+            choice: None,
             _task: task,
         });
         cx.notify();

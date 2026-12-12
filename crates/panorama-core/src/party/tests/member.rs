@@ -30,6 +30,7 @@ fn state(revision: u64, playing: bool, at: f64, host_ms: i64) -> MemberInput {
         },
         anyone_controls: false,
         gate: Gate::Ready,
+        shares_sound: false,
         tracks: None,
     })
 }
@@ -222,6 +223,7 @@ fn members_see_anyone_controls() {
             },
             anyone_controls,
             gate: Gate::Ready,
+            shares_sound: false,
             tracks: None,
         })
     };
@@ -422,6 +424,7 @@ fn a_member_hears_the_hosts_tracks_and_who_holds_the_party() {
             },
             anyone_controls: false,
             gate,
+            shares_sound: false,
             tracks,
         })
     };
@@ -538,4 +541,183 @@ fn a_new_problem_is_reported_at_once_and_its_end_too() {
         reports(&out).as_slice(),
         [Up::Report { problem: None, .. }]
     ));
+}
+
+fn offset(millis: i32) -> MemberInput {
+    MemberInput::Offset(TimelineOffset::from_millis(millis))
+}
+
+fn seeks(out: &[MemberOutput]) -> Vec<f64> {
+    out.iter()
+        .filter_map(|o| match o {
+            MemberOutput::Seek(to) => Some(*to),
+            _ => None,
+        })
+        .collect()
+}
+
+#[track_caller]
+fn assert_near(value: f64, expected: f64) {
+    assert!((value - expected).abs() < 1e-6, "{value}, not {expected}");
+}
+
+/// `watching()` with this copy running `millis` behind the host's, settled at 5 s.
+fn watching_at(millis: i32) -> MemberSession {
+    let mut member = watching();
+    member.handle(2_100, offset(millis));
+    member.handle(2_500, MemberInput::Tick);
+    let here = 105.0 + f64::from(millis) / 1000.0;
+    member.handle(5_000, player(MemberState::Playing, here));
+    member
+}
+
+#[test]
+fn an_offset_is_bounded_and_steps_exactly() {
+    let most = TimelineOffset::LIMIT_MS;
+    assert_eq!(TimelineOffset::from_millis(i32::MAX).millis(), most);
+    assert_eq!(
+        TimelineOffset::from_millis(-most).stepped(-1_000).millis(),
+        -most
+    );
+    let stepped = (0..10).fold(TimelineOffset::default(), |at, _| at.stepped(100));
+    assert_eq!(stepped.seconds(), 1.0);
+    assert_eq!(stepped.to_host(0.4), 0.0);
+}
+
+#[test]
+fn quick_offset_steps_make_one_seek_and_ask_the_host_for_nothing() {
+    let mut member = watching();
+    let mut out = member.handle(3_000, offset(1_000));
+    out.extend(member.handle(3_100, offset(2_000)));
+    out.extend(member.handle(3_200, player(MemberState::Playing, 103.2)));
+    assert!(player_commands(&out).is_empty());
+    out.extend(member.handle(3_500, MemberInput::Tick));
+    // The seek leads by what it takes to land.
+    assert_eq!(seeks(&out).len(), 1);
+    assert_near(seeks(&out)[0], 103.5 + 2.0 + 0.15);
+    assert!(
+        !out.iter()
+            .any(|o| matches!(o, MemberOutput::Send(Up::Request { .. }))),
+        "the party stays where it is"
+    );
+}
+
+#[test]
+fn an_offset_member_reports_and_seeks_in_the_hosts_time() {
+    let mut member = watching_at(3_000);
+    let out = member.handle(6_000, player(MemberState::Playing, 109.0));
+    let [Up::Report { position, .. }] = reports(&out)[..] else {
+        panic!("one report");
+    };
+    assert_near(position, 106.0);
+    let ask = |member: &mut MemberSession, to| {
+        member
+            .handle(6_100, MemberInput::Local(Action::Seek { to }))
+            .into_iter()
+            .find_map(|o| match o {
+                MemberOutput::Send(Up::Request {
+                    action: Action::Seek { to },
+                }) => Some(to),
+                _ => None,
+            })
+    };
+    assert_eq!(ask(&mut member, 503.0), Some(500.0));
+    assert_eq!(ask(&mut member, 1.0), Some(0.0), "never before the start");
+    let out = member.handle(7_000, state(2, true, 600.0, 7_000));
+    assert_eq!(seeks(&out), [603.0], "the host's seek lands on this copy");
+}
+
+#[test]
+fn drift_is_measured_against_the_offset() {
+    let mut member = watching_at(3_000);
+    let out = member.handle(6_000, player(MemberState::Playing, 109.0));
+    assert!(player_commands(&out).is_empty(), "in step");
+    let out = member.handle(7_000, player(MemberState::Playing, 107.0));
+    assert_near(seeks(&out)[0], 110.15);
+}
+
+#[test]
+fn a_paused_party_shows_the_offset_frame() {
+    let mut member = joined();
+    member.handle(100, state(1, false, 40.0, 0));
+    member.handle(200, player(MemberState::Paused, 40.0));
+    member.handle(300, offset(-1_500));
+    let out = member.handle(700, MemberInput::Tick);
+    assert_eq!(
+        player_commands(&out),
+        [MemberOutput::Seek(38.5), MemberOutput::SetPaused(true)]
+    );
+}
+
+#[test]
+fn a_copy_the_party_has_not_reached_waits_at_its_start() {
+    let mut member = joined();
+    member.handle(100, offset(-5_000));
+    let out = member.handle(1_000, state(1, true, 0.0, 1_000));
+    assert_eq!(
+        player_commands(&out),
+        [MemberOutput::Seek(0.0), MemberOutput::SetPaused(true)]
+    );
+    // It waits where the party wants it, so it reports the party's own position.
+    let out = member.handle(3_000, player(MemberState::Paused, 0.0));
+    assert!(player_commands(&out).is_empty());
+    let [Up::Report { position, .. }] = reports(&out)[..] else {
+        panic!("one report");
+    };
+    assert_near(position, 2.0);
+    assert!(player_commands(&member.handle(5_750, MemberInput::Tick)).is_empty());
+    let out = member.handle(6_000, MemberInput::Tick);
+    assert_eq!(player_commands(&out), [MemberOutput::SetPaused(false)]);
+}
+
+#[test]
+fn a_seek_past_this_copys_end_stays_on_it() {
+    let mut member = watching_at(60_000);
+    let out = member.handle(6_000, state(2, true, 7_190.0, 6_000));
+    assert_eq!(seeks(&out), [7_200.0]);
+}
+
+#[test]
+fn a_late_joiner_and_a_reopened_file_land_on_the_offset() {
+    let mut member = joined();
+    member.handle(100, offset(2_000));
+    let out = member.handle(1_000, state(1, true, 100.0, 0));
+    assert_near(seeks(&out)[0], 103.15);
+    let out = member.handle(4_000, MemberInput::Reopened);
+    assert_eq!(seeks(&out), [106.0]);
+}
+
+#[test]
+fn another_release_or_a_closed_film_drops_the_offset() {
+    for closing in [load(2, "B"), MemberInput::Down(Down::Stop { revision: 2 })] {
+        let mut member = watching_at(3_000);
+        member.handle(6_000, closing);
+        let out = member.handle(9_000, state(3, true, 600.0, 9_000));
+        assert_eq!(seeks(&out), [600.0]);
+    }
+}
+
+#[test]
+fn a_members_own_switch_or_offset_never_holds_the_party() {
+    let held = |out: &[MemberOutput]| match reports(out).last() {
+        Some(Up::Report { state, .. }) => *state,
+        _ => panic!("a report"),
+    };
+    let mut member = watching();
+    member.handle(3_000, MemberInput::Detour);
+    let out = member.handle(3_100, player(MemberState::Loading, 0.0));
+    assert_eq!(held(&out), MemberState::Away);
+    member.handle(5_000, player(MemberState::Paused, 103.0));
+    let out = member.handle(5_100, player(MemberState::Buffering, 103.0));
+    assert_eq!(held(&out), MemberState::Away, "still catching up");
+    member.handle(8_000, player(MemberState::Playing, 108.0));
+    let out = member.handle(9_000, player(MemberState::Buffering, 109.0));
+    assert_eq!(held(&out), MemberState::Buffering, "a stall of its own");
+
+    let mut member = watching();
+    member.handle(3_000, offset(1_000));
+    member.handle(3_100, player(MemberState::Playing, 103.1));
+    member.handle(3_400, MemberInput::Tick);
+    let out = member.handle(3_500, player(MemberState::Buffering, 104.5));
+    assert_eq!(held(&out), MemberState::Away);
 }

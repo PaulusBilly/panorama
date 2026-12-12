@@ -8,7 +8,8 @@ use panorama_core::{
     party::{
         Action, ConnId, Down, HostInput, HostOutput, HostSession, HostSettings, MAX_MEMBERS,
         MemberInput, MemberOutput, MemberSession, MemberState, MemberView, Notice, NoticeKind,
-        PartyMedia, PlaybackState, Problem, TrackChoice, decode_down, decode_up, encode,
+        PartyMedia, PlaybackState, Problem, SoundBatch, TimelineOffset, TrackChoice, decode_down,
+        decode_up, encode,
         transport::{
             Invite, PartyConn, PartyEndpoint, PartyPath, PartyReceiver, PartySecret, PartySender,
             TransportError,
@@ -65,6 +66,17 @@ pub(super) enum Input {
     Release {
         matched: bool,
     },
+    /// Member: how far this copy runs from the host's.
+    Offset(TimelineOffset),
+    /// Member: whether to match this copy by sound. Asking again starts over.
+    Listen {
+        on: bool,
+        epoch: u64,
+    },
+    /// What the local player just heard itself play.
+    Heard(SoundBatch),
+    /// Member: this person is choosing or opening another copy on their own.
+    Detour,
     /// Member: why this person can't play, or `None` once they can.
     Problem(Option<Problem>),
     /// Member: the player opened a new file.
@@ -527,7 +539,13 @@ impl Host {
                 self.handle(HostInput::Tracks(tracks));
             }
             Input::Sync(sync) => self.view.sync = sync,
-            Input::Release { .. } | Input::Problem(_) | Input::Reopened => {}
+            Input::Heard(batch) => self.handle(HostInput::Heard(batch)),
+            Input::Release { .. }
+            | Input::Offset(_)
+            | Input::Listen { .. }
+            | Input::Detour
+            | Input::Problem(_)
+            | Input::Reopened => {}
         }
     }
 
@@ -562,6 +580,7 @@ impl Host {
             }
         }
         self.view.gate = Some(self.session.gate());
+        self.view.wants_sound = self.session.wants_sound();
         for conn in stalled_peers {
             if self.peers.contains_key(&conn) {
                 self.drop_peer(conn);
@@ -734,8 +753,21 @@ impl Member {
             }
             Input::Release { matched } => {
                 trace(|| format!("member release matched={matched}"));
+                // Another file opened; the host measures it again.
+                self.view.different_length = false;
                 self.handle(MemberInput::Release { matched });
             }
+            Input::Offset(offset) => {
+                trace(|| format!("member offset ms={}", offset.millis()));
+                self.handle(MemberInput::Offset(offset));
+            }
+            Input::Listen { on, epoch } => {
+                self.view.sound_epoch = epoch;
+                trace(|| format!("member listens={on}"));
+                self.handle(MemberInput::Listen(on));
+            }
+            Input::Heard(batch) => self.handle(MemberInput::Heard(batch)),
+            Input::Detour => self.handle(MemberInput::Detour),
             Input::Problem(problem) => {
                 trace(|| format!("member problem {problem:?}"));
                 self.handle(MemberInput::Problem(problem));
@@ -776,6 +808,7 @@ impl Member {
                             media.film_id, media.video_id
                         )
                     });
+                    self.view.different_length = false;
                     self.events.send(Event::Load(media));
                 }
                 MemberOutput::SetPaused(paused) => self.events.player(Command::SetPaused(paused)),
@@ -792,6 +825,10 @@ impl Member {
                     trace(|| format!("member gate {gate:?}"));
                     self.view.gate = Some(gate);
                 }
+                MemberOutput::Sound(found) => {
+                    trace(|| format!("member sound {found:?}"));
+                    self.view.sound = found;
+                }
                 MemberOutput::Roster(members) => {
                     self.view.roster = members
                         .into_iter()
@@ -800,6 +837,7 @@ impl Member {
                 }
                 MemberOutput::Notice(notice) => {
                     trace(|| format!("notice {:?}", notice.kind));
+                    self.view.different_length |= self.view.measured_apart(&notice);
                     self.view.notify(notice);
                 }
                 MemberOutput::Stop => {

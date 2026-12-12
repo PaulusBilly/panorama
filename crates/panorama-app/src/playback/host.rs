@@ -8,7 +8,7 @@ use super::{
 };
 use crate::services::Services;
 use futures::{StreamExt, channel::mpsc, future::BoxFuture, stream::FuturesUnordered};
-use panorama_core::{stremio::PlaybackSample, torrent::CancellationToken};
+use panorama_core::{party::PartyRelease, stremio::PlaybackSample, torrent::CancellationToken};
 use panorama_mpv::{PlayerEvent, RawWindow};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::time::Instant;
@@ -25,6 +25,9 @@ pub enum Command {
     SwitchSource(SourceRef),
     /// Replace the addon groups while Film still delivers sources.
     Groups(Vec<panorama_core::addons::StreamGroup>),
+    /// A party guest's player may move on by itself only to the host's own file; `None` lets
+    /// it move to any source.
+    Party(Option<PartyRelease>),
     Retry,
     /// "Keep waiting" on a torrent with no peers: close the stream and open it again, which
     /// is the engine's retry (it only clears a latched `NoPeers` once no lease is open).
@@ -45,6 +48,9 @@ pub enum Command {
     Subtitles(Box<SubtitleSetup>),
     /// Subtitle files to add to the loaded file; sent by the runner, not the UI.
     AddSubtitles(Vec<panorama_core::addons::SubtitleSource>),
+    /// Report how the film's audio sounds, for a party that matches copies by it. Every later
+    /// source reports too, until this is turned off.
+    Listen(bool),
     /// Audio and video output properties (`audio-device`, `audio-channels`, ...).
     Output(Vec<(&'static str, String)>),
     Stop,
@@ -147,6 +153,9 @@ struct Runner {
     tried: Vec<SourceRef>,
     /// Automatic moves to another source this play.
     fallbacks: u8,
+    /// The party's release while a guest watches with it.
+    party: Option<PartyRelease>,
+    listen: bool,
     /// A failure held back because another source can be tried; acted on by `fall_back`.
     fallback_due: Option<super::model::PlaybackError>,
     link_interval: Duration,
@@ -189,6 +198,8 @@ impl Runner {
             source_since: None,
             tried: Vec::new(),
             fallbacks: 0,
+            party: None,
+            listen: false,
             fallback_due: None,
             link_interval,
             origin: Instant::now(),
@@ -330,6 +341,9 @@ impl Runner {
         if self.background {
             let _ = active.command(&Command::Background(true));
         }
+        if self.listen {
+            let _ = active.command(&Command::Listen(true));
+        }
         if let Some(setup) = &self.subtitles {
             let _ = active.command(&Command::Subtitles(Box::new(setup.clone())));
         }
@@ -420,6 +434,13 @@ impl Runner {
             Command::Groups(groups) => {
                 if let Some(selection) = &mut self.selection {
                     selection.groups = groups;
+                }
+            }
+            Command::Party(release) => self.party = release,
+            Command::Listen(on) => {
+                self.listen = on;
+                if let Some(active) = &mut self.active {
+                    let _ = active.command(&Command::Listen(on));
                 }
             }
             Command::Retry => {

@@ -952,6 +952,7 @@ impl PartyLobby {
                     let label = match blocked {
                         Blocked::SignedOut => "Sign in",
                         Blocked::FilmNotFound | Blocked::SourceFailed => "Try again",
+                        Blocked::ChooseSource => "Choose a copy",
                         Blocked::NoAddons => return None,
                     };
                     Some(

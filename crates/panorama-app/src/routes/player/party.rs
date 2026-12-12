@@ -5,14 +5,18 @@ use super::*;
 use crate::{
     party::{
         PartySync,
+        copies::{self, GuestCopy},
         follow::{self, Followed},
-        member_state, release_matches, user_action,
+        member_state, user_action,
     },
     playback::model::Status,
 };
 use panorama_core::{
     addons::StreamState,
-    party::{MemberState, PartyMedia, PartyRelease, TrackChoice},
+    party::{
+        Compatibility, MemberState, PartyMedia, PartyRelease, ReleaseMetadata, SoundBatch,
+        SoundFrame, TrackChoice,
+    },
 };
 use std::time::Duration;
 
@@ -27,11 +31,10 @@ pub(super) struct PartyTap {
     reported: Option<(MemberState, f64, Instant)>,
     /// The player was opening a file; the next ready frame is a reopen.
     opening: bool,
+    /// Whether the playback host was last told to listen.
+    listening: Option<bool>,
     /// Host: the tracks the party last heard.
     announced: Option<TrackChoice>,
-    /// Host: the source the host picked by hand, which the party follows. A fallback it
-    /// did not pick stays the host's own.
-    pub(super) picked: Option<SourceRef>,
     /// Member: the host's choice being followed.
     pub(super) followed: Option<Followed>,
     /// When the opened file was first ready while its subtitle files still loaded.
@@ -45,6 +48,7 @@ pub(super) struct PartyTap {
 impl Player {
     /// After the model took `event`.
     pub(super) fn tap_party(&mut self, changed: Option<SourceRef>, cx: &mut Context<Self>) {
+        self.sync_listening(cx);
         let Some((host, steering, media)) = self.state.read(cx).party.as_ref().map(|party| {
             (
                 party.view.is_host(),
@@ -52,10 +56,14 @@ impl Player {
                 party.media().cloned(),
             )
         }) else {
-            self.party = PartyTap::default();
+            self.party = PartyTap {
+                listening: self.party.listening,
+                ..PartyTap::default()
+            };
             return;
         };
-        if !steering {
+        // With no copy chosen there is nothing playing to report; the party hears that already.
+        if !steering || self.choosing(cx) {
             return;
         }
         let opened =
@@ -73,11 +81,12 @@ impl Player {
             }
             self.announce_tracks(cx);
         } else {
-            if let (Some(source), Some(media)) = (changed, &media) {
-                let matched = self.plays_release(source, &media.release);
+            if let (Some(source), Some(_)) = (changed, &media) {
                 // Everyone opens paused; the party's timeline starts them.
                 self.send_direct(Command::SetPaused(true), cx);
-                self.state.read(cx).party_release(matched);
+                let mine = copies::describe(&self.groups, source);
+                self.state
+                    .update(cx, |state, cx| state.party_playing(mine, cx));
             }
             if opened {
                 self.state.read(cx).party_reopened();
@@ -95,6 +104,23 @@ impl Player {
             self.follow_host_tracks(cx);
         }
         self.report(host, cx);
+    }
+
+    /// Has the player listen to itself only while the party uses what it hears.
+    pub(super) fn sync_listening(&mut self, cx: &gpui::App) {
+        let state = self.state.read(cx);
+        let wanted = state.party.as_ref().is_some_and(|p| p.needs_sound());
+        if state.playback_host.is_some() && self.party.listening != Some(wanted) {
+            self.party.listening = Some(wanted);
+            self.send_direct(Command::Listen(wanted), cx);
+        }
+    }
+
+    /// Passes on what the player just heard itself play.
+    pub(super) fn heard(&self, sound: Option<SoundBatch>, cx: &gpui::App) {
+        if let Some(sound) = sound {
+            self.state.read(cx).party_heard(sound);
+        }
     }
 
     /// Host: tell the party which audio and subtitle tracks are on, whenever they change. The
@@ -215,8 +241,6 @@ impl Player {
         MemberState::Loading
     }
 
-    /// Host: tell the party what is playing, from where. A fallback to another source of the
-    /// same film or episode stays the host's own: members keep the copies they are playing.
     fn announce(&mut self, cx: &mut Context<Self>) {
         let Some(selection) = self.selection(cx) else {
             return;
@@ -228,17 +252,6 @@ impl Player {
             .as_ref()
             .filter(|party| party.lobby_selection.is_none())
             .and_then(|party| party.media());
-        let picked = self.party.picked == Some(self.model.source);
-        if picked {
-            self.party.picked = None;
-        }
-        if !picked
-            && announced.is_some_and(|media| {
-                media.film_id == selection.film.id && media.video_id == selection.video_id
-            })
-        {
-            return;
-        }
         let source = self.model.source;
         let release = [self.groups.as_slice(), selection.groups.as_slice()]
             .into_iter()
@@ -259,6 +272,9 @@ impl Player {
             title: self.model.title.chars().take(200).collect(),
             release,
         };
+        if announced == Some(&media) {
+            return;
+        }
         let at = self.model.time.unwrap_or(selection.start.seconds());
         self.state
             .update(cx, |state, _| state.party_media_playing(media, at));
@@ -267,15 +283,174 @@ impl Player {
         self.party.reported = None;
     }
 
-    fn plays_release(&self, source: SourceRef, release: &PartyRelease) -> bool {
-        self.groups.get(source.group).is_some_and(|group| {
-            let StreamState::Ready(streams) = &group.state else {
-                return false;
-            };
-            streams
-                .get(source.stream)
-                .is_some_and(|stream| release_matches(release, group, stream))
+    /// Member: what the host plays, when this player is on the same film or episode.
+    fn guest_media(&self, cx: &gpui::App) -> Option<PartyMedia> {
+        let state = self.state.read(cx);
+        let video_id = match &state.playback {
+            Some(playing) if playing.film.id == self.id => &playing.video_id,
+            _ => state
+                .launch
+                .as_ref()
+                .filter(|launch| launch.id == self.id)
+                .map(|launch| &launch.video_id)
+                .or(state.active_party()?.media().map(|media| &media.video_id))?,
+        };
+        state.guest_media(&self.id, video_id).cloned()
+    }
+
+    /// Member: this person has yet to choose a copy of the party's film.
+    pub(super) fn choosing(&self, cx: &gpui::App) -> bool {
+        self.state
+            .read(cx)
+            .launch
+            .as_ref()
+            .is_some_and(|launch| launch.id == self.id && launch.choice.is_some())
+    }
+
+    /// Member: the copy agreed for what the host plays.
+    pub(super) fn guest_copy<'a>(&self, cx: &'a gpui::App) -> Option<&'a GuestCopy> {
+        self.state.read(cx).active_party()?.copy()
+    }
+
+    /// Member: what the Sources page judges copies against.
+    pub(super) fn guest_view(&self, cx: &gpui::App) -> Option<super::content::Guest> {
+        let media = self.guest_media(cx)?;
+        Some(super::content::Guest {
+            host: (&media.release).into(),
+            confirm: self
+                .party_ui
+                .ask
+                .as_ref()
+                .filter(|(source, asked, copy)| {
+                    *asked == media
+                        && copies::describe(&self.groups, *source).as_ref() == Some(copy)
+                })
+                .map(|(source, ..)| *source),
         })
+    }
+
+    /// Keeps the playback host from moving a guest to anything but the host's own file.
+    pub(super) fn guard_fallbacks(&mut self, starting: bool, cx: &gpui::App) {
+        let host = self.guest_media(cx).map(|media| media.release);
+        if starting || host != self.guarded {
+            self.guarded.clone_from(&host);
+            self.send_direct(Command::Party(host), cx);
+        }
+    }
+
+    /// Member: `selection` was picked without the party in mind, from the film page or before
+    /// the host switched, so look for a copy this person may play instead. `true` when it was.
+    pub(super) fn look_again_for_party(
+        &mut self,
+        selection: &PlaybackSelection,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let state = self.state.read(cx);
+        if state
+            .guest_media(&selection.film.id, &selection.video_id)
+            .is_none()
+        {
+            return false;
+        }
+        let allowed = copies::describe(&selection.groups, selection.source)
+            .zip(state.active_party())
+            .is_some_and(|(mine, party)| party.may_play(&mine));
+        if allowed {
+            return false;
+        }
+        let (film, video_id) = (selection.film.clone(), selection.video_id.clone());
+        self.state.update(cx, |state, cx| {
+            state.launch(film, video_id, None, Default::default(), cx)
+        });
+        self.model.apply(HostEvent::Resolving);
+        true
+    }
+
+    /// Member: a row of the Sources page. The host's file and the copy already agreed to play
+    /// at once, another cut never does, and anything between asks first.
+    pub(super) fn choose_copy(
+        &mut self,
+        source: SourceRef,
+        guest: &super::content::Guest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let choosing = self.choosing(cx);
+        let Some(mine) = copies::describe(&self.groups, source) else {
+            return;
+        };
+        let playing = !choosing && source == self.model.source;
+        if !playing && self.pending_source != Some(source) {
+            let agreed = guest.confirm == Some(source)
+                || self.guest_copy(cx).is_some_and(|copy| copy.mine == mine);
+            match mine.against(&guest.host) {
+                found if found.blocked() => return,
+                Compatibility::Exact => {}
+                _ if agreed => {}
+                _ => {
+                    self.party_ui.ask = self.guest_media(cx).map(|media| (source, media, mine));
+                    self.show_ask(cx);
+                    cx.notify();
+                    return;
+                }
+            }
+            self.play_copy(source, mine, choosing, window, cx);
+        }
+        if let Some(change) = self.panels.close() {
+            self.apply_change(change, window, cx);
+        }
+    }
+
+    fn play_copy(
+        &mut self,
+        source: SourceRef,
+        mine: ReleaseMetadata,
+        choosing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let groups = self.groups.clone();
+        self.state.update(cx, |state, cx| {
+            state.party_accept(mine, cx);
+            let choice = state
+                .launch
+                .as_mut()
+                .and_then(|launch| launch.choice.take());
+            if let Some(choice) = choice {
+                state.playback = Some(*choice);
+            }
+            // Opening this player again plays the copy chosen here.
+            if let Some(playing) = state.playback.as_mut() {
+                playing.groups = groups.as_ref().clone();
+                playing.source = source;
+            }
+        });
+        if choosing {
+            self.mounted = false;
+            self.model.apply(HostEvent::Resolving);
+            self.back_to_lobby(window, cx);
+        } else {
+            self.pending_source = Some(source);
+            self.send(Command::SwitchSource(source), cx);
+        }
+    }
+
+    /// Member: with a copy opening, wait with the others until the host starts.
+    fn back_to_lobby(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let waiting = self
+            .state
+            .read(cx)
+            .active_party()
+            .is_some_and(|party| party.view.gate == Some(panorama_core::party::Gate::Lobby));
+        if !waiting || self.args.fixtures {
+            return;
+        }
+        let shell = self.shell.clone();
+        window.defer(cx, move |window, cx| {
+            let _ = shell.update(cx, |shell, cx| {
+                shell.open_party_lobby_as_member(window, cx);
+            });
+        });
     }
 
     /// The user's play, pause or seek, when a party decides it. `true` when the party took it.
@@ -306,6 +481,23 @@ impl Player {
     pub(super) fn up_next_allowed(&self, cx: &gpui::App) -> bool {
         crate::party::up_next_allowed(self.state.read(cx).party.as_ref().map(|party| &party.view))
     }
+}
+
+/// `event` as the party takes it, when it is sound.
+pub(super) fn sound_of(event: &HostEvent) -> Option<SoundBatch> {
+    let HostEvent::Mpv(PlayerEvent::Sound { restarted, levels }) = event else {
+        return None;
+    };
+    Some(SoundBatch {
+        restarted: *restarted,
+        frames: levels
+            .iter()
+            .map(|level| SoundFrame {
+                at: level.at,
+                bands: level.bands,
+            })
+            .collect(),
+    })
 }
 
 fn reported_state(state: MemberState, host: bool, background: bool, started: bool) -> MemberState {

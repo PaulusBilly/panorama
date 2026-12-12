@@ -123,9 +123,24 @@ pub struct Args {
     pub party_play: Option<(panorama_core::addons::Kind, String)>,
     /// Show a made-up party in the player for a capture: `host`, `member` or `ended`.
     pub party_preview: Option<String>,
+    /// With `party_preview`, what matching by sound shows: one of `SOUND_PREVIEWS`.
+    pub party_sound: Option<String>,
     /// Show this playback problem as if the startup check had found it.
     pub runtime_problem: Option<crate::playback::runtime::RuntimeProblem>,
 }
+
+/// The states of matching by sound `--party-sound` can show.
+const SOUND_PREVIEWS: [&str; 9] = [
+    "unshared",
+    "listening",
+    "matched",
+    "checking",
+    "by-hand",
+    "no-match",
+    "cut",
+    "passthrough",
+    "unsupported",
+];
 
 impl Args {
     /// Parse command line arguments without disk access.
@@ -184,6 +199,7 @@ impl Args {
             party_invite_file: None,
             party_play: None,
             party_preview: None,
+            party_sound: None,
             runtime_problem: None,
         };
         if let Some(link) = link {
@@ -368,12 +384,15 @@ impl Args {
                 "--open-control" => {
                     let value = args.next().ok_or("--open-control needs a control")?;
                     match value.to_str() {
-                        Some(value @ ("edit" | "color" | "select" | "scroll" | "appearance")) => {
+                        Some(
+                            value @ ("edit" | "color" | "select" | "scroll" | "appearance"
+                            | "confirm"),
+                        ) => {
                             result.open_control = Some(value.to_owned());
                         }
                         _ => {
                             return Err(
-                                "--open-control needs edit, color, select, scroll or appearance"
+                                "--open-control needs edit, color, select, scroll, appearance or confirm"
                                     .into(),
                             );
                         }
@@ -400,10 +419,25 @@ impl Args {
                         .next()
                         .and_then(|value| value.to_str().map(str::to_owned))
                         .filter(|value| {
-                            matches!(value.as_str(), "host" | "member" | "ended" | "reconnecting")
+                            matches!(
+                                value.as_str(),
+                                "host" | "member" | "choose" | "ended" | "reconnecting"
+                            )
                         })
-                        .ok_or("--party-preview needs host, member, ended or reconnecting")?;
+                        .ok_or(
+                            "--party-preview needs host, member, choose, ended or reconnecting",
+                        )?;
                     result.party_preview = Some(kind);
+                }
+                "--party-sound" => {
+                    let kind = args
+                        .next()
+                        .and_then(|value| value.to_str().map(str::to_owned))
+                        .filter(|value| SOUND_PREVIEWS.contains(&value.as_str()))
+                        .ok_or_else(|| {
+                            format!("--party-sound needs one of {}", SOUND_PREVIEWS.join(", "))
+                        })?;
+                    result.party_sound = Some(kind);
                 }
                 "--runtime-problem" => {
                     result.runtime_problem = Some(

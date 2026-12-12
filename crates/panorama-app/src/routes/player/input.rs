@@ -6,6 +6,7 @@ use super::{
     keyboard::{self, FocusZone, KeyAction, Route, Shortcut},
     panel::{Change, PanelId, initial_row, next_row},
     panel_motion::{FALLBACK_BOTTOM, PILL_GAP},
+    panel_widgets::slot,
     pointer,
     range::{KEY_STEP, RangeId},
     widgets::Control,
@@ -289,6 +290,13 @@ impl Player {
                 return Some(KeyAction::Handled);
             }
             let in_panel = self.focus.panel.contains_focused(window, cx);
+            if self.panels.active() == Some(PanelId::Sources) && self.party_ui.ask.take().is_some()
+            {
+                if in_panel {
+                    window.focus(&self.focus.panel, cx);
+                }
+                return Some(KeyAction::Handled);
+            }
             if let Some(restore) = self.panels.escape(in_panel) {
                 self.apply_change(Change::Closed, window, cx);
                 if let Some(panel) = restore {
@@ -352,9 +360,20 @@ impl Player {
     ) -> Option<KeyAction> {
         let id = self.panels.active()?;
         let content = self.panel_content(id, cx)?;
+        // A focused answer to "play this copy?" presses itself.
+        if matches!(key, "enter" | "space" | " ")
+            && [slot::COPY_PLAY, slot::COPY_CANCEL]
+                .iter()
+                .any(|slot| self.focus.pool[*slot].is_focused(window))
+        {
+            return None;
+        }
         match key {
             "up" | "left" | "down" | "right" => {
                 let delta = if matches!(key, "up" | "left") { -1 } else { 1 };
+                if self.party_ui.ask.take().is_some() {
+                    window.focus(&self.focus.panel, cx);
+                }
                 self.panels.row = next_row(self.panels.row, delta, &self.navigable(id, &content));
                 if id == PanelId::Subtitles {
                     // The open tab's page lists its rows from 0.
@@ -391,6 +410,24 @@ impl Player {
         }
     }
 
+    /// Scrolls the copy being asked about into view, its question with it.
+    pub(super) fn show_ask(&mut self, cx: &Context<Self>) {
+        let Some(content) = self.panel_content(PanelId::Sources, cx) else {
+            return;
+        };
+        let Some(row) = content.rows().position(|row| row.confirm) else {
+            return;
+        };
+        self.panels.row = Some(row);
+        if let Some(item) = content
+            .items()
+            .iter()
+            .position(|item| *item == content::Item::Row(row))
+        {
+            self.scrolls[PanelId::Sources as usize].scroll_to_item(item);
+        }
+    }
+
     /// The rows the keyboard can reach: enabled ones, and in Subtitles only the open tab's.
     fn navigable(&self, id: PanelId, content: &Content) -> Vec<bool> {
         let mut enabled = content.enabled();
@@ -418,16 +455,26 @@ impl Player {
         match id {
             PanelId::Audio => Some(Rc::new(content::audio(&self.model))),
             PanelId::Sources => {
-                let current = self.model.source;
+                // Nothing plays until a copy is chosen, so no row is selected.
+                let current = if self.choosing(cx) {
+                    content::NOTHING_PLAYS
+                } else {
+                    self.model.source
+                };
+                let guest = self.guest_view(cx);
                 if let Some(cache) = &self.sources
-                    && cache.fresh(&self.groups, current)
+                    && cache.fresh(&self.groups, current, &guest)
                 {
                     return Some(cache.content.clone());
                 }
-                let content = Rc::new(content::sources(&self.groups, current));
+                let content = Rc::new(match &guest {
+                    Some(guest) => content::guest_sources(&self.groups, current, guest),
+                    None => content::sources(&self.groups, current),
+                });
                 self.sources = Some(SourcesCache {
                     groups: self.groups.clone(),
                     current,
+                    guest,
                     content: content.clone(),
                 });
                 Some(content)
@@ -451,9 +498,12 @@ impl Player {
             RowKey::Language(choice) => self.choose_language(choice, cx),
             RowKey::Subtitle(id) => self.choose_subtitle(id, cx),
             RowKey::Source(source) => {
+                if let Some(guest) = self.guest_view(cx) {
+                    self.choose_copy(source, &guest, window, cx);
+                    return;
+                }
                 if source != self.model.source && self.pending_source != Some(source) {
                     self.pending_source = Some(source);
-                    self.party.picked = Some(source);
                     self.send(Command::SwitchSource(source), cx);
                 }
                 if let Some(change) = self.panels.close() {
@@ -501,6 +551,7 @@ impl Player {
             self.ui.select = None;
             self.ui.edit = None;
             self.ui.color_open = false;
+            self.party_ui.ask = None;
         }
         if self.panels.active() == Some(PanelId::Settings) && change != Change::Closed {
             self.refresh_discord(cx);

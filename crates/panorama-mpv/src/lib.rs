@@ -10,6 +10,7 @@ mod ffi;
 mod macos;
 mod options;
 mod player;
+mod sound;
 mod subtitle;
 mod types;
 /// Windows surfaces.

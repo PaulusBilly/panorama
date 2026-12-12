@@ -51,6 +51,7 @@ fn downs() -> Vec<Down> {
             },
             anyone_controls: true,
             gate: Gate::Waiting(2),
+            shares_sound: false,
             tracks: Some(english_subtitles()),
         },
         Down::Roster {
@@ -221,6 +222,7 @@ fn rejects_times_outside_a_safe_range() {
             },
             anyone_controls: false,
             gate: Gate::Ready,
+            shares_sound: false,
             tracks: None,
         }))
     };
@@ -258,6 +260,7 @@ fn state_with(tracks: TrackChoice) -> Result<Down, ProtocolError> {
         },
         anyone_controls: false,
         gate: Gate::Ready,
+        shares_sound: false,
         tracks: Some(tracks),
     }))
 }

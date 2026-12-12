@@ -1,6 +1,7 @@
 //! A watch party run from the app: the network side lives on the services runtime
 //! ([`service`]), and the GPUI side sees one [`PartyView`] and applies the party's commands to
 //! the player.
+pub mod copies;
 pub mod follow;
 pub mod handoff;
 pub mod person;
@@ -12,10 +13,9 @@ use crate::playback::{
     model::{PlaybackModel, Status},
 };
 use panorama_core::{
-    addons::{StreamGroup, StreamSource},
     party::{
-        Action, ByeReason, Gate, HostSettings, MemberState, MemberView, Notice, PartyMedia,
-        PartyRelease, is_hidden_char,
+        Action, ByeReason, Gate, HostSettings, MemberState, MemberView, Notice, NoticeKind,
+        PartyMedia, SoundMatch, is_hidden_char,
         transport::{PathKind, TransportError},
     },
     store::{Key, Store},
@@ -24,6 +24,7 @@ use std::{fmt, time::Instant};
 
 const SYNC: &str = "party.sync";
 
+pub use copies::GuestCopy;
 pub use state::{Blocked, Party, PendingPlay};
 
 /// Notices kept for the panel and the toast, newest last.
@@ -71,6 +72,13 @@ pub struct PartyView {
     pub me: Option<u32>,
     /// What holds the party's timeline, once the host has said.
     pub gate: Option<Gate>,
+    /// Member: the host measured this copy as a different length from its own.
+    pub different_length: bool,
+    /// Member: what matching this copy by sound has found.
+    pub sound: SoundMatch,
+    pub sound_epoch: u64,
+    /// Host: a member matches by sound, so this player should listen to itself.
+    pub wants_sound: bool,
 }
 
 /// Whether this person's subtitles and audio follow the host's. Kept per install.
@@ -202,6 +210,10 @@ impl PartyView {
             sync: PartySync::default(),
             me: None,
             gate: None,
+            different_length: false,
+            sound: SoundMatch::default(),
+            sound_epoch: 0,
+            wants_sound: false,
         }
     }
 
@@ -223,6 +235,16 @@ impl PartyView {
         });
         let extra = self.notices.len().saturating_sub(NOTICES);
         self.notices.drain(..extra);
+    }
+
+    /// Whether `notice` says this person's own copy runs a different length from the host's.
+    pub(crate) fn measured_apart(&self, notice: &Notice) -> bool {
+        notice.kind == NoticeKind::DifferentLength
+            && self.roster.iter().any(|row| {
+                !row.member.is_host
+                    && Some(row.member.member_id) == self.me
+                    && row.member.name == notice.by
+            })
     }
 
     /// The host's name, as members see it.
@@ -297,15 +319,6 @@ pub fn user_action(command: &Command, model: &PlaybackModel) -> Option<Action> {
         }
         _ => None,
     }
-}
-
-/// Whether `source` from `group` is the party's release, by the rules `party::find` matches on.
-pub fn release_matches(release: &PartyRelease, group: &StreamGroup, source: &StreamSource) -> bool {
-    let ours = PartyRelease::of(group, source);
-    let same_addon = ours.addon == release.addon;
-    (release.torrent.is_some() && ours.torrent == release.torrent)
-        || (same_addon && ours.label == release.label)
-        || (same_addon && release.binge_group.is_some() && ours.binge_group == release.binge_group)
 }
 
 /// Members never roll into the next episode on their own: the host's next `load` moves them.

@@ -21,6 +21,8 @@ mod prefs_ui;
 mod range;
 mod range_view;
 mod settings_view;
+#[cfg(test)]
+mod sound_tests;
 mod stepper_view;
 pub(crate) mod subtitles;
 mod subtitles_view;
@@ -59,14 +61,21 @@ use widgets::{Control, ControlMotion, Focuses};
 struct SourcesCache {
     groups: Arc<Vec<StreamGroup>>,
     current: SourceRef,
+    /// How a party guest's copies were judged.
+    guest: Option<content::Guest>,
     content: Rc<Content>,
 }
 
 impl SourcesCache {
     /// Still valid for these inputs. The cache holds its `Arc`, so a pointer match cannot be a
     /// freed allocation reused by another list.
-    fn fresh(&self, groups: &Arc<Vec<StreamGroup>>, current: SourceRef) -> bool {
-        Arc::ptr_eq(&self.groups, groups) && self.current == current
+    fn fresh(
+        &self,
+        groups: &Arc<Vec<StreamGroup>>,
+        current: SourceRef,
+        guest: &Option<content::Guest>,
+    ) -> bool {
+        Arc::ptr_eq(&self.groups, groups) && self.current == current && self.guest == *guest
     }
 }
 
@@ -112,6 +121,8 @@ pub struct Player {
     /// The centre play/pause mark: whether it shows play, and when the toggle happened.
     flash: Option<(bool, Instant)>,
     party_ui: party_view::PartyUi,
+    /// What the playback host last heard about which sources it may move to by itself.
+    guarded: Option<panorama_core::party::PartyRelease>,
     pointer: pointer::Hider,
     reduced: bool,
     panels: Panels,
@@ -187,7 +198,9 @@ impl Player {
         let images = cx.observe(&state.read(cx).images.clone(), |_, _, cx| cx.notify());
         let streams = cx.observe(&state, |player, _, cx| {
             player.sync_groups(cx);
+            player.guard_fallbacks(false, cx);
             player.follow_host_tracks(cx);
+            player.sync_listening(cx);
             cx.notify();
         });
         let selection = current_selection(state.read(cx), &id, &args);
@@ -246,6 +259,7 @@ impl Player {
             keyboard_active: false,
             flash: None,
             party_ui: Default::default(),
+            guarded: None,
             pointer: pointer::Hider::default(),
             reduced: true,
             panels: Panels::default(),
@@ -342,7 +356,9 @@ impl Player {
             && !self.model.seeking()
             && self.model.advancing()
             && match &event {
-                HostEvent::Mpv(PlayerEvent::DemuxerCacheState(_)) => true,
+                HostEvent::Mpv(PlayerEvent::DemuxerCacheState(_) | PlayerEvent::Sound { .. }) => {
+                    true
+                }
                 HostEvent::Mpv(PlayerEvent::TimePos(Some(time))) => self
                     .model
                     .time
@@ -386,6 +402,7 @@ impl Player {
                 &event,
                 HostEvent::Mpv(PlayerEvent::HwdecCurrent(_) | PlayerEvent::PlaybackRestart)
             );
+        let sound = party::sound_of(&event);
         self.model.apply(event);
         if decoder_changed && let Some(label) = self.model.decoder_label() {
             self.state
@@ -434,6 +451,7 @@ impl Player {
             );
         }
         self.tap_party(changed, cx);
+        self.heard(sound, cx);
         self.sync_shell(cx);
         if !quiet_sample {
             cx.notify();
@@ -469,14 +487,45 @@ impl Player {
     }
 
     fn mount(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mounted {
+            return;
+        }
         if let Some(kind) = self.args.party_preview.clone() {
             let mut view = party_view::preview(&kind);
+            let sound = self.args.party_sound.clone();
+            if let Some(sound) = &sound {
+                party_view::preview_sound(&mut view, sound);
+            }
+            let selection = self.selection(cx);
             self.state.update(cx, |state, _| {
                 view.sync = state.party_sync();
-                state.party = Some(crate::party::Party::preview(view));
+                let guest = !view.is_host();
+                let mut party = crate::party::Party::preview(view);
+                if let Some(selection) = selection.filter(|_| guest) {
+                    party_view::preview_copy(&mut party, &selection, kind == "choose");
+                    party.preview_matching(sound.as_deref() == Some("by-hand"));
+                    if kind == "choose" && state.playback.is_none() {
+                        state.launch =
+                            Some(crate::playback::launch::Launch::preview_choice(selection));
+                    }
+                }
+                state.party = Some(party);
             });
         }
-        if self.mounted {
+        if let Some(choice) = self
+            .state
+            .read(cx)
+            .launch
+            .as_ref()
+            .filter(|launch| launch.id == self.id)
+            .and_then(|launch| launch.choice.as_deref())
+        {
+            if *self.groups != choice.groups {
+                self.groups = Arc::new(choice.groups.clone());
+            }
+            self.model
+                .apply(HostEvent::Failed(PlaybackError::ChooseCopy));
+            self.mounted = true;
             return;
         }
         let Some(mut selection) = self.selection(cx) else {
@@ -495,6 +544,9 @@ impl Player {
             self.mounted = true;
             return;
         };
+        if !self.args.fixtures && self.look_again_for_party(&selection, cx) {
+            return;
+        }
         self.mounted = true;
         self.opened = true;
         self.model.title.clone_from(&selection.film.name);
@@ -595,6 +647,7 @@ impl Player {
                 let raw = surface.raw_window();
                 self.surface = Some(surface);
                 self.sync_surface(window, cx);
+                self.guard_fallbacks(true, cx);
                 self.send(
                     Command::Start {
                         window: raw,
@@ -804,16 +857,17 @@ mod tests {
         let cache = SourcesCache {
             groups: groups.clone(),
             current: source,
+            guest: None,
             content: Rc::new(content::sources(&[], source)),
         };
-        assert!(cache.fresh(&groups, source));
-        assert!(cache.fresh(&groups.clone(), source));
+        assert!(cache.fresh(&groups, source, &None));
+        assert!(cache.fresh(&groups.clone(), source, &None));
         // An equal but distinct list is a different allocation.
-        assert!(!cache.fresh(&Arc::new(Vec::new()), source));
+        assert!(!cache.fresh(&Arc::new(Vec::new()), source, &None));
         let other = SourceRef {
             group: 1,
             stream: 0,
         };
-        assert!(!cache.fresh(&groups, other));
+        assert!(!cache.fresh(&groups, other, &None));
     }
 }

@@ -348,6 +348,47 @@ pub fn player_groups() -> Vec<StreamGroup> {
     .collect()
 }
 
+/// The release a preview party's host plays. `listed` is the fixture torrent, which the guest's
+/// addons have too; otherwise it is a file none of them do.
+pub fn party_release(listed: bool) -> panorama_core::party::PartyRelease {
+    panorama_core::party::PartyRelease {
+        addon: "host".into(),
+        torrent: listed.then(|| panorama_core::party::TorrentRef {
+            info_hash: "0123456789abcdef0123456789abcdef01234567".into(),
+            file_idx: None,
+        }),
+        label: "Aftersun 2022 Theatrical 1080p BluRay x265".into(),
+        binge_group: None,
+    }
+}
+
+/// An addon whose copies name their cut, for a preview guest's Sources panel.
+pub fn party_group() -> Option<StreamGroup> {
+    let sources = [
+        (
+            "aftersun-theatrical.mp4",
+            "Cuts 720p",
+            "Aftersun 2022 Theatrical 720p WEB-DL 1.4 GB",
+        ),
+        (
+            "aftersun-extended.mp4",
+            "Cuts 2160p",
+            "Aftersun 2022 Extended Cut 2160p BluRay 18.1 GB",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(file, name, title)| {
+        let url = format!("https://fixture.invalid/{file}");
+        fixture_source(serde_json::json!({ "url": url }), name, title)
+    })
+    .collect();
+    Some(StreamGroup {
+        addon: serde_json::from_value::<AddonKey>("cuts#3".into()).ok()?,
+        name: "Cut Streams".into(),
+        state: StreamState::Ready(sources),
+    })
+}
+
 /// Cast and crew for the film page: a few with stills for photos, the rest with none.
 pub fn people() -> Vec<panorama_core::credits::Person> {
     [

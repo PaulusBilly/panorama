@@ -431,6 +431,40 @@ async fn a_failing_source_falls_back_to_the_next_before_the_first_frame() {
     assert_eq!(runner.model.status, Status::Ready);
 }
 #[tokio::test]
+async fn a_guests_failing_source_moves_only_to_the_hosts_own_file() {
+    let torrent = |hash: &str| PartyRelease {
+        addon: "com.host".into(),
+        torrent: Some(panorama_core::party::TorrentRef {
+            info_hash: hash.into(),
+            file_idx: Some(0),
+        }),
+        label: "Film".into(),
+        binge_group: None,
+    };
+    let hash = "0123456789abcdef0123456789abcdef01234567";
+    for (host, source) in [(torrent(hash), 2), (torrent(&hash.replace('0', "f")), 0)] {
+        let (mut runner, backend, _) = setup();
+        lock(&backend.scripts).push_back(Script {
+            error: Some(PlaybackError::SourceExpired),
+            ..Default::default()
+        });
+        let mut selection = selection();
+        if let panorama_core::addons::StreamState::Ready(streams) = &mut selection.groups[0].state {
+            let mut copy = streams[0].clone();
+            let stream = serde_json::json!({ "infoHash": hash, "fileIdx": 0 });
+            copy.stream = serde_json::from_value(stream).unwrap();
+            streams.push(copy);
+        }
+        runner.control(Command::Party(Some(host))).await;
+        runner.control(Command::Headless(Box::new(selection))).await;
+        resolve(&mut runner).await;
+        runner.fall_back().await;
+        // The look-alike at 1 is never tried; with no file of the host's, the failure shows.
+        assert_eq!(runner.model.source.stream, source);
+        assert_eq!(matches!(runner.model.status, Status::Error(_)), source == 0);
+    }
+}
+#[tokio::test]
 async fn fallback_shows_the_error_once_every_source_failed() {
     let (mut runner, backend, _) = setup();
     for _ in 0..2 {
@@ -543,4 +577,34 @@ async fn subtitle_files_that_arrive_after_play_starts_join_it_and_every_retry() 
     runner.control(Command::Retry).await;
     resolve(&mut runner).await;
     assert!(lock(&backend.log).contains(&"add-subtitles:eng,ind".to_owned()));
+}
+#[tokio::test]
+async fn listening_carries_over_to_the_next_source_until_it_is_turned_off() {
+    let (mut runner, backend, _) = setup();
+    let heard = |backend: &FakeBackend| {
+        let mut log = lock(&backend.log);
+        let heard: Vec<String> = log
+            .iter()
+            .filter(|l| l.contains("listen"))
+            .cloned()
+            .collect();
+        log.clear();
+        heard
+    };
+    for expected in [vec!["listen:true"], vec!["listen:true"]] {
+        runner.control(Command::Listen(true)).await;
+        lock(&backend.log).clear();
+        runner
+            .control(Command::Headless(Box::new(selection())))
+            .await;
+        resolve(&mut runner).await;
+        assert_eq!(heard(&backend), expected);
+    }
+    runner.control(Command::Listen(false)).await;
+    assert_eq!(heard(&backend), ["listen:false"]);
+    runner
+        .control(Command::Headless(Box::new(selection())))
+        .await;
+    resolve(&mut runner).await;
+    assert!(heard(&backend).is_empty());
 }

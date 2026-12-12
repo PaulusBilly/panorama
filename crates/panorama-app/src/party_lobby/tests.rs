@@ -106,6 +106,11 @@ fn a_member_lobby_closes_when_the_host_starts() {
         Some(Exit::Started)
     );
     assert_eq!(decide(true, &readiness, Command::HostStarted), None);
+    assert_eq!(
+        decide(false, &readiness, Command::ChooseCopy),
+        Some(Exit::Choose)
+    );
+    assert_eq!(decide(true, &readiness, Command::ChooseCopy), None);
 }
 
 #[test]

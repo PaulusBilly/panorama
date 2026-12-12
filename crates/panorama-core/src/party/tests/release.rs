@@ -72,12 +72,15 @@ fn salted_addon_suffix_is_ignored() {
         unreachable!()
     };
     let release = PartyRelease::of(&host, &streams[0]);
-    let member = vec![group(
+    let member = [group(
         "org.debrid#ffff",
         vec![link("https://debrid.test/a?token=1", "Film", None)],
     )];
     assert_eq!(release.addon, "org.debrid");
-    assert_eq!(find(&release, &member), Some((0, 0, true)));
+    assert_eq!(
+        against(&release, &member[0]),
+        Compatibility::Likely(Evidence::Label)
+    );
 }
 
 #[test]
@@ -91,98 +94,222 @@ fn torrent_matches_from_any_addon() {
         group("com.sourcebox#2", vec![torrent(HASH, 2, "Sourcebox label")]),
         group("com.other#3", vec![torrent(HASH, 1, "Another label")]),
     ];
-    assert_eq!(find(&release, &member), Some((1, 0, true)));
+    assert_eq!(find_exact(&release, &member), Some((1, 0)));
+}
+
+fn against(release: &PartyRelease, group: &StreamGroup) -> Compatibility {
+    let StreamState::Ready(streams) = &group.state else {
+        unreachable!()
+    };
+    ReleaseMetadata::of(group, &streams[0]).against(&release.into())
+}
+
+/// How a member's link labelled `yours` lines up with a host's labelled `host`, from
+/// different addons so the label alone says nothing.
+fn named(host: &str, yours: &str) -> Compatibility {
+    let release = PartyRelease {
+        addon: "org.host".into(),
+        torrent: None,
+        label: host.into(),
+        binge_group: Some("same".into()),
+    };
+    against(
+        &release,
+        &group(
+            "org.member#1",
+            vec![link("https://cdn.test/1", yours, Some("same"))],
+        ),
+    )
 }
 
 #[test]
-fn debrid_matches_by_manifest_and_label_when_url_changed() {
+fn only_the_same_file_of_the_same_torrent_is_exact() {
+    let release = |file_idx| PartyRelease {
+        addon: "org.host".into(),
+        torrent: Some(TorrentRef {
+            info_hash: HASH.into(),
+            file_idx,
+        }),
+        label: "Film".into(),
+        binge_group: None,
+    };
+    let second = group("org.member#1", vec![torrent(HASH, 2, "Film")]);
+    assert_eq!(against(&release(Some(2)), &second), Compatibility::Exact);
+    assert_eq!(
+        against(&release(None), &second),
+        Compatibility::Likely(Evidence::Torrent)
+    );
+    assert_eq!(
+        against(&release(Some(1)), &second),
+        Compatibility::Unknown(Doubt::OtherFile)
+    );
+    assert_eq!(find_exact(&release(Some(1)), &[second]), None);
+}
+
+#[test]
+fn a_label_or_binge_group_is_never_exact() {
     let host = group(
         "org.debrid#1",
-        vec![link("https://debrid.test/x?token=old", "Film 2160p", None)],
+        vec![link("https://d.test/old", "Film 2160p", Some("d|2160p"))],
     );
     let StreamState::Ready(streams) = &host.state else {
         unreachable!()
     };
     let release = PartyRelease::of(&host, &streams[0]);
-    let member = vec![
-        group(
-            "org.other#1",
-            vec![link("https://other.test/y", "Film 2160p", None)],
-        ),
-        group(
-            "org.debrid#2",
-            vec![
-                link("https://debrid.test/x?token=a", "Film 1080p", None),
-                link("https://debrid.test/x?token=new", "Film 2160p", None),
-            ],
-        ),
-    ];
-    assert_eq!(find(&release, &member), Some((1, 1, true)));
-}
-
-#[test]
-fn binge_group_is_inexact_fallback() {
-    let release = PartyRelease {
-        addon: "org.debrid".into(),
-        torrent: None,
-        label: "Addon\nS01E01 1080p".into(),
-        binge_group: Some("debrid|1080p".into()),
-    };
-    let member = vec![group(
+    let same_label = group(
         "org.debrid#2",
-        vec![
-            link("https://debrid.test/1", "S01E02 720p", Some("debrid|720p")),
-            link(
-                "https://debrid.test/2",
-                "S01E02 1080p",
-                Some("debrid|1080p"),
-            ),
-        ],
-    )];
-    assert_eq!(find(&release, &member), Some((0, 1, false)));
-}
-
-#[test]
-fn exact_match_beats_binge_group() {
-    let release = PartyRelease {
-        addon: "org.debrid".into(),
-        torrent: None,
-        label: "Addon\nFilm".into(),
-        binge_group: Some("debrid|1080p".into()),
-    };
-    let member = vec![group(
+        vec![link("https://d.test/new", "Film 2160p", Some("d|2160p"))],
+    );
+    assert_eq!(
+        against(&release, &same_label),
+        Compatibility::Likely(Evidence::Label)
+    );
+    let same_binge = group(
         "org.debrid#2",
-        vec![
-            link("https://debrid.test/1", "Other", Some("debrid|1080p")),
-            link("https://debrid.test/2", "Film", None),
-        ],
-    )];
-    assert_eq!(find(&release, &member), Some((0, 1, true)));
+        vec![link("https://d.test/new", "Film REPACK", Some("d|2160p"))],
+    );
+    assert_eq!(
+        against(&release, &same_binge),
+        Compatibility::Unknown(Doubt::Unnamed)
+    );
+    assert_eq!(find_exact(&release, &[same_label, same_binge]), None);
 }
 
 #[test]
-fn no_match_returns_none() {
-    let release = PartyRelease {
-        addon: "org.debrid".into(),
-        torrent: Some(TorrentRef {
-            info_hash: HASH.into(),
-            file_idx: None,
-        }),
-        label: "Addon\nFilm".into(),
-        binge_group: Some("debrid|1080p".into()),
-    };
-    let member = vec![
-        group(
-            "org.other#1",
-            vec![link("https://other.test/1", "Film", Some("debrid|1080p"))],
+fn differently_named_cuts_conflict() {
+    for (host, yours, cuts) in [
+        (
+            "Film.2003.Theatrical.1080p",
+            "Film.2003.EXTENDED.720p",
+            (Cut::Theatrical, Cut::Extended),
         ),
-        group("org.debrid#2", vec![torrent(HASH, 0, "Other")]),
-        StreamGroup {
-            state: StreamState::Empty,
-            ..group("org.debrid#3", Vec::new())
-        },
-    ];
-    assert_eq!(find(&release, &member), None);
+        (
+            "Film (2005) Director\u{2019}s Cut 1080p",
+            "Film 2005 Theatrical Cut",
+            (Cut::Directors, Cut::Theatrical),
+        ),
+        (
+            "Film.1982.The.Final.Cut.2160p",
+            "Film.1982.DC.1080p",
+            (Cut::Final, Cut::Directors),
+        ),
+        (
+            "The Film Extended Edition (2001)",
+            "The.Film.2001.Directors.Cut",
+            (Cut::Extended, Cut::Directors),
+        ),
+    ] {
+        assert_eq!(
+            named(host, yours),
+            Compatibility::Conflict {
+                host: cuts.0,
+                yours: cuts.1
+            },
+            "{host} / {yours}"
+        );
+    }
+}
+
+#[test]
+fn names_that_leave_the_cut_open_need_the_members_word() {
+    use Compatibility::{Likely, Unknown};
+    for (host, yours, verdict) in [
+        (
+            "Film.2003.EXTENDED.2160p",
+            "Film 2003 Extended Cut 720p",
+            Likely(Evidence::Cut(Cut::Extended)),
+        ),
+        (
+            "Film.2003.2160p.WEB-DL",
+            "Film.2003.720p.WEBRip",
+            Likely(Evidence::Medium(Medium::Web)),
+        ),
+        (
+            "Film.2003.2160p.WEB-DL",
+            "Film.2003.720p.BluRay",
+            Unknown(Doubt::Unnamed),
+        ),
+        (
+            "Film.2003.EXTENDED.BluRay",
+            "Film.2003.BluRay",
+            Unknown(Doubt::OnlyHostNames(Cut::Extended)),
+        ),
+        (
+            "Film.2003.BluRay",
+            "Film.2003.Unrated.BluRay",
+            Unknown(Doubt::OnlyYoursNames(Cut::Unrated)),
+        ),
+        // A pack of both cuts, and two names studios use for one edit.
+        (
+            "Film 2003 Extended and Theatrical",
+            "Film 2003 Extended",
+            Unknown(Doubt::Ambiguous),
+        ),
+        (
+            "Film 2003 Unrated",
+            "Film 2003 Extended",
+            Unknown(Doubt::Ambiguous),
+        ),
+        (
+            "Show.S01E02.1080p.WEB-DL",
+            "Show.S01E03.1080p.WEB-DL",
+            Compatibility::DifferentEpisode,
+        ),
+        (
+            "Show.S01E01.1080p.WEB-DL",
+            "Show.S01E01-E02.1080p.WEB-DL",
+            Compatibility::DifferentEpisode,
+        ),
+        (
+            "Film\nFilm.2003.1080p-GRP.mkv",
+            "Other text\nFilm.2003.1080p-GRP.mkv",
+            Likely(Evidence::FileName),
+        ),
+    ] {
+        assert_eq!(named(host, yours), verdict, "{host} / {yours}");
+    }
+}
+
+#[test]
+fn a_different_episode_cannot_be_confirmed_even_in_the_same_pack() {
+    let host = group("a#1", vec![torrent(HASH, 1, "Show.S01E01")]);
+    let StreamState::Ready(streams) = &host.state else {
+        unreachable!()
+    };
+    let release = PartyRelease::of(&host, &streams[0]);
+    let other = group("a#2", vec![torrent(HASH, 2, "Show.S01E02")]);
+    assert!(against(&release, &other).blocked());
+}
+
+#[test]
+fn a_title_is_not_a_cut() {
+    for (host, yours) in [
+        ("Uncut.Gems.2019.WEB-DL", "Uncut Gems (2019) WEBRip"),
+        ("The.Final.Cut.2004.WEB-DL", "The Final Cut 2004 WEBRip"),
+        ("Film.2003.WEB-DL", "Film.2003.WEB-DL.Non-Extended"),
+        ("Film.2003.WEB-DL", "Film 2003 WEB-DL Theatrical Audio"),
+        ("DC.League.2022.WEB-DL", "DC League 2022 WEBRip"),
+    ] {
+        assert_eq!(
+            named(host, yours),
+            Compatibility::Likely(Evidence::Medium(Medium::Web)),
+            "{host} / {yours}"
+        );
+    }
+}
+
+#[test]
+fn resolution_reads_the_encode_not_the_disc() {
+    let of = |label: &str| {
+        let group = group("a#1", vec![link("https://cdn.test/1", label, None)]);
+        let StreamState::Ready(streams) = &group.state else {
+            unreachable!()
+        };
+        ReleaseMetadata::of(&group, &streams[0]).resolution()
+    };
+    assert_eq!(of("Film UHD BluRay 1080p"), Some(1080));
+    assert_eq!(of("Film 4K"), Some(2160));
+    assert_eq!(of("Film"), None);
 }
 
 #[test]
@@ -192,6 +319,7 @@ fn debug_hides_label() {
     for text in [
         format!("{leaky:?}"),
         format!("{:?}", leaky.release),
+        format!("{:?}", ReleaseMetadata::from(&leaky.release)),
         format!(
             "{:?}",
             Down::Load {

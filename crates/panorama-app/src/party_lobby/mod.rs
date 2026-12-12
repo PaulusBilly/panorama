@@ -39,6 +39,8 @@ pub enum Command {
     LeaveParty,
     /// Member: the host started the party.
     HostStarted,
+    /// Member: choose which copy to play, in the player under the lobby.
+    ChooseCopy,
 }
 
 /// How the lobby closed, decided once.
@@ -53,6 +55,8 @@ pub enum Exit {
     Browse,
     /// Member: the party began, so the player under the lobby shows.
     Started,
+    /// Member: the player under the lobby shows its sources.
+    Choose,
 }
 
 /// Who the host would wait for, in roster order.
@@ -125,6 +129,7 @@ pub fn decide(host: bool, readiness: &Readiness, command: Command) -> Option<Exi
         Command::StartWatching if host && readiness.can_start() => Some(Exit::Start),
         Command::StartAnyway if host && readiness.offers_start_anyway() => Some(Exit::Start),
         Command::HostStarted if !host => Some(Exit::Started),
+        Command::ChooseCopy if !host => Some(Exit::Choose),
         _ => None,
     }
 }
@@ -401,7 +406,7 @@ impl PartyLobby {
                 let _ = shell.update(cx, |shell, cx| shell.leave_party_route(window, cx));
             }
             Exit::Browse => self.state.update(cx, |state, _| state.party_stop()),
-            Exit::Started => {}
+            Exit::Started | Exit::Choose => {}
         }
         self.dismiss(cx);
         cx.stop_propagation();
@@ -454,6 +459,7 @@ impl PartyLobby {
                 self.state
                     .update(cx, |state, cx| state.retry_party_film(cx));
             }
+            crate::party::Blocked::ChooseSource => self.act(Command::ChooseCopy, window, cx),
             crate::party::Blocked::NoAddons => {}
         }
     }
@@ -643,6 +649,10 @@ pub fn preview(host: bool) -> PartyView {
         },
         me: (!host).then_some(1),
         gate: (!host).then_some(Gate::Lobby),
+        different_length: false,
+        sound: Default::default(),
+        sound_epoch: 0,
+        wants_sound: false,
     })
 }
 

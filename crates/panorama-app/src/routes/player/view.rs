@@ -137,7 +137,11 @@ impl Render for Player {
             window.request_animation_frame();
         }
         if self.args.open_control.as_deref() == Some("scroll") && self.debug_ui_applied {
-            self.scrolls[3].scroll_to_bottom();
+            let page = match self.args.open_panel.unwrap_or(PanelId::Settings) {
+                PanelId::Party => super::party_view::PARTY_SCROLL,
+                panel => panel as usize,
+            };
+            self.scrolls[page].scroll_to_bottom();
         }
         let panel = self.panel_surface(theme, keyboard, window, cx);
         let popups = self.popups(theme, cx);
@@ -302,7 +306,7 @@ impl Player {
                 && (self.args.open_panel != Some(PanelId::Settings) || self.ui.discord.is_some())
                 && (matches!(
                     self.args.open_control.as_deref(),
-                    None | Some("scroll" | "appearance")
+                    None | Some("scroll" | "appearance" | "confirm")
                 ) || self.ui.edit.is_some()
                     || (self.ui.select.is_some() && self.measures.popup.get().is_some()))
                 && (!self.args.fullscreen || self.model.fullscreen))
@@ -343,7 +347,21 @@ impl Player {
                 }
             }
             Some("select") => self.toggle_select(super::prefs_ui::SelectId::Device, cx),
-            Some("scroll") => self.scrolls[3].scroll_to_bottom(),
+            Some("scroll") => self.scrolls
+                [self.args.open_panel.unwrap_or(PanelId::Settings) as usize]
+                .scroll_to_bottom(),
+            // The first copy that needs asking about, as a press on its row would.
+            Some("confirm") => {
+                let key = self
+                    .panel_content(PanelId::Sources, cx)
+                    .and_then(|content| {
+                        let uncertain = content.sections.get(1)?;
+                        Some(uncertain.rows.iter().find(|row| !row.disabled)?.key)
+                    });
+                if let Some(key) = key {
+                    self.select_row(key, window, cx);
+                }
+            }
             _ => {}
         }
         if self.args.fullscreen {

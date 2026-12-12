@@ -391,6 +391,10 @@ impl AppShell {
             let moved_on = state.playback.as_ref().is_none_or(|playing| {
                 playing.film.id != media.film_id || playing.video_id != media.video_id
             });
+            if state.party_blocked() == Some(crate::party::Blocked::ChooseSource) {
+                self.open_player_sources(window, cx);
+                return;
+            }
             let waiting = party.view.gate == Some(panorama_core::party::Gate::Lobby);
             if moved_on || waiting || state.party_blocked().is_some() {
                 self.open_party_lobby_as_member(window, cx);
@@ -408,14 +412,31 @@ impl AppShell {
             return;
         };
         self.navigate(Route::Player { id }, window, cx);
-        if let Some(player) = self.mounted.as_ref().and_then(|mounted| {
-            mounted
-                .view
-                .clone()
-                .downcast::<routes::player::Player>()
-                .ok()
-        }) {
+        if let Some(player) = self.open_player() {
             player.update(cx, |player, cx| player.open_party_panel(window, cx));
+        }
+    }
+
+    fn open_player(&self) -> Option<gpui::Entity<routes::player::Player>> {
+        let mounted = self.mounted.as_ref()?;
+        mounted.view.clone().downcast().ok()
+    }
+
+    /// Guest: the player's Sources page, to choose a copy of what the party watches.
+    pub(crate) fn open_player_sources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let Some(id) = (state.party.as_ref())
+            .and_then(|party| party.media())
+            .map(|media| media.film_id.clone())
+        else {
+            return;
+        };
+        self.navigate(Route::Player { id }, window, cx);
+        let keyboard = self.keyboard_navigation;
+        if let Some(player) = self.open_player() {
+            player.update(cx, |player, cx| {
+                player.open_sources_panel(keyboard, window, cx)
+            });
         }
     }
 
@@ -517,13 +538,7 @@ impl AppShell {
         }
         let id = film.id.clone();
         if *self.history.current() == (Route::Player { id: id.clone() })
-            && let Some(player) = self.mounted.as_ref().and_then(|mounted| {
-                mounted
-                    .view
-                    .clone()
-                    .downcast::<crate::routes::player::Player>()
-                    .ok()
-            })
+            && let Some(player) = self.open_player()
         {
             player.update(cx, |player, cx| player.restart(cx));
         }

@@ -1,11 +1,14 @@
 use super::{
     PROTOCOL_VERSION,
+    align::{Aligner, SoundMatch},
     clock::ClockSync,
-    drift::{Correction, correct},
+    drift::{Correction, SEEK_COOLDOWN_MS, SEEK_LEAD, correct},
+    offset::TimelineOffset,
     protocol::{
-        Action, ByeReason, Down, Gate, MemberState, MemberView, Notice, PartyMedia, PlaybackState,
-        Problem, TrackChoice, Up,
+        Action, ByeReason, Down, Gate, MAX_POSITION, MemberState, MemberView, Notice, PartyMedia,
+        PlaybackState, Problem, TrackChoice, Up,
     },
+    sound::{RATE, SoundBatch},
     transport::PartySecret,
 };
 
@@ -18,8 +21,14 @@ const REPORT_EVERY_MS: i64 = 1_000;
 const JUMP: f64 = 1.0;
 /// A new timeline this close to the one already playing continues it without a seek.
 const CONTINUOUS: f64 = 0.25;
+/// A new offset is sought to once it has stood this long, so quick steps make one seek.
+const OFFSET_SETTLE_MS: i64 = 300;
 /// Each load sets off a details fetch and a stream lookup across every addon.
 const LOAD_EVERY_MS: i64 = 2_000;
+/// Every print is searched for, so a host may send them at four times the speed they play, with
+/// this much in hand for a late start.
+const PRINT_MS: i64 = 1_000 / RATE as i64 / 4;
+const PRINTS_AHEAD_MS: i64 = 5_000;
 
 // ponytail: one input lives per message and goes at once; boxing `Down` buys nothing.
 #[allow(clippy::large_enum_variant)]
@@ -28,7 +37,7 @@ pub enum MemberInput {
     /// Send `hello`; the connection to the host is open.
     Start,
     Down(Down),
-    /// The local player's latest state and position.
+    /// The local player's latest state and position, on this member's own copy.
     Player {
         state: MemberState,
         position: f64,
@@ -40,8 +49,18 @@ pub enum MemberInput {
     },
     /// Why this member can't play, or `None` once it can.
     Problem(Option<Problem>),
-    /// The member's own controls. They ask the host; the player moves when the host answers.
+    /// The member's own controls, seeks in this copy's time. They ask the host; the player
+    /// moves when the host answers.
     Local(Action),
+    /// How far this member's copy runs from the host's. Only this player moves.
+    Offset(TimelineOffset),
+    /// Whether to match this copy with the host's by sound. Asking again starts over.
+    Listen(bool),
+    /// What this member's player just heard itself play. It never leaves this machine.
+    Heard(SoundBatch),
+    /// This member is choosing or opening another copy on their own, so until that copy has
+    /// caught up, its loading holds nobody.
+    Detour,
     /// The player opened a new file and lost whatever it was told before; the party's
     /// timeline applies again.
     Reopened,
@@ -70,6 +89,9 @@ pub enum MemberOutput {
     /// What holds the party, when that changes; `Ready` once the party ends.
     Gate(Gate),
     Roster(Vec<MemberView>),
+    /// What matching by sound has found, when that changes. Only [`MemberInput::Offset`]
+    /// moves the player.
+    Sound(SoundMatch),
     Notice(Notice),
     /// The host left the film: close it and wait in the lobby.
     Stop,
@@ -95,6 +117,19 @@ pub struct MemberSession {
     gate: Option<Gate>,
     speed: f64,
     last_seek_ms: Option<i64>,
+    /// Back to zero with every load: it belongs to one pair of copies.
+    offset: TimelineOffset,
+    /// When a changed offset is due to move the player.
+    offset_due_ms: Option<i64>,
+    listens: bool,
+    host_shares: bool,
+    aligner: Aligner,
+    sound: SoundMatch,
+    /// When the prints taken so far will have been earned.
+    prints_until_ms: i64,
+    /// Held paused at the start of a copy the party has not reached yet.
+    early: bool,
+    detour: bool,
     player: Option<Player>,
     release_matched: bool,
     problem: Option<Problem>,
@@ -179,6 +214,15 @@ impl MemberSession {
             gate: None,
             speed: 1.0,
             last_seek_ms: None,
+            offset: TimelineOffset::default(),
+            offset_due_ms: None,
+            listens: false,
+            host_shares: false,
+            aligner: Aligner::default(),
+            sound: SoundMatch::default(),
+            prints_until_ms: 0,
+            early: false,
+            detour: false,
             player: None,
             release_matched: true,
             problem: None,
@@ -218,18 +262,60 @@ impl MemberSession {
                     position,
                     duration,
                 });
+                let party_plays = self.playback.is_some_and(|playback| playback.playing);
+                // Just after a seek the player may still read as where it was.
+                let settled = self.offset_due_ms.is_none()
+                    && self
+                        .last_seek_ms
+                        .is_none_or(|at| now_ms - at >= SEEK_COOLDOWN_MS);
+                self.detour &= match state {
+                    MemberState::Failed => false,
+                    MemberState::Playing => !settled,
+                    MemberState::Paused | MemberState::Ready => party_plays || !settled,
+                    _ => true,
+                };
                 moved = true;
             }
             MemberInput::Release { matched } => self.release_matched = matched,
             MemberInput::Problem(problem) => self.problem = problem,
+            MemberInput::Offset(offset) => {
+                if self.offset != offset {
+                    self.offset = offset;
+                    self.offset_due_ms = Some(now_ms + OFFSET_SETTLE_MS);
+                    self.detour = true;
+                }
+            }
+            MemberInput::Listen(on) => {
+                self.aligner.forget();
+                if self.listens != on {
+                    self.listens = on;
+                    if self.link == Link::Joined {
+                        out.push(MemberOutput::Send(Up::Listen { on }));
+                    }
+                }
+            }
+            MemberInput::Heard(batch) => {
+                if self.listens && self.host_shares {
+                    self.aligner.hear(&batch);
+                }
+            }
+            MemberInput::Detour => self.detour = true,
             MemberInput::Reopened => {
+                self.aligner.forget();
                 self.applied = None;
+                self.early = false;
                 self.tracks = None;
                 // A new file starts at normal speed.
                 self.speed = 1.0;
             }
             MemberInput::Local(action) => {
                 if self.link == Link::Joined {
+                    let action = match action {
+                        Action::Seek { to } => Action::Seek {
+                            to: self.offset.to_host(to),
+                        },
+                        action => action,
+                    };
                     out.push(MemberOutput::Send(Up::Request { action }));
                 }
             }
@@ -250,6 +336,17 @@ impl MemberSession {
             self.correct(now_ms, &mut out);
         }
         self.keep_alive(now_ms, &mut out);
+        let sound = match (self.listens, self.host_shares) {
+            (false, _) => SoundMatch::Off,
+            // The host says whether it shares with its first word about what plays.
+            (true, false) if self.gate.is_some() => SoundMatch::NotShared,
+            (true, false) => SoundMatch::Listening,
+            (true, true) => self.aligner.state(),
+        };
+        if self.sound != sound {
+            self.sound = sound;
+            out.push(MemberOutput::Sound(sound));
+        }
         out
     }
 
@@ -259,6 +356,9 @@ impl MemberSession {
                 if self.link == Link::Joining {
                     self.link = Link::Joined;
                     out.push(MemberOutput::Welcomed { member_id });
+                    if self.listens {
+                        out.push(MemberOutput::Send(Up::Listen { on: true }));
+                    }
                 }
             }
             Down::Pong {
@@ -279,6 +379,13 @@ impl MemberSession {
                 // Opening a new source resets the player's speed.
                 self.speed = 1.0;
                 self.last_seek_ms = None;
+                self.forget_offset();
+                self.aligner.forget();
+                self.detour = false;
+                // The length it last reported belongs to the copy now closing.
+                if let Some(player) = &mut self.player {
+                    player.duration = None;
+                }
                 self.opener.offer(media);
             }
             Down::State {
@@ -286,6 +393,7 @@ impl MemberSession {
                 playback,
                 anyone_controls,
                 gate,
+                shares_sound,
                 tracks,
             } => {
                 if self.stale(revision) {
@@ -293,6 +401,10 @@ impl MemberSession {
                 }
                 self.revision = Some(revision);
                 self.playback = Some(playback);
+                if self.host_shares != shares_sound {
+                    self.host_shares = shares_sound;
+                    self.aligner.forget();
+                }
                 if self.anyone_controls != Some(anyone_controls) {
                     self.anyone_controls = Some(anyone_controls);
                     out.push(MemberOutput::Controls { anyone_controls });
@@ -319,12 +431,22 @@ impl MemberSession {
                 self.applied = None;
                 self.tracks = None;
                 self.last_seek_ms = None;
+                self.forget_offset();
+                self.aligner.forget();
+                self.detour = false;
                 self.set_speed(1.0, out);
                 if self.gate != Some(Gate::Lobby) {
                     self.gate = Some(Gate::Lobby);
                     out.push(MemberOutput::Gate(Gate::Lobby));
                 }
                 out.push(MemberOutput::Stop);
+            }
+            Down::Sound(print) => {
+                let until = self.prints_until_ms.max(now) + print.prints.len() as i64 * PRINT_MS;
+                if self.listens && self.host_shares && until - now <= PRINTS_AHEAD_MS {
+                    self.prints_until_ms = until;
+                    self.aligner.host(&print);
+                }
             }
             Down::Roster { members } => out.push(MemberOutput::Roster(members)),
             Down::Notice(notice) => out.push(MemberOutput::Notice(notice)),
@@ -339,13 +461,47 @@ impl MemberSession {
         self.revision.is_some_and(|held| revision < held)
     }
 
-    /// Moves the player onto a timeline it has not followed yet. A playing timeline needs the
-    /// host's clock to place, so it waits for the first pong.
+    fn forget_offset(&mut self) {
+        self.offset = TimelineOffset::default();
+        self.offset_due_ms = None;
+        self.early = false;
+    }
+
+    /// `local` kept on this copy, as far as its length is known.
+    fn on_copy(&self, local: f64) -> f64 {
+        let end = self
+            .player
+            .and_then(|player| player.duration)
+            .filter(|duration| duration.is_finite() && *duration > 0.0)
+            .map_or(MAX_POSITION, |duration| duration.min(MAX_POSITION));
+        local.clamp(0.0, end)
+    }
+
+    /// Where this copy's `local` position is in the party. A copy that starts late or ends
+    /// early waits at its edge, which is the right place for it, so it reports the party's.
+    fn in_party(&self, now: i64, local: f64) -> f64 {
+        if let Some(playback) = self.applied {
+            let host_now = self.clock.host_now(now).unwrap_or(playback.anchor_host_ms);
+            let party = playback.expected_at(host_now);
+            let wanted = self.offset.to_local(party);
+            let edge = self.on_copy(wanted);
+            if edge != wanted && (local - edge).abs() <= JUMP {
+                return party.clamp(0.0, MAX_POSITION);
+            }
+        }
+        self.offset.to_host(local)
+    }
+
+    /// Moves the player onto a timeline it has not followed yet, or onto the one it follows
+    /// after its offset changed. A playing timeline needs the host's clock to place, so it
+    /// waits for the first pong.
     fn follow(&mut self, now: i64, out: &mut Vec<MemberOutput>) {
         let Some(playback) = self.playback else {
             return;
         };
-        if self.applied == Some(playback) {
+        let offset_due = self.offset_due_ms.is_some_and(|due| now >= due);
+        let followed = self.applied == Some(playback);
+        if followed && !offset_due && !self.early {
             return;
         }
         let host_now = match self.clock.host_now(now) {
@@ -353,19 +509,34 @@ impl MemberSession {
             None if playback.playing => return,
             None => playback.anchor_host_ms,
         };
+        let wanted = self.offset.to_local(playback.expected_at(host_now));
+        let early = playback.playing && wanted < 0.0;
+        if followed && !offset_due && early {
+            return;
+        }
         let continues = self.applied.is_some_and(|applied| {
             (applied.expected_at(playback.anchor_host_ms) - playback.anchor_position).abs()
                 < CONTINUOUS
         });
-        if !continues {
-            out.push(MemberOutput::Seek(playback.expected_at(host_now)));
+        if !continues || self.offset_due_ms.is_some() {
+            let lead = if offset_due && playback.playing {
+                SEEK_LEAD
+            } else {
+                0.0
+            };
+            out.push(MemberOutput::Seek(self.on_copy(wanted + lead)));
             self.last_seek_ms = Some(now);
+            self.offset_due_ms = None;
         }
-        out.push(MemberOutput::SetPaused(!playback.playing));
+        out.push(MemberOutput::SetPaused(!playback.playing || early));
+        self.early = early;
         self.applied = Some(playback);
     }
 
     fn correct(&mut self, now: i64, out: &mut Vec<MemberOutput>) {
+        if self.early || self.offset_due_ms.is_some() {
+            return;
+        }
         let (Some(player), Some(playback)) = (self.player, self.applied) else {
             return;
         };
@@ -373,7 +544,7 @@ impl MemberSession {
         let correction = match host_now {
             Some(host_now) if playback.playing && player.state == MemberState::Playing => correct(
                 player.position,
-                playback.expected_at(host_now),
+                self.on_copy(self.offset.to_local(playback.expected_at(host_now))),
                 self.speed,
                 self.last_seek_ms.map_or(i64::MAX, |at| now - at),
             ),
@@ -384,7 +555,7 @@ impl MemberSession {
             Correction::None => {}
             Correction::Speed(speed) => self.set_speed(speed, out),
             Correction::Seek(to) => {
-                out.push(MemberOutput::Seek(to));
+                out.push(MemberOutput::Seek(self.on_copy(to)));
                 self.last_seek_ms = Some(now);
                 self.set_speed(1.0, out);
             }
@@ -411,29 +582,38 @@ impl MemberSession {
         let (Link::Joined, Some(player)) = (self.link, self.player) else {
             return;
         };
+        let state = match player.state {
+            MemberState::Loading | MemberState::Buffering
+                if self.detour && self.gate.is_some_and(|gate| gate != Gate::Lobby) =>
+            {
+                MemberState::Away
+            }
+            state => state,
+        };
+        let position = self.in_party(now, player.position);
         let due = match self.reported {
             None => true,
             Some(last) => {
-                last.state != player.state
+                last.state != state
                     || last.release_matched != self.release_matched
                     || last.problem != self.problem
-                    || (player.state == MemberState::Playing && now - last.at_ms >= REPORT_EVERY_MS)
+                    || (state == MemberState::Playing && now - last.at_ms >= REPORT_EVERY_MS)
                     // A seek can land without the state changing; the host waits on where.
-                    || (player.state != MemberState::Playing
-                        && (player.position - last.position).abs() > JUMP)
+                    || (state != MemberState::Playing
+                        && (position - last.position).abs() > JUMP)
             }
         };
         if due {
             out.push(MemberOutput::Send(Up::Report {
-                state: player.state,
-                position: player.position,
+                state,
+                position,
                 duration: player.duration,
                 release_matched: self.release_matched,
                 problem: self.problem,
             }));
             self.reported = Some(Reported {
-                state: player.state,
-                position: player.position,
+                state,
+                position,
                 release_matched: self.release_matched,
                 problem: self.problem,
                 at_ms: now,
@@ -446,6 +626,9 @@ impl MemberSession {
         if self.gate.is_some_and(|gate| gate != Gate::Ready) {
             self.gate = Some(Gate::Ready);
             out.push(MemberOutput::Gate(Gate::Ready));
+        }
+        if std::mem::take(&mut self.early) {
+            out.push(MemberOutput::SetPaused(false));
         }
         self.set_speed(1.0, out);
     }

@@ -1,7 +1,8 @@
 use crate::{
-    MpvError, MpvValue, PlayerEvent, PlayerOptions, PropertyValue, SeekMode,
+    MpvError, MpvValue, PlayerEvent, PlayerOptions, PropertyValue, SeekMode, SoundProblem,
     events::Properties,
     ffi::{Api, Client, Wake},
+    sound::{self, Tap},
 };
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
@@ -18,6 +19,8 @@ use std::{
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Reply userdata of `sub-add` commands, which the worker does not wait on.
 const SUBTITLE_REPLY: u64 = 1;
+/// The same for the filter that listens.
+const SOUND_REPLY: u64 = 2;
 
 /// Runtime loader namespace. Load on an application background thread.
 pub struct Mpv;
@@ -44,6 +47,7 @@ enum Request {
     Subtitle(Vec<String>),
     Property(String, PropertyValue),
     Properties(Vec<(String, PropertyValue)>),
+    Listen(bool),
 }
 
 /// Non-blocking command sender. The worker owns all playback operations.
@@ -246,6 +250,12 @@ impl Player {
     pub fn set_subtitle_style(&self, style: crate::SubtitleStyle) -> Result<(), MpvError> {
         self.send(Request::Properties(style.properties()?))
     }
+    /// Whether to report the loudness of the film's own audio as `Sound` events. What plays
+    /// is never changed by it. It starts once a file plays, and stays off while a receiver
+    /// decodes the audio.
+    pub fn listen(&self, on: bool) -> Result<(), MpvError> {
+        self.send(Request::Listen(on))
+    }
     /// Signals stop and wakeup, then returns a completion receiver immediately.
     /// Poll it off GPUI; the two-second deadline includes event-thread join and
     /// termination. On timeout, the detached teardown worker retains the runtime
@@ -316,6 +326,79 @@ impl Drop for Player {
     }
 }
 
+/// Keeps the listening filter in step with what was asked and what can be heard.
+struct Ear {
+    tap: Option<Tap>,
+    wanted: bool,
+    /// mpv holds the filter.
+    on: bool,
+    /// A file plays, so mpv checks the filter as it is added. One given to it earlier would
+    /// instead cost the next file its audio if it didn't work.
+    playing: bool,
+    passthrough: bool,
+    refused: bool,
+}
+
+impl Ear {
+    fn new(options: &PlayerOptions) -> Self {
+        Self {
+            tap: None,
+            wanted: false,
+            on: false,
+            playing: false,
+            passthrough: options
+                .extra
+                .iter()
+                .any(|(name, value)| name == "audio-spdif" && !value.is_empty()),
+            refused: false,
+        }
+    }
+
+    fn sync(&mut self, client: &Client, updates: &Sender<PlayerEvent>) {
+        let wanted = self.wanted && self.playing && !self.passthrough && !self.refused;
+        if wanted == self.on {
+            return;
+        }
+        if !wanted {
+            self.on = false;
+            let _ = client.command_tagged(
+                &["af".into(), "remove".into(), sound::LABEL.into()],
+                SOUND_REPLY,
+            );
+            return;
+        }
+        if self.tap.is_none() {
+            self.tap = Tap::start(updates.clone()).ok();
+        }
+        self.on = self.tap.as_ref().is_some_and(|tap| {
+            let args = ["af".into(), "add".into(), tap.filter()];
+            client.command_tagged(&args, SOUND_REPLY).is_ok()
+        });
+        if !self.on {
+            self.refuse(updates);
+        }
+    }
+
+    fn refuse(&mut self, updates: &Sender<PlayerEvent>) {
+        self.on = false;
+        self.refused = true;
+        self.explain(updates);
+    }
+
+    fn explain(&self, updates: &Sender<PlayerEvent>) {
+        let problem = if self.passthrough {
+            SoundProblem::Passthrough
+        } else if self.refused {
+            SoundProblem::Unsupported
+        } else {
+            return;
+        };
+        if self.wanted {
+            let _ = updates.send(PlayerEvent::SoundUnavailable(problem));
+        }
+    }
+}
+
 fn run(
     api: Arc<Api>,
     options: PlayerOptions,
@@ -346,6 +429,7 @@ fn run(
         let mut loading = false;
         let mut seeking = false;
         let mut batch = std::collections::VecDeque::new();
+        let mut ear = Ear::new(&options);
         while !stopping.load(Ordering::Acquire) {
             if !pending {
                 let next = if let Some((name, value)) = batch.pop_front() {
@@ -357,15 +441,34 @@ fn run(
                     Some(Request::Command(args)) => {
                         loading = args.first().is_some_and(|name| name == "loadfile");
                         seeking = args.first().is_some_and(|name| name == "seek");
+                        if loading {
+                            ear.playing = false;
+                            ear.sync(&client, &updates);
+                        }
                         Some(client.command(&args))
                     }
                     Some(Request::Property(name, mut value)) => {
                         loading = false;
                         seeking = false;
+                        // The filter can't read a stream meant for a receiver and would drop
+                        // its first frame, so it goes before passthrough comes on.
+                        if let ("audio-spdif", PropertyValue::String(codecs)) =
+                            (name.as_str(), &value)
+                        {
+                            ear.passthrough = !codecs.is_empty();
+                            ear.sync(&client, &updates);
+                            ear.explain(&updates);
+                        }
                         Some(client.set(&name, &mut value))
                     }
                     Some(Request::Properties(values)) => {
                         batch.extend(values);
+                        continue;
+                    }
+                    Some(Request::Listen(wanted)) => {
+                        ear.wanted = wanted;
+                        ear.sync(&client, &updates);
+                        ear.explain(&updates);
                         continue;
                     }
                     // `sub-add` replies only once its file has downloaded, which can take as
@@ -388,12 +491,23 @@ fn run(
             }
             let received = client.receive(&mut properties);
             let subtitle_reply = received.reply && received.tag == SUBTITLE_REPLY;
-            if received.reply && !subtitle_reply {
+            let sound_reply = received.reply && received.tag == SOUND_REPLY;
+            if received.reply && !subtitle_reply && !sound_reply {
                 pending = false;
             }
             for event in received.events {
+                if event == PlayerEvent::PlaybackRestart {
+                    ear.playing = true;
+                    ear.sync(&client, &updates);
+                }
                 let _ = updates.send(match event {
                     PlayerEvent::Error(_) if subtitle_reply => PlayerEvent::SubtitleFailed,
+                    PlayerEvent::Error(_) if sound_reply => {
+                        if ear.on {
+                            ear.refuse(&updates);
+                        }
+                        continue;
+                    }
                     PlayerEvent::Error(_) if received.reply && seeking => PlayerEvent::SeekRefused,
                     PlayerEvent::Error(_) if received.reply && !loading => continue,
                     event => event,

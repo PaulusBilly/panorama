@@ -34,6 +34,9 @@ pub fn selection(id: &str, args: &Args) -> Option<PlaybackSelection> {
         };
         streams.first_mut()?.stream = serde_json::from_value(value).ok()?;
     }
+    if matches!(args.party_preview.as_deref(), Some("member" | "choose")) {
+        groups.extend(crate::fixtures::party_group());
+    }
     Some(PlaybackSelection {
         video_id: crate::fixtures::resume_episode(id).unwrap_or_else(|| film.id.clone()),
         film,

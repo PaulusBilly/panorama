@@ -340,6 +340,7 @@ impl Playback for FakePlayback {
             Command::SeekRelative(seconds) => format!("relative:{seconds}"),
             Command::SetVolume(volume) => format!("volume:{volume}"),
             Command::SetMuted(muted) => format!("mute:{muted}"),
+            Command::Listen(on) => format!("listen:{on}"),
             Command::SetAudioDelay(ms) => format!("audio-delay:{ms}"),
             Command::SetSpeed(speed) => format!("speed:{speed}"),
             Command::SelectAudio(id) => format!("audio:{id}"),

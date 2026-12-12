@@ -99,7 +99,7 @@ impl Player {
     }
 
     pub(super) fn overlays(
-        &self,
+        &mut self,
         theme: Theme,
         reduced: bool,
         keyboard: bool,
@@ -150,6 +150,11 @@ impl Player {
                     )
                     .child(self.no_peers_buttons(theme, keyboard, window, cx)),
             ),
+            Status::Error(PlaybackError::ChooseCopy)
+                if self.panels.active() == Some(PanelId::Sources) =>
+            {
+                div()
+            }
             Status::Error(error) => center.bg(theme.player_canvas.opacity(0.75)).child(
                 div()
                     .id("player-error")
@@ -157,6 +162,15 @@ impl Player {
                     .text_center()
                     .role(gpui::Role::Alert)
                     .child(div().heading().child(error.message()))
+                    .when(error == PlaybackError::ChooseCopy, |column| {
+                        column.child(
+                            div()
+                                .body()
+                                .mt(px(8.0))
+                                .text_color(theme.ink.opacity(0.8))
+                                .child(self.choose_text(cx)),
+                        )
+                    })
                     .child(self.buttons(false, theme, keyboard, window, cx)),
             ),
             // The Up Next card speaks for the end while it counts down.
@@ -168,6 +182,18 @@ impl Player {
                     .child(self.buttons(true, theme, keyboard, window, cx)),
             ),
             _ => div(),
+        }
+    }
+
+    /// What a guest with no copy to play can do about it.
+    fn choose_text(&mut self, cx: &Context<Self>) -> &'static str {
+        let available = self
+            .panel_content(PanelId::Sources, cx)
+            .is_some_and(|content| content.rows().any(|row| !row.disabled));
+        if available {
+            "We couldn’t verify an exact match. You’ll stay in the party while you choose."
+        } else {
+            "Your addons have no compatible copies. You can stay in the party or go back to details."
         }
     }
 
@@ -353,6 +379,15 @@ impl Player {
                 },
                 cx,
             )
+        } else if self.choosing(cx) {
+            self.text_button(
+                ("Choose a copy", true, &self.focus.retry),
+                theme,
+                keyboard,
+                window,
+                |player, window, cx| player.show_panel(PanelId::Sources, window, cx),
+                cx,
+            )
         } else {
             self.text_button(
                 ("Retry playback", true, &self.focus.retry),
@@ -363,7 +398,7 @@ impl Player {
                 cx,
             )
         };
-        let second = if ended {
+        let second = if ended || self.choosing(cx) {
             self.text_button(
                 ("Back to details", false, &self.focus.back),
                 theme,

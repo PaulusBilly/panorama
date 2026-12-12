@@ -1,6 +1,6 @@
 //! The party on `AppState`: start, join, leave, settings, and what the player feeds in.
 use super::{
-    EndReason, PartySync, PartyView, Role, default_name, display_name,
+    EndReason, GuestCopy, PartySync, PartyView, Role, default_name, display_name,
     service::{self, Event, Input},
 };
 use crate::{
@@ -12,7 +12,8 @@ use gpui::{Context, Task};
 use panorama_core::{
     addons::{FilmDetails, Kind, ResourceEvent},
     party::{
-        Action, Gate, HostSettings, MemberState, PartyMedia, Problem, TrackChoice,
+        Action, Compatibility, Gate, HostSettings, MemberState, PartyMedia, Problem,
+        ReleaseMetadata, SoundBatch, SoundMatch, TimelineOffset, TrackChoice,
         transport::{InviteError, parse_invite},
     },
     store::Key,
@@ -21,12 +22,8 @@ use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
 const NAME: &str = "party.name";
-
-#[derive(Clone)]
-struct RejoinPlayback {
-    media: PartyMedia,
-    release_matched: bool,
-}
+/// A match this near the offset already set isn't worth the jump: playback drifts as far.
+const SAME_OFFSET_MS: i32 = 80;
 
 /// The party this window is in, from start until the user leaves. An ended party stays, so
 /// its reason shows, until left.
@@ -37,6 +34,10 @@ pub struct Party {
     service: Option<tokio::task::JoinHandle<()>>,
     /// Host: the media last announced. Member: the media last loaded.
     media: Option<PartyMedia>,
+    /// Member: the copy this person plays against `media`, once there is one they may play.
+    copy: Option<GuestCopy>,
+    /// Member: this person asked for their copy to be matched by sound, in this party.
+    matching: bool,
     /// Member: the host's latest track choice, once it has named its tracks.
     host_tracks: Option<TrackChoice>,
     /// Member: how many times the host switched the source of what plays, for the player to
@@ -53,13 +54,14 @@ pub struct Party {
     /// Member: the link and name joined with, for rejoining after a dropped connection.
     invite: Option<String>,
     joined_as: Option<String>,
-    /// Member: the party has heard that this person can't play.
-    told_blocked: bool,
+    /// Member: what the party last heard stops this person playing.
+    told_blocked: Option<Blocked>,
     /// Member: the player's last report, resent once a block clears.
     reported: std::cell::Cell<Option<(MemberState, f64, Option<f64>)>>,
     /// Member: joins made on their own since the link was last live.
     rejoins: u8,
-    resume_on_rejoin: Option<RejoinPlayback>,
+    /// Member: what played when the connection dropped, until the host names it again.
+    resume_on_rejoin: Option<PartyMedia>,
     _rejoin: Option<Task<()>>,
     _events: Task<()>,
 }
@@ -78,6 +80,8 @@ pub enum Blocked {
     NoAddons,
     FilmNotFound,
     SourceFailed,
+    /// None of this person's copies is certain to be the host's, so they choose.
+    ChooseSource,
 }
 
 impl Blocked {
@@ -89,6 +93,7 @@ impl Blocked {
             }
             Self::FilmNotFound => "Couldn't find this film in your addons",
             Self::SourceFailed => "Your copy of this film won't play",
+            Self::ChooseSource => "Choose a copy to watch with the party",
         }
     }
 
@@ -103,13 +108,14 @@ impl Blocked {
     }
 
     /// The reason the rest of the party sees.
-    fn problem(self, trouble: Option<&(Problem, Option<String>)>) -> Problem {
-        match self {
+    fn problem(self, trouble: Option<&(Problem, Option<String>)>) -> Option<Problem> {
+        Some(match self {
             Self::SignedOut => Problem::SignedOut,
             Self::NoAddons => Problem::NoAddons,
             Self::FilmNotFound => Problem::FilmNotFound,
             Self::SourceFailed => trouble.map_or(Problem::WontPlay, |(problem, _)| *problem),
-        }
+            Self::ChooseSource => return None,
+        })
     }
 
     fn of(account: &Account, known: bool, no_addons: bool, lookup_failed: bool) -> Option<Self> {
@@ -145,11 +151,22 @@ impl Party {
     /// A party with a fixed view and no network, for `--party-preview` captures.
     pub fn preview(view: PartyView) -> Self {
         let (inputs, _) = tokio::sync::mpsc::unbounded_channel();
+        Self::new(view, inputs, None, Task::ready(()))
+    }
+
+    fn new(
+        view: PartyView,
+        inputs: UnboundedSender<Input>,
+        service: Option<tokio::task::JoinHandle<()>>,
+        events: Task<()>,
+    ) -> Self {
         Self {
             view,
             inputs,
-            service: None,
+            service,
             media: None,
+            copy: None,
+            matching: false,
             lobby_selection: None,
             host_tracks: None,
             switches: 0,
@@ -159,13 +176,196 @@ impl Party {
             told_problem: None,
             invite: None,
             joined_as: None,
-            told_blocked: false,
+            told_blocked: None,
             reported: Default::default(),
             rejoins: 0,
             resume_on_rejoin: None,
             _rejoin: None,
-            _events: Task::ready(()),
+            _events: events,
         }
+    }
+
+    /// A preview friend watching their own copy of `media`, set `offset` apart from the host's.
+    pub fn preview_copy(
+        &mut self,
+        media: PartyMedia,
+        mine: Option<ReleaseMetadata>,
+        offset: TimelineOffset,
+    ) {
+        self.copy = mine.map(|mine| GuestCopy {
+            offset,
+            ..GuestCopy::new(media.clone(), mine)
+        });
+        self.media = Some(media);
+    }
+
+    /// A preview friend who matches by sound, with an offset they set themselves or not.
+    pub fn preview_matching(&mut self, by_hand: bool) {
+        self.matching = self.view.sound != SoundMatch::Off;
+        if let Some(copy) = &mut self.copy {
+            copy.by_hand = by_hand;
+        }
+    }
+
+    /// Member: whether this person asked for matching by sound.
+    pub fn matching(&self) -> bool {
+        self.matching
+    }
+
+    /// Whether the local player should listen to itself: only while what it hears is used.
+    pub fn needs_sound(&self) -> bool {
+        if self.view.link != super::Link::Live {
+            return false;
+        }
+        if self.view.is_host() {
+            return self.view.wants_sound;
+        }
+        self.matching
+            && !matches!(
+                self.view.sound,
+                SoundMatch::Off | SoundMatch::NotShared | SoundMatch::DifferentCut
+            )
+    }
+
+    /// Member: turns matching on or off. Turning it on, or asking again, also takes back an
+    /// offset set by hand.
+    fn set_matching(&mut self, on: bool) {
+        // After a cut the old evidence is spent; otherwise what was found still holds.
+        let fresh = on != self.matching || self.view.sound == SoundMatch::DifferentCut;
+        self.matching = on;
+        if on && let Some(copy) = &mut self.copy {
+            copy.by_hand = false;
+        }
+        if fresh {
+            self.restart_matching();
+        } else {
+            self.follow_sound();
+        }
+    }
+
+    fn restart_matching(&mut self) {
+        self.view.sound_epoch += 1;
+        self.view.sound = if self.matching {
+            SoundMatch::Listening
+        } else {
+            SoundMatch::Off
+        };
+        self.send(Input::Listen {
+            on: self.matching,
+            epoch: self.view.sound_epoch,
+        });
+    }
+
+    /// Member: moves this copy to the offset its sound agreed on, unless it was set by hand.
+    fn follow_sound(&mut self) {
+        let SoundMatch::Matched(found) = self.view.sound else {
+            return;
+        };
+        if !self.matching || self.copy().is_none() {
+            return;
+        }
+        let Some(copy) = self.copy.as_mut().filter(|copy| {
+            !copy.by_hand && (copy.offset.millis() - found.millis()).abs() >= SAME_OFFSET_MS
+        }) else {
+            return;
+        };
+        copy.offset = found;
+        self.send(Input::Offset(found));
+    }
+
+    /// Takes the service's latest view. Sound moves the copy when a match is made, never from
+    /// one still on its way for a copy since replaced.
+    fn show(&mut self, mut view: PartyView) {
+        if view.sound_epoch != self.view.sound_epoch {
+            view.sound_epoch = self.view.sound_epoch;
+            view.sound = self.view.sound;
+        }
+        let news = view.sound != self.view.sound;
+        self.view = view;
+        if news {
+            self.follow_sound();
+        }
+    }
+
+    /// Member: what the host plays, kept across a dropped connection until it says again.
+    fn hosts_media(&self) -> Option<&PartyMedia> {
+        (!self.view.is_host())
+            .then(|| self.media.as_ref().or(self.resume_on_rejoin.as_ref()))
+            .flatten()
+    }
+
+    /// Member: the copy agreed for what the host plays now.
+    pub fn copy(&self) -> Option<&GuestCopy> {
+        let media = self.hosts_media()?;
+        self.copy.as_ref().filter(|copy| copy.host == *media)
+    }
+
+    /// Member: whether `mine` may play without asking: the host's own file, or the copy this
+    /// person agreed to.
+    pub fn may_play(&self, mine: &ReleaseMetadata) -> bool {
+        self.hosts_media()
+            .is_some_and(|media| match mine.against(&(&media.release).into()) {
+                Compatibility::Exact => true,
+                found if found.blocked() => false,
+                _ => self.copy().is_some_and(|copy| copy.mine == *mine),
+            })
+    }
+
+    /// Member: this person chose `mine` themselves. Only their own player moves.
+    fn accept(&mut self, mine: ReleaseMetadata) {
+        let Some(media) = self.hosts_media().cloned() else {
+            return;
+        };
+        if self.copy().is_none_or(|copy| copy.mine != mine) {
+            self.replace_copy(Some(GuestCopy::new(media, mine)));
+        }
+        self.source_failed = false;
+        self.trouble = None;
+        self.send(Input::Detour);
+    }
+
+    /// Member: `mine` opened. A copy nobody agreed to starts with no offset.
+    fn plays(&mut self, mine: Option<ReleaseMetadata>) {
+        let Some(media) = self.hosts_media().cloned() else {
+            return;
+        };
+        if self.copy().map(|copy| &copy.mine) != mine.as_ref() {
+            let copy = mine
+                .filter(|mine| self.may_play(mine))
+                .map(|mine| GuestCopy::new(media, mine));
+            self.replace_copy(copy);
+        }
+        self.tell_copy();
+    }
+
+    /// Another copy starts with no offset, and what its sound matched is found afresh.
+    fn replace_copy(&mut self, copy: Option<GuestCopy>) {
+        self.copy = copy;
+        if self.matching {
+            self.restart_matching();
+        }
+    }
+
+    /// Member: tells the party which copy plays here and how far it runs from the host's.
+    fn tell_copy(&self) {
+        let matched = self.copy().is_some_and(|copy| {
+            copy.mine
+                .against(&(&copy.host.release).into())
+                .is_same_release()
+        });
+        self.send(Input::Release { matched });
+        self.send(Input::Offset(
+            self.copy()
+                .map_or_else(Default::default, |copy| copy.offset),
+        ));
+    }
+
+    /// Member: how to find this person's copy of what the host plays.
+    fn pick(&self) -> Option<Pick> {
+        Some(Pick::Party {
+            host: self.hosts_media()?.release.clone(),
+            accepted: self.copy().map(|copy| Box::new(copy.mine.clone())),
+        })
     }
 
     pub(crate) fn shutdown(self) -> Option<tokio::task::JoinHandle<()>> {
@@ -241,17 +441,16 @@ impl Party {
     /// When to join again on its own after the connection dropped, while tries remain. A
     /// first join that never got in has no connection to lose, so it stays a plain failure.
     /// Member: what the host hears while blocked, and after: the player's own last word.
-    fn report_for(&self, blocked: bool) -> (MemberState, f64, Option<f64>) {
-        match self.reported.get() {
-            _ if blocked => (MemberState::Failed, 0.0, None),
-            Some(last) => last,
-            None => (MemberState::Loading, 0.0, None),
+    fn report_for(&self, blocked: Option<Blocked>) -> (MemberState, f64, Option<f64>) {
+        match (blocked, self.reported.get()) {
+            (Some(Blocked::ChooseSource), _) | (None, None) => (MemberState::Loading, 0.0, None),
+            (Some(_), _) => (MemberState::Failed, 0.0, None),
+            (None, Some(last)) => last,
         }
     }
 
-    fn take_resume(&mut self, media: &PartyMedia) -> Option<bool> {
-        let previous = self.resume_on_rejoin.take()?;
-        (previous.media == *media
+    fn take_resume(&mut self, media: &PartyMedia) -> bool {
+        self.resume_on_rejoin.take().as_ref() == Some(media)
             && matches!(
                 self.reported.get(),
                 Some((
@@ -262,8 +461,7 @@ impl Party {
                     _,
                     _
                 ))
-            ))
-        .then_some(previous.release_matched)
+            )
     }
 
     fn rejoin_after(&self) -> Option<Duration> {
@@ -398,6 +596,14 @@ impl AppState {
         };
         let name = self.party_name(name);
         let sync = self.party_sync();
+        // Joining the same party again keeps the copy and offset agreed for it, and whether
+        // its sound is matched.
+        let (copy, matching) = self
+            .party
+            .as_mut()
+            .filter(|party| !party.view.is_host() && party.same_invite(raw))
+            .map(|party| (party.copy.take(), party.matching))
+            .unwrap_or_default();
         let spawned = service::member(
             &services.runtime,
             services.store.clone(),
@@ -409,6 +615,11 @@ impl AppState {
         if let Some(party) = self.party.as_mut() {
             party.invite = Some(raw.to_owned());
             party.joined_as = Some(name);
+            party.copy = copy;
+            party.matching = matching;
+            if matching {
+                party.restart_matching();
+            }
         }
         Ok(())
     }
@@ -439,18 +650,7 @@ impl AppState {
                 let Some(previous) = state.party.as_ref() else {
                     return;
                 };
-                let resume = previous.resume_on_rejoin.clone().or_else(|| {
-                    let matched = previous
-                        .view
-                        .roster
-                        .iter()
-                        .find(|row| Some(row.member.member_id) == previous.view.me)
-                        .is_none_or(|row| row.member.release_matched);
-                    Some(RejoinPlayback {
-                        media: previous.media.clone()?,
-                        release_matched: matched,
-                    })
-                });
+                let resume = previous.hosts_media().cloned();
                 let report = previous.reported.get();
                 if state.join_party(&invite, name, cx).is_ok()
                     && let Some(party) = state.party.as_mut()
@@ -482,7 +682,7 @@ impl AppState {
         if self
             .pending_play
             .as_ref()
-            .is_some_and(|play| matches!(play.pick, Pick::Party(_)))
+            .is_some_and(|play| matches!(play.pick, Pick::Party { .. }))
         {
             self.pending_play = None;
         }
@@ -500,6 +700,21 @@ impl AppState {
     pub fn party_action(&self, action: Action) {
         if let Some(party) = &self.party {
             party.send(Input::Local(action));
+        }
+    }
+
+    /// What the local player just heard itself play.
+    pub fn party_heard(&self, batch: SoundBatch) {
+        if let Some(party) = self.party.as_ref().filter(|party| party.needs_sound()) {
+            party.send(Input::Heard(batch));
+        }
+    }
+
+    /// Member: whether this person's copy is set by how it sounds.
+    pub fn set_party_matching(&mut self, on: bool, cx: &mut Context<Self>) {
+        if let Some(party) = self.party.as_mut().filter(|party| !party.view.is_host()) {
+            party.set_matching(on);
+            cx.notify();
         }
     }
 
@@ -576,11 +791,47 @@ impl AppState {
         }
     }
 
-    /// Member: whether the source now playing is the host's release.
-    pub fn party_release(&self, matched: bool) {
-        if let Some(party) = &self.party {
-            party.send(Input::Release { matched });
+    /// Member: the live party's media, when it is this film or episode. A copy opened for
+    /// anything else is this person's own business.
+    pub fn guest_media(&self, film_id: &str, video_id: &str) -> Option<&PartyMedia> {
+        self.active_party()?
+            .hosts_media()
+            .filter(|media| media.film_id == film_id && media.video_id == video_id)
+    }
+
+    /// Member: how `video_id` must be found while the party watches it, whoever asks.
+    pub(crate) fn guest_pick(&self, film_id: &str, video_id: &str) -> Option<Pick> {
+        self.guest_media(film_id, video_id)?;
+        self.party.as_ref()?.pick()
+    }
+
+    /// Member: this person chose `mine` for what the host plays.
+    pub fn party_accept(&mut self, mine: ReleaseMetadata, cx: &mut Context<Self>) {
+        if let Some(party) = self.party.as_mut() {
+            party.accept(mine);
+            cx.notify();
         }
+    }
+
+    /// Member: the copy that just opened here.
+    pub fn party_playing(&mut self, mine: Option<ReleaseMetadata>, cx: &mut Context<Self>) {
+        if let Some(party) = self.party.as_mut() {
+            party.plays(mine);
+            cx.notify();
+        }
+    }
+
+    /// Member: sets this person's copy apart from the host's. Nobody else moves.
+    pub fn set_party_offset(&mut self, offset: TimelineOffset, cx: &mut Context<Self>) {
+        let Some(party) = self.party.as_mut().filter(|party| party.copy().is_some()) else {
+            return;
+        };
+        if let Some(copy) = party.copy.as_mut() {
+            copy.offset = offset;
+            copy.by_hand = true;
+        }
+        party.send(Input::Offset(offset));
+        cx.notify();
     }
 
     /// Member: the player opened a new file, so the party's timeline applies again.
@@ -603,6 +854,13 @@ impl AppState {
             session && !panorama_core::addons::offers_streams(&self.installed),
             party.lookup_failed,
         )
+        .or_else(|| {
+            let media = party.hosts_media()?;
+            let launch = self.launch.as_ref()?;
+            launch
+                .choice_for(&media.film_id, &media.video_id)
+                .map(|_| Blocked::ChooseSource)
+        })
         .or(party.source_failed.then_some(Blocked::SourceFailed))
     }
 
@@ -635,12 +893,12 @@ impl AppState {
     /// Member: the reason the host sees in its People list.
     fn party_problem(&self) -> Option<Problem> {
         let trouble = self.party.as_ref().and_then(|party| party.trouble.as_ref());
-        Some(self.party_blocked()?.problem(trouble))
+        self.party_blocked()?.problem(trouble)
     }
 
     /// Member: keeps the host's roster honest about whether this person can play.
     pub fn sync_party_blocked(&mut self) {
-        let blocked = self.party_blocked().is_some();
+        let blocked = self.party_blocked();
         let problem = self.party_problem();
         let Some(party) = self.party.as_mut().filter(|party| !party.view.is_host()) else {
             return;
@@ -653,6 +911,9 @@ impl AppState {
             return;
         }
         party.told_blocked = blocked;
+        if blocked == Some(Blocked::ChooseSource) {
+            party.send(Input::Detour);
+        }
         let (state, position, duration) = party.report_for(blocked);
         party.send(Input::Report {
             state,
@@ -669,13 +930,8 @@ impl AppState {
         party.lookup_failed = false;
         party.source_failed = false;
         party.trouble = None;
-        if let Some(media) = party.media.clone() {
-            self.play_by_id(
-                media.kind,
-                media.film_id,
-                media.video_id,
-                Pick::Party(media.release),
-            );
+        if let (Some(media), Some(pick)) = (party.media.clone(), party.pick()) {
+            self.play_by_id(media.kind, media.film_id, media.video_id, pick);
         }
         cx.notify();
     }
@@ -762,27 +1018,12 @@ impl AppState {
                 }
             }
         });
-        self.party = Some(Party {
-            view: PartyView::new(role, super::Link::Starting),
-            inputs: spawned.inputs,
-            service: Some(spawned.task),
-            media: None,
-            lobby_selection: None,
-            host_tracks: None,
-            switches: 0,
-            lookup_failed: false,
-            source_failed: false,
-            trouble: None,
-            told_problem: None,
-            invite: None,
-            joined_as: None,
-            told_blocked: false,
-            reported: Default::default(),
-            rejoins: 0,
-            resume_on_rejoin: None,
-            _rejoin: None,
-            _events: task,
-        });
+        self.party = Some(Party::new(
+            PartyView::new(role, super::Link::Starting),
+            spawned.inputs,
+            Some(spawned.task),
+            task,
+        ));
         cx.notify();
     }
 
@@ -796,7 +1037,7 @@ impl AppState {
                 if view.link == super::Link::Live {
                     party.rejoins = 0;
                 }
-                party.view = view;
+                party.show(view);
                 if ended {
                     self.drop_party_play();
                     self.rejoin_later(cx);
@@ -813,20 +1054,20 @@ impl AppState {
                 party.lookup_failed = false;
                 party.source_failed = false;
                 party.trouble = None;
-                party.told_blocked = false;
+                party.told_blocked = None;
                 party.host_tracks = None;
                 party.media = None;
                 self.drop_party_play();
             }
             Event::Load(media) => {
-                if let Some(matched) = party.take_resume(&media)
+                if party.take_resume(&media)
                     && self.player.is_some()
                     && self.playback.as_ref().is_some_and(|playing| {
                         playing.film.id == media.film_id && playing.video_id == media.video_id
                     })
                 {
                     party.media = Some(media);
-                    party.send(Input::Release { matched });
+                    party.tell_copy();
                     let (state, position, duration) = party.report_for(party.told_blocked);
                     party.send(Input::Report {
                         state,
@@ -843,15 +1084,12 @@ impl AppState {
                 party.lookup_failed = false;
                 party.source_failed = false;
                 party.trouble = None;
-                party.told_blocked = false;
+                party.told_blocked = None;
                 party.host_tracks = None;
                 party.media = Some(media.clone());
-                self.play_by_id(
-                    media.kind,
-                    media.film_id,
-                    media.video_id,
-                    Pick::Party(media.release),
-                );
+                if let Some(pick) = party.pick() {
+                    self.play_by_id(media.kind, media.film_id, media.video_id, pick);
+                }
             }
         }
         cx.notify();
@@ -888,28 +1126,8 @@ mod tests {
             invite: None,
             settings: HostSettings::default(),
         };
-        let party = Party {
-            view: PartyView::new(role, Link::Live),
-            inputs,
-            service: None,
-            media: None,
-            lobby_selection: None,
-            host_tracks: None,
-            switches: 0,
-            lookup_failed: false,
-            source_failed: false,
-            trouble: None,
-            told_problem: None,
-            invite: None,
-            joined_as: None,
-            told_blocked: false,
-            reported: Default::default(),
-            rejoins: 0,
-            resume_on_rejoin: None,
-            _rejoin: None,
-            _events: Task::ready(()),
-        };
-        (party, received)
+        let view = PartyView::new(role, Link::Live);
+        (Party::new(view, inputs, None, Task::ready(())), received)
     }
 
     fn gate_after(mut received: tokio::sync::mpsc::UnboundedReceiver<Input>) -> Gate {
@@ -988,27 +1206,38 @@ mod tests {
         );
         assert_eq!(
             Blocked::SourceFailed.problem(Some(&blocked)),
-            Problem::Unreachable
+            Some(Problem::Unreachable)
         );
         // A source that was found but won't play has no lookup reason.
         assert_eq!(
             Blocked::SourceFailed.line(None),
             "Your copy of this film won't play"
         );
-        assert_eq!(Blocked::SourceFailed.problem(None), Problem::WontPlay);
-        assert_eq!(Blocked::NoAddons.problem(Some(&blocked)), Problem::NoAddons);
+        assert_eq!(Blocked::SourceFailed.problem(None), Some(Problem::WontPlay));
+        assert_eq!(
+            Blocked::NoAddons.problem(Some(&blocked)),
+            Some(Problem::NoAddons)
+        );
     }
 
     #[test]
     fn a_recovered_friend_tells_the_host_what_their_player_last_said() {
         let party = member_watching("tt1");
-        assert_eq!(party.report_for(false), (MemberState::Loading, 0.0, None));
+        assert_eq!(party.report_for(None), (MemberState::Loading, 0.0, None));
         party
             .reported
             .set(Some((MemberState::Ready, 42.0, Some(7_200.0))));
-        assert_eq!(party.report_for(true), (MemberState::Failed, 0.0, None));
         assert_eq!(
-            party.report_for(false),
+            party.report_for(Some(Blocked::SourceFailed)),
+            (MemberState::Failed, 0.0, None)
+        );
+        assert_eq!(
+            party.report_for(Some(Blocked::ChooseSource)),
+            (MemberState::Loading, 0.0, None),
+            "still choosing is not a failure"
+        );
+        assert_eq!(
+            party.report_for(None),
             (MemberState::Ready, 42.0, Some(7_200.0))
         );
     }
@@ -1076,25 +1305,233 @@ mod tests {
     fn only_reuse_the_open_release_once_after_a_reconnect() {
         let (mut party, _) = hosting();
         party.reported.set(Some((MemberState::Playing, 42., None)));
-        party.resume_on_rejoin = Some(RejoinPlayback {
-            media: media(),
-            release_matched: false,
-        });
-        assert_eq!(party.take_resume(&media()), Some(false));
-        assert_eq!(party.take_resume(&media()), None);
-        party.resume_on_rejoin = Some(RejoinPlayback {
-            media: media(),
-            release_matched: true,
-        });
+        party.resume_on_rejoin = Some(media());
+        assert!(party.take_resume(&media()));
+        assert!(!party.take_resume(&media()));
+        party.resume_on_rejoin = Some(media());
         let mut changed = media();
         changed.release.label.push_str("other");
-        assert_eq!(party.take_resume(&changed), None);
-        party.resume_on_rejoin = Some(RejoinPlayback {
-            media: media(),
-            release_matched: true,
-        });
+        assert!(!party.take_resume(&changed));
+        party.resume_on_rejoin = Some(media());
         party.reported.set(Some((MemberState::Away, 42., None)));
-        assert_eq!(party.take_resume(&media()), None);
+        assert!(!party.take_resume(&media()));
+    }
+
+    /// A copy of the film from another addon, as its addon labels it.
+    fn copy_of(label: &str) -> ReleaseMetadata {
+        (&PartyRelease {
+            addon: "com.guest.addon".into(),
+            torrent: None,
+            label: label.into(),
+            binge_group: None,
+        })
+            .into()
+    }
+
+    /// The last offset and match the party heard.
+    fn told(received: &mut tokio::sync::mpsc::UnboundedReceiver<Input>) -> (Option<i32>, bool) {
+        let (mut offset, mut detour) = (None, false);
+        while let Ok(input) = received.try_recv() {
+            match input {
+                Input::Offset(value) => offset = Some(value.millis()),
+                Input::Detour => detour = true,
+                _ => {}
+            }
+        }
+        (offset, detour)
+    }
+
+    fn guest() -> (Party, tokio::sync::mpsc::UnboundedReceiver<Input>) {
+        let (mut party, received) = hosting();
+        party.view.role = Role::Member;
+        party.media = Some(media());
+        (party, received)
+    }
+
+    fn set_offset(party: &mut Party, millis: i32) {
+        party.copy.as_mut().unwrap().offset = TimelineOffset::from_millis(millis);
+    }
+
+    #[test]
+    fn only_an_agreed_copy_may_play() {
+        let (mut party, mut received) = guest();
+        let (mine, other) = (copy_of("Film 720p WEB-DL"), copy_of("Film 480p"));
+        assert!(!party.may_play(&mine));
+        // Opened without being agreed to, so it is not taken as the guest's copy.
+        party.plays(Some(mine.clone()));
+        assert_eq!(party.copy(), None);
+        party.accept(mine.clone());
+        assert!(told(&mut received).1, "nobody waits while it opens");
+        assert!(party.may_play(&mine) && !party.may_play(&other));
+        let mut cut = media();
+        cut.release.label = "Film Theatrical Cut".into();
+        party.media = Some(cut);
+        let extended = copy_of("Film Extended Cut");
+        party.accept(extended.clone());
+        assert!(!party.may_play(&extended), "another cut never may");
+    }
+
+    #[test]
+    fn an_offset_belongs_to_one_pair_of_copies() {
+        let (mut party, mut received) = guest();
+        let (mine, other) = (copy_of("Film 720p WEB-DL"), copy_of("Film 480p"));
+        party.accept(mine.clone());
+        party.plays(Some(mine.clone()));
+        set_offset(&mut party, 1_300);
+        // The same copy opened again, as after a retry, stays set.
+        party.accept(mine.clone());
+        party.plays(Some(mine.clone()));
+        assert_eq!(told(&mut received).0, Some(1_300));
+        party.accept(other.clone());
+        party.plays(Some(other));
+        assert_eq!(told(&mut received).0, Some(0));
+
+        party.accept(mine.clone());
+        set_offset(&mut party, 1_300);
+        // The host closed the film and opened the same release again.
+        party.media = None;
+        assert_eq!(party.copy(), None);
+        party.media = Some(media());
+        party.tell_copy();
+        assert_eq!(told(&mut received).0, Some(1_300));
+        let mut next = media();
+        next.release.label = "Film 2160p".into();
+        party.media = Some(next);
+        assert!(!party.may_play(&mine), "another release asks again");
+        party.plays(Some(mine));
+        assert_eq!(told(&mut received).0, Some(0));
+    }
+
+    /// The service reports what matching found.
+    fn finds(party: &mut Party, sound: SoundMatch) {
+        let mut view = party.view.clone();
+        view.sound = sound;
+        party.show(view);
+    }
+
+    fn listens(received: &mut tokio::sync::mpsc::UnboundedReceiver<Input>) -> Vec<bool> {
+        std::iter::from_fn(|| received.try_recv().ok())
+            .filter_map(|input| match input {
+                Input::Listen { on, .. } => Some(on),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_match_by_sound_sets_the_offset_only_when_asked_to() {
+        let found = SoundMatch::Matched(TimelineOffset::from_millis(1_300));
+        let (mut party, mut received) = guest();
+        let mine = copy_of("Film 720p WEB-DL");
+        party.accept(mine.clone());
+        party.plays(Some(mine));
+        told(&mut received);
+        finds(&mut party, found);
+        assert_eq!(told(&mut received).0, None, "nobody asked");
+
+        finds(&mut party, SoundMatch::Off);
+        party.set_matching(true);
+        assert_eq!(listens(&mut received), [true]);
+        finds(&mut party, SoundMatch::Listening);
+        finds(&mut party, found);
+        assert_eq!(told(&mut received).0, Some(1_300));
+        // Checking again after a jump, and a hair's difference, move nothing.
+        finds(
+            &mut party,
+            SoundMatch::Checking(TimelineOffset::from_millis(1_300)),
+        );
+        finds(
+            &mut party,
+            SoundMatch::Matched(TimelineOffset::from_millis(1_340)),
+        );
+        assert_eq!(told(&mut received).0, None);
+        party.set_matching(false);
+        assert_eq!(party.copy().unwrap().offset.millis(), 1_300);
+    }
+
+    #[test]
+    fn an_offset_set_by_hand_wins_until_automatic_is_asked_for_again() {
+        let matched = |ms| SoundMatch::Matched(TimelineOffset::from_millis(ms));
+        let (mut party, mut received) = guest();
+        let mine = copy_of("Film 720p WEB-DL");
+        party.accept(mine.clone());
+        party.plays(Some(mine));
+        party.set_matching(true);
+        finds(&mut party, matched(1_300));
+        party.copy.as_mut().unwrap().by_hand = true;
+        set_offset(&mut party, 2_000);
+        told(&mut received);
+        finds(&mut party, SoundMatch::Checking(TimelineOffset::default()));
+        finds(&mut party, matched(1_310));
+        assert_eq!(told(&mut received).0, None);
+        assert_eq!(party.copy().unwrap().offset.millis(), 2_000);
+        // The match still holds, so going back needs no new minute of listening.
+        party.set_matching(true);
+        assert_eq!(told(&mut received).0, Some(1_310));
+
+        // A copy cut differently keeps its offset and stops being listened to; asking again
+        // starts over.
+        finds(&mut party, SoundMatch::DifferentCut);
+        assert!(!party.needs_sound());
+        assert_eq!(told(&mut received).0, None);
+        party.set_matching(true);
+        assert_eq!(listens(&mut received), [true]);
+    }
+
+    #[test]
+    fn a_match_is_never_carried_to_another_copy() {
+        let (mut party, mut received) = guest();
+        let (mine, other) = (copy_of("Film 720p WEB-DL"), copy_of("Film 480p"));
+        party.accept(mine.clone());
+        party.plays(Some(mine));
+        party.set_matching(true);
+        let found = SoundMatch::Matched(TimelineOffset::from_millis(1_300));
+        let mut delayed = party.view.clone();
+        delayed.sound = found;
+        listens(&mut received);
+        party.accept(other.clone());
+        party.plays(Some(other));
+        party.show(delayed);
+        assert_eq!(party.view.sound, SoundMatch::Listening);
+        assert_eq!(party.copy().unwrap().offset.millis(), 0);
+        finds(&mut party, found);
+        assert_eq!(party.copy().unwrap().offset.millis(), 1_300);
+        assert_eq!(
+            listens(&mut received),
+            [true],
+            "the new copy is matched afresh"
+        );
+    }
+
+    #[test]
+    fn the_player_listens_only_while_both_sides_use_it() {
+        let (mut party, _received) = guest();
+        assert!(!party.needs_sound());
+        party.set_matching(true);
+        finds(&mut party, SoundMatch::NotShared);
+        assert!(!party.needs_sound(), "the host hasn't agreed");
+        finds(&mut party, SoundMatch::Listening);
+        assert!(party.needs_sound());
+        party.view.link = Link::Ended(EndReason::Reconnecting);
+        assert!(!party.needs_sound());
+        party.view.link = Link::Live;
+        party.set_matching(false);
+        assert!(!party.needs_sound());
+
+        let (mut party, _received) = hosting();
+        assert!(!party.needs_sound());
+        party.view.wants_sound = true;
+        assert!(party.needs_sound());
+    }
+
+    #[test]
+    fn a_dropped_connection_keeps_judging_copies_by_the_hosts_film() {
+        let (mut party, _) = guest();
+        let mine = copy_of("Film 720p WEB-DL");
+        party.accept(mine.clone());
+        party.resume_on_rejoin = party.media.take();
+        assert!(party.may_play(&mine));
+        assert!(!party.may_play(&copy_of("Film 480p")));
     }
 
     #[test]
@@ -1113,6 +1550,22 @@ mod tests {
         party.view.link = Link::Live;
         assert!(!party.reconnecting());
         assert!(party.steers_playback());
+    }
+
+    #[test]
+    fn a_host_fallback_announces_the_new_release_at_the_current_position() {
+        let (mut party, mut events) = hosting();
+        party.announce_playing(media(), 0.);
+        let mut fallback = media();
+        fallback.release.label = "Film 720p".into();
+        party.announce_playing(fallback.clone(), 42.);
+        let mut loads = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let Input::Media { media, at } = event {
+                loads.push((media, at));
+            }
+        }
+        assert_eq!(loads, [(media(), 0.), (fallback, 42.)]);
     }
 
     #[test]

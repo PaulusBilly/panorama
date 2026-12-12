@@ -2,7 +2,9 @@ use std::{fmt, ops::RangeInclusive};
 
 use serde::{Deserialize, Serialize};
 
-use super::{MAX_LINE, MAX_MEMBERS, release::PartyRelease, transport::PartySecret};
+use super::{
+    MAX_LINE, MAX_MEMBERS, release::PartyRelease, sound::SoundPrint, transport::PartySecret,
+};
 use crate::addons::{Kind, valid_id};
 
 pub(super) const MAX_POSITION: f64 = 86_400.0;
@@ -42,6 +44,11 @@ pub enum Up {
     Request {
         action: Action,
     },
+    /// Whether this member matches its copy by sound. The host sends prints only to those
+    /// who do.
+    Listen {
+        on: bool,
+    },
 }
 
 /// Host to member.
@@ -65,6 +72,8 @@ pub enum Down {
         playback: PlaybackState,
         anyone_controls: bool,
         gate: Gate,
+        /// The host lets members match their copies by its sound.
+        shares_sound: bool,
         /// `None` until the host's player names its tracks for this media.
         tracks: Option<TrackChoice>,
     },
@@ -72,6 +81,8 @@ pub enum Down {
         members: Vec<MemberView>,
     },
     Notice(Notice),
+    /// What the host's copy of the loaded media sounds like, only where both agreed to it.
+    Sound(SoundPrint),
     /// The host left the film: everyone closes it and waits in the lobby for the next one.
     Stop {
         revision: u64,
@@ -315,7 +326,7 @@ impl Up {
                 check(is_time(sent_ms), "time")?;
                 self
             }
-            Self::Request { .. } => self,
+            Self::Request { .. } | Self::Listen { .. } => self,
         })
     }
 }
@@ -346,6 +357,7 @@ impl Down {
                 check(name_of(&notice.by)? == notice.by, "name")?;
                 check(notice.at.is_none_or(is_position), "position")?;
             }
+            Self::Sound(print) => check(print.fits(), "sound")?,
             Self::Welcome { .. } | Self::Stop { .. } | Self::Bye { .. } => {}
         }
         Ok(self)

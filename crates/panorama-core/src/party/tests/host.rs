@@ -459,6 +459,7 @@ fn wait_for_everyone_off_never_holds() {
         HostInput::Settings(HostSettings {
             wait_for_everyone: false,
             anyone_controls: false,
+            ..HostSettings::default()
         }),
     );
     report(&mut host, 500, SAM, MemberState::Buffering);
@@ -535,6 +536,7 @@ fn member_request_applied_when_anyone_controls() {
         HostInput::Settings(HostSettings {
             wait_for_everyone: true,
             anyone_controls: true,
+            ..HostSettings::default()
         }),
     );
     let (revision, ..) = states(&out, SAM)[0];
@@ -561,6 +563,7 @@ fn members_see_anyone_controls() {
         HostInput::Settings(HostSettings {
             wait_for_everyone: true,
             anyone_controls: true,
+            ..HostSettings::default()
         }),
     );
     assert!(states(&out, SAM)[0].2);
@@ -642,6 +645,7 @@ fn a_seek_without_waiting_for_everyone_keeps_playing() {
         HostInput::Settings(HostSettings {
             wait_for_everyone: false,
             anyone_controls: false,
+            ..HostSettings::default()
         }),
     );
     let out = host.handle(10_000, HostInput::Local(Action::Seek { to: 500.0 }));
@@ -723,6 +727,7 @@ fn every_state_decodes(out: &[HostOutput]) {
             playback,
             anyone_controls,
             gate: Gate::Ready,
+            shares_sound: false,
             tracks: None,
         });
         assert!(decode_down(&line).is_ok(), "members refuse {playback:?}");
@@ -1411,4 +1416,26 @@ fn the_roster_says_why_a_friend_cant_play() {
         .and_then(|members| members.into_iter().find(|member| member.name == "Sam"))
         .expect("Sam is listed");
     assert_eq!(sam.problem, Some(Problem::Unreachable));
+}
+
+#[test]
+fn a_newly_opened_copy_of_another_length_is_told_again() {
+    let mut host = party();
+    let long = LENGTH + 5.0;
+    report_with(&mut host, 1_000, SAM, MemberState::Playing, long, true);
+    host.handle(
+        2_000,
+        HostInput::Message {
+            conn: SAM,
+            msg: Up::Report {
+                state: MemberState::Loading,
+                position: 0.0,
+                duration: None,
+                release_matched: true,
+                problem: None,
+            },
+        },
+    );
+    let out = report_with(&mut host, 3_000, SAM, MemberState::Playing, long, true);
+    assert_eq!(notices(&out)[0].kind, NoticeKind::DifferentLength);
 }

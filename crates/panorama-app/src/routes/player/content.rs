@@ -8,12 +8,21 @@ use crate::{
         source, torrent_ui,
     },
 };
-use panorama_core::addons::{StreamGroup, StreamSource, StreamState};
+use panorama_core::{
+    addons::{StreamGroup, StreamSource, StreamState},
+    party::{Compatibility, ReleaseMetadata},
+};
 
 /// Every panel shares one width, so switching panels never resizes the surface.
 pub(super) const PANEL_WIDTH: f32 = 320.0;
 /// Sources is wider: a release name plus up to three quality badges fits on one line.
 const SOURCES_WIDTH: f32 = 360.0;
+
+/// No source: every row of the Sources page is unselected.
+pub(super) const NOTHING_PLAYS: SourceRef = SourceRef {
+    group: usize::MAX,
+    stream: 0,
+};
 
 /// What activating a row does.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -38,6 +47,10 @@ pub struct Row {
     pub selected: bool,
     pub disabled: bool,
     pub multiline: bool,
+    /// Party guest: how this copy lines up with the host's.
+    pub reason: Option<String>,
+    /// Party guest: asking whether to play this copy although it may not line up.
+    pub confirm: bool,
 }
 
 /// A line of caption copy inside a section.
@@ -143,6 +156,8 @@ pub fn audio(model: &PlaybackModel) -> Content {
             selected: track.selected,
             disabled: false,
             multiline: false,
+            reason: None,
+            confirm: false,
         })
         .collect();
     Content {
@@ -172,6 +187,8 @@ pub fn subtitles(view: &subtitles::View, locked: bool) -> Content {
         selected,
         disabled: locked,
         multiline: false,
+        reason: None,
+        confirm: false,
     };
     let languages = view
         .languages
@@ -313,52 +330,35 @@ fn source_row(group: usize, index: usize, stream: &StreamSource, current: Source
         selected,
         disabled: !selected && !playable,
         multiline: true,
+        reason: None,
+        confirm: false,
     }
 }
 
 /// The Sources panel: one section per addon. Addons with sources lead in account order, then
 /// those with none, then those that failed.
 pub fn sources(groups: &[StreamGroup], current: SourceRef) -> Content {
-    let mut order: Vec<(usize, &StreamGroup)> = groups.iter().enumerate().collect();
-    order.sort_by_key(|(_, item)| match &item.state {
-        StreamState::Ready(streams) if !streams.is_empty() => 0,
-        StreamState::Ready(_) | StreamState::Empty => 1,
-        StreamState::Failed(_) => 2,
-    });
-    let sections = order
-        .into_iter()
-        .map(|(group, item)| {
-            let (rows, note) = match &item.state {
-                StreamState::Ready(streams) if !streams.is_empty() => (
-                    streams
-                        .iter()
-                        .enumerate()
-                        .map(|(index, stream)| source_row(group, index, stream, current))
-                        .collect(),
-                    None,
-                ),
-                StreamState::Ready(_) | StreamState::Empty => (
-                    vec![],
-                    Some(Note {
-                        text: "No sources from this addon.".into(),
-                        danger: false,
-                    }),
-                ),
-                StreamState::Failed(_) => (
-                    vec![],
-                    Some(Note {
-                        text: "Sources could not be loaded.".into(),
-                        danger: true,
-                    }),
-                ),
-            };
-            Section {
+    let mut sections: Vec<Section> = groups
+        .iter()
+        .enumerate()
+        .filter_map(|(group, item)| match &item.state {
+            StreamState::Ready(streams) if !streams.is_empty() => Some(Section {
                 label: Some(item.name.clone()),
-                rows,
-                note,
-            }
+                rows: streams
+                    .iter()
+                    .enumerate()
+                    .map(|(index, stream)| source_row(group, index, stream, current))
+                    .collect(),
+                note: None,
+            }),
+            _ => None,
         })
         .collect();
+    sections.extend(without_sources(groups));
+    sources_page(groups, sections)
+}
+
+fn sources_page(groups: &[StreamGroup], sections: Vec<Section>) -> Content {
     Content {
         title: "Sources",
         width: SOURCES_WIDTH,
@@ -366,6 +366,104 @@ pub fn sources(groups: &[StreamGroup], current: SourceRef) -> Content {
         sections,
         error: None,
     }
+}
+
+/// A line for each addon with nothing to list: those with no sources, then those that failed.
+fn without_sources(groups: &[StreamGroup]) -> Vec<Section> {
+    let notes = |failed: bool| {
+        groups.iter().filter_map(move |item| {
+            let text = match &item.state {
+                StreamState::Failed(_) if failed => "Sources could not be loaded.",
+                StreamState::Ready(streams) if !failed && streams.is_empty() => {
+                    "No sources from this addon."
+                }
+                StreamState::Empty if !failed => "No sources from this addon.",
+                _ => return None,
+            };
+            Some(Section {
+                label: Some(item.name.clone()),
+                rows: vec![],
+                note: Some(Note {
+                    text: text.into(),
+                    danger: failed,
+                }),
+            })
+        })
+    };
+    notes(false).chain(notes(true)).collect()
+}
+
+/// What a party guest's Sources page is judged against.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Guest {
+    pub host: ReleaseMetadata,
+    /// The copy being asked about before it plays.
+    pub confirm: Option<SourceRef>,
+}
+
+/// A party guest's Sources panel: the host's own file first, then copies by how surely they
+/// share its timeline. Another cut is listed but can't be picked.
+pub fn guest_sources(groups: &[StreamGroup], current: SourceRef, guest: &Guest) -> Content {
+    let mut tiers: [Vec<Row>; 5] = Default::default();
+    for (group, item) in groups.iter().enumerate() {
+        let StreamState::Ready(streams) = &item.state else {
+            continue;
+        };
+        for (index, stream) in streams.iter().enumerate() {
+            let copy = ReleaseMetadata::of(item, stream);
+            let found = copy.against(&guest.host);
+            let mut row = source_row(group, index, stream, current);
+            // Several addons share a section here, so each row names its own.
+            row.description = Some(match row.description {
+                Some(text) => format!("{} · {text}", item.name),
+                None => item.name.clone(),
+            });
+            if let Some(lines) = copy.resolution() {
+                row.tags.retain(|tag| !matches!(tag.as_str(), "4K" | "HD"));
+                row.tags.insert(0, format!("{lines}p"));
+            }
+            row.reason = Some(crate::party::copies::reason(found));
+            row.confirm = guest
+                .confirm
+                .is_some_and(|at| row.key == RowKey::Source(at));
+            row.disabled |= !row.selected && found.blocked();
+            let tier = match found {
+                Compatibility::Exact => 0,
+                Compatibility::Likely(_) => 1,
+                Compatibility::Unknown(_) => 2,
+                Compatibility::Conflict { .. } => 3,
+                Compatibility::DifferentEpisode => 4,
+            };
+            tiers[tier].push(row);
+        }
+    }
+    let labels = [
+        "Host\u{2019}s copy",
+        "Likely the same cut",
+        "Cut not confirmed",
+        "Different cut",
+        "Different episode",
+    ];
+    let missing = match guest.host.resolution() {
+        Some(lines) => format!("The host has a {lines}p copy that none of your addons list."),
+        None => "None of your addons list the host\u{2019}s copy.".into(),
+    };
+    let mut sections: Vec<Section> = labels
+        .into_iter()
+        .zip(tiers)
+        .enumerate()
+        .filter(|(tier, (_, rows))| !groups.is_empty() && (*tier == 0 || !rows.is_empty()))
+        .map(|(_, (label, rows))| Section {
+            label: Some(label.into()),
+            note: rows.is_empty().then(|| Note {
+                text: missing.clone(),
+                danger: false,
+            }),
+            rows,
+        })
+        .collect();
+    sections.extend(without_sources(groups));
+    sources_page(groups, sections)
 }
 
 #[cfg(test)]

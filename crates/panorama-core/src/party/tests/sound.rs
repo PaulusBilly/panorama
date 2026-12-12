@@ -1,0 +1,420 @@
+use super::*;
+
+const SAM: ConnId = ConnId(1);
+
+type Bands = [f32; SOUND_BANDS];
+
+/// A repeatable draw from 0 to 1.
+fn draw(seed: u64, at: i64, band: usize) -> f64 {
+    let mut x = seed
+        .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        .wrapping_add(at as u64)
+        .wrapping_mul(0xbf58_476d_1ce4_e5b9)
+        .wrapping_add(band as u64 + 1);
+    x = (x ^ (x >> 30)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^= x >> 31;
+    (x >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// A made-up film: every band wanders between quiet and loud about six times a second.
+fn film(seed: u64, at: f64) -> Bands {
+    let place = at * 6.0;
+    std::array::from_fn(|band| {
+        let place = place + band as f64 * 0.37;
+        let (cell, part) = (place.floor() as i64, place.fract());
+        let level = draw(seed, cell, band) * (1.0 - part) + draw(seed, cell + 1, band) * part;
+        (-55.0 + 40.0 * level) as f32
+    })
+}
+
+/// Another encode of it: quieter, with other highs, and errors of its own in every frame.
+fn encoded(bands: Bands, at: f64) -> Bands {
+    std::array::from_fn(|band| {
+        let error = draw(99, (at * 1_000.0) as i64, band) * 5.0 - 2.5;
+        bands[band] - 9.0 + band as f32 * 1.2 + error as f32
+    })
+}
+
+const SILENT: Bands = [f32::NEG_INFINITY; SOUND_BANDS];
+
+/// A host and a guest, each playing its own copy, talking over the wire's own text.
+struct Pair<H, G> {
+    host: HostSession,
+    guest: MemberSession,
+    now: i64,
+    /// What each copy sounds like at its own media time.
+    host_film: H,
+    guest_film: G,
+    host_at: f64,
+    guest_at: f64,
+    jumped: (bool, bool),
+    found: SoundMatch,
+    prints: Vec<SoundPrint>,
+}
+
+impl<H: Fn(f64) -> Bands, G: Fn(f64) -> Bands> Pair<H, G> {
+    fn new(host_film: H, guest_film: G) -> Self {
+        let settings = HostSettings {
+            share_sound: true,
+            ..HostSettings::default()
+        };
+        let mut pair = Self {
+            host: HostSession::new("Alex".into(), secret(), settings),
+            guest: MemberSession::new("Sam".into(), secret()),
+            now: 0,
+            host_film,
+            guest_film,
+            host_at: 600.0,
+            guest_at: 600.0,
+            jumped: (true, true),
+            found: SoundMatch::Off,
+            prints: Vec::new(),
+        };
+        pair.host(HostInput::Connected { conn: SAM });
+        pair.guest(MemberInput::Start);
+        pair.host(HostInput::SetMedia {
+            media: media(),
+            at: 600.0,
+        });
+        pair.guest(MemberInput::Listen(true));
+        pair
+    }
+
+    fn host(&mut self, input: HostInput) {
+        for output in self.host.handle(self.now, input) {
+            if let HostOutput::Send { msg, .. } = output {
+                let msg = decode_down(&encode(&msg)).unwrap();
+                if let Down::Sound(print) = &msg {
+                    self.prints.push(print.clone());
+                }
+                self.guest(MemberInput::Down(msg));
+            }
+        }
+    }
+
+    fn guest(&mut self, input: MemberInput) {
+        for output in self.guest.handle(self.now, input) {
+            match output {
+                MemberOutput::Send(up) => {
+                    let msg = decode_up(&encode(&up)).unwrap();
+                    self.host(HostInput::Message { conn: SAM, msg });
+                }
+                MemberOutput::Sound(found) => self.found = found,
+                _ => {}
+            }
+        }
+    }
+
+    fn seek(&mut self, to: f64) {
+        (self.host_at, self.guest_at, self.jumped) = (to, to + 0.31, (true, true));
+    }
+
+    fn play(&mut self, seconds: f64) -> SoundMatch {
+        let until = self.now + (seconds * 1_000.0) as i64;
+        while self.now < until {
+            self.now += 250;
+            let batch = |at: &mut f64, jumped: &mut bool, film: &dyn Fn(f64) -> Bands| {
+                let from = *at;
+                *at += 0.25;
+                SoundBatch {
+                    restarted: std::mem::take(jumped),
+                    frames: (0..5)
+                        .map(|index| from + f64::from(index) * 0.05)
+                        .map(|at| SoundFrame {
+                            at,
+                            bands: film(at + 0.025),
+                        })
+                        .collect(),
+                }
+            };
+            // Frames land where the decoder happens to start, not on anyone's grid.
+            let ours = batch(&mut self.host_at, &mut self.jumped.0, &self.host_film);
+            let theirs = batch(&mut self.guest_at, &mut self.jumped.1, &self.guest_film);
+            self.host(HostInput::Heard(ours));
+            self.guest(MemberInput::Heard(theirs));
+        }
+        self.found
+    }
+}
+
+fn offset_of(found: SoundMatch) -> f64 {
+    match found {
+        SoundMatch::Matched(offset) => offset.seconds(),
+        other => panic!("not matched: {other:?}"),
+    }
+}
+
+#[test]
+fn another_encode_is_placed_ahead_or_behind() {
+    for offset in [0.0, 1.337, -0.42, 23.08, -61.5] {
+        let mut pair = Pair::new(
+            |at| film(1, at),
+            move |at| encoded(film(1, at - offset), at),
+        );
+        pair.guest_at += 0.017;
+        pair.play(60.0 + f64::abs(offset));
+        let found = offset_of(pair.found);
+        assert!((found - offset).abs() <= 0.04, "{offset} read as {found}");
+    }
+}
+
+#[test]
+fn one_matching_stretch_proves_nothing() {
+    let mut pair = Pair::new(|at| film(1, at), |at| encoded(film(1, at - 1.0), at));
+    assert_eq!(pair.play(30.0), SoundMatch::Listening);
+    pair.play(30.0);
+    offset_of(pair.found);
+
+    // The same studio jingle in two unrelated films.
+    let jingle = |seed| {
+        move |at: f64| {
+            film(
+                if (600.0..620.0).contains(&at) {
+                    7
+                } else {
+                    seed
+                },
+                at,
+            )
+        }
+    };
+    let mut pair = Pair::new(jingle(1), jingle(2));
+    assert_eq!(pair.play(90.0), SoundMatch::Listening);
+}
+
+#[test]
+fn sound_that_could_lie_anywhere_is_refused() {
+    for (what, sound) in [
+        ("silence", (|_| SILENT) as fn(f64) -> Bands),
+        ("a steady hum", |_| [-20.0; SOUND_BANDS]),
+        ("hiss too low to hear", |at| film(1, at).map(|b| b - 60.0)),
+        ("a four second loop", |at| film(1, at.rem_euclid(4.0))),
+    ] {
+        let mut pair = Pair::new(sound, sound);
+        let found = pair.play(150.0);
+        assert!(
+            matches!(found, SoundMatch::Listening | SoundMatch::NoMatch),
+            "{what}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn another_dub_is_said_not_to_match() {
+    let mut pair = Pair::new(|at| film(1, at), |at| film(2, at));
+    assert_eq!(pair.play(60.0), SoundMatch::Listening);
+    assert_eq!(pair.play(120.0), SoundMatch::NoMatch);
+    // A copy that runs at another speed has no one offset either.
+    let mut pair = Pair::new(|at| film(1, at), |at| film(1, at * 25.0 / 24.0));
+    assert_eq!(pair.play(180.0), SoundMatch::NoMatch);
+}
+
+#[test]
+fn a_match_survives_quiet_scenes_and_is_checked_again_after_a_jump() {
+    let quiet = |at: f64| {
+        if (700.0..760.0).contains(&at) {
+            SILENT
+        } else {
+            film(1, at)
+        }
+    };
+    let mut pair = Pair::new(quiet, move |at| quiet(at - 0.8));
+    pair.play(60.0);
+    let held = pair.found;
+    assert!((offset_of(held) - 0.8).abs() <= 0.04);
+    assert_eq!(pair.play(110.0), held);
+
+    pair.seek(3_000.0);
+    let SoundMatch::Matched(offset) = held else {
+        unreachable!()
+    };
+    assert_eq!(pair.play(5.0), SoundMatch::Checking(offset));
+    assert_eq!(pair.play(40.0), held);
+}
+
+#[test]
+fn a_scene_cut_from_one_copy_stops_it_for_good() {
+    // From 700 s on, the guest's copy lacks five seconds.
+    let cut = |at: f64| film(1, if at > 700.0 { at + 5.0 } else { at });
+    let mut pair = Pair::new(|at| film(1, at), cut);
+    pair.play(60.0);
+    assert_eq!(offset_of(pair.found), 0.0);
+    assert_eq!(pair.play(90.0), SoundMatch::DifferentCut);
+    assert_eq!(pair.play(60.0), SoundMatch::DifferentCut, "it never chases");
+    // Asking again looks afresh.
+    pair.guest(MemberInput::Listen(true));
+    assert_eq!(pair.found, SoundMatch::Listening);
+    pair.play(60.0);
+    assert!((offset_of(pair.found) + 5.0).abs() <= 0.04);
+
+    // The same, found by jumping past the cut.
+    let mut pair = Pair::new(|at| film(1, at), cut);
+    pair.play(60.0);
+    pair.seek(3_000.0);
+    assert_eq!(pair.play(60.0), SoundMatch::DifferentCut);
+}
+
+#[test]
+fn evidence_starts_over_with_another_film_file_or_track() {
+    let matched = || {
+        let mut pair = Pair::new(|at| film(1, at), |at| film(1, at));
+        pair.play(60.0);
+        offset_of(pair.found);
+        pair
+    };
+    let mut pair = matched();
+    pair.guest(MemberInput::Reopened);
+    assert_eq!(pair.found, SoundMatch::Listening);
+
+    let mut pair = matched();
+    let mut next = media();
+    next.video_id = "tt2".into();
+    pair.host(HostInput::SetMedia {
+        media: next,
+        at: 0.0,
+    });
+    assert_eq!(pair.found, SoundMatch::Listening);
+    assert!(pair.host.wants_sound(), "the guest need not ask again");
+
+    // mpv restarts its filter for a new track, wherever it plays.
+    let mut pair = matched();
+    let held = pair.found;
+    pair.jumped.0 = true;
+    pair.play(3.0);
+    assert!(
+        pair.prints.last().unwrap().restarted || pair.prints.iter().rev().nth(1).unwrap().restarted
+    );
+    assert_ne!(pair.found, held);
+    assert_eq!(pair.play(40.0), held);
+}
+
+#[test]
+fn nothing_is_sent_unless_both_sides_agreed() {
+    let sounds = |out: &[HostOutput]| {
+        out.iter()
+            .filter(|o| {
+                matches!(
+                    o,
+                    HostOutput::Send {
+                        msg: Down::Sound(_),
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    let batch = || SoundBatch {
+        restarted: false,
+        frames: (0..100)
+            .map(|index| f64::from(index) * 0.05)
+            .map(|at| SoundFrame {
+                at,
+                bands: film(1, at),
+            })
+            .collect(),
+    };
+    for (share, listens) in [(false, false), (false, true), (true, false), (true, true)] {
+        let settings = HostSettings {
+            share_sound: share,
+            ..HostSettings::default()
+        };
+        let mut host = HostSession::new("Alex".into(), secret(), settings);
+        for conn in [SAM, ConnId(2)] {
+            host.handle(0, HostInput::Connected { conn });
+            host.handle(
+                0,
+                HostInput::Message {
+                    conn,
+                    msg: Up::Hello {
+                        name: "Sam".into(),
+                        version: PROTOCOL_VERSION,
+                        secret: secret(),
+                    },
+                },
+            );
+        }
+        host.handle(
+            0,
+            HostInput::SetMedia {
+                media: media(),
+                at: 0.0,
+            },
+        );
+        host.handle(
+            0,
+            HostInput::Message {
+                conn: SAM,
+                msg: Up::Listen { on: listens },
+            },
+        );
+        let both = share && listens;
+        assert_eq!(host.wants_sound(), both);
+        let sent = sounds(&host.handle(0, HostInput::Heard(batch())));
+        assert_eq!(sent, usize::from(both), "only the one who listens");
+        // Either side changing its mind ends it at once.
+        host.handle(
+            0,
+            HostInput::Message {
+                conn: SAM,
+                msg: Up::Listen { on: false },
+            },
+        );
+        assert!(!host.wants_sound());
+        assert_eq!(sounds(&host.handle(0, HostInput::Heard(batch()))), 0);
+    }
+    let mut pair = Pair::new(|at| film(1, at), |at| film(1, at));
+    pair.play(60.0);
+    let (sent, text) = (
+        pair.prints.len(),
+        encode(&Down::Sound(pair.prints[1].clone())),
+    );
+    assert!(sent <= 30, "{sent} messages in a minute");
+    assert!(text.len() < 120, "{text}");
+    pair.host(HostInput::Settings(HostSettings::default()));
+    pair.host(HostInput::Tick);
+    assert_eq!(pair.found, SoundMatch::NotShared);
+    pair.play(10.0);
+    assert_eq!(pair.prints.len(), sent);
+}
+
+#[test]
+fn malformed_prints_are_refused() {
+    let line = |start: &str, prints: &str| {
+        decode_down(&format!(
+            r#"{{"t":"sound","restarted":false,"start":{start},"prints":"{prints}"}}"#
+        ))
+    };
+    assert!(line("0", "ff00").is_ok());
+    assert!(line("691198", "ff00").is_ok());
+    for (start, prints) in [
+        ("0", ""),
+        ("0", "f"),
+        ("0", "FF"),
+        ("0", "zz"),
+        ("0", "é"),
+        ("-1", "ff"),
+        ("691199", "ff00"),
+        ("4294967295", "ff00"),
+    ] {
+        assert!(line(start, prints).is_err(), "{start} {prints}");
+    }
+    assert!(line("0", &"ff".repeat(40)).is_ok());
+    assert!(line("0", &"ff".repeat(41)).is_err());
+}
+
+#[test]
+fn a_host_that_floods_prints_is_not_kept_up_with() {
+    let mut pair = Pair::new(|at| film(1, at), |at| film(1, at));
+    pair.play(60.0);
+    let held = pair.found;
+    let started = std::time::Instant::now();
+    for round in 0..20_000u32 {
+        pair.guest(MemberInput::Down(Down::Sound(SoundPrint {
+            restarted: false,
+            start: 10_000 + round * 16,
+            prints: vec![0xff; 16],
+        })));
+    }
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    assert_ne!(pair.found, held);
+}

@@ -6,6 +6,7 @@ use super::{
         Action, ByeReason, Down, Gate, MAX_NAME, MAX_POSITION, MemberState, MemberView, Notice,
         NoticeKind, PartyMedia, PlaybackState, Problem, TrackChoice, Up,
     },
+    sound::{Printer, SoundBatch},
     transport::PartySecret,
 };
 
@@ -43,6 +44,8 @@ pub struct HostSettings {
     pub wait_for_everyone: bool,
     /// Members' play, pause and seek requests apply; otherwise only the host controls.
     pub anyone_controls: bool,
+    /// Members who ask may match their copies by the sound of the host's.
+    pub share_sound: bool,
 }
 
 impl Default for HostSettings {
@@ -50,6 +53,7 @@ impl Default for HostSettings {
         Self {
             wait_for_everyone: true,
             anyone_controls: false,
+            share_sound: false,
         }
     }
 }
@@ -89,6 +93,9 @@ pub enum HostInput {
     /// `SetMedia`, which forgets the tracks.
     Tracks(TrackChoice),
     Settings(HostSettings),
+    /// What the host's player just heard itself play. Dropped unless it is shared and a
+    /// member listens.
+    Heard(SoundBatch),
     End,
     /// About every 250 ms.
     Tick,
@@ -127,6 +134,7 @@ pub struct HostSession {
     published_ms: i64,
     roster: Vec<MemberView>,
     roster_ms: Option<i64>,
+    sound: Printer,
     ended: bool,
 }
 
@@ -149,6 +157,7 @@ struct Published {
     playback: PlaybackState,
     anyone_controls: bool,
     gate: Gate,
+    shares_sound: bool,
     tracks: Option<TrackChoice>,
 }
 
@@ -186,6 +195,8 @@ struct Participant {
     waits: u8,
     told_release: bool,
     told_length: bool,
+    /// Asked for the host's sound, for as long as it stays connected.
+    listens: bool,
 }
 
 impl Participant {
@@ -204,11 +215,15 @@ impl Participant {
             waits: 0,
             told_release: false,
             told_length: false,
+            listens: false,
         }
     }
 
     fn reset(&mut self) {
-        *self = Self::new(self.id, std::mem::take(&mut self.name));
+        *self = Self {
+            listens: self.listens,
+            ..Self::new(self.id, std::mem::take(&mut self.name))
+        };
     }
 
     fn report(&mut self, now: i64, state: MemberState, position: f64, duration: Option<f64>) {
@@ -268,6 +283,7 @@ impl Published {
             playback: self.playback,
             anyone_controls: self.anyone_controls,
             gate: self.gate,
+            shares_sound: self.shares_sound,
             tracks: self.tracks,
         }
     }
@@ -307,6 +323,7 @@ impl HostSession {
             published_ms: 0,
             roster: Vec::new(),
             roster_ms: None,
+            sound: Printer::default(),
             ended: false,
         }
     }
@@ -364,6 +381,7 @@ impl HostSession {
                 self.tracks = Some(tracks);
             }
             HostInput::Settings(settings) => self.settings = settings,
+            HostInput::Heard(batch) => self.heard(&batch, &mut out),
             HostInput::End => {
                 self.end(&mut out);
                 return out;
@@ -427,6 +445,32 @@ impl HostSession {
                 self.apply(now, action, by, out);
             }
             Up::Request { .. } => self.deny(conn, out),
+            Up::Listen { on } => joined.listens = on,
+        }
+    }
+
+    /// Whether the host's player should listen: it shares its sound, and someone wants it.
+    pub fn wants_sound(&self) -> bool {
+        self.settings.share_sound
+            && self.showing.is_some()
+            && self.joined().any(|member| member.listens)
+    }
+
+    fn heard(&mut self, batch: &SoundBatch, out: &mut Vec<HostOutput>) {
+        if !self.wants_sound() {
+            self.sound.clear();
+            return;
+        }
+        let Some(print) = self.sound.hear(batch) else {
+            return;
+        };
+        for (&conn, state) in &self.conns {
+            if matches!(state, Conn::Joined(member) if member.listens) {
+                out.push(HostOutput::Send {
+                    conn,
+                    msg: Down::Sound(print.clone()),
+                });
+            }
         }
     }
 
@@ -554,6 +598,7 @@ impl HostSession {
             },
         };
         self.tracks = None;
+        self.sound.clear();
         self.switched_ms = None;
         self.revision += 1;
         self.published = None;
@@ -583,6 +628,7 @@ impl HostSession {
             }
         }
         self.tracks = None;
+        self.sound.clear();
         self.switched_ms = None;
         self.revision += 1;
         self.published = None;
@@ -738,6 +784,8 @@ impl HostSession {
             }
             let differs = matches!((member.duration, host_duration),
                 (Some(theirs), Some(ours)) if (theirs - ours).abs() > LENGTH_TOLERANCE);
+            // No length yet means another copy is opening, whose length is news again.
+            member.told_length &= member.duration.is_some();
             if differs && !member.told_length {
                 member.told_length = true;
                 notices.push((NoticeKind::DifferentLength, member.name.clone()));
@@ -829,6 +877,7 @@ impl HostSession {
             playback: showing.playback(),
             anyone_controls: self.settings.anyone_controls,
             gate: self.gate(),
+            shares_sound: self.settings.share_sound,
             tracks: self.tracks.clone(),
         }
     }

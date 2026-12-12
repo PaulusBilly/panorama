@@ -353,3 +353,76 @@ fn source_labels_lose_column_padding_but_keep_emoji_sequences() {
     );
     assert_eq!(tidy_label(" \u{200B}\u{FEFF} "), "");
 }
+
+fn guest_page(confirm: Option<SourceRef>) -> (Vec<StreamGroup>, Guest) {
+    let mut groups = crate::fixtures::player_groups();
+    groups.extend(crate::fixtures::party_group());
+    let host = (&crate::fixtures::party_release(true)).into();
+    (groups, Guest { host, confirm })
+}
+
+#[test]
+fn a_guests_sources_lead_with_the_hosts_file_and_rule_out_another_cut() {
+    let (groups, guest) = guest_page(None);
+    let page = guest_sources(&groups, NOTHING_PLAYS, &guest);
+    let labels: Vec<_> = page
+        .sections
+        .iter()
+        .filter_map(|section| section.label.as_deref())
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "Host\u{2019}s copy",
+            "Likely the same cut",
+            "Cut not confirmed",
+            "Different cut",
+            "Quiet Addon",
+            "Broken Addon",
+        ]
+    );
+    let reasons = |section: usize| -> Vec<_> {
+        page.sections[section]
+            .rows
+            .iter()
+            .filter_map(|row| row.reason.as_deref())
+            .collect()
+    };
+    assert_eq!(reasons(0), ["Same file as the host"]);
+    assert_eq!(reasons(1), ["Both Theatrical"]);
+    assert_eq!(reasons(3), ["The host has Theatrical, this is Extended"]);
+    assert_eq!(page.sections[1].rows[0].tags, ["720p"]);
+    let description = page.sections[1].rows[0].description.as_deref();
+    assert!(description.is_some_and(|text| text.starts_with("Cut Streams · ")));
+    for (section, disabled) in [(0, false), (1, false), (2, false), (3, true)] {
+        let rows = &page.sections[section].rows;
+        assert!(rows.iter().all(|row| row.disabled == disabled), "{section}");
+    }
+}
+
+#[test]
+fn a_guest_without_the_hosts_file_is_told_so_first() {
+    let (mut groups, guest) = guest_page(None);
+    groups.remove(0);
+    let page = guest_sources(&groups, NOTHING_PLAYS, &guest);
+    assert_eq!(
+        page.sections[0]
+            .note
+            .as_ref()
+            .map(|note| note.text.as_str()),
+        Some("The host has a 1080p copy that none of your addons list.")
+    );
+}
+
+#[test]
+fn the_copy_being_asked_about_shows_its_question() {
+    let asked = SourceRef {
+        group: 3,
+        stream: 0,
+    };
+    let (groups, guest) = guest_page(Some(asked));
+    let page = guest_sources(&groups, NOTHING_PLAYS, &guest);
+    let asking: Vec<_> = page.rows().filter(|row| row.confirm).collect();
+    assert_eq!(asking.len(), 1);
+    assert_eq!(asking[0].key, RowKey::Source(asked));
+}

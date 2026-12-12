@@ -208,6 +208,9 @@ impl AppShell {
         if !self.covers_lobby() {
             window.focus(&self.focus, cx);
         }
+        if exit == crate::party_lobby::Exit::Choose {
+            self.open_player_sources(window, cx);
+        }
         cx.notify();
     }
 }

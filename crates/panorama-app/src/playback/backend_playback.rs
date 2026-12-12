@@ -113,6 +113,7 @@ impl Playback for NativePlayback {
             Command::Subtitles(setup) => player
                 .set_property("sub-visibility", setup.mpv_visible)
                 .and_then(|()| player.set_subtitle_style(setup.style.clone())),
+            Command::Listen(on) => player.listen(*on),
             Command::Output(properties) => properties
                 .iter()
                 .try_for_each(|(name, value)| player.set_property(name, value.as_str())),

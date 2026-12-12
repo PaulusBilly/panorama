@@ -223,6 +223,11 @@ impl Runner {
         let selection = self.selection.as_ref()?;
         crate::playback::selection::ranked(&selection.groups)
             .into_iter()
+            .filter(|source| {
+                self.party.as_ref().is_none_or(|host| {
+                    crate::party::copies::is_hosts_file(host, &selection.groups, *source)
+                })
+            })
             .find(|source| !self.tried.contains(source))
     }
 

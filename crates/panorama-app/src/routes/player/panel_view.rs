@@ -1,13 +1,17 @@
 //! The shared panel surface, its pages and option rows.
 use super::{
     Player,
-    content::{Content, Item, Row},
+    content::{Content, Item, Row, RowKey},
     measure::probe,
     panel::PanelId,
     panel_motion::{incoming, outgoing},
+    panel_widgets::slot,
     widgets::{ring, tabular},
 };
-use crate::theme::{Theme, Typography};
+use crate::{
+    button::Button,
+    theme::{Theme, Typography},
+};
 use gpui::{
     AnyElement, Context, Div, ScrollHandle, Stateful, Window, div, linear_color_stop,
     linear_gradient, prelude::*, px, relative,
@@ -150,7 +154,8 @@ impl Player {
                         self.subtitles_body(&content, highlight, theme, keyboard, window, cx);
                     (content.title, width, body, None)
                 } else {
-                    let (list, sticky) = self.list_body(&content, id, highlight, theme, cx);
+                    let (list, sticky) =
+                        self.list_body(&content, id, highlight, theme, keyboard, cx);
                     (content.title, width, list.into_any_element(), sticky)
                 }
             }
@@ -159,7 +164,13 @@ impl Player {
             && more_below(&self.scrolls[id as usize]);
         let (x, opacity) = slide.map_or((0.0, 1.0), |(x, opacity)| (x * width, opacity));
         let detailed = matches!(id, PanelId::Settings | PanelId::Party);
-        let max_height = (if detailed { 548.0_f32 } else { 448.0 }).min(window_height - 160.0);
+        let tallest = match id {
+            // Room for a few people above a guest's offset and follow controls.
+            PanelId::Party => 720.0_f32,
+            PanelId::Settings => 548.0,
+            _ => 448.0,
+        };
+        let max_height = tallest.min(window_height - 160.0);
         let page = div()
             .id(("player-panel-page", id as usize))
             .role(gpui::Role::Dialog)
@@ -209,6 +220,7 @@ impl Player {
         id: PanelId,
         highlight: Option<usize>,
         theme: Theme,
+        keyboard: bool,
         cx: &mut Context<Self>,
     ) -> (Stateful<Div>, Option<Div>) {
         let items = content.items();
@@ -239,8 +251,11 @@ impl Player {
                     .into_any_element()
                 }
                 Item::Row(flat) => match content.row(flat) {
-                    Some(row) => self
-                        .option_row(row, flat, highlight == Some(flat), theme, cx)
+                    Some(row) => div()
+                        .child(self.option_row(row, flat, highlight == Some(flat), theme, cx))
+                        .when(row.confirm, |item| {
+                            item.child(self.copy_question(row.key, theme, keyboard, cx))
+                        })
                         .into_any_element(),
                     None => continue,
                 },
@@ -284,10 +299,16 @@ impl Player {
             }
         };
         let key = row.key;
+        // The reason a copy is ruled out stays readable while the rest of its row fades.
+        let ruled_out = row.disabled && row.reason.is_some();
+        let faded = if ruled_out { 0.5 } else { 1.0 };
         div()
             .id(("player-row", flat))
             .role(gpui::Role::RadioButton)
-            .aria_label(row.label.clone())
+            .aria_label(match &row.reason {
+                Some(reason) => format!("{}, {reason}", row.label),
+                None => row.label.clone(),
+            })
             .relative()
             .flex()
             .items_center()
@@ -295,12 +316,16 @@ impl Player {
             .min_h(px(44.0))
             .px(px(20.0))
             .py(px(8.0))
-            .when(row.selected, |element| element.bg(ink.opacity(0.1)))
-            .when(!row.selected, |element| {
+            .when(row.selected || row.confirm, |element| {
+                element.bg(ink.opacity(0.1))
+            })
+            .when(!row.selected && !row.confirm && !ruled_out, |element| {
                 element.hover(move |style| style.bg(ink.opacity(0.05)))
             })
             .when(row.disabled, |element| {
-                element.opacity(0.5).cursor_not_allowed()
+                element
+                    .when(!ruled_out, |element| element.opacity(0.5))
+                    .cursor_not_allowed()
             })
             .when(!row.disabled, |element| {
                 element
@@ -313,13 +338,22 @@ impl Player {
                 div()
                     .min_w_0()
                     .flex_1()
-                    .child(label_text(&row.label, row.multiline))
+                    .child(label_text(&row.label, row.multiline).opacity(faded))
+                    .when_some(row.reason.clone(), |column, reason| {
+                        column.child(
+                            div()
+                                .mt(px(2.0))
+                                .caption()
+                                .text_color(ink.opacity(0.85))
+                                .child(reason),
+                        )
+                    })
                     .when_some(row.description.clone(), |column, description| {
                         column.child(clamp(
                             div()
                                 .mt(px(2.0))
                                 .caption()
-                                .text_color(ink.opacity(0.55))
+                                .text_color(ink.opacity(0.55 * faded))
                                 .child(description),
                         ))
                     }),
@@ -340,6 +374,52 @@ impl Player {
             .when(highlighted, |element| {
                 element.child(div().absolute().inset_0().border_2().border_color(ink))
             })
+    }
+}
+
+impl Player {
+    /// Under a copy that may not line up: what that means, and the two ways on.
+    fn copy_question(
+        &self,
+        key: RowKey,
+        theme: Theme,
+        keyboard: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .px(px(20.0))
+            .pb(px(12.0))
+            .bg(theme.ink.opacity(0.1))
+            .child(div().caption().text_color(theme.ink.opacity(0.85)).child(
+                "It may run ahead of or behind the host. You can adjust Playback offset \
+                         in Watch party.",
+            ))
+            .child(
+                div()
+                    .mt(px(8.0))
+                    .flex()
+                    .gap(px(8.0))
+                    .child(
+                        Button::primary("copy-play", "Play this copy")
+                            .compact()
+                            .reduced_motion(self.reduced)
+                            .focus(&self.focus.pool[slot::COPY_PLAY], keyboard)
+                            .on_click(cx.listener(move |player, _, window, cx| {
+                                player.select_row(key, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::glass("copy-cancel", "Cancel")
+                            .compact()
+                            .reduced_motion(self.reduced)
+                            .focus(&self.focus.pool[slot::COPY_CANCEL], keyboard)
+                            .on_click(cx.listener(|player, _, window, cx| {
+                                player.party_ui.ask = None;
+                                window.focus(&player.focus.panel, cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
     }
 }
 

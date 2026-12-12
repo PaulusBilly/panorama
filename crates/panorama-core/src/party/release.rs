@@ -2,6 +2,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use super::compatibility::{Compatibility, ReleaseMetadata};
 use crate::{
     addons::{StreamGroup, StreamSource, StreamState},
     torrent::TorrentSource,
@@ -48,30 +49,15 @@ impl PartyRelease {
     }
 }
 
-/// The member's own copy of `release` as `(group, stream, exact)`. A torrent matches from any
-/// addon, then the same addon's stream with the same label; the same addon's binge group is
-/// the inexact last resort.
-pub fn find(release: &PartyRelease, groups: &[StreamGroup]) -> Option<(usize, usize, bool)> {
-    let in_addon = |(_, _, group, _): &Candidate| manifest_id(group) == release.addon;
-    let exact = release
-        .torrent
-        .as_ref()
-        .and_then(|torrent| {
-            ready(groups).find(|(.., source)| torrent_of(source).as_ref() == Some(torrent))
-        })
-        .or_else(|| {
-            ready(groups)
-                .filter(in_addon)
-                .find(|(.., source)| label(source) == release.label)
-        });
-    if let Some((group, stream, ..)) = exact {
-        return Some((group, stream, true));
-    }
-    let binge = release.binge_group.as_deref()?;
+/// The member's own copy of exactly the host's file, as `(group, stream)`. Anything less
+/// certain is the member's to pick.
+pub fn find_exact(release: &PartyRelease, groups: &[StreamGroup]) -> Option<(usize, usize)> {
+    let host = ReleaseMetadata::from(release);
     ready(groups)
-        .filter(in_addon)
-        .find(|(.., source)| source.stream.behavior_hints.binge_group.as_deref() == Some(binge))
-        .map(|(group, stream, ..)| (group, stream, false))
+        .find(|(.., group, source)| {
+            ReleaseMetadata::of(group, source).against(&host) == Compatibility::Exact
+        })
+        .map(|(group, stream, ..)| (group, stream))
 }
 
 type Candidate<'a> = (usize, usize, &'a StreamGroup, &'a StreamSource);

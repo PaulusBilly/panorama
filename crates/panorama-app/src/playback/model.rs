@@ -1,7 +1,7 @@
 use super::runtime::RuntimeProblem;
 pub use super::selection::SourceRef;
 pub use super::torrent_ui::TorrentHealth;
-use panorama_mpv::{EndReason, MpvError, PlayerEvent, TrackKind};
+use panorama_mpv::{EndReason, MpvError, PlayerEvent, SoundProblem, TrackKind};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Stage {
@@ -15,6 +15,8 @@ pub enum PlaybackError {
     Runtime(RuntimeProblem),
     /// None of the addons had a playable source for the film.
     NoSource,
+    /// A party guest has copies, but none certain to be the host's.
+    ChooseCopy,
     SourceUnavailable,
     SourceExpired,
     RateLimited,
@@ -33,6 +35,7 @@ impl PlaybackError {
         match self {
             Self::Runtime(problem) => problem.message(),
             Self::NoSource => "None of your addons has a playable source for this film.",
+            Self::ChooseCopy => "Choose a copy to watch with the party.",
             Self::SourceUnavailable => "This source could not be played. Try another source.",
             Self::RateLimited => {
                 "The video provider is limiting requests. Wait a moment or choose another source."
@@ -132,6 +135,8 @@ pub struct PlaybackModel {
     pub subtitles: Vec<Track>,
     /// The cue now showing, sanitized (`sub-text`).
     pub cue: Option<String>,
+    /// Why a player asked to listen to this source can't.
+    pub deaf: Option<SoundProblem>,
     /// Audio outputs mpv reported.
     pub devices: Vec<super::output::Device>,
     pub source: SourceRef,
@@ -250,6 +255,7 @@ impl PlaybackModel {
             audio: vec![],
             subtitles: vec![],
             cue: None,
+            deaf: None,
             devices: vec![],
             source,
             hwdec: None,
@@ -300,6 +306,7 @@ impl PlaybackModel {
                 self.audio.clear();
                 self.subtitles.clear();
                 self.cue = None;
+                self.deaf = None;
                 self.hwdec = None;
                 self.video_codec = None;
                 self.torrent = None;
@@ -370,6 +377,8 @@ impl PlaybackModel {
                 }
             }
             // No restart follows a refused seek; playback carries on from where it was.
+            PlayerEvent::SoundUnavailable(problem) => self.deaf = Some(problem),
+            PlayerEvent::Sound { .. } => self.deaf = None,
             PlayerEvent::SeekRefused => {
                 self.seek_pending = None;
                 self.held_cache = None;
