@@ -148,7 +148,7 @@ pub fn scrims(theme: Theme, col: Column, width: f32) -> Div {
         .absolute()
         .inset_0()
         .child(scrim(theme, Edge::Left, px(left), 0.92))
-        .child(scrim(theme, Edge::Bottom, relative(0.6), 1.0))
+        .child(scrim(theme, Edge::Bottom, relative(0.4), 1.0))
 }
 
 pub fn render(

@@ -25,8 +25,8 @@ impl Home {
         self.fold = hero::fold(view, row_height);
         let fold = self.fold;
         let hero_height = hero::height(view);
-        // The artwork fades out midway between the hero actions and the Continue heading.
-        let art_height = hero_height - hero::ROW_GAP / 2.0;
+        // The artwork fades out just behind the Continue heading.
+        let art_height = hero_height + hero::ROW_GAP / 2.0;
         let top = hero::scrolled(&self.scroll);
         let visible = view.active && top < fold;
         let film = lineup.hero.map(|hero| hero.film().clone());
