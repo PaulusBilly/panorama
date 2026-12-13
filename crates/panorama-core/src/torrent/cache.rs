@@ -107,15 +107,18 @@ impl Cache {
             })
     }
 
+    /// Stops the cache and deletes its blocks. The budget is given back even when deleting
+    /// fails: holding it would leave every later torrent short of room with the disk free,
+    /// and the next launch sweeps what this one left.
     pub fn retire(&self) -> Result<(), TorrentError> {
         let mut blocks = lock(&self.blocks);
         blocks.retired = true;
         blocks.files.clear();
-        self.owner.remove()?;
+        let removed = self.owner.remove();
         let mut budget = lock(&self.budget);
         budget.used = budget.used.saturating_sub(blocks.allocated);
         blocks.allocated = 0;
-        Ok(())
+        removed
     }
 
     fn read(&self, file: usize, mut offset: u64, mut buf: &mut [u8]) -> std::io::Result<()> {
@@ -216,20 +219,23 @@ impl Cache {
 
 #[derive(Clone)]
 pub(super) struct Factory(pub Arc<Cache>);
-pub(super) struct Storage(Mutex<Option<Arc<Cache>>>);
+/// One handle on a torrent's cache. librqbit takes the storage over whenever it pauses or
+/// resumes a torrent, while peers may still be delivering chunks through the old handle, so
+/// every handle stays usable: a write that arrives late lands in the cache instead of failing
+/// as a disk error, which librqbit treats as fatal and which stalled the stream for good.
+/// Only [`Cache::retire`] stops writes.
+pub(super) struct Storage(Arc<Cache>);
 
 impl Storage {
     fn cache(&self) -> anyhow::Result<Arc<Cache>> {
-        lock(&self.0)
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("torrent storage retired"))
+        Ok(self.0.clone())
     }
 }
 
 impl StorageFactory for Factory {
     type Storage = Storage;
     fn create(&self, _: &ManagedTorrentShared, _: &TorrentMetadata) -> anyhow::Result<Storage> {
-        Ok(Storage(Mutex::new(Some(self.0.clone()))))
+        Ok(Storage(self.0.clone()))
     }
     fn clone_box(&self) -> librqbit::storage::BoxStorageFactory {
         self.clone().boxed()
@@ -262,10 +268,7 @@ impl TorrentStorage for Storage {
         Ok(())
     }
     fn take(&self) -> anyhow::Result<Box<dyn TorrentStorage>> {
-        let cache = lock(&self.0)
-            .take()
-            .ok_or_else(|| anyhow::anyhow!("torrent storage already taken"))?;
-        Ok(Box::new(Self(Mutex::new(Some(cache)))))
+        Ok(Box::new(Self(self.0.clone())))
     }
 }
 
@@ -335,6 +338,85 @@ mod tests {
             budget.available(dir.path(), BLOCK + 1),
             Err(TorrentError::Disk(DiskError::Full))
         );
+    }
+
+    /// Fills a cache on the volume `PANORAMA_CACHE_PROBE_DIR` names, the way a torrent writes
+    /// pieces, and reports what each block physically took. Run on demand against real
+    /// volumes: `PANORAMA_CACHE_PROBE_DIR=/Volumes/X cargo test -p panorama-core
+    /// cache_probe -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a probe of a real volume, not a check"]
+    fn cache_probe() {
+        let root = PathBuf::from(std::env::var("PANORAMA_CACHE_PROBE_DIR").unwrap());
+        let dir = tempfile::tempdir_in(&root).unwrap();
+        let budget = Budget::new(dir.path(), BLOCK * 256).unwrap();
+        let granularity = lock(&budget).granularity;
+        let cache = Cache::new(dir.path().join("probe"), budget.clone()).unwrap();
+        let piece = vec![7u8; 16 * 1024];
+        let mut written = 0u64;
+        let outcome = (|| {
+            for index in 0..256u64 {
+                for part in 0..4u64 {
+                    cache.write(0, index * BLOCK + part * 16 * 1024, &piece)?;
+                }
+                written += 1;
+            }
+            Ok::<_, TorrentError>(())
+        })();
+        let sizes: std::collections::BTreeMap<u64, usize> = fs::read_dir(&cache.path)
+            .unwrap()
+            .map(|entry| {
+                File::open(entry.unwrap().path())
+                    .unwrap()
+                    .allocated_size()
+                    .unwrap()
+            })
+            .fold(Default::default(), |mut sizes, size| {
+                *sizes.entry(size).or_default() += 1;
+                sizes
+            });
+        println!(
+            "granularity {granularity}, charge {}, blocks written {written}/256, outcome {outcome:?}, physical sizes {sizes:?}",
+            lock(&budget).block_charge()
+        );
+        cache.retire().unwrap();
+    }
+
+    #[test]
+    fn a_chunk_arriving_after_a_pause_still_lands_in_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let budget = Budget::new(dir.path(), BLOCK * 4).unwrap();
+        let cache = Cache::new(dir.path().join("one"), budget).unwrap();
+        let before = Storage(cache.clone());
+        // Pausing hands the storage over; a peer's chunk still comes through the old handle.
+        let after = before.take().unwrap();
+        before.pwrite_all(0, 0, &[7; 16]).unwrap();
+        let mut read = [0; 16];
+        after.pread_exact(0, 0, &mut read).unwrap();
+        assert_eq!(read, [7; 16]);
+        assert_eq!(lock(&cache.error).clone(), None);
+        // Deleting the cache is what stops writes, through every handle.
+        cache.retire().unwrap();
+        assert!(before.pwrite_all(0, BLOCK, &[1]).is_err());
+        assert!(after.pwrite_all(0, BLOCK, &[1]).is_err());
+    }
+
+    #[test]
+    fn a_cache_that_cannot_be_deleted_still_gives_its_budget_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let budget = Budget::new(dir.path(), BLOCK * 4).unwrap();
+        let cache = Cache::new(dir.path().join("one"), budget.clone()).unwrap();
+        cache.write(0, 0, &[1]).unwrap();
+        assert_eq!(lock(&budget).used, BLOCK);
+        // Something else now sits where the cache was, so deleting it is refused.
+        fs::rename(&cache.path, dir.path().join("moved")).unwrap();
+        fs::create_dir(&cache.path).unwrap();
+        assert!(cache.retire().is_err());
+        assert_eq!(lock(&budget).used, 0);
+        let next = Cache::new(dir.path().join("two"), budget.clone()).unwrap();
+        for index in 0..4 {
+            next.write(0, index * BLOCK, &[1]).unwrap();
+        }
     }
 
     #[test]

@@ -200,7 +200,7 @@ Keep the invitation routes and temporary storage separate from future account fe
 
 **Pass when** two guests can join immediately, one by code and one by link. Confirm that expired and revoked codes fail, link previews create no join requests, and taking the Worker offline leaves playback, party controls and full-length invites working.
 
-**Status, 13 December 2026: deployed at `https://panorama.pbilly.dev` and verified against the live service. Not yet in a release.**
+**Status, 13 December 2026: deployed at `https://panorama.pbilly.dev`, verified against the live service and shipped in v0.3.0.**
 
 - **Worker** ([services/invites](services/invites/README.md)): one SQLite Durable Object. It stores the code, the host's endpoint ticket, a SHA-256 of the revoke token and timestamps, nothing else. Codes last 12 hours. Revoked and expired codes answer 410 for a further 24 hours, then 404. Rate limits are per hashed IP, with IPv6 counted by its /64: 20 creates an hour, 60 lookups and 60 revokes per 10 minutes. All clients together may create 600 an hour, and active invites are capped at 5,000. Revoking answers 403 for an unknown code as for a wrong token, so it can't probe for codes. The `/{code}` page never touches storage and has no script. Its **Open Panorama** button opens `panorama://join/{code}`. Observability is off. The page says room codes need Panorama 0.3 or newer. 25 Worker tests pass.
 - **Admission:** a code finds the host but never admits anyone. The guest sends `knock`, and the host sees **Let in** or **Turn away** in the lobby and in the player's party panel, with a toast in the player. Once let in, the guest receives the party secret (`pass`), so a dropped connection rejoins with the full invite and no second knock. The host checks the code itself, so **New code** or ending the party turns away old codes even if the Worker never heard the revoke. At most four knocks wait at once, and each gives up after two minutes. Someone turned away or left unanswered can't knock again from the same endpoint for two minutes. A knock's name never matches a member's or another knock's. No protocol version bump: v0.2.0 guests with full links are unaffected, and only knocking guests ever receive the new messages.
@@ -209,7 +209,6 @@ Keep the invitation routes and temporary storage separate from future account fe
 - **Live:** the Worker runs as a custom domain on the `pbilly.dev` zone. Against it, create, lookup, the invite page, a wrong-token revoke (403), revoke (204) and lookup after revoke (410) all answer correctly, with the page's CSP, `no-referrer` and `nosniff` headers in place. The end-to-end test passes against it too (`PANORAMA_TEST_INVITES_URL=https://panorama.pbilly.dev`).
 - **Review:** an independent Opus review (the same model family, not a different one) found no high-severity issues. Fixed after it: unique knock names, stricter invite-service URLs (the override works in debug builds only), each new code carries the endpoint's current ticket, a code that arrives after the party ended revokes itself, the guest keeps the room code it came by across rejoins, a host matches its own short link, door buttons lose focus when someone else moves into their row, the knock cooldown, and the Worker fixes above. A security review found nothing exploitable.
 - **Still open:**
-  - Ship it in a release (v0.3). Until then no app uses the live service.
   - A live two-machine run over the internet. Loopback skips the relays.
   - Keyboard focus across the new lobby buttons. Only checked in code.
   - Windows `panorama://join/` handling from a real browser click.
@@ -220,9 +219,46 @@ Keep the invitation routes and temporary storage separate from future account fe
 
 Compare [librqbit](crates/panorama-core/src/torrent/engine.rs) and [libtorrent-rasterbar](https://github.com/arvidn/libtorrent) against the same controlled swarm and files. Test time-critical piece deadlines around the playhead, missing peers, seeks and bandwidth limits. Measure startup, stalls, recovery, discarded bytes, CPU and memory. Include C++ bindings, licensing, packaging and update costs on both platforms. Prefer shipping one engine.
 
+**Decision, 13 December 2026: keep librqbit. After three fixes to how Panorama drives it, it started faster than libtorrent in every scenario and finished every run. libtorrent seeks faster, but not by enough to justify a C++ engine.**
+
+- **Bench** ([spikes/torrent-bench](spikes/torrent-bench)): four local libtorrent seeders and a loopback tracker serve a 1 GiB file to a player emulator reading at 1 MB/s. librqbit runs through Panorama's real `TorrentEngine` and HTTP route. libtorrent runs through a Python client with streaming deadlines; serving its HTTP costs 0.1 s. Six scenarios: plain playback, seeks, half the peers killed, cancel, a scarce swarm (4 × 325 kB/s) and a 25 Mbit link. Three repeats each at `BENCH_SCALE=0.3`, all on one Mac.
+- **Results** (median time to first frame; stalls are totals over three runs):
+
+  | Scenario | librqbit | libtorrent |
+  |---|---|---|
+  | Playback | 4.1 s | 6.5 s |
+  | Seeks (recovery per seek) | 4.0 s (5.0–6.5 s) | 6.5 s (3.0–3.5 s) |
+  | Half the peers killed | 4.0 s | 7.5 s |
+  | Cancel | 4.0 s | 7.0 s |
+  | Scarce swarm | 8.1 s, 3 stalls, 2.0 s | 11.5 s, no stalls |
+  | 25 Mbit link | 4.6 s | 6.1 s |
+
+  librqbit peaked at 15 MB of memory against libtorrent's 45 MB, but used 2–4× the CPU (2–5 s per run). Both downloaded 1.4–2.8× the bytes the player read. libtorrent without our deadline tuning took 12–15 s to start and never recovered from a seek.
+- **Fixes found by the bench** (in `torrent/`): 18 of the first 41 librqbit runs froze or never started. Three causes, each confirmed in librqbit's own log:
+  - Pausing hands librqbit a new storage handle, and chunks still arriving through the old one failed as a fatal disk error. Storage handles now share one cache, and only retiring the cache stops writes.
+  - Pausing while chunks are in flight drops them, and librqbit then never requests those pieces again. The torrent now pauses only after 3 seconds without a reader (`IDLE_PAUSE_AFTER`), not between the opening probe and the player's first request, or between seeks.
+  - With no stream open and no file selected, librqbit treats the torrent as finished and disconnects every peer. Each torrent now holds one unread stream while a lease is open. It takes one of librqbit's 8 stream permits, so the reader limit drops to 7.
+  - Also fixed: a torrent cache that couldn't be deleted kept its share of the budget, so later streams reported a full cache; on exFAT and FAT32 drives, macOS's `._` companion files made deletion fail.
+  - librqbit moves from 9.0.1 to 9.1.0.
+- **Cost of switching:** libtorrent's BSD licence is fine, but it needs C++ with Boost and OpenSSL built for both platforms, and its Rust bindings are immature. That is a lot of packaging and upkeep for faster seeks.
+- **Still open:**
+  - librqbit takes 5–6.5 s to recover from a seek, against libtorrent's 3–3.5 s. Look at the readahead window first.
+  - The two librqbit bugs behind the pause fixes belong upstream.
+  - A full-length run (`BENCH_SCALE=1`, about 95 minutes) before relying on the stall numbers.
+
 ### 9 · Playback process isolation
 
 Prototype a separate libmpv worker only if crash reports justify it. Keep the interface, source selection, progress and party connection in Panorama. Test worker termination during playback and seeking. Restore the same copy, position, tracks and party state without leaking URLs through process arguments. Compare launch time, memory, window embedding, input latency and shutdown cleanup before deciding whether to ship it.
+
+**Decision, 13 December 2026: no-go for now. Nothing yet shows a crash or hang that a separate player process would prevent.**
+
+- **Evidence.** Sentry misses native crashes, so the check used macOS's own crash reports, which catch every crash in the process, libmpv included. This Mac has seven Panorama reports from 11–13 December, all from development builds. All seven are Rust panics in the interface on the main thread, and none is in libmpv:
+  - Two were the deliberate test panic from the Phase 6.5 reporting check.
+  - One read the party lobby while it was updating (`finish_party_lobby`). The current code no longer reads it there.
+  - Three were GPUI's debug-only assertion against setting hover twice in Settings → `options`. The current code no longer does that, and release builds skip the assertion.
+  - One panicked during a mouse click in a build from 11 December. macOS doesn't keep the panic message, and nothing more can be traced.
+- **Cost.** A worker process would need the video drawn across processes. Windows allows a child window from another process. macOS has no public way to embed another process's view, so frames would have to travel through shared IOSurfaces, which brings a renderer, HDR and latency risk of its own. Recovering the party, copy, position and tracks would add restart logic to every playback path.
+- **Revisit when** a crash report shows libmpv or a driver frame (macOS `.ips` with `libmpv`, a Windows Error Reporting entry for `panorama.exe` naming `libmpv-2.dll` or a GPU driver), or a reproducible hang in playback. After any crash or freeze on the Windows 10 PC, check Event Viewer → Windows Logs → Application for an **Application Error** or **Application Hang** entry for `panorama.exe`; it names the faulting module. Until then, fixing interface panics protects playback more cheaply.
 
 ### 10 · Panorama accounts and profiles
 

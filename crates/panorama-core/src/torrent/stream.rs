@@ -13,9 +13,19 @@ use std::{
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+/// How long a torrent keeps downloading after its last reader closes.
+/// Players drop and reopen readers between the opening probe and every seek;
+/// pausing in that gap discards chunks already in flight, and librqbit then
+/// never requests those pieces again, so the stream waits on them forever.
+pub(super) const IDLE_PAUSE_AFTER: Duration = Duration::from_secs(3);
+
+/// librqbit gives each open stream one of 8 permits; one goes to the anchor.
+const MAX_READERS: usize = 7;
+
 pub(super) struct Activity {
     pub opens: usize,
     pub last_used: Instant,
+    pub readers_left: Instant,
     pub last_progress: Instant,
     last_retry: Instant,
     previous_fetched: u64,
@@ -31,6 +41,12 @@ pub(super) struct Entry {
     pub control: tokio::sync::Mutex<()>,
     pub activity: Mutex<Activity>,
     pub selected: Mutex<HashSet<usize>>,
+    /// An unread librqbit stream held while any lease is open. With no
+    /// stream open and no file selected, librqbit treats the torrent as
+    /// finished and disconnects every peer, dropping pieces mid-transfer;
+    /// the gap between two player requests is enough to trigger that.
+    /// It takes one of librqbit's stream permits, hence `MAX_READERS`.
+    pub anchor: Mutex<Option<std::pin::Pin<Box<dyn MediaRead>>>>,
     read_files: Mutex<HashMap<usize, usize>>,
     refresh: AtomicBool,
 }
@@ -49,11 +65,13 @@ impl Entry {
             readers: AtomicUsize::new(0),
             control: tokio::sync::Mutex::new(()),
             selected: Mutex::new(HashSet::from([index])),
+            anchor: Mutex::new(None),
             read_files: Mutex::new(HashMap::new()),
             refresh: AtomicBool::new(false),
             activity: Mutex::new(Activity {
                 opens: 0,
                 last_used: Instant::now(),
+                readers_left: Instant::now(),
                 last_progress: Instant::now(),
                 last_retry: Instant::now(),
                 previous_fetched: 0,
@@ -168,9 +186,10 @@ impl Entry {
         {
             let stats = self.snapshot();
             let inactive = self.readers.load(Ordering::Acquire) == 0;
+            let idle = inactive && lock(&self.activity).readers_left.elapsed() >= IDLE_PAUSE_AFTER;
             let refresh = self.refresh.load(Ordering::Acquire);
             if let Some(session) = self.session.upgrade() {
-                if (inactive || stats.error.is_some()) && !self.torrent.is_paused() {
+                if (idle || stats.error.is_some()) && !self.torrent.is_paused() {
                     let _ = session.pause(&self.torrent).await;
                     self.refresh.store(false, Ordering::Release);
                 } else if refresh && (stats.peers_live > 0 || stats.peers_connecting > 0) {
@@ -239,7 +258,7 @@ impl Entry {
         if let Some(error) = self.snapshot().error {
             return Err(error);
         }
-        if self.readers.load(Ordering::Acquire) >= 8 {
+        if self.readers.load(Ordering::Acquire) >= MAX_READERS {
             return Err(TorrentError::Engine);
         }
         let session = self.session.upgrade().ok_or(TorrentError::Cancelled)?;
@@ -287,8 +306,11 @@ impl Drop for Reader {
                 files.remove(&self.index);
             }
         }
+        drop(files);
         if self.entry.readers.fetch_sub(1, Ordering::AcqRel) > 1 {
             self.entry.refresh.store(true, Ordering::Release);
+        } else {
+            lock(&self.entry.activity).readers_left = Instant::now();
         }
     }
 }

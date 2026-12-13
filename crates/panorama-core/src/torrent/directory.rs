@@ -265,7 +265,12 @@ impl Directory {
         for entry in self.dir.entries()? {
             let entry = entry?;
             let name = entry.file_name();
-            let metadata = self.dir.symlink_metadata(&name)?;
+            // On exFAT and FAT, macOS keeps a file's attributes in a `._` companion and
+            // deletes it with the file, so an entry listed a moment ago may be gone already.
+            let metadata = match self.dir.symlink_metadata(&name) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                metadata => metadata?,
+            };
             reject_link(&metadata)?;
             if metadata.is_dir() {
                 let child = Self::open(self.dir.try_clone()?, name)?;
@@ -281,7 +286,10 @@ impl Directory {
                 drop(dir);
                 parent.remove_dir(name)?;
             } else {
-                self.dir.remove_file(name)?;
+                match self.dir.remove_file(name) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    removed => removed?,
+                }
             }
         }
         Ok(())

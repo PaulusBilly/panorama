@@ -39,7 +39,7 @@ http-body-util = "=0.1.5"
 bytes = "=1.12.1"
 httpdate = "=1.0.3"
 fs4 = { version = "=0.13.1", default-features = false, features = ["sync"] }
-librqbit = { version = "=9.0.1", default-features = false, features = ["rust-tls"] }
+librqbit = { version = "=9.1.0", default-features = false, features = ["rust-tls"] }
 tokio-util = { version = "=0.7.20", features = ["rt"] }
 cap-std = "=4.0.3"
 cap-primitives = "=4.0.3"

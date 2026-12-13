@@ -227,6 +227,15 @@ pub(super) async fn open(
         .map_err(|_| TorrentError::NoPeers)??;
     let mut first = [0; 1];
     let result = timeout_at(payload_deadline, reader.inner.read_exact(&mut first)).await;
+    if result.as_ref().is_ok_and(|read| read.is_ok()) && lock(&entry.anchor).is_none() {
+        let anchor = entry
+            .torrent
+            .clone()
+            .stream(index)
+            .await
+            .map_err(|_| TorrentError::Engine)?;
+        lock(&entry.anchor).get_or_insert(Box::pin(anchor));
+    }
     drop(reader);
     entry.monitor(shared.options.no_peers_timeout).await;
     match result {

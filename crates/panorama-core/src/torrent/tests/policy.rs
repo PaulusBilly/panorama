@@ -11,6 +11,12 @@ async fn stream_queue_lookahead_and_no_reader_pause() {
     let (source, data) = swarm.video("window.mp4", 64 * 1024 * 1024).await;
     let engine = swarm.engine(swarm.dir.path().join("cache"), 64 * 1024 * 1024);
     let stream = engine.open(source, CancellationToken::new()).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(
+        stream.stats().peers_live > 0,
+        "peers must stay connected between the opening probe and the first request: {:?}",
+        stream.stats()
+    );
     let host = engine.host_for_test().await;
     let entry = stream.playback.entry.clone();
     let index = stream.playback.index;
@@ -76,7 +82,12 @@ async fn stream_queue_lookahead_and_no_reader_pause() {
     assert_eq!(after.downloaded_bytes, before.downloaded_bytes);
     assert!(after.error.is_none());
     drop(reader);
-    timeout(Duration::from_secs(1), async {
+    tokio::time::sleep(stream::IDLE_PAUSE_AFTER / 2).await;
+    assert!(
+        !stream.playback.entry.torrent.is_paused(),
+        "a reader gap shorter than the grace period must not pause"
+    );
+    timeout(stream::IDLE_PAUSE_AFTER, async {
         while !stream.playback.entry.torrent.is_paused() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -212,6 +223,7 @@ async fn cancellation_invalidates_the_returned_lease() {
     .unwrap();
     assert_eq!(get(&stream.url, None, None).await.0, 404);
     assert!(stream.playback.entry.torrent.is_paused());
+    assert!(lock(&stream.playback.entry.anchor).is_none());
     engine.shutdown().await.unwrap();
     stream.close().await.unwrap();
     swarm.seeder.stop().await;

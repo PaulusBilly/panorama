@@ -1,0 +1,25 @@
+# Standalone on purpose: its own workspace and lock, so it never touches the app's build.
+[workspace]
+
+[package]
+name = "torrent-bench"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+# Under test: the app's own engine (policy layer, cache storage, loopback HTTP), unmodified.
+panorama-core = { path = "../../crates/panorama-core" }
+# At the app's versions.
+tokio = { version = "=1.53.2", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util", "io-std"] }
+serde_json = "=1.0.151"
+# Diagnostics only: librqbit's own log, written when RQBIT_TRACE names a file.
+tracing-subscriber = { version = "=0.3.23", features = ["env-filter", "fmt"] }
+
+# Same patch as the app workspace, or stremio-core's flate2 pin fails to resolve.
+[patch."https://github.com/Stremio/stremio-core"]
+stremio-watched-bitfield = { path = "../../vendor/stremio-watched-bitfield" }
+
+[profile.release]
+debug = false
