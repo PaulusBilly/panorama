@@ -4,8 +4,7 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-27",
   "workers_dev": false,
-  // Uncomment when deploying (Billy's approval first). Adds the custom domain.
-  // "routes": [{ "pattern": "panorama.pbilly.dev", "custom_domain": true }],
+  "routes": [{ "pattern": "panorama.pbilly.dev", "custom_domain": true }],
   "durable_objects": {
     "bindings": [{ "name": "INVITES", "class_name": "InviteRegistry" }]
   },

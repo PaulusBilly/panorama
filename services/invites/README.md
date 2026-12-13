@@ -52,8 +52,7 @@ npm run dev        # wrangler dev on http://localhost:8787
 
 ```sh
 npx wrangler login
-# In wrangler.jsonc, uncomment the "routes" entry for panorama.pbilly.dev.
 npm run deploy
 ```
 
-The custom-domain route needs the `pbilly.dev` zone on the same Cloudflare account. SQLite-backed Durable Objects work on the free plan.
+Deploys serve `panorama.pbilly.dev` as a custom domain, which needs the `pbilly.dev` zone on the same Cloudflare account. SQLite-backed Durable Objects work on the free plan.
