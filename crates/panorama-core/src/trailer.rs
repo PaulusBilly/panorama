@@ -37,10 +37,10 @@ const MAX_BODY: usize = 2 * 1024 * 1024;
 /// Where a clip starts, as a share of the trailer: past the rating card and studio logos that
 /// trailers open on.
 const START_SHARE: f64 = 0.08;
-/// Widest stream taken. Clips are drawn at no more than 1080p, so wider streams add only
-/// download and decoding; a 1440p stream drawn down is still the sharpest picture, since
-/// YouTube gives it several times the bitrate of its 1080p ones.
-const MAX_STREAM_WIDTH: u32 = 2560;
+/// Widest stream taken, matching the 720p clips are drawn at. Trailers decode in software
+/// behind the interface; a 1440p stream cost about a full core on an M1 for the 30 seconds
+/// a trailer plays, and a 720p one about half that.
+const MAX_STREAM_WIDTH: u32 = 1280;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TrailerError {
@@ -522,13 +522,14 @@ https://evil.example/v360.m3u8
     }
 
     #[test]
-    fn the_best_stream_is_the_richest_up_to_1440p() {
-        // Not 4K (too wide), AV1 (not decoded) or another host, however rich.
+    fn the_best_stream_is_the_richest_up_to_720p() {
+        // Not 1080p or wider (more decoding than a 720p clip shows), AV1 (not decoded) or
+        // another host, however rich.
         assert_eq!(
             tail(best_variant(MASTER)).as_deref(),
-            Some("vp9-1440.m3u8@2560")
+            Some("v720.m3u8@1280")
         );
-        // Without VP9, H.264 1080p.
+        // Without VP9, still H.264 720p.
         let mut h264 = String::new();
         let mut lines = MASTER.lines();
         while let Some(line) = lines.next() {
@@ -538,10 +539,7 @@ https://evil.example/v360.m3u8
                 h264.push_str(&format!("{line}\n"));
             }
         }
-        assert_eq!(
-            tail(best_variant(&h264)).as_deref(),
-            Some("v1080.m3u8@1920")
-        );
+        assert_eq!(tail(best_variant(&h264)).as_deref(), Some("v720.m3u8@1280"));
         assert_eq!(best_variant("#EXTM3U\n"), None);
     }
 
@@ -750,7 +748,7 @@ https://rr1---sn-a.googlevideo.com/videoplayback/sq/3/x.ts
         let started = Instant::now();
         let clip = client.clip("movie", "tt1375666").await.unwrap();
         eprintln!("{:?} {}", started.elapsed(), clip.width);
-        assert!(clip.width >= 1920 && clip.width <= MAX_STREAM_WIDTH);
+        assert!(clip.width >= 854 && clip.width <= MAX_STREAM_WIDTH);
         // The first segment comes through the relay, fetched from YouTube.
         let base = Url::parse(&clip.playlist).unwrap();
         let playlist = reqwest::get(base.clone())

@@ -241,6 +241,11 @@ impl Args {
                     }
                     result.screenshot = Some(path.into());
                 }
+                "--route" => {
+                    let route = args.next().ok_or("--route needs a route")?;
+                    result.route =
+                        Route::parse(route.to_str().ok_or("Route must be valid Unicode")?)?;
+                }
                 "--size" => {
                     screenshot_options = true;
                     let size = args.next().ok_or("--size needs WxH")?;
@@ -613,6 +618,14 @@ mod tests {
         assert!(parse(&["--party-invite-file", "/tmp/invite"]).is_err());
         assert!(parse(&["--party-play", "home"]).is_err());
         assert!(parse(&["--party-name", " "]).is_err());
+    }
+    #[test]
+    fn a_route_opens_without_a_screenshot() {
+        let args = parse(&["--route", "film:tt0111161"]).unwrap();
+        assert_ne!(args.route, Route::Home);
+        assert!(args.screenshot.is_none());
+        assert!(parse(&["--route"]).is_err());
+        assert!(parse(&["--route", "nowhere"]).is_err());
     }
     #[test]
     fn an_opened_invite_link_joins_and_a_broken_one_still_opens() {

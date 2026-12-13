@@ -463,7 +463,9 @@ impl ImageCache {
     /// Cancel loads for cards that have left the virtualized visible range, and give their
     /// textures back from time to time.
     pub fn finish_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.drop_stale_loads() {
+        let retry = self.drop_stale_loads();
+        crate::debug::frames::note("images", &[("retry", retry)]);
+        if retry {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
         if self.swept.elapsed() >= SWEEP {

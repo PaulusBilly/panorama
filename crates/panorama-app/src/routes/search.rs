@@ -36,6 +36,7 @@ pub struct Search {
     /// Last submitted query; equals the route's query.
     query: String,
     grid: FilmGrid,
+    trailer_pacer: crate::trailer_preview::TrailerPacer,
     /// Films opened lately, shown while the field is empty; read again each time the page shows.
     recent: Vec<FilmDetails>,
     /// How many recent films the grid holds, or `None` when it holds search results.
@@ -105,6 +106,7 @@ impl Search {
             input,
             query,
             grid: FilmGrid::new(args.hover_first_card, cx),
+            trailer_pacer: Default::default(),
             recent: Vec::new(),
             showing_recent: None,
             recent_read: false,
@@ -472,6 +474,9 @@ impl Render for Search {
         {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
             window.request_animation_frame();
+        } else if self.grid.trailer_playing() {
+            self.trailer_pacer
+                .wake(window, cx, |view: &mut Self| &mut view.trailer_pacer);
         }
         div()
             .id(("search-scroll", self.id))

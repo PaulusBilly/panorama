@@ -1,5 +1,6 @@
 //! Debug capture and post-window diagnostics.
 // Window capture needs HWND and GDI calls; unsafe is confined to this boundary.
+pub mod frames;
 #[allow(unsafe_code)]
 pub mod screenshot;
 

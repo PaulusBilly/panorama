@@ -223,20 +223,33 @@ impl Render for Home {
             self.images
                 .update(cx, |images, cx| images.finish_frame(window, cx));
         }
-        let changing = self.switcher.moving(Instant::now(), view.reduced)
-            || (!view.reduced && self.images.read(cx).moving())
-            || self.grid.moving(view.reduced)
-            || self.row.moving(view.reduced)
-            || self.state.read(cx).loading
-            || self.args.bench_scroll
-            || self.debug_step < self.args.scroll.len()
-            || self.args.focus_first_card && !self.debug_focus;
+        let reasons = [
+            (
+                "switcher",
+                self.switcher.moving(Instant::now(), view.reduced),
+            ),
+            ("images", !view.reduced && self.images.read(cx).moving()),
+            ("grid", self.grid.moving(view.reduced)),
+            ("row", self.row.moving(view.reduced)),
+            ("loading", self.state.read(cx).loading),
+            (
+                "debug",
+                self.args.bench_scroll
+                    || self.debug_step < self.args.scroll.len()
+                    || self.args.focus_first_card && !self.debug_focus,
+            ),
+        ];
+        let changing = reasons.iter().any(|(_, held)| *held);
+        crate::debug::frames::note("home", &reasons);
         if changing {
             cx.on_next_frame(window, |home, window, cx| {
                 home.tick(window, cx);
                 cx.notify();
             });
             window.request_animation_frame();
+        } else if self.grid.trailer_playing() {
+            self.trailer_pacer
+                .wake(window, cx, |home: &mut Self| &mut home.trailer_pacer);
         }
         div()
             .id("home-scroll")

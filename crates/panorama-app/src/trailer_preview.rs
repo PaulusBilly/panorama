@@ -2,8 +2,8 @@
 //! it is under way by the time the preview lifts, and plays muted inside the lifted artwork,
 //! fading in over it at the first frame and back out after `PREVIEW_FOR`. Opening the film hands
 //! the playing clip on (see [`Handoff`]): it keeps playing as the card grows, then as the film
-//! page's banner, drawn at the banner's size. Every trailer streams at its best quality from the
-//! start, so the banner never has to swap streams. The artwork always stays underneath, so a
+//! page's banner, drawn at the banner's size. Every trailer streams at 720p from the start, so the
+//! banner never has to swap streams. The artwork always stays underneath, so a
 //! film without a trailer, or one YouTube refuses, looks exactly as it did.
 use crate::{
     services::{Job, Services},
@@ -175,9 +175,10 @@ impl TrailerPreview {
         }
     }
 
-    /// Frames are needed while the clip plays or fades.
+    /// Frames are needed at the display's rate only while the trailer fades. While it plays,
+    /// [`TrailerPacer`] redraws at the clip's rate instead.
     pub fn moving(&self, reduced: bool) -> bool {
-        self.playing() || self.fade.moving(Instant::now(), reduced)
+        self.fade.moving(Instant::now(), reduced)
     }
 
     /// The trailer over the artwork, `bounds` points and covering it; nothing before a frame.
@@ -298,6 +299,37 @@ impl Handoff {
     }
 }
 
+/// How often a view redraws for a playing trailer. Trailers run at 24 to 30 frames a second;
+/// redrawing at the display's rate instead lays out the whole window 60 or 144 times a second
+/// for nothing.
+pub const TRAILER_FRAME: Duration = Duration::from_millis(25);
+
+/// Redraws a view while its trailer plays, at the clip's rate rather than the display's.
+#[derive(Default)]
+pub struct TrailerPacer(Option<Task<()>>);
+
+impl TrailerPacer {
+    /// Redraw `TRAILER_FRAME` from now, unless a redraw is already on its way. `pacer` finds
+    /// this pacer in the view that owns it.
+    pub fn wake<V: 'static>(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<V>,
+        pacer: fn(&mut V) -> &mut TrailerPacer,
+    ) {
+        if self.0.is_some() {
+            return;
+        }
+        self.0 = Some(cx.spawn_in(window, async move |view, cx| {
+            cx.background_executor().timer(TRAILER_FRAME).await;
+            let _ = view.update(cx, |view, cx| {
+                pacer(view).0 = None;
+                cx.notify();
+            });
+        }));
+    }
+}
+
 /// The film page's banner trailer: the one handed on from the card that opened the page, or one
 /// of its own, played once per visit.
 #[derive(Default)]
@@ -358,6 +390,10 @@ impl BannerTrailer {
         self.trailer
             .as_ref()
             .is_some_and(|trailer| trailer.moving(reduced))
+    }
+
+    pub fn playing(&self) -> bool {
+        self.trailer.as_ref().is_some_and(TrailerPreview::playing)
     }
 
     pub fn layer(&self, bounds: (f32, f32), shown: f32, reduced: bool) -> Option<Div> {

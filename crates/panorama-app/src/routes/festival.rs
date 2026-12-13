@@ -69,6 +69,7 @@ pub struct Festival {
     /// Cards already found in the addons.
     found: HashMap<usize, FilmDetails>,
     grid: FilmGrid,
+    trailer_pacer: crate::trailer_preview::TrailerPacer,
     scroll: ScrollHandle,
     images: Entity<ImageCache>,
     back: FocusHandle,
@@ -113,6 +114,7 @@ impl Festival {
             lookup: None,
             found: HashMap::new(),
             grid: FilmGrid::new(args.hover_first_card, cx),
+            trailer_pacer: Default::default(),
             scroll: ScrollHandle::new(),
             images,
             back: cx.focus_handle(),
@@ -862,6 +864,9 @@ impl Render for Festival {
         {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
             window.request_animation_frame();
+        } else if self.grid.trailer_playing() {
+            self.trailer_pacer
+                .wake(window, cx, |view: &mut Self| &mut view.trailer_pacer);
         }
         let status = match (self.opening(), self.loading) {
             (true, _) => "Finding this film in your addons".to_owned(),

@@ -61,6 +61,7 @@ pub struct Film {
     awards_expanded: std::collections::HashSet<usize>,
     /// The banner's trailer, handed on from the card that opened the page or its own.
     banner_trailer: crate::trailer_preview::BannerTrailer,
+    trailer_pacer: crate::trailer_preview::TrailerPacer,
     /// The title's own type, carried by every addon request for it.
     kind: Kind,
     /// What Play plays: the film, or an episode once a show's are known.
@@ -223,6 +224,7 @@ impl Film {
             award_more: vec![],
             awards_expanded,
             banner_trailer: Default::default(),
+            trailer_pacer: Default::default(),
             people_rail: Default::default(),
             account,
             installed,

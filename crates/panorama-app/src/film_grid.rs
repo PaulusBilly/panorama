@@ -254,16 +254,22 @@ impl FilmGrid {
         let fading = self
             .fading
             .is_some_and(|(_, tween)| tween.moving(now, reduced));
-        fading
-            || self
-                .trailer
-                .as_ref()
-                .is_some_and(|(_, trailer)| trailer.moving(reduced))
-            || match self.preview {
-                Preview::Closed => false,
-                Preview::Dwelling { .. } => true,
-                Preview::Open { tween, .. } => tween.moving(now, reduced),
-            }
+        let trailer = self
+            .trailer
+            .as_ref()
+            .is_some_and(|(_, trailer)| trailer.moving(reduced));
+        let (dwell, open) = match self.preview {
+            Preview::Closed => (false, false),
+            Preview::Dwelling { .. } => (true, false),
+            Preview::Open { tween, .. } => (false, tween.moving(now, reduced)),
+        };
+        fading || trailer || dwell || open
+    }
+    /// Whether a card's trailer is playing, which needs redraws at its own rate.
+    pub fn trailer_playing(&self) -> bool {
+        self.trailer
+            .as_ref()
+            .is_some_and(|(_, trailer)| trailer.playing())
     }
     /// Render the rows that intersect the viewport. `offset` is the grid's top edge relative to
     /// the viewport's; `skeletons` draws placeholder tiles while there are no films yet.

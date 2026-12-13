@@ -58,6 +58,19 @@ impl Render for AppShell {
         let capture_waiting = self.screenshot.is_some() && !self.capture_scheduled;
         let settling = self.zoom.is_some()
             || (self.state.read(cx).quiet.as_ref()).is_some_and(crate::zoom::Quiet::active);
+        crate::debug::frames::note(
+            "shell",
+            &[
+                ("menu", self.menu.moving(false)),
+                ("join", self.join.moving(false)),
+                ("capture", capture_waiting),
+                ("zoom", self.zoom.is_some()),
+                (
+                    "quiet",
+                    (self.state.read(cx).quiet.as_ref()).is_some_and(crate::zoom::Quiet::active),
+                ),
+            ],
+        );
         if moving || capture_waiting || settling {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
             window.request_animation_frame();

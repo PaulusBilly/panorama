@@ -383,17 +383,26 @@ impl Render for Film {
                 .update(cx, |images, cx| images.finish_frame(window, cx));
         }
         let holding = self.revealed.is_none() && self.launched.elapsed() < REVEAL_LIMIT;
-        if holding
-            || reveal < 1.0 && !view.reduced
-            || view.active && self.images.read(cx).moving()
-            || self.people_rail.moving(view.reduced)
-            || self.awards_rail.moving(view.reduced)
-            || self.episode_rail.moving(view.reduced)
-            || view.active && self.banner_trailer.moving(view.reduced)
-            || self.debug_step < self.args.scroll.len()
-        {
+        let reasons = [
+            ("holding", holding),
+            ("reveal", reveal < 1.0 && !view.reduced),
+            ("images", view.active && self.images.read(cx).moving()),
+            ("people", self.people_rail.moving(view.reduced)),
+            ("awards", self.awards_rail.moving(view.reduced)),
+            ("episodes", self.episode_rail.moving(view.reduced)),
+            (
+                "trailer",
+                view.active && self.banner_trailer.moving(view.reduced),
+            ),
+            ("debug", self.debug_step < self.args.scroll.len()),
+        ];
+        crate::debug::frames::note("film", &reasons);
+        if reasons.iter().any(|(_, held)| *held) {
             cx.on_next_frame(window, |film, window, cx| film.tick(window, cx));
             window.request_animation_frame();
+        } else if view.active && self.banner_trailer.playing() {
+            self.trailer_pacer
+                .wake(window, cx, |film: &mut Self| &mut film.trailer_pacer);
         }
         let scroller = div()
             .id("film-scroll")

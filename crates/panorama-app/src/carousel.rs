@@ -56,6 +56,11 @@ pub(crate) fn clamped(offset: gpui::Pixels, max: f32) -> f32 {
 }
 
 /// Where a row left at `position` comes to rest: the nearest item edge, `pitch` apart.
+/// Whether a row scrolled to `position` of `max` has more before and after what is shown.
+fn room(position: f32, max: f32) -> (bool, bool) {
+    (position > 1.0, position < max - 1.0)
+}
+
 fn rest(position: f32, pitch: f32) -> f32 {
     (position / pitch).round() * pitch
 }
@@ -123,12 +128,12 @@ impl Carousel {
 
     /// There is more of the row before what is shown.
     pub fn can_go_back(&self) -> bool {
-        self.position() > 1.0
+        room(self.position(), self.max()).0
     }
 
     /// There is more of the row after what is shown.
     pub fn can_go_forward(&self) -> bool {
-        self.position() < self.max() - 1.0
+        room(self.position(), self.max()).1
     }
 
     /// Page the row by as many whole items as fit in `span`, then rest on an item.
@@ -259,8 +264,10 @@ pub fn controls<V: 'static>(
 ) -> Div {
     let entity = cx.entity().downgrade();
     let dragging = carousel.dragging();
+    // What the render saw. Compare the laid-out row with this, not with the arrows: they stay
+    // hidden until the pointer comes, so against them a long row redrew on every frame.
+    let seen = (carousel.can_go_back(), carousel.can_go_forward());
     let arrows = [false, true].map(|forward| carousel.arrow(forward, view.reduced));
-    let (back, forward) = (arrows[0].1, arrows[1].1);
     let scroll = carousel.scroll.clone();
     let row = row
         .capture_any_mouse_down(cx.listener(move |view, event: &MouseDownEvent, _, cx| {
@@ -277,8 +284,7 @@ pub fn controls<V: 'static>(
                 move |_, _, window, cx| {
                     // The arrows follow the laid-out row, which can change without a render.
                     let max = f32::from(scroll.max_offset().x).max(0.0);
-                    let position = clamped(scroll.offset().x, max);
-                    if (position > 1.0, position < max - 1.0) != (back, forward) {
+                    if room(clamped(scroll.offset().x, max), max) != seen {
                         let entity = entity.clone();
                         cx.defer(move |cx| {
                             entity.update(cx, |_, cx| cx.notify()).ok();
@@ -471,7 +477,27 @@ pub fn controls<V: 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Carousel, clamped, landing, rest};
+    use super::{Carousel, clamped, landing, rest, room};
+
+    #[test]
+    fn a_long_row_without_the_pointer_settles_after_one_redraw() {
+        // Room ahead, none behind, and the arrows hidden because the pointer is elsewhere.
+        let laid_out = room(0.0, 900.0);
+        assert_eq!(laid_out, (false, true));
+        let mut row = Carousel::default();
+        row.settle(100.0, true);
+        let arrows = (row.arrow(false, true).1, row.arrow(true, true).1);
+        assert_ne!(
+            laid_out, arrows,
+            "checking against the arrows would ask for a frame every frame"
+        );
+        // The paint-time check compares like with like, so once a render has seen the room it
+        // asks for nothing more.
+        assert_eq!(room(0.0, 900.0), laid_out);
+        assert_eq!(room(450.0, 900.0), (true, true));
+        assert_eq!(room(900.0, 900.0), (true, false));
+        assert_eq!(room(0.0, 0.0), (false, false));
+    }
 
     #[test]
     fn a_swipe_past_either_end_reads_as_the_end_until_layout_clamps_it() {
