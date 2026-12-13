@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "panorama-invites",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-27",
+  "workers_dev": false,
+  // Uncomment when deploying (Billy's approval first). Adds the custom domain.
+  // "routes": [{ "pattern": "panorama.pbilly.dev", "custom_domain": true }],
+  "durable_objects": {
+    "bindings": [{ "name": "INVITES", "class_name": "InviteRegistry" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["InviteRegistry"] }],
+  // No request logging: the Worker must never record IPs, tickets or codes.
+  "observability": { "enabled": false }
+}

@@ -14,8 +14,11 @@ use crate::playback::{
 };
 use panorama_core::{
     party::{
-        Action, ByeReason, Gate, HostSettings, MemberState, MemberView, Notice, NoticeKind,
-        PartyMedia, SoundMatch, is_hidden_char,
+        Action, ByeReason, Gate, HostSettings, Knock, MemberState, MemberView, Notice, NoticeKind,
+        PartyMedia, SoundMatch,
+        code::RoomCode,
+        invites::ServiceError,
+        is_hidden_char,
         transport::{PathKind, TransportError},
     },
     store::{Key, Store},
@@ -81,6 +84,19 @@ pub struct PartyView {
     pub wants_sound: bool,
     /// Host: the party is paused only until those it waits for are ready.
     pub resumes: bool,
+    /// Host: the room code friends can type instead of the full invite.
+    pub code: Option<ShortCode>,
+    /// Host: who used the room code and waits to be let in, first knock first.
+    pub knocks: Vec<Knock>,
+}
+
+/// The host's room code, from the invite service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShortCode {
+    Creating,
+    Ready(RoomCode),
+    /// The service didn't answer: the full invite still works.
+    Unavailable,
 }
 
 /// Whether this person's subtitles and audio follow the host's. Kept per install.
@@ -146,6 +162,8 @@ pub enum Link {
     Starting,
     /// Dialing the host and waiting for its welcome.
     Connecting,
+    /// Member: reached the host by room code, waiting for the host to let them in.
+    Knocking,
     Live,
     Ended(EndReason),
 }
@@ -161,6 +179,8 @@ pub enum EndReason {
     /// The connection dropped and this window is about to join again on its own.
     Reconnecting,
     Failed(TransportError),
+    /// The room code didn't lead to a party.
+    Code(ServiceError),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -175,6 +195,22 @@ pub struct RosterRow {
 pub struct NoticeEntry {
     pub notice: Notice,
     pub at: Instant,
+}
+
+/// Made-up room code and knock for preview captures.
+pub(crate) fn preview_door(view: &mut PartyView) {
+    if view.is_host() {
+        view.code = RoomCode::parse("K7MP4XQR").map(ShortCode::Ready);
+        let name = if crate::fixtures::worst() {
+            "Maximiliana Wolfeschlegelstein"
+        } else {
+            "Jordan"
+        };
+        view.knocks = vec![Knock {
+            conn: panorama_core::party::ConnId(9),
+            name: name.into(),
+        }];
+    }
 }
 
 /// The invite link. Its secret lets anyone join, so it never prints.
@@ -217,11 +253,38 @@ impl PartyView {
             sound_epoch: 0,
             wants_sound: false,
             resumes: false,
+            code: None,
+            knocks: Vec::new(),
         }
     }
 
     pub fn is_host(&self) -> bool {
         matches!(self.role, Role::Host { .. })
+    }
+
+    /// Host: what Copy invite link copies. The short link once the room code is ready, the
+    /// full invite when the invite service didn't answer, and nothing while either is coming.
+    pub fn share_link(&self) -> Option<String> {
+        let Role::Host {
+            invite: Some(invite),
+            ..
+        } = &self.role
+        else {
+            return None;
+        };
+        match self.code {
+            Some(ShortCode::Creating) => None,
+            Some(ShortCode::Ready(code)) => Some(code.short_link()),
+            Some(ShortCode::Unavailable) | None => Some(invite.as_str().to_owned()),
+        }
+    }
+
+    /// Host: the room code, once the invite service issued it.
+    pub fn room_code(&self) -> Option<RoomCode> {
+        match self.code {
+            Some(ShortCode::Ready(code)) if self.is_host() => Some(code),
+            _ => None,
+        }
     }
 
     pub fn ended(&self) -> Option<EndReason> {
@@ -390,6 +453,25 @@ pub(crate) fn ended_text(reason: EndReason, host: bool) -> &'static str {
         }
         EndReason::Bye(panorama_core::party::ByeReason::Kicked) => {
             "The host removed you from the party."
+        }
+        EndReason::Bye(ByeReason::Denied) => "The host didn't let you in.",
+        EndReason::Bye(ByeReason::BadCode) => {
+            "That room code doesn't work any more. Ask the host for a new one."
+        }
+        EndReason::Bye(ByeReason::Unanswered) => {
+            "The host didn't answer. Try again, or ask them to let you in."
+        }
+        EndReason::Code(ServiceError::NotFound) => {
+            "No party has that code. Check it with whoever invited you."
+        }
+        EndReason::Code(ServiceError::Gone) => {
+            "That room code has expired. Ask the host for a new one."
+        }
+        EndReason::Code(ServiceError::RateLimited) => {
+            "Too many tries. Wait a few minutes, then try the code again."
+        }
+        EndReason::Code(ServiceError::Unavailable | ServiceError::Offline) => {
+            "Couldn't look up the room code. Ask the host for the full invite link instead."
         }
         EndReason::Lost => "Lost the connection to the host. You can keep watching.",
         EndReason::Reconnecting => "Lost the connection to the host. Reconnecting…",

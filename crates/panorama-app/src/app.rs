@@ -309,7 +309,7 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), panorama_core::party::transport::InviteError> {
-        panorama_core::party::transport::parse_invite(invite)?;
+        panorama_core::party::transport::parse_join(invite)?;
         if self.state.read(cx).closing {
             return Ok(());
         }
@@ -383,7 +383,7 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), panorama_core::party::transport::InviteError> {
-        panorama_core::party::transport::parse_invite(invite)?;
+        panorama_core::party::transport::parse_join(invite)?;
         self.leave_party_route(window, cx);
         self.state
             .update(cx, |state, cx| state.join_party(invite, name, cx))?;

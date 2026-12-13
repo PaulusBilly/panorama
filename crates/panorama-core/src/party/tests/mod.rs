@@ -4,6 +4,7 @@ use crate::addons::Kind;
 mod clock;
 mod drift;
 mod host;
+mod knock;
 mod member;
 mod protocol;
 mod release;

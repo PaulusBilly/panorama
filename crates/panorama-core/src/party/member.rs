@@ -2,6 +2,7 @@ use super::{
     PROTOCOL_VERSION,
     align::{Aligner, SoundMatch},
     clock::ClockSync,
+    code::RoomCode,
     drift::{Correction, SEEK_COOLDOWN_MS, SEEK_LEAD, correct},
     offset::TimelineOffset,
     protocol::{
@@ -80,6 +81,10 @@ pub enum MemberOutput {
     Welcomed {
         member_id: u32,
     },
+    /// The host has the knock and has yet to answer it.
+    Knocked,
+    /// Let in by room code: the party secret, to rejoin with if the connection drops.
+    Pass(PartySecret),
     /// Open this media paused; the party's state follows.
     Load(PartyMedia),
     SetPaused(bool),
@@ -108,7 +113,7 @@ pub enum MemberOutput {
 #[derive(Debug)]
 pub struct MemberSession {
     name: String,
-    secret: PartySecret,
+    entry: Entry,
     link: Link,
     clock: ClockSync,
     pings: Pings,
@@ -220,12 +225,30 @@ struct Reported {
     at_ms: i64,
 }
 
+/// How this member gets in.
+#[derive(Clone, Debug)]
+enum Entry {
+    /// The secret from a full invite: straight in.
+    Secret(PartySecret),
+    /// A room code: in once the host says so.
+    Code(RoomCode),
+}
+
 impl MemberSession {
     /// `secret` comes from the invite.
     pub fn new(name: String, secret: PartySecret) -> Self {
+        Self::entering(name, Entry::Secret(secret))
+    }
+
+    /// Joins by room code: the host lets this member in, or turns it away.
+    pub fn with_code(name: String, code: RoomCode) -> Self {
+        Self::entering(name, Entry::Code(code))
+    }
+
+    fn entering(name: String, entry: Entry) -> Self {
         Self {
             name,
-            secret,
+            entry,
             link: Link::Idle,
             clock: ClockSync::new(),
             pings: Pings::default(),
@@ -275,10 +298,19 @@ impl MemberSession {
             MemberInput::Start if self.link == Link::Idle => {
                 self.link = Link::Joining;
                 self.pings.window_from = now_ms;
-                out.push(MemberOutput::Send(Up::Hello {
-                    name: self.name.clone(),
-                    version: PROTOCOL_VERSION,
-                    secret: self.secret.clone(),
+                let name = self.name.clone();
+                let version = PROTOCOL_VERSION;
+                out.push(MemberOutput::Send(match &self.entry {
+                    Entry::Secret(secret) => Up::Hello {
+                        name,
+                        version,
+                        secret: secret.clone(),
+                    },
+                    Entry::Code(code) => Up::Knock {
+                        name,
+                        version,
+                        code: *code,
+                    },
                 }));
             }
             MemberInput::Start => {}
@@ -414,6 +446,16 @@ impl MemberSession {
                     if self.listens {
                         out.push(MemberOutput::Send(Up::Listen { on: true }));
                     }
+                }
+            }
+            Down::Pass { secret } => {
+                if self.link == Link::Joined && matches!(self.entry, Entry::Code(_)) {
+                    out.push(MemberOutput::Pass(secret));
+                }
+            }
+            Down::Knocked => {
+                if self.link == Link::Joining {
+                    out.push(MemberOutput::Knocked);
                 }
             }
             Down::Pong {

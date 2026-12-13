@@ -1,7 +1,7 @@
 //! The party's network side, on the services runtime. One task owns the endpoint and the
 //! session; each connection has a reader task and a writer task. The GPUI side talks to it
 //! through [`Input`] and hears back through [`Event`]. Dropping the inputs leaves the party.
-use super::{EndReason, InviteLink, Link, PartySync, PartyView, Role, RosterRow, trace};
+use super::{EndReason, InviteLink, Link, PartySync, PartyView, Role, RosterRow, ShortCode, trace};
 use crate::playback::{
     host::Command,
     report::{self, Reports},
@@ -9,20 +9,24 @@ use crate::playback::{
 use futures::channel::mpsc as gpui_mpsc;
 use panorama_core::{
     party::{
-        Action, ConnId, Down, HostInput, HostOutput, HostSession, HostSettings, MAX_MEMBERS,
-        MemberInput, MemberOutput, MemberSession, MemberState, MemberView, Notice, NoticeKind,
-        PartyMedia, PlaybackState, Problem, SoundBatch, TimelineOffset, TrackChoice, decode_down,
-        decode_up, encode,
+        Action, ByeReason, ConnId, Down, HostInput, HostOutput, HostSession, HostSettings,
+        MAX_MEMBERS, MemberInput, MemberOutput, MemberSession, MemberState, MemberView, Notice,
+        NoticeKind, PartyMedia, PlaybackState, Problem, SoundBatch, TimelineOffset, TrackChoice,
+        decode_down, decode_up, encode,
+        invites::{InviteService, Issued, ServiceError},
         transport::{
-            Invite, PartyConn, PartyEndpoint, PartyPath, PartyReceiver, PartySecret, PartySender,
-            TransportError,
+            Join, PartyConn, PartyEndpoint, PartyPath, PartyReceiver, PartySecret, PartySender,
+            TransportError, invite_link, parse_ticket,
         },
     },
     store::{Key, Store},
 };
 use std::{
     collections::BTreeMap,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::{
@@ -46,8 +50,12 @@ const QUEUE: usize = 256;
 /// a second leave room for the fastest key repeat on seek.
 const RATE: f64 = 30.0;
 const BURST: f64 = 60.0;
-/// Connections the host holds at once, joined or still shaking hands.
+/// Connections the host holds at once, joined, knocking or still shaking hands.
 const MAX_PEERS: usize = MAX_MEMBERS * 2;
+/// How long someone turned away at the door waits before knocking again.
+const KNOCK_COOLDOWN: Duration = Duration::from_secs(120);
+/// How long ending the party waits for the invite service to forget the room code.
+const REVOKE_WAIT: Duration = Duration::from_secs(3);
 
 /// From the GPUI side.
 #[derive(Clone, Debug)]
@@ -93,6 +101,12 @@ pub(super) enum Input {
     StartAnyway,
     /// Host: the film closed; everyone waits in the lobby for the next one.
     Stop,
+    /// Host: let in someone who knocked with the room code.
+    Admit(ConnId),
+    /// Host: turn a knock away.
+    TurnAway(ConnId),
+    /// Host: retire the room code and get a new one. Those already in stay.
+    NewCode,
 }
 
 /// To the GPUI side.
@@ -106,6 +120,8 @@ pub(super) enum Event {
     Tracks(TrackChoice),
     /// Member: the host closed the film.
     Stop,
+    /// Member let in by room code: the full invite, to rejoin with.
+    Pass(InviteLink),
 }
 
 pub(super) struct Spawned {
@@ -131,12 +147,12 @@ pub(super) fn member(
     runtime: &Handle,
     store: Option<Arc<Store>>,
     name: String,
-    invite: Invite,
+    join: Join,
     sync: PartySync,
     reports: Reports,
 ) -> Spawned {
     spawn(runtime, reports, move |inputs, events| async move {
-        run_member(store, name, invite, sync, inputs, events).await
+        run_member(store, name, join, sync, inputs, events).await
     })
 }
 
@@ -351,6 +367,8 @@ async fn acceptor(
 }
 
 struct Peer {
+    /// The remote endpoint, to keep one that was turned away from knocking straight back.
+    remote: String,
     out: Queue,
     path: PartyPath,
     member: Option<u32>,
@@ -361,6 +379,9 @@ struct Peer {
 
 struct Host {
     session: HostSession,
+    codes: Codes,
+    /// Endpoints turned away or left unanswered at the door, until they may knock again.
+    turned_away: BTreeMap<String, Instant>,
     view: PartyView,
     events: Events,
     peers: BTreeMap<ConnId, Peer>,
@@ -411,8 +432,11 @@ impl Host {
         };
         view.link = Link::Live;
         trace(|| "host live".into());
+        let (issued, mut issues) = unbounded_channel();
         let mut host = Host {
             session: HostSession::new(name, secret, settings),
+            codes: Codes::new(endpoint.clone(), issued),
+            turned_away: BTreeMap::new(),
             view,
             events,
             peers: BTreeMap::new(),
@@ -420,6 +444,7 @@ impl Host {
             origin: Instant::now(),
             local: None,
         };
+        host.new_code();
         host.events.view(&host.view);
         let runtime = Handle::current();
         let (opened, mut accepted) = unbounded_channel();
@@ -434,6 +459,11 @@ impl Host {
                     None => break,
                 },
                 Some((conn, slot)) = accepted.recv() => {
+                    let remote = conn.remote_id();
+                    if host.cooling(&remote) {
+                        trace(|| "host ignores a knock turned away".into());
+                        continue;
+                    }
                     let id = ConnId(next_conn);
                     next_conn = next_conn.wrapping_add(1);
                     let (sender, receiver) = conn.split();
@@ -441,7 +471,7 @@ impl Host {
                     let (out, writer) = writer(&runtime, sender);
                     let limit = Some(RateLimit::new(Instant::now()));
                     let reader = reader(&runtime, receiver, id, limit, lines.clone());
-                    host.peers.insert(id, Peer { out, path, member: None, reader, writer, _slot: slot });
+                    host.peers.insert(id, Peer { remote, out, path, member: None, reader, writer, _slot: slot });
                     host.handle(HostInput::Connected { conn: id });
                 }
                 Some((conn, line)) = incoming.recv() => match line.map(|line| decode_up(&line)) {
@@ -467,6 +497,7 @@ impl Host {
                         }
                     }
                 },
+                Some((epoch, issued)) = issues.recv() => host.issued(epoch, issued),
                 _ = tick.tick() => {
                     host.handle(HostInput::Tick);
                     host.refresh_paths();
@@ -483,8 +514,12 @@ impl Host {
         for conn in host.peers.keys().copied().collect::<Vec<_>>() {
             host.drop_peer(conn);
         }
+        let revoked = host.codes.retire();
         for writer in std::mem::take(&mut host.closing) {
             let _ = tokio::time::timeout(GRACE + Duration::from_secs(1), writer).await;
+        }
+        if let Some(revoked) = revoked {
+            let _ = tokio::time::timeout(REVOKE_WAIT, revoked).await;
         }
         endpoint.close().await;
         trace(|| "host closed".into());
@@ -548,6 +583,20 @@ impl Host {
             }
             Input::Sync(sync) => self.view.sync = sync,
             Input::Heard(batch) => self.handle(HostInput::Heard(batch)),
+            Input::Admit(conn) => {
+                trace(|| format!("host admits conn={}", conn.0));
+                self.handle(HostInput::Admit { conn });
+            }
+            Input::TurnAway(conn) => {
+                trace(|| format!("host turns away conn={}", conn.0));
+                self.handle(HostInput::TurnAway { conn });
+            }
+            Input::NewCode => {
+                trace(|| "host new code".into());
+                self.codes.retire();
+                self.handle(HostInput::Code(None));
+                self.new_code();
+            }
             Input::Release { .. }
             | Input::Offset(_)
             | Input::Listen { .. }
@@ -563,6 +612,14 @@ impl Host {
         for output in self.session.handle(now, input) {
             match output {
                 HostOutput::Send { conn, msg } => {
+                    if let Down::Bye {
+                        reason: ByeReason::Denied | ByeReason::Unanswered,
+                    } = msg
+                        && let Some(peer) = self.peers.get(&conn)
+                    {
+                        self.turned_away
+                            .insert(peer.remote.clone(), Instant::now() + KNOCK_COOLDOWN);
+                    }
                     if let Down::Welcome { member_id } = msg
                         && let Some(peer) = self.peers.get_mut(&conn)
                     {
@@ -585,6 +642,7 @@ impl Host {
                     trace(|| format!("notice {:?}", notice.kind));
                     self.view.notify(notice);
                 }
+                HostOutput::Knocks(knocks) => self.view.knocks = knocks,
             }
         }
         self.view.gate = Some(self.session.gate());
@@ -594,6 +652,42 @@ impl Host {
             if self.peers.contains_key(&conn) {
                 self.drop_peer(conn);
                 self.handle(HostInput::Disconnected { conn });
+            }
+        }
+    }
+
+    /// Whether `remote` was turned away at the door too recently to knock again.
+    fn cooling(&mut self, remote: &str) -> bool {
+        let now = Instant::now();
+        self.turned_away.retain(|_, until| *until > now);
+        self.turned_away.contains_key(remote)
+    }
+
+    /// Asks the invite service for a room code. The full invite works meanwhile, and on its
+    /// own if the service never answers.
+    fn new_code(&mut self) {
+        self.view.code = Some(ShortCode::Creating);
+        self.codes.create();
+    }
+
+    /// The service's answer. One for a code already retired is revoked at once.
+    fn issued(&mut self, epoch: u64, issued: Result<Issued, ServiceError>) {
+        if epoch != self.codes.epoch() {
+            if let Ok(stale) = issued {
+                self.codes.revoke(stale);
+            }
+            return;
+        }
+        match issued {
+            Ok(issued) => {
+                trace(|| "host code ready".into());
+                self.view.code = Some(ShortCode::Ready(issued.code));
+                self.handle(HostInput::Code(Some(issued.code)));
+                self.codes.held = Some(issued);
+            }
+            Err(error) => {
+                trace(|| format!("host code failed {error:?}"));
+                self.view.code = Some(ShortCode::Unavailable);
             }
         }
     }
@@ -651,10 +745,89 @@ impl Host {
     }
 }
 
+/// The host's room codes. Each request carries an epoch, so an answer for a code already
+/// retired is told apart and revoked.
+struct Codes {
+    service: Option<InviteService>,
+    /// Asked for its ticket at each new code, so a code follows the endpoint's current relay.
+    endpoint: PartyEndpoint,
+    /// Shared with requests on their way, so one that answers after the party ended, or
+    /// after a newer code, revokes what it got by itself.
+    epoch: Arc<AtomicU64>,
+    held: Option<Issued>,
+    issued: UnboundedSender<(u64, Result<Issued, ServiceError>)>,
+}
+
+impl Codes {
+    fn new(
+        endpoint: PartyEndpoint,
+        issued: UnboundedSender<(u64, Result<Issued, ServiceError>)>,
+    ) -> Self {
+        Self {
+            service: InviteService::new().ok(),
+            endpoint,
+            epoch: Arc::new(AtomicU64::new(0)),
+            held: None,
+            issued,
+        }
+    }
+
+    fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
+
+    fn create(&mut self) {
+        let epoch = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        let issued = self.issued.clone();
+        let Some(service) = self.service.clone() else {
+            let _ = issued.send((epoch, Err(ServiceError::Unavailable)));
+            return;
+        };
+        let ticket = self.endpoint.ticket();
+        let current = Arc::clone(&self.epoch);
+        tokio::spawn(async move {
+            let answer = service.create(&ticket).await;
+            if current.load(Ordering::SeqCst) != epoch {
+                if let Ok(stale) = answer {
+                    let _ = service.revoke(stale.code, &stale.revoke).await;
+                }
+                return;
+            }
+            let _ = issued.send((epoch, answer));
+        });
+    }
+
+    /// Forgets the code held now, here and at the service, and any still on its way.
+    fn retire(&mut self) -> Option<JoinHandle<()>> {
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        let held = self.held.take()?;
+        self.revoke(held)
+    }
+
+    fn revoke(&self, issued: Issued) -> Option<JoinHandle<()>> {
+        let service = self.service.clone()?;
+        Some(tokio::spawn(async move {
+            let _ = service.revoke(issued.code, &issued.revoke).await;
+        }))
+    }
+}
+
+/// Why a member never reached the host.
+enum Unreached {
+    Transport(TransportError),
+    Service(ServiceError),
+}
+
+impl From<TransportError> for Unreached {
+    fn from(error: TransportError) -> Self {
+        Self::Transport(error)
+    }
+}
+
 async fn run_member(
     store: Option<Arc<Store>>,
     name: String,
-    invite: Invite,
+    join: Join,
     sync: PartySync,
     mut inputs: UnboundedReceiver<Input>,
     mut events: Events,
@@ -662,19 +835,43 @@ async fn run_member(
     let mut view = PartyView::new(Role::Member, Link::Starting);
     view.sync = sync;
     events.view(&view);
-    let secret = invite.secret.clone();
     let connected = async {
         let endpoint = bind(store.as_deref()).await?;
         view.link = Link::Connecting;
         events.view(&view);
-        let conn = endpoint.connect(&invite).await?;
-        Ok::<_, TransportError>((endpoint, conn))
+        let (conn, session, ticket) = match &join {
+            Join::Invite(invite) => (
+                endpoint.connect(invite).await?,
+                MemberSession::new(name, invite.secret.clone()),
+                None,
+            ),
+            Join::Code(code) => {
+                let service = InviteService::new().map_err(Unreached::Service)?;
+                let ticket = service.resolve(*code).await.map_err(Unreached::Service)?;
+                let addr = parse_ticket(&ticket)
+                    .map_err(|_| Unreached::Service(ServiceError::Unavailable))?;
+                (
+                    endpoint.dial(addr).await?,
+                    MemberSession::with_code(name, *code),
+                    Some(ticket),
+                )
+            }
+        };
+        Ok::<_, Unreached>((endpoint, conn, session, ticket))
     };
-    let (endpoint, conn) = match connected.await {
+    let (endpoint, conn, session, ticket) = match connected.await {
         Ok(connected) => connected,
         Err(error) => {
-            trace(|| format!("member failed {error:?}"));
-            view.link = Link::Ended(EndReason::Failed(error));
+            view.link = Link::Ended(match error {
+                Unreached::Transport(error) => {
+                    trace(|| format!("member failed {error:?}"));
+                    EndReason::Failed(error)
+                }
+                Unreached::Service(error) => {
+                    trace(|| format!("member code failed {error:?}"));
+                    EndReason::Code(error)
+                }
+            });
             events.view(&view);
             return;
         }
@@ -686,7 +883,8 @@ async fn run_member(
     let (lines, mut incoming) = unbounded_channel::<((), Option<String>)>();
     let reader_task = reader(&runtime, receiver, (), None, lines);
     let mut member = Member {
-        session: MemberSession::new(name, secret),
+        session,
+        ticket,
         view,
         events,
         out,
@@ -736,6 +934,9 @@ async fn run_member(
 
 struct Member {
     session: MemberSession,
+    /// The host's ticket, when found by room code: with the secret the host hands over, the
+    /// full invite to rejoin with.
+    ticket: Option<String>,
     view: PartyView,
     events: Events,
     out: Queue,
@@ -802,7 +1003,10 @@ impl Member {
             | Input::Tracks(_)
             | Input::Start
             | Input::StartAnyway
-            | Input::Stop => {}
+            | Input::Stop
+            | Input::Admit(_)
+            | Input::TurnAway(_)
+            | Input::NewCode => {}
         }
     }
 
@@ -814,6 +1018,17 @@ impl Member {
                     if self.out.line(encode(&up)).is_err() {
                         trace(|| "host stopped reading".into());
                         self.end(EndReason::Lost);
+                    }
+                }
+                MemberOutput::Knocked => {
+                    trace(|| "member knocked".into());
+                    self.view.link = Link::Knocking;
+                }
+                MemberOutput::Pass(secret) => {
+                    if let Some(ticket) = &self.ticket {
+                        trace(|| "member has the invite".into());
+                        let link = InviteLink(invite_link(ticket, &secret));
+                        self.events.send(Event::Pass(link));
                     }
                 }
                 MemberOutput::Welcomed { member_id } => {

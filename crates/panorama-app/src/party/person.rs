@@ -224,6 +224,27 @@ pub fn spinner(id: u32, theme: Theme, reduced: bool) -> AnyElement {
     .into_any_element()
 }
 
+/// Someone at the door: the roster's avatar, outlined and empty, since they aren't in yet.
+pub fn outside(name: &str, theme: Theme) -> Div {
+    let initial = name
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().collect::<String>())
+        .unwrap_or_default();
+    div()
+        .size(px(30.0))
+        .flex_shrink_0()
+        .rounded_full()
+        .border_1()
+        .border_color(theme.ink.opacity(0.32))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(12.0))
+        .text_color(theme.ink.opacity(0.72))
+        .child(initial)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

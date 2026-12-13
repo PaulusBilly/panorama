@@ -33,7 +33,10 @@ pub(super) mod slot {
     pub const COPY_CANCEL: usize = 64;
     pub const PARTY_SOUND: usize = 65;
     pub const PARTY_SOUND_AGAIN: usize = 66;
-    pub const COUNT: usize = 67;
+    /// Let in, then Turn away, for each knock shown.
+    pub const PARTY_DOOR: usize = 67;
+    pub const PARTY_NEW_CODE: usize = 75;
+    pub const COUNT: usize = 76;
 }
 
 /// The text colour presets (`textColors`).

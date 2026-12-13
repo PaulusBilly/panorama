@@ -1,0 +1,59 @@
+# panorama-invites
+
+A Cloudflare Worker that turns watch-party room codes like `K7MP-4XQR` into the host's iroh endpoint ticket, and serves the short links at `https://panorama.pbilly.dev/K7MP4XQR`.
+
+A code is a lookup key, not a credential. The Worker never sees the party secret. A guest who resolves a code still has to be let in by the host in the app.
+
+## What it stores
+
+One SQLite-backed Durable Object (`InviteRegistry`, a single instance named `global`) with two tables:
+
+- `invites`: code, ticket, SHA-256 of the revoke token, created, expires and revoked times. The ticket is blanked as soon as an invite is revoked or expires. The row stays as a tombstone until 24 hours after the original expiry, so the app can say "expired" rather than "invalid", then is deleted.
+- `invite_rate_windows`: per-client request counts. The client is a truncated SHA-256 of `CF-Connecting-IP`; the raw IP is never stored.
+
+An hourly alarm deletes expired tombstones and old rate windows, and stops rescheduling itself once both tables are empty. Nothing logs request data, and Workers observability is off.
+
+## Codes
+
+8 characters of Crockford base32 (`0123456789ABCDEFGHJKMNPQRSTVWXYZ`), 40 random bits. Canonical form is uppercase with no hyphen; display form is `XXXX-XXXX`. Input is normalised by trimming, dropping `-`, uppercasing, and mapping `I`/`L` to `1` and `O` to `0`.
+
+## API
+
+All responses are JSON with `Cache-Control: no-store`. Errors look like `{"error":"<code>"}`.
+
+| Request | Success | Errors |
+| --- | --- | --- |
+| `POST /v1/invites` with `Content-Type: application/json` and `{"ticket":"..."}` (body at most 2048 bytes; ticket 16 to 1024 chars of `[a-z0-9]`; other fields ignored) | `201 {"code","revoke","expires_at"}`. `revoke` is 32 random bytes, base64url without padding. Invites last 12 hours. | `400 bad_request`, `429 rate_limited`, `503 busy` (5000 active invites, or 600 creates this hour across all clients) |
+| `GET /v1/invites/{code}` | `200 {"ticket","expires_at"}` | `400 bad_request` (malformed code), `404 not_found` (never issued), `410 gone` (expired or revoked), `429 rate_limited` |
+| `DELETE /v1/invites/{code}` with `Authorization: Bearer <revoke>` | `204`, also when already revoked or expired | `400 bad_request`, `403 forbidden` (wrong or missing token, or a code never issued, so revoking can't probe for codes), `429 rate_limited` |
+
+Other paths under `/v1/` return `404 not_found`. A wrong method returns `405 method_not_allowed` with an `Allow` header. `429` carries `Retry-After` in seconds. `expires_at` is Unix seconds.
+
+Rate limits per client, in fixed windows: create 20 per hour, resolve 60 per 10 minutes, revoke 60 per 10 minutes. An IPv6 client counts by its /64 network. All clients together may create 600 per hour; past that, creates answer `503 busy`.
+
+## Pages
+
+- `GET /{code}`: the invite page, with an **Open Panorama** button (`panorama://join/{code}`) and a download link. It never touches storage, so a chat app fetching a link preview has no effect, and it shows any well-formed code whether or not it exists.
+- `GET /`: a short page explaining what this address is.
+- Anything else: a 404 page.
+
+Pages have no JavaScript and make no third-party requests. They send a strict CSP, `Referrer-Policy: no-referrer` and `X-Robots-Tag: noindex`.
+
+## Develop
+
+```sh
+npm install
+npm test           # vitest inside the Workers runtime
+npm run typecheck  # regenerates worker-configuration.d.ts, then tsc
+npm run dev        # wrangler dev on http://localhost:8787
+```
+
+## Deploy
+
+```sh
+npx wrangler login
+# In wrangler.jsonc, uncomment the "routes" entry for panorama.pbilly.dev.
+npm run deploy
+```
+
+The custom-domain route needs the `pbilly.dev` zone on the same Cloudflare account. SQLite-backed Durable Objects work on the free plan.

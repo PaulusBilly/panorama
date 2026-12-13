@@ -13,11 +13,11 @@ const FRESH: Duration = Duration::from_secs(60);
 pub const POLL: Duration = Duration::from_secs(2);
 
 pub(crate) fn same_party(a: &str, b: &str) -> bool {
-    use panorama_core::party::transport::parse_invite;
-    parse_invite(a)
+    use panorama_core::party::transport::parse_join;
+    parse_join(a)
         .ok()
-        .zip(parse_invite(b).ok())
-        .is_some_and(|(a, b)| a.addr.id == b.addr.id && a.secret == b.secret)
+        .zip(parse_join(b).ok())
+        .is_some_and(|(a, b)| a.same(&b))
 }
 
 /// Leaves `link` for the open window. The file appears whole, so a poll never reads half a link.
@@ -32,7 +32,7 @@ pub fn deliver(dir: &Path, link: &str) -> io::Result<()> {
 pub fn deliver_first_valid(dir: &Path, urls: &[String]) {
     if let Some(link) = urls
         .iter()
-        .find(|url| panorama_core::party::transport::parse_invite(url).is_ok())
+        .find(|url| panorama_core::party::transport::parse_join(url).is_ok())
     {
         let _ = deliver(dir, link);
     }
@@ -50,7 +50,7 @@ pub fn take(dir: &Path, now: SystemTime) -> Option<String> {
         return None;
     }
     let link = link.ok()?.trim().to_owned();
-    panorama_core::party::transport::parse_invite(&link)
+    panorama_core::party::transport::parse_join(&link)
         .is_ok()
         .then_some(link)
 }

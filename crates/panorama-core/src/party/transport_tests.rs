@@ -449,3 +449,36 @@ async fn party_lines_arrive_once_and_in_order_over_loss_and_delay() {
     assert!(lost.load(std::sync::atomic::Ordering::SeqCst) >= 5);
     echo.abort();
 }
+
+#[test]
+fn join_takes_a_full_invite_or_a_room_code() {
+    let secret = PartySecret::generate().unwrap();
+    let addr = EndpointAddr::new(SecretKey::generate().public());
+    let link = invite_for(addr, Network::Loopback, &secret);
+    assert!(matches!(parse_join(&link), Ok(Join::Invite(_))));
+    for code in [
+        "K7MP-4XQR",
+        "https://panorama.pbilly.dev/K7MP4XQR",
+        "panorama://join/k7mp4xqr",
+    ] {
+        assert!(matches!(parse_join(code), Ok(Join::Code(_))), "{code}");
+    }
+    assert_eq!(
+        parse_join("https://example.com/K7MP4XQR").unwrap_err(),
+        InviteError::Scheme
+    );
+    assert!(parse_join("hello").is_err());
+    let a = parse_join("K7MP-4XQR").unwrap();
+    assert!(a.same(&parse_join("panorama://join/K7MP4XQR").unwrap()));
+    assert!(!a.same(&parse_join(&link).unwrap()));
+}
+
+#[test]
+fn a_ticket_from_the_invite_service_is_checked() {
+    let addr = EndpointAddr::new(SecretKey::generate().public());
+    let ticket = ticket_for(addr.clone(), Network::Loopback).to_string();
+    assert_eq!(parse_ticket(&ticket).unwrap().id, addr.id);
+    for bad in ["", "NOT-LOWER", "abc", &"a".repeat(3000)] {
+        assert_eq!(parse_ticket(bad).unwrap_err(), InviteError::Ticket);
+    }
+}

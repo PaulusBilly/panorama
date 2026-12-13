@@ -13,9 +13,9 @@ use panorama_core::{
     addons::{FilmDetails, Kind, ResourceEvent},
     net::Priority,
     party::{
-        Action, Compatibility, Gate, HostSettings, MemberState, PartyMedia, Problem,
+        Action, Compatibility, ConnId, Gate, HostSettings, MemberState, PartyMedia, Problem,
         ReleaseMetadata, SoundBatch, SoundMatch, TimelineOffset, TrackChoice,
-        transport::{InviteError, parse_invite},
+        transport::{InviteError, parse_join},
     },
     store::Key,
 };
@@ -55,8 +55,11 @@ pub struct Party {
     trouble: Option<(Problem, Option<String>)>,
     /// Member: the reason the host last heard.
     told_problem: Option<Problem>,
-    /// Member: the link and name joined with, for rejoining after a dropped connection.
+    /// Member: the link and name joined with, for rejoining after a dropped connection. Once
+    /// a room code gets this person in, the full invite the host handed over.
     invite: Option<String>,
+    /// Member: the room code joined with, while `invite` is the full link it led to.
+    came_by: Option<String>,
     joined_as: Option<String>,
     /// Member: what the party last heard stops this person playing.
     told_blocked: Option<Blocked>,
@@ -180,6 +183,7 @@ impl Party {
             trouble: None,
             told_problem: None,
             invite: None,
+            came_by: None,
             joined_as: None,
             told_blocked: None,
             reported: Default::default(),
@@ -405,7 +409,12 @@ impl Party {
             Role::Host { invite, .. } => invite.as_ref().map(|link| link.as_str()),
             Role::Member => self.invite.as_deref(),
         }
-        .is_some_and(|current| super::handoff::same_party(current, raw))
+        .map(str::to_owned)
+        .into_iter()
+        .chain(self.came_by.clone())
+        // A host's own short link names its party as well as the full invite does.
+        .chain(self.view.room_code().map(|code| code.short_link()))
+        .any(|current| super::handoff::same_party(&current, raw))
     }
 
     /// Whether the paused party plays again by itself once those it waits for are ready, so a
@@ -609,7 +618,7 @@ impl AppState {
         cx: &mut Context<Self>,
     ) -> Result<(), InviteError> {
         let raw = invite.trim();
-        let invite = parse_invite(invite)?;
+        let join = parse_join(invite)?;
         let Some(services) = self.services.clone() else {
             return Ok(());
         };
@@ -618,7 +627,7 @@ impl AppState {
         // Joining the same party again keeps the copy and offset agreed for it, and whether
         // its sound is matched.
         // The film already open here plays on if the host still plays it.
-        let (copy, opening_copy, matching, resume, reported) = self
+        let (copy, opening_copy, matching, resume, reported, came_by) = self
             .party
             .as_mut()
             .filter(|party| !party.view.is_host() && party.same_invite(raw))
@@ -630,6 +639,8 @@ impl AppState {
                     party.matching,
                     resume,
                     party.reported.get(),
+                    // Rejoining by the full invite still knows the room code it came by.
+                    party.came_by.take(),
                 )
             })
             .unwrap_or_default();
@@ -637,13 +648,14 @@ impl AppState {
             &services.runtime,
             services.store.clone(),
             name.clone(),
-            invite,
+            join,
             sync,
             services.reports.clone(),
         );
         self.attach_party(spawned, Role::Member, cx);
         if let Some(party) = self.party.as_mut() {
             party.invite = Some(raw.to_owned());
+            party.came_by = came_by;
             party.joined_as = Some(name);
             party.copy = copy;
             party.opening_copy = opening_copy;
@@ -718,6 +730,28 @@ impl AppState {
     pub fn set_party_settings(&mut self, settings: HostSettings, cx: &mut Context<Self>) {
         if let Some(party) = self.party.as_ref().filter(|party| party.view.is_host()) {
             party.send(Input::Settings(settings));
+            cx.notify();
+        }
+    }
+
+    /// Host: let in someone who knocked with the room code.
+    pub fn party_admit(&mut self, conn: ConnId, cx: &mut Context<Self>) {
+        self.host_input(Input::Admit(conn), cx);
+    }
+
+    /// Host: turn a knock away.
+    pub fn party_turn_away(&mut self, conn: ConnId, cx: &mut Context<Self>) {
+        self.host_input(Input::TurnAway(conn), cx);
+    }
+
+    /// Host: retire the room code and get a new one. Everyone already in stays.
+    pub fn party_new_code(&mut self, cx: &mut Context<Self>) {
+        self.host_input(Input::NewCode, cx);
+    }
+
+    fn host_input(&mut self, input: Input, cx: &mut Context<Self>) {
+        if let Some(party) = self.party.as_ref().filter(|party| party.view.is_host()) {
+            party.send(input);
             cx.notify();
         }
     }
@@ -1080,6 +1114,13 @@ impl AppState {
                 }
             }
             Event::Tracks(tracks) => party.host_tracks = Some(tracks),
+            Event::Pass(link) => {
+                // Rejoins use the full invite, so a dropped connection never knocks again.
+                if party.came_by.is_none() {
+                    party.came_by = party.invite.take();
+                }
+                party.invite = Some(link.as_str().to_owned());
+            }
             Event::Stop => {
                 party.resume_on_rejoin = None;
                 party.lookup_failed = false;

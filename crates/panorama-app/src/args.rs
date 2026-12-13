@@ -2,8 +2,8 @@
 use crate::router::Route;
 use std::{ffi::OsString, path::PathBuf};
 
-/// What the system passes when someone opens an invite link.
-const INVITE_LINK: &str = "panorama://party/";
+/// What the system passes when someone opens an invite link, or the join page's room code link.
+const INVITE_LINKS: [&str; 2] = ["panorama://party/", "panorama://join/"];
 
 /// The link a system launch carries. It is the whole command line, either `--open-url <link>` or
 /// a bare `panorama://party/...`, so a crafted link cannot bring other flags with it.
@@ -11,7 +11,8 @@ fn opened_link(argv: &[OsString]) -> Result<Option<String>, String> {
     let text = |arg: &OsString| arg.to_str().map(str::to_owned);
     let marked = argv.iter().any(|arg| arg.to_str() == Some("--open-url"));
     let bare = argv.iter().enumerate().any(|(at, arg)| {
-        arg.to_str().is_some_and(|arg| arg.starts_with(INVITE_LINK))
+        arg.to_str()
+            .is_some_and(|arg| INVITE_LINKS.iter().any(|prefix| arg.starts_with(prefix)))
             && (at == 0 || argv[at - 1].to_str() != Some("--party-join"))
     });
     match argv {
@@ -217,7 +218,7 @@ impl Args {
             runtime_problem: None,
         };
         if let Some(link) = link {
-            if panorama_core::party::transport::parse_invite(&link).is_ok() {
+            if panorama_core::party::transport::parse_join(&link).is_ok() {
                 result.party_join = Some(link);
             }
             return Ok(result);
@@ -631,6 +632,11 @@ mod tests {
         let args = parse(&[&page_link]).unwrap();
         assert_eq!(args.party_join.as_deref(), Some(page_link.as_str()));
         assert!(parse(&["panorama://room/abc"]).is_err());
+        let code_link = "panorama://join/K7MP4XQR";
+        let args = parse(&[code_link]).unwrap();
+        assert_eq!(args.party_join.as_deref(), Some(code_link));
+        assert!(parse(&[code_link, "--fixtures"]).is_err());
+        assert_eq!(parse(&["panorama://join/nope"]).unwrap().party_join, None);
         assert!(parse(&["notes.txt"]).is_err());
     }
     #[test]

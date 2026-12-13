@@ -14,7 +14,7 @@ use crate::{
 use gpui::{Context, Entity, FocusHandle, ScrollHandle, Subscription, WeakEntity, Window};
 use panorama_core::{
     addons::{FilmDetails, StreamState},
-    party::{Gate, MemberState, PartyMedia, PartyRelease},
+    party::{ConnId, Gate, MemberState, PartyMedia, PartyRelease},
 };
 use std::{sync::Arc, time::Instant};
 
@@ -144,6 +144,11 @@ pub struct PartyLobby {
     root: FocusHandle,
     close: FocusHandle,
     copy: FocusHandle,
+    new_code: FocusHandle,
+    /// Let in and Turn away, for each knock shown.
+    door: Vec<(FocusHandle, FocusHandle)>,
+    /// Who each door row's buttons were made for: see [`Self::sync_door`].
+    door_for: Vec<ConnId>,
     change: FocusHandle,
     pick_film: FocusHandle,
     sources: Vec<(FocusHandle, usize)>,
@@ -194,6 +199,11 @@ impl PartyLobby {
             root,
             close: cx.focus_handle(),
             copy: cx.focus_handle(),
+            new_code: cx.focus_handle(),
+            door_for: Vec::new(),
+            door: (0..DOOR_ROWS)
+                .map(|_| (cx.focus_handle(), cx.focus_handle()))
+                .collect(),
             change: cx.focus_handle(),
             pick_film: cx.focus_handle(),
             sources: Vec::new(),
@@ -500,8 +510,16 @@ impl PartyLobby {
             }
             Side::Host(_) | Side::HostIdle => {
                 order.push(self.close.clone());
+                let knocks = self.party(cx).map_or(0, |view| view.knocks.len());
+                for (admit, turn_away) in self.door.iter().take(knocks) {
+                    order.push(admit.clone());
+                    order.push(turn_away.clone());
+                }
                 if invite(self.party(cx)).is_some() {
                     order.push(self.copy.clone());
+                }
+                if self.party(cx).and_then(PartyView::room_code).is_some() {
+                    order.push(self.new_code.clone());
                 }
                 if matches!(self.side, Side::Host(_)) {
                     order.push(self.change.clone());
@@ -582,12 +600,32 @@ impl PartyLobby {
     }
 }
 
+/// Knocks shown at once: as many as the host lets wait.
+pub(super) const DOOR_ROWS: usize = 4;
+
+impl PartyLobby {
+    /// A row's buttons belong to whoever waits in it: when someone else moves into the row,
+    /// its old handles go, so a focused "Let in" never lets in the next person.
+    pub(super) fn sync_door(&mut self, cx: &mut Context<Self>) {
+        let knocks: Vec<ConnId> = self
+            .party(cx)
+            .map(|view| view.knocks.iter().map(|knock| knock.conn).collect())
+            .unwrap_or_default();
+        if knocks == self.door_for {
+            return;
+        }
+        for (at, row) in self.door.iter_mut().enumerate() {
+            if knocks.get(at) != self.door_for.get(at) {
+                *row = (cx.focus_handle(), cx.focus_handle());
+            }
+        }
+        self.door_for = knocks;
+    }
+}
+
 /// The host's invite, as the party hands it out.
 fn invite(view: Option<&PartyView>) -> Option<String> {
-    match &view?.role {
-        crate::party::Role::Host { invite, .. } => invite.as_ref().map(|link| link.as_str().into()),
-        crate::party::Role::Member => None,
-    }
+    view?.share_link()
 }
 
 /// What the party watches when the host plays `selection`.
@@ -622,7 +660,7 @@ pub fn preview(host: bool) -> PartyView {
         },
         path: None,
     };
-    crate::party::worst_case(PartyView {
+    let mut view = crate::party::worst_case(PartyView {
         role: if host {
             Role::Host {
                 invite: Some(InviteLink::preview()),
@@ -656,7 +694,11 @@ pub fn preview(host: bool) -> PartyView {
         sound_epoch: 0,
         wants_sound: false,
         resumes: false,
-    })
+        code: None,
+        knocks: Vec::new(),
+    });
+    crate::party::preview_door(&mut view);
+    view
 }
 
 #[cfg(test)]

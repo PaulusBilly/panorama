@@ -4,9 +4,11 @@
 
 mod align;
 mod clock;
+pub mod code;
 mod compatibility;
 mod drift;
 mod host;
+pub mod invites;
 mod member;
 mod offset;
 mod protocol;
@@ -18,7 +20,7 @@ pub use align::SoundMatch;
 pub use clock::ClockSync;
 pub use compatibility::{Compatibility, Cut, Doubt, Evidence, Medium, ReleaseMetadata};
 pub use drift::{Correction, correct};
-pub use host::{ConnId, HostInput, HostOutput, HostSession, HostSettings};
+pub use host::{ConnId, HostInput, HostOutput, HostSession, HostSettings, Knock};
 pub use member::{MemberInput, MemberOutput, MemberSession};
 pub use offset::TimelineOffset;
 pub use protocol::{

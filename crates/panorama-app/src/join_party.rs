@@ -1,4 +1,4 @@
-//! The sidebar's way into a watch party: a field for the invite link the host sent.
+//! The sidebar's way into a watch party: a field for the room code or invite link the host sent.
 use crate::{
     account_menu::popover_shadow,
     app::AppShell,
@@ -14,7 +14,10 @@ use gpui::{
     Stateful, Subscription, Window, div, prelude::*, px, relative,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
-use panorama_core::party::transport::{InviteError, parse_invite};
+use panorama_core::party::{
+    code::RoomCode,
+    transport::{InviteError, parse_invite},
+};
 use std::time::Instant;
 
 const WIDTH: f32 = 320.0;
@@ -40,13 +43,17 @@ impl Problem {
 
     pub fn text(self) -> &'static str {
         match self {
-            Self::Empty => {
-                "Paste the invite link first. The host can copy it from their party panel."
-            }
-            Self::NotInvite => "That isn't a Panorama invite link.",
+            Self::Empty => "Type the room code or paste the invite link first.",
+            Self::NotInvite => "That isn't a room code or a Panorama invite link.",
             Self::Broken => "That invite link is incomplete. Ask the host to copy it again.",
         }
     }
+}
+
+/// Whether copied text is worth filling the field with. A bare eight-letter word could be
+/// anything, so a code counts only with its hyphen or as a link.
+fn looks_like_invite(text: &str) -> bool {
+    parse_invite(text).is_ok() || (text.contains(['-', '/']) && RoomCode::from_link(text).is_some())
 }
 
 /// The Join watch party popover beside the sidebar.
@@ -98,7 +105,8 @@ impl JoinParty {
 }
 
 impl AppShell {
-    /// Opens the field, filled in when the clipboard already holds an invite link, or closes it.
+    /// Opens the field, filled in when the clipboard already holds an invite link or a room
+    /// code, or closes it.
     pub(crate) fn toggle_join(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.join.open {
             self.close_join(window, cx);
@@ -109,7 +117,8 @@ impl AppShell {
         let input = match &self.join.input {
             Some(input) => input.clone(),
             None => {
-                let input = cx.new(|cx| InputState::new(window, cx).placeholder("Invite link"));
+                let input = cx
+                    .new(|cx| InputState::new(window, cx).placeholder("Room code or invite link"));
                 self.join._events = Some(cx.subscribe_in(
                     &input,
                     window,
@@ -129,7 +138,7 @@ impl AppShell {
         let copied = cx
             .read_from_clipboard()
             .and_then(|item| item.text())
-            .filter(|text| parse_invite(text).is_ok())
+            .filter(|text| looks_like_invite(text))
             .unwrap_or_default();
         input.update(cx, |input, cx| input.set_value(copied.trim(), window, cx));
         input.focus_handle(cx).focus(window, cx);
@@ -197,7 +206,7 @@ impl AppShell {
         let mut shadow = popover_shadow();
         shadow[0].color = theme.rule.into();
         let title = "Join a watch party";
-        let detail = "Paste the invite link the host sent you.";
+        let detail = "Type the room code, or paste the invite link the host sent you.";
         let has_sidebar = self.history.current().has_sidebar();
         let popover = div()
             .id("join-party")
@@ -251,7 +260,7 @@ impl AppShell {
                             .appearance(false)
                             .bordered(false)
                             .focus_bordered(false)
-                            .aria_label("Invite link")
+                            .aria_label("Room code or invite link")
                             .map(|input| gpui::Styled::h(input, px(24.0)))
                             .p_0()
                             .text_size(px(14.0))
@@ -300,6 +309,15 @@ mod tests {
             Problem::of("panorama://party/abc", InviteError::Shape),
             Problem::Broken
         );
-        assert!(Problem::Empty.text().contains("invite link"));
+        assert!(Problem::Empty.text().contains("room code"));
+    }
+
+    #[test]
+    fn only_clear_codes_fill_the_field_from_the_clipboard() {
+        assert!(looks_like_invite("K7MP-4XQR"));
+        assert!(looks_like_invite("https://panorama.pbilly.dev/K7MP4XQR"));
+        assert!(looks_like_invite(crate::party::handoff::SAMPLE_INVITE));
+        assert!(!looks_like_invite("PASSWORD"));
+        assert!(!looks_like_invite("some notes"));
     }
 }

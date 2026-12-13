@@ -9,7 +9,7 @@ use iroh_tickets::endpoint::EndpointTicket;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::time::timeout;
 
-use super::MAX_LINE;
+use super::{MAX_LINE, code::RoomCode};
 
 pub const ALPN: &[u8] = b"panorama/party/1";
 
@@ -195,13 +195,65 @@ pub fn parse_invite(invite: &str) -> Result<Invite, InviteError> {
     })
 }
 
+/// What someone pasted or opened to join: a full invite, or a room code the host still has to
+/// let them in with.
+#[derive(Clone, Debug)]
+pub enum Join {
+    Invite(Invite),
+    Code(RoomCode),
+}
+
+impl Join {
+    /// Whether two links reach the same party the same way.
+    pub fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Invite(a), Self::Invite(b)) => a.addr.id == b.addr.id && a.secret == b.secret,
+            (Self::Code(a), Self::Code(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// A full invite in any of its forms, or a room code, short link or `panorama://join/` link.
+pub fn parse_join(input: &str) -> Result<Join, InviteError> {
+    match parse_invite(input) {
+        Ok(invite) => Ok(Join::Invite(invite)),
+        Err(error) => RoomCode::from_link(input).map(Join::Code).ok_or(error),
+    }
+}
+
 fn split_fragment(fragment: &str) -> Result<(&str, &str), InviteError> {
     fragment.rsplit_once('.').ok_or(InviteError::Shape)
 }
 
+/// The endpoint ticket the invite service hands to whoever has the room code: enough to dial
+/// the host, never enough to get in.
+pub fn parse_ticket(ticket: &str) -> Result<EndpointAddr, InviteError> {
+    if ticket.is_empty()
+        || ticket.len() > MAX_INVITE
+        || !ticket
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    {
+        return Err(InviteError::Ticket);
+    }
+    EndpointTicket::from_str(ticket)
+        .map(|ticket| ticket.endpoint_addr().clone())
+        .map_err(|_| InviteError::Ticket)
+}
+
+fn invite_for(addr: EndpointAddr, network: Network, secret: &PartySecret) -> String {
+    invite_link(&ticket_for(addr, network).to_string(), secret)
+}
+
+/// The full invite for a host's ticket and the party secret.
+pub fn invite_link(ticket: &str, secret: &PartySecret) -> String {
+    format!("{WEB_INVITE}#{ticket}.{}", secret.to_hex())
+}
+
 /// The relay alone is enough to dial: iroh trades direct addresses over it for hole punching, so
 /// the link stays short. Loopback has no relay, so it keeps its addresses.
-fn invite_for(addr: EndpointAddr, network: Network, secret: &PartySecret) -> String {
+fn ticket_for(addr: EndpointAddr, network: Network) -> EndpointTicket {
     let addr = match network {
         Network::Loopback => addr,
         Network::Internet | Network::RelayOnly => {
@@ -211,11 +263,7 @@ fn invite_for(addr: EndpointAddr, network: Network, secret: &PartySecret) -> Str
                 .fold(EndpointAddr::new(addr.id), EndpointAddr::with_relay_url)
         }
     };
-    format!(
-        "{WEB_INVITE}#{}.{}",
-        EndpointTicket::new(addr),
-        secret.to_hex()
-    )
+    EndpointTicket::new(addr)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -283,6 +331,12 @@ impl PartyEndpoint {
         Ok(invite_for(self.endpoint.addr(), self.network, secret))
     }
 
+    /// This endpoint's address as a ticket, for the invite service. Call after [`Self::invite`],
+    /// which waits for a relay.
+    pub fn ticket(&self) -> String {
+        ticket_for(self.endpoint.addr(), self.network).to_string()
+    }
+
     /// The next connection to reach the endpoint, before its handshake, so one slow peer never
     /// holds up the next. `None` once the endpoint is closed.
     pub async fn accept(&self) -> Option<Joining> {
@@ -290,10 +344,15 @@ impl PartyEndpoint {
     }
 
     pub async fn connect(&self, invite: &Invite) -> Result<PartyConn, TransportError> {
+        self.dial(invite.addr.clone()).await
+    }
+
+    /// Dials a host found by its room code.
+    pub async fn dial(&self, addr: EndpointAddr) -> Result<PartyConn, TransportError> {
         let dial = async {
             let conn = self
                 .endpoint
-                .connect(invite.addr.clone(), ALPN)
+                .connect(addr, ALPN)
                 .await
                 .map_err(|_| TransportError::Connect)?;
             let (send, recv) = conn.open_bi().await.map_err(|_| TransportError::Stream)?;

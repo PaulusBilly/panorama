@@ -5,6 +5,7 @@ use super::{
 use crate::{
     button::{Button, Icon},
     party::{Blocked, Link, PartySync, PartyView},
+    theme::typography::CAPTION,
     theme::{
         Theme, caps, focus_ring,
         typography::{BUTTON, LABEL, TypeStyle},
@@ -48,6 +49,7 @@ struct Look {
 
 impl Render for PartyLobby {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_door(cx);
         let look = self
             .shell
             .upgrade()
@@ -441,6 +443,12 @@ impl PartyLobby {
             theme,
             true,
         );
+        // Whoever waits at the door comes first: they need an answer.
+        if self.is_host() {
+            for (knock, (admit, turn_away)) in view.knocks.iter().zip(&self.door) {
+                section = section.child(self.knock_row(knock, admit, turn_away, look, cx));
+            }
+        }
         for row in &view.roster {
             section = section.child(
                 crate::party::person::row(row, view, false, theme, look.reduced)
@@ -477,8 +485,126 @@ impl PartyLobby {
                     })),
                 ),
             );
+            if let Some(code) = view.room_code() {
+                section = section.child(self.code_line(code, look, cx));
+            }
         }
         section
+    }
+
+    /// Someone who used the room code, and the host's answer.
+    fn knock_row(
+        &self,
+        knock: &panorama_core::party::Knock,
+        admit: &FocusHandle,
+        turn_away: &FocusHandle,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = look.theme;
+        let conn = knock.conn;
+        let name: SharedString = knock.name.clone().into();
+        div()
+            .flex_none()
+            .min_h(px(ROW))
+            .py(px(4.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(crate::party::person::outside(&knock.name, theme).mr(px(4.0)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        LABEL
+                            .apply(div())
+                            .text_color(theme.ink)
+                            .truncate()
+                            .child(name.clone()),
+                    )
+                    .child(
+                        CAPTION
+                            .apply(div())
+                            .text_color(theme.ink_muted)
+                            .child("Wants to join"),
+                    ),
+            )
+            .child(
+                Button::primary(
+                    SharedString::from(format!("party-lobby-admit-{}", conn.0)),
+                    "Let in",
+                )
+                .compact()
+                .aria_label(format!("Let {name} in"))
+                .focus(admit, look.keyboard)
+                .on_click(cx.listener(move |lobby, _, _, cx| {
+                    lobby
+                        .state
+                        .update(cx, |state, cx| state.party_admit(conn, cx));
+                })),
+            )
+            .child(
+                Button::glass(
+                    SharedString::from(format!("party-lobby-turn-away-{}", conn.0)),
+                    "Turn away",
+                )
+                .compact()
+                .aria_label(format!("Turn {name} away"))
+                .focus(turn_away, look.keyboard)
+                .on_click(cx.listener(move |lobby, _, _, cx| {
+                    lobby
+                        .state
+                        .update(cx, |state, cx| state.party_turn_away(conn, cx));
+                })),
+            )
+    }
+
+    /// The room code friends can type, and a way to retire it.
+    fn code_line(
+        &self,
+        code: panorama_core::party::code::RoomCode,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = look.theme;
+        div()
+            .mt(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(
+                SMALL
+                    .apply(div())
+                    .text_color(theme.ink_muted)
+                    .child("Room code"),
+            )
+            .child(
+                TypeStyle {
+                    size: 16.0,
+                    ..LABEL
+                }
+                .apply(div())
+                .flex_1()
+                .text_color(theme.ink)
+                .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![(
+                    "tnum".into(),
+                    1,
+                )])))
+                .child(code.display()),
+            )
+            .child(
+                Button::glass("party-lobby-new-code", "New code")
+                    .compact()
+                    .aria_label("Replace the room code. People already here stay.")
+                    .focus(&self.new_code, look.keyboard)
+                    .on_click(cx.listener(|lobby, _, _, cx| {
+                        lobby.copied = false;
+                        lobby.state.update(cx, |state, cx| state.party_new_code(cx));
+                    })),
+            )
     }
 
     /// The host's source, and the list to change it.
@@ -1074,6 +1200,7 @@ pub(super) fn member_status(view: Option<&PartyView>, has_film: bool) -> SharedS
             format!("{host} is loading the film").into()
         }
         (Link::Live, Some(host)) => format!("Waiting for {host} to start").into(),
+        (Link::Knocking, _) => "Waiting for the host to let you in".into(),
         _ => "Joining the party".into(),
     }
 }

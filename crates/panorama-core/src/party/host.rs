@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use super::{
     MAX_MEMBERS, PROTOCOL_VERSION,
+    code::RoomCode,
     protocol::{
         Action, ByeReason, Down, Gate, MAX_NAME, MAX_POSITION, MemberState, MemberView, Notice,
         NoticeKind, PartyMedia, PlaybackState, Problem, TrackChoice, Up,
@@ -11,6 +12,10 @@ use super::{
 };
 
 const HELLO_TIMEOUT_MS: i64 = 10_000;
+/// How long a knock waits for the host's answer.
+const KNOCK_TIMEOUT_MS: i64 = 120_000;
+/// Knocks waiting at once: more are turned away, so guessing codes can't flood the host.
+const MAX_KNOCKS: usize = 4;
 const READY_TIMEOUT_MS: i64 = 20_000;
 /// A report this soon after the host replaced what plays may have left before its sender heard,
 /// so it says nothing about the new media. No report carries what it is about.
@@ -98,6 +103,17 @@ pub enum HostInput {
     /// `SetMedia`, which forgets the tracks.
     Tracks(TrackChoice),
     Settings(HostSettings),
+    /// The party's room code, or `None` once it is revoked. Knocks with any other code, and
+    /// those still waiting on the old one, are turned away.
+    Code(Option<RoomCode>),
+    /// Let a knock in.
+    Admit {
+        conn: ConnId,
+    },
+    /// Turn a knock away.
+    TurnAway {
+        conn: ConnId,
+    },
     /// What the host's player just heard itself play. Dropped unless it is shared and a
     /// member listens.
     Heard(SoundBatch),
@@ -119,6 +135,15 @@ pub enum HostOutput {
     Apply(PlaybackState),
     Roster(Vec<MemberView>),
     Notice(Notice),
+    /// Who is waiting to be let in, whenever that changes.
+    Knocks(Vec<Knock>),
+}
+
+/// Someone who used the room code and waits for the host's answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Knock {
+    pub conn: ConnId,
+    pub name: String,
 }
 
 /// The party's authority. Feed it every input with the host's monotonic `now_ms`; it answers
@@ -126,6 +151,7 @@ pub enum HostOutput {
 #[derive(Debug)]
 pub struct HostSession {
     secret: PartySecret,
+    code: Option<RoomCode>,
     settings: HostSettings,
     host: Participant,
     conns: BTreeMap<ConnId, Conn>,
@@ -150,7 +176,14 @@ pub struct HostSession {
 
 #[derive(Debug)]
 enum Conn {
-    AwaitingHello { since: i64 },
+    AwaitingHello {
+        since: i64,
+    },
+    /// Knocked with the room code; waits for the host.
+    Knocking {
+        name: String,
+        since: i64,
+    },
     Joined(Participant),
 }
 
@@ -341,6 +374,7 @@ impl HostSession {
     pub fn new(name: String, secret: PartySecret, settings: HostSettings) -> Self {
         Self {
             secret,
+            code: None,
             settings,
             host: Participant::new(HOST_ID, name),
             conns: BTreeMap::new(),
@@ -418,6 +452,37 @@ impl HostSession {
                 self.tracks = Some(tracks);
             }
             HostInput::Settings(settings) => self.settings = settings,
+            HostInput::Code(code) => {
+                if code != self.code {
+                    self.code = code;
+                    let waiting = self.knocking().map(|knock| knock.conn).collect::<Vec<_>>();
+                    for conn in waiting {
+                        self.refuse(conn, ByeReason::BadCode, &mut out);
+                    }
+                }
+            }
+            HostInput::Admit { conn } => {
+                if let Some(Conn::Knocking { name, .. }) = self.conns.get(&conn) {
+                    let name = name.clone();
+                    if self.joined().count() + 1 >= MAX_MEMBERS {
+                        self.refuse(conn, ByeReason::Full, &mut out);
+                    } else {
+                        self.welcome(conn, name, &mut out);
+                        out.push(HostOutput::Send {
+                            conn,
+                            msg: Down::Pass {
+                                secret: self.secret.clone(),
+                            },
+                        });
+                        out.push(HostOutput::Knocks(self.knocking().collect()));
+                    }
+                }
+            }
+            HostInput::TurnAway { conn } => {
+                if matches!(self.conns.get(&conn), Some(Conn::Knocking { .. })) {
+                    self.refuse(conn, ByeReason::Denied, &mut out);
+                }
+            }
             HostInput::Heard(batch) => self.heard(&batch, &mut out),
             HostInput::End => {
                 self.end(&mut out);
@@ -435,23 +500,48 @@ impl HostSession {
         let joined = match self.conns.get_mut(&conn) {
             None => return,
             Some(Conn::AwaitingHello { .. }) => {
-                if let Up::Hello {
-                    name,
-                    version,
-                    secret,
-                } = msg
-                {
-                    self.hello(conn, name, version, &secret, out);
-                } else {
-                    self.conns.remove(&conn);
-                    out.push(HostOutput::Drop { conn });
+                match msg {
+                    Up::Hello {
+                        name,
+                        version,
+                        secret,
+                    } => self.hello(conn, name, version, &secret, out),
+                    Up::Knock {
+                        name,
+                        version,
+                        code,
+                    } => self.knock(now, conn, name, version, code, out),
+                    _ => {
+                        self.conns.remove(&conn);
+                        out.push(HostOutput::Drop { conn });
+                    }
+                }
+                return;
+            }
+            Some(Conn::Knocking { .. }) => {
+                match msg {
+                    // Its clock can settle while it waits.
+                    Up::Ping { id, sent_ms } => out.push(HostOutput::Send {
+                        conn,
+                        msg: Down::Pong {
+                            id,
+                            sent_ms,
+                            host_ms: now,
+                        },
+                    }),
+                    Up::Hello { .. } | Up::Knock { .. } => {
+                        self.conns.remove(&conn);
+                        out.push(HostOutput::Drop { conn });
+                        out.push(HostOutput::Knocks(self.knocking().collect()));
+                    }
+                    Up::Report { .. } | Up::Request { .. } | Up::Listen { .. } => {}
                 }
                 return;
             }
             Some(Conn::Joined(member)) => member,
         };
         match msg {
-            Up::Hello { .. } => {
+            Up::Hello { .. } | Up::Knock { .. } => {
                 self.disconnect(conn, out);
                 out.push(HostOutput::Drop { conn });
             }
@@ -569,16 +659,75 @@ impl HostSession {
         } else {
             None
         };
+        match refusal {
+            Some(reason) => self.refuse(conn, reason, out),
+            None => self.welcome(conn, name, out),
+        }
+    }
+
+    fn knock(
+        &mut self,
+        now: i64,
+        conn: ConnId,
+        name: String,
+        version: u16,
+        code: RoomCode,
+        out: &mut Vec<HostOutput>,
+    ) {
+        let refusal = if self.code != Some(code) {
+            Some(ByeReason::BadCode)
+        } else if version != PROTOCOL_VERSION {
+            Some(ByeReason::VersionMismatch)
+        } else if self.joined().count() + 1 >= MAX_MEMBERS || self.knocking().count() >= MAX_KNOCKS
+        {
+            Some(ByeReason::Full)
+        } else {
+            None
+        };
         if let Some(reason) = refusal {
-            self.conns.remove(&conn);
-            out.push(HostOutput::Send {
-                conn,
-                msg: Down::Bye { reason },
-            });
-            out.push(HostOutput::Drop { conn });
+            self.refuse(conn, reason, out);
             return;
         }
-        let name = self.unique_name(name);
+        let name = self.unique_name(name, conn);
+        self.conns.insert(conn, Conn::Knocking { name, since: now });
+        out.push(HostOutput::Send {
+            conn,
+            msg: Down::Knocked,
+        });
+        out.push(HostOutput::Knocks(self.knocking().collect()));
+    }
+
+    /// Says why and drops the connection. A knock that leaves updates the host's list.
+    fn refuse(&mut self, conn: ConnId, reason: ByeReason, out: &mut Vec<HostOutput>) {
+        let knocked = matches!(self.conns.remove(&conn), Some(Conn::Knocking { .. }));
+        out.push(HostOutput::Send {
+            conn,
+            msg: Down::Bye { reason },
+        });
+        out.push(HostOutput::Drop { conn });
+        if knocked {
+            out.push(HostOutput::Knocks(self.knocking().collect()));
+        }
+    }
+
+    /// Who waits to be let in, first knock first.
+    fn knocking(&self) -> impl Iterator<Item = Knock> + '_ {
+        let mut knocks = self
+            .conns
+            .iter()
+            .filter_map(|(&conn, state)| match state {
+                Conn::Knocking { name, since } => Some((*since, conn, name.clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        knocks.sort();
+        knocks
+            .into_iter()
+            .map(|(_, conn, name)| Knock { conn, name })
+    }
+
+    fn welcome(&mut self, conn: ConnId, name: String, out: &mut Vec<HostOutput>) {
+        let name = self.unique_name(name, conn);
         let member_id = self.next_member;
         self.next_member += 1;
         let member = Participant {
@@ -615,17 +764,24 @@ impl HostSession {
     }
 
     /// `name`, or when someone in the party already goes by it, whatever the case, `name (n)`.
-    fn unique_name(&self, name: String) -> String {
+    /// Knocks count too, so two people at the door, or one claiming a member's name, never
+    /// look alike to the host. `conn` is the asker's own connection, which never clashes.
+    fn unique_name(&self, name: String, conn: ConnId) -> String {
         let taken = |candidate: &str| {
             let candidate = candidate.to_lowercase();
-            std::iter::once(&self.host)
-                .chain(self.joined())
-                .any(|p| p.name.to_lowercase() == candidate)
+            let knocking = self.conns.iter().filter_map(|(&other, state)| match state {
+                Conn::Knocking { name, .. } if other != conn => Some(name.as_str()),
+                _ => None,
+            });
+            std::iter::once(self.host.name.as_str())
+                .chain(self.joined().map(|p| p.name.as_str()))
+                .chain(knocking)
+                .any(|name| name.to_lowercase() == candidate)
         };
         if !taken(&name) {
             return name;
         }
-        (2..=MAX_MEMBERS + 1)
+        (2..=MAX_MEMBERS + MAX_KNOCKS + 1)
             .map(|n| {
                 let suffix = format!(" ({n})");
                 let base = name
@@ -639,11 +795,15 @@ impl HostSession {
     }
 
     fn disconnect(&mut self, conn: ConnId, out: &mut Vec<HostOutput>) {
-        if let Some(Conn::Joined(member)) = self.conns.remove(&conn) {
-            if member.waits > 0 {
-                self.spent_waits.insert(member.name.clone(), member.waits);
+        match self.conns.remove(&conn) {
+            Some(Conn::Joined(member)) => {
+                if member.waits > 0 {
+                    self.spent_waits.insert(member.name.clone(), member.waits);
+                }
+                self.notify(NoticeKind::Left, member.name, None, out);
             }
-            self.notify(NoticeKind::Left, member.name, None, out);
+            Some(Conn::Knocking { .. }) => out.push(HostOutput::Knocks(self.knocking().collect())),
+            Some(Conn::AwaitingHello { .. }) | None => {}
         }
     }
 
@@ -779,6 +939,17 @@ impl HostSession {
         for conn in stale {
             self.conns.remove(&conn);
             out.push(HostOutput::Drop { conn });
+        }
+        let unanswered = self
+            .conns
+            .iter()
+            .filter(|(_, conn)| {
+                matches!(conn, Conn::Knocking { since, .. } if now - since > KNOCK_TIMEOUT_MS)
+            })
+            .map(|(&conn, _)| conn)
+            .collect::<Vec<_>>();
+        for conn in unanswered {
+            self.refuse(conn, ByeReason::Unanswered, out);
         }
         let Some(phase) = self.showing.as_ref().map(|showing| showing.phase) else {
             return;
@@ -968,12 +1139,16 @@ impl HostSession {
 
     fn end(&mut self, out: &mut Vec<HostOutput>) {
         self.ended = true;
-        self.broadcast(
-            Down::Bye {
-                reason: ByeReason::HostLeft,
-            },
-            out,
-        );
+        for (&conn, state) in &self.conns {
+            if matches!(state, Conn::Joined(_) | Conn::Knocking { .. }) {
+                out.push(HostOutput::Send {
+                    conn,
+                    msg: Down::Bye {
+                        reason: ByeReason::HostLeft,
+                    },
+                });
+            }
+        }
         for conn in std::mem::take(&mut self.conns).into_keys() {
             out.push(HostOutput::Drop { conn });
         }
@@ -999,7 +1174,7 @@ impl HostSession {
     fn joined(&self) -> impl Iterator<Item = &Participant> {
         self.conns.values().filter_map(|conn| match conn {
             Conn::Joined(member) => Some(member),
-            Conn::AwaitingHello { .. } => None,
+            Conn::AwaitingHello { .. } | Conn::Knocking { .. } => None,
         })
     }
 
@@ -1007,7 +1182,7 @@ impl HostSession {
         std::iter::once(&mut self.host).chain(self.conns.values_mut().filter_map(
             |conn| match conn {
                 Conn::Joined(member) => Some(member),
-                Conn::AwaitingHello { .. } => None,
+                Conn::AwaitingHello { .. } | Conn::Knocking { .. } => None,
             },
         ))
     }

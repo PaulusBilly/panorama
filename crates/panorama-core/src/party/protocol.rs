@@ -3,7 +3,8 @@ use std::{fmt, ops::RangeInclusive};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    MAX_LINE, MAX_MEMBERS, release::PartyRelease, sound::SoundPrint, transport::PartySecret,
+    MAX_LINE, MAX_MEMBERS, code::RoomCode, release::PartyRelease, sound::SoundPrint,
+    transport::PartySecret,
 };
 use crate::addons::{Kind, valid_id};
 
@@ -27,6 +28,13 @@ pub enum Up {
         name: String,
         version: u16,
         secret: PartySecret,
+    },
+    /// Instead of `Hello`, from someone who found the party by its room code. They wait until
+    /// the host lets them in.
+    Knock {
+        name: String,
+        version: u16,
+        code: RoomCode,
     },
     Ping {
         id: u32,
@@ -57,6 +65,13 @@ pub enum Up {
 pub enum Down {
     Welcome {
         member_id: u32,
+    },
+    /// The knock reached the host, who has yet to answer it.
+    Knocked,
+    /// Right after `Welcome`, to someone let in by room code: the party secret, so a dropped
+    /// connection rejoins without knocking again.
+    Pass {
+        secret: PartySecret,
     },
     Pong {
         id: u32,
@@ -268,6 +283,12 @@ pub enum ByeReason {
     BadSecret,
     Kicked,
     HostLeft,
+    /// The host turned a knock away.
+    Denied,
+    /// The room code is not, or no longer, this party's.
+    BadCode,
+    /// Nobody answered a knock in time.
+    Unanswered,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -326,6 +347,15 @@ impl Up {
                 check(is_time(sent_ms), "time")?;
                 self
             }
+            Self::Knock {
+                name,
+                version,
+                code,
+            } => Self::Knock {
+                name: name_of(&name)?,
+                version,
+                code,
+            },
             Self::Request { .. } | Self::Listen { .. } => self,
         })
     }
@@ -358,7 +388,11 @@ impl Down {
                 check(notice.at.is_none_or(is_position), "position")?;
             }
             Self::Sound(print) => check(print.fits(), "sound")?,
-            Self::Welcome { .. } | Self::Stop { .. } | Self::Bye { .. } => {}
+            Self::Welcome { .. }
+            | Self::Knocked
+            | Self::Pass { .. }
+            | Self::Stop { .. }
+            | Self::Bye { .. } => {}
         }
         Ok(self)
     }

@@ -24,6 +24,8 @@ pub(super) const PARTY_SCROLL: usize = 5;
 const TOAST_FOR: Duration = Duration::from_secs(3);
 const TOAST_FADE: Duration = Duration::from_millis(200);
 const TOAST_QUEUE: usize = 3;
+/// Knocks shown at once: as many as the host lets wait.
+const DOOR_ROWS: usize = 4;
 
 /// What the player remembers about the party between frames.
 #[derive(Default)]
@@ -38,6 +40,8 @@ pub(super) struct PartyUi {
     copy_pending: bool,
     /// The host's source switches already seen, so each toasts once.
     switches: Option<u32>,
+    /// Knocks already toasted, so each toasts once.
+    knocks: Vec<panorama_core::party::ConnId>,
     ended: bool,
     /// The link to the host dropped and is being retried: a banner stays up until it is back.
     reconnecting: bool,
@@ -73,12 +77,30 @@ impl Player {
             }
         }
         self.party_ui.primed = true;
-        if self.party_ui.copy_pending
-            && let Role::Host {
-                invite: Some(link), ..
-            } = &view.role
+        if let Some(knock) = view
+            .knocks
+            .iter()
+            .find(|knock| !self.party_ui.knocks.contains(&knock.conn))
         {
-            let link = link.as_str().to_owned();
+            toast = Some(format!(
+                "{} wants to join. Open Watch party to let them in.",
+                knock.name
+            ));
+        }
+        let knocks: Vec<_> = view.knocks.iter().map(|knock| knock.conn).collect();
+        // A row's buttons belong to whoever waits in it: when someone else moves into the
+        // row, its old handles go, so a focused "Let in" never lets in the next person.
+        for at in 0..DOOR_ROWS {
+            if knocks.get(at) != self.party_ui.knocks.get(at) {
+                for slot in [slot::PARTY_DOOR + at * 2, slot::PARTY_DOOR + at * 2 + 1] {
+                    self.focus.pool[slot] = cx.focus_handle();
+                }
+            }
+        }
+        self.party_ui.knocks = knocks;
+        if self.party_ui.copy_pending
+            && let Some(link) = view.share_link()
+        {
             self.party_ui.copy_pending = false;
             if self.args.party_preview.is_none() {
                 cx.write_to_clipboard(ClipboardItem::new_string(link));
@@ -351,19 +373,20 @@ impl Player {
                 .into_any_element();
         }
         let mut row = actions();
-        if let Role::Host { invite, .. } = &view.role {
+        if host {
+            let ready = view.share_link().is_some();
             row = row.child(
                 self.party_button(
                     Button::glass(
                         "party-copy",
-                        if invite.is_some() {
+                        if ready {
                             "Copy invite link"
                         } else {
                             "Getting invite link…"
                         },
                     )
                     .leading(Icon::Copy)
-                    .disabled(invite.is_none()),
+                    .disabled(!ready),
                     slot::PARTY_PRIMARY,
                     keyboard,
                     |player, _, cx| player.copy_invite(cx),
@@ -412,12 +435,23 @@ impl Player {
             );
         let section =
             |title| group(title, theme).when(compact, |g| g.mt(px(3.)).pt(px(10.)).pb(px(2.)));
-        let mut people = body.pb_0().children(view.roster.iter().map(|person| {
-            div().flex_none().px(px(20.)).child(
-                crate::party::person::row(person, &view, true, theme, self.reduced)
-                    .when(compact, |row| row.min_h(px(37.)).py(px(2.))),
-            )
-        }));
+        // Whoever waits at the door comes first: they need an answer.
+        let door = view
+            .knocks
+            .iter()
+            .take(if host { DOOR_ROWS } else { 0 })
+            .enumerate()
+            .map(|(at, knock)| self.knock_row(at, knock, theme, keyboard, cx))
+            .collect::<Vec<_>>();
+        let mut people = body
+            .pb_0()
+            .children(door)
+            .children(view.roster.iter().map(|person| {
+                div().flex_none().px(px(20.)).child(
+                    crate::party::person::row(person, &view, true, theme, self.reduced)
+                        .when(compact, |row| row.min_h(px(37.)).py(px(2.))),
+                )
+            }));
         if !host {
             // A guest's controls scroll with the people: in a short window they can't all fit.
             self.reveal_focused(view.roster.len(), keyboard, window);
@@ -497,6 +531,11 @@ impl Player {
         let mut body = div().flex_none();
         if let Role::Host { settings, .. } = &view.role {
             let settings = *settings;
+            if let Some(code) = view.room_code() {
+                body = body
+                    .child(section("Room code"))
+                    .child(self.code_line(code, theme, keyboard, cx));
+            }
             body = body
                 .pb(px(8.))
                 .child(section("Host controls"))
@@ -804,18 +843,129 @@ impl Player {
         waiting_text(&self.state.read(cx).party.as_ref()?.view, self.model.paused)
     }
 
+    /// Someone who used the room code, and the host's answer.
+    fn knock_row(
+        &self,
+        at: usize,
+        knock: &panorama_core::party::Knock,
+        theme: Theme,
+        keyboard: bool,
+        cx: &mut gpui::Context<Self>,
+    ) -> Div {
+        let conn = knock.conn;
+        let name: SharedString = knock.name.clone().into();
+        div()
+            .flex_none()
+            .px(px(20.))
+            .min_h(px(44.))
+            .py(px(4.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(crate::party::person::outside(&knock.name, theme).mr(px(4.)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .label()
+                            .text_color(theme.ink)
+                            .truncate()
+                            .child(name.clone()),
+                    )
+                    .child(
+                        div()
+                            .caption()
+                            .text_color(theme.ink.opacity(0.72))
+                            .child("Wants to join"),
+                    ),
+            )
+            .child(
+                self.party_button(
+                    Button::primary(
+                        SharedString::from(format!("party-admit-{}", conn.0)),
+                        "Let in",
+                    )
+                    .aria_label(format!("Let {name} in")),
+                    slot::PARTY_DOOR + at * 2,
+                    keyboard,
+                    move |player, _, cx| {
+                        player
+                            .state
+                            .update(cx, |state, cx| state.party_admit(conn, cx))
+                    },
+                    cx,
+                ),
+            )
+            .child(
+                self.party_button(
+                    Button::glass(
+                        SharedString::from(format!("party-turn-away-{}", conn.0)),
+                        "Turn away",
+                    )
+                    .aria_label(format!("Turn {name} away")),
+                    slot::PARTY_DOOR + at * 2 + 1,
+                    keyboard,
+                    move |player, _, cx| {
+                        player
+                            .state
+                            .update(cx, |state, cx| state.party_turn_away(conn, cx))
+                    },
+                    cx,
+                ),
+            )
+    }
+
+    /// The room code friends can type, and a way to retire it.
+    fn code_line(
+        &self,
+        code: panorama_core::party::code::RoomCode,
+        theme: Theme,
+        keyboard: bool,
+        cx: &mut gpui::Context<Self>,
+    ) -> Div {
+        div()
+            .flex_none()
+            .px(px(20.))
+            .pb(px(4.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .font_features(tabular())
+                    .text_color(theme.ink)
+                    .child(code.display()),
+            )
+            .child(
+                self.party_button(
+                    Button::glass("party-new-code", "New code")
+                        .aria_label("Replace the room code. People already here stay."),
+                    slot::PARTY_NEW_CODE,
+                    keyboard,
+                    |player, _, cx| {
+                        player
+                            .state
+                            .update(cx, |state, cx| state.party_new_code(cx))
+                    },
+                    cx,
+                ),
+            )
+    }
+
     fn copy_invite(&mut self, cx: &mut gpui::Context<Self>) {
         let link = self
             .state
             .read(cx)
             .party
             .as_ref()
-            .and_then(|party| match &party.view.role {
-                Role::Host {
-                    invite: Some(link), ..
-                } => Some(link.as_str().to_owned()),
-                _ => None,
-            });
+            .and_then(|party| party.view.share_link());
         if let Some(link) = link {
             cx.write_to_clipboard(ClipboardItem::new_string(link));
             self.party_toast_now("Invite link copied");
@@ -966,6 +1116,7 @@ fn status_line(view: &PartyView) -> String {
     match view.link {
         Link::Starting if view.is_host() => "Starting the party…".into(),
         Link::Starting | Link::Connecting => "Connecting to the host…".into(),
+        Link::Knocking => "Waiting for the host to let you in…".into(),
         Link::Ended(EndReason::Reconnecting) => "Reconnecting…".into(),
         Link::Ended(_) => "Party ended".into(),
         Link::Live if view.roster.is_empty() => "Connecting…".into(),
@@ -1106,7 +1257,7 @@ pub(super) fn preview(kind: &str) -> PartyView {
         path,
     };
     let host = kind == "host";
-    crate::party::worst_case(PartyView {
+    let mut view = crate::party::worst_case(PartyView {
         role: if host {
             Role::Host {
                 invite: Some(InviteLink::preview()),
@@ -1171,7 +1322,11 @@ pub(super) fn preview(kind: &str) -> PartyView {
         sound_epoch: 0,
         wants_sound: false,
         resumes: false,
-    })
+        code: None,
+        knocks: Vec::new(),
+    });
+    crate::party::preview_door(&mut view);
+    view
 }
 
 #[cfg(test)]
