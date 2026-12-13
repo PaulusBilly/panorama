@@ -6549,7 +6549,7 @@ dependencies = [
 
 [[package]]
 name = "panorama-app"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "backtrace",
  "chrono",
@@ -6580,7 +6580,7 @@ dependencies = [
 
 [[package]]
 name = "panorama-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -6623,7 +6623,7 @@ dependencies = [
 
 [[package]]
 name = "panorama-mpv"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "libloading",
  "objc2 0.6.5",
@@ -6638,7 +6638,7 @@ dependencies = [
 
 [[package]]
 name = "panorama-resize"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "fast_image_resize",
 ]
