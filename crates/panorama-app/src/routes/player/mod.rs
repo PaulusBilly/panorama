@@ -40,6 +40,7 @@ use crate::{
         health::Health,
         host::{Command, PlaybackHost},
         model::{HostEvent, PlaybackError, PlaybackModel},
+        report::Kind,
         selection::{PlaybackSelection, SourceRef},
         surface::{SurfaceRect, physical_rect},
     },
@@ -267,11 +268,9 @@ impl Player {
             scrolls: std::array::from_fn(|_| ScrollHandle::new()),
             tab_motion: Tween::fixed(0.0),
             ui: prefs_ui::PrefsUi::new(),
-            groups: Arc::new(
-                selection
-                    .map(|selection| selection.groups)
-                    .unwrap_or_default(),
-            ),
+            groups: selection
+                .map(|selection| selection.groups)
+                .unwrap_or_default(),
             sources: None,
             health: Health::default(),
             dismissed: None,
@@ -300,6 +299,19 @@ impl Player {
         }
     }
 
+    fn toggle_will_play(&self, cx: &gpui::App) -> bool {
+        let resumes = self
+            .state
+            .read(cx)
+            .party
+            .as_ref()
+            .is_some_and(|party| party.resumes_by_itself());
+        matches!(
+            crate::party::user_action(&Command::TogglePause, &self.model, resumes),
+            Some(panorama_core::party::Action::Play)
+        )
+    }
+
     /// Pause or resume, flashing the new state in the middle of the picture.
     fn toggle_pause(&mut self, cx: &mut Context<Self>) {
         // A friend without control asked for nothing that will happen: the toast says so.
@@ -307,7 +319,7 @@ impl Player {
             party.steers_playback() && !party.view.is_host() && !party.view.anyone_controls
         });
         if !denied {
-            self.flash = Some((self.model.paused, Instant::now()));
+            self.flash = Some((self.toggle_will_play(cx), Instant::now()));
         }
         self.send(Command::TogglePause, cx);
         cx.notify();
@@ -344,9 +356,31 @@ impl Player {
         if Some(&id) != playing && id != self.id || *groups == *self.groups {
             return;
         }
-        self.send(Command::Groups(groups.as_ref().clone()), cx);
+        self.send(Command::Groups(groups.clone()), cx);
         self.groups = groups;
+        self.report_lookup(cx);
         cx.notify();
+    }
+
+    /// Gives the playback report how this film's source lookup is going.
+    fn report_lookup(&self, cx: &gpui::App) {
+        let state = self.state.read(cx);
+        let Some(services) = &state.services else {
+            return;
+        };
+        let playing = state
+            .playback
+            .as_ref()
+            .filter(|selection| selection.film.id == self.id)
+            .map(|selection| (selection.film.kind, &selection.video_id));
+        let video = playing.or_else(|| {
+            let launch = state.launch.as_ref().filter(|launch| launch.id == self.id);
+            launch.map(|launch| (launch.film.kind, &launch.video_id))
+        });
+        let lookup = video.and_then(|(kind, id)| state.source_lookups.for_video(kind, id));
+        services
+            .reports
+            .lookup(lookup.map(|lookup| lookup.report()));
     }
 
     fn handle_event(&mut self, event: HostEvent, cx: &mut Context<Self>) {
@@ -356,9 +390,12 @@ impl Player {
             && !self.model.seeking()
             && self.model.advancing()
             && match &event {
-                HostEvent::Mpv(PlayerEvent::DemuxerCacheState(_) | PlayerEvent::Sound { .. }) => {
-                    true
-                }
+                HostEvent::Mpv(
+                    PlayerEvent::DemuxerCacheState(_)
+                    | PlayerEvent::Sound { .. }
+                    | PlayerEvent::FrameRate(_)
+                    | PlayerEvent::FramesDropped(_),
+                ) => true,
                 HostEvent::Mpv(PlayerEvent::TimePos(Some(time))) => self
                     .model
                     .time
@@ -402,11 +439,26 @@ impl Player {
                 &event,
                 HostEvent::Mpv(PlayerEvent::HwdecCurrent(_) | PlayerEvent::PlaybackRestart)
             );
+        let drawing_changed = matches!(
+            &event,
+            HostEvent::Mpv(
+                PlayerEvent::VideoOutput(_)
+                    | PlayerEvent::FramesDropped(_)
+                    | PlayerEvent::PlaybackRestart
+            )
+        );
         let sound = party::sound_of(&event);
         self.model.apply(event);
         if decoder_changed && let Some(label) = self.model.decoder_label() {
             self.state
                 .update(cx, |state, _| state.last_decoder = Some(label));
+        }
+        if drawing_changed && let Some(renderer) = self.model.renderer.clone() {
+            let dropped = self.model.dropped;
+            self.state.update(cx, |state, _| {
+                state.last_renderer = Some(renderer);
+                state.last_dropped = dropped;
+            });
         }
         if source_changed {
             self.audio_delay_ms = 0;
@@ -520,8 +572,8 @@ impl Player {
             .filter(|launch| launch.id == self.id)
             .and_then(|launch| launch.choice.as_deref())
         {
-            if *self.groups != choice.groups {
-                self.groups = Arc::new(choice.groups.clone());
+            if self.groups != choice.groups {
+                self.groups = choice.groups.clone();
             }
             self.model
                 .apply(HostEvent::Failed(PlaybackError::ChooseCopy));
@@ -536,7 +588,17 @@ impl Player {
             {
                 // Still looking up sources: the loader holds until a source is picked.
                 Some(false) => return,
-                Some(true) => self.model.apply(HostEvent::Failed(PlaybackError::NoSource)),
+                Some(true) => {
+                    self.model.apply(HostEvent::Failed(PlaybackError::NoSource));
+                    // Nothing reaches the host, so this is the only record of the play.
+                    self.report_lookup(cx);
+                    if let Some(services) = &self.state.read(cx).services {
+                        let reports = &services.reports;
+                        reports
+                            .begin(Kind::Film, false)
+                            .failed(PlaybackError::NoSource);
+                    }
+                }
                 None => self
                     .model
                     .apply(HostEvent::Failed(PlaybackError::SourceUnavailable)),
@@ -559,6 +621,7 @@ impl Player {
             &panorama_core::addons::today(),
         )
         .cloned();
+        self.report_lookup(cx);
         // Files already found go through the same queue as late ones, after Start.
         let early = std::mem::take(&mut selection.subtitles);
         self.load_prefs(cx);
@@ -791,6 +854,7 @@ impl Player {
         self.state.update(cx, |state, _| {
             if state.launch.as_ref().is_some_and(|launch| launch.id == id) {
                 state.launch = None;
+                state.source_lookups.release();
             }
         });
         if !self.mounted {

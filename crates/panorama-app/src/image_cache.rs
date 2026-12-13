@@ -3,11 +3,20 @@ use futures::{StreamExt, channel::mpsc};
 use gpui::{Context, Hsla, RenderImage, Task, Window};
 use panorama_core::images::{DecodedImage, ImageError, ImageRequest, ImageTarget, ImageUrl};
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet, VecDeque},
     hash::Hash,
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
+
+/// Loads under way at once, beyond those another page asked for.
+const LOADING: usize = 6;
+/// How often a page that keeps drawing gives back the textures it scrolled past.
+const SWEEP: Duration = Duration::from_millis(250);
+/// How long the window stays out of sight before its own textures go too, so a quick switch
+/// between apps costs nothing.
+const AWAY: Duration = Duration::from_secs(10);
 
 /// Round physical image bounds up to reusable 64-pixel steps.
 pub fn bucket(logical: f32, scale: f32) -> u32 {
@@ -196,7 +205,7 @@ pub struct ByteLru<K, V> {
 }
 
 impl<K: Eq, V> ByteLru<K, V> {
-    /// Create a fixed byte budget.
+    /// Create a byte budget.
     pub fn new(capacity: usize) -> Self {
         Self {
             entries: VecDeque::new(),
@@ -211,6 +220,10 @@ impl<K: Eq, V> ByteLru<K, V> {
         self.entries.push_back(entry);
         self.entries.back().map(|entry| &entry.1)
     }
+    /// Every entry, oldest first, without changing eviction order.
+    pub fn values(&self) -> impl Iterator<Item = &V> {
+        self.entries.iter().map(|entry| &entry.1)
+    }
     /// Newest entry matching `matches`, read without changing eviction order.
     pub fn latest(&self, matches: impl Fn(&K) -> bool) -> Option<&V> {
         self.entries
@@ -220,7 +233,15 @@ impl<K: Eq, V> ByteLru<K, V> {
             .map(|entry| &entry.1)
     }
     /// Insert while disposing replacements, oversized values and every eviction.
-    pub fn insert(&mut self, key: K, value: V, bytes: usize, mut drop_image: impl FnMut(V)) {
+    /// What `keep` names goes last, and may take the cache to twice its budget.
+    pub fn insert(
+        &mut self,
+        key: K,
+        value: V,
+        bytes: usize,
+        keep: impl Fn(&K) -> bool,
+        mut drop_image: impl FnMut(V),
+    ) {
         if let Some(index) = self.entries.iter().position(|entry| entry.0 == key)
             && let Some((_, old, count)) = self.entries.remove(index)
         {
@@ -231,15 +252,38 @@ impl<K: Eq, V> ByteLru<K, V> {
             drop_image(value);
             return;
         }
-        while self.bytes > self.capacity - bytes {
+        self.bytes += bytes;
+        self.trim(&keep, &mut drop_image);
+        self.entries.push_back((key, value, bytes));
+    }
+    /// Change the budget, releasing at once what no longer fits.
+    pub fn resize(
+        &mut self,
+        capacity: usize,
+        keep: impl Fn(&K) -> bool,
+        mut drop_image: impl FnMut(V),
+    ) {
+        self.capacity = capacity;
+        self.trim(&keep, &mut drop_image);
+    }
+    /// Oldest first: down to the budget without `keep`'s entries, then to twice it with them.
+    fn trim(&mut self, keep: &impl Fn(&K) -> bool, drop_image: &mut impl FnMut(V)) {
+        let mut index = 0;
+        while self.bytes > self.capacity && index < self.entries.len() {
+            if keep(&self.entries[index].0) {
+                index += 1;
+            } else if let Some((_, old, count)) = self.entries.remove(index) {
+                self.bytes -= count;
+                drop_image(old);
+            }
+        }
+        while self.bytes > self.capacity.saturating_mul(2) {
             let Some((_, old, count)) = self.entries.pop_front() else {
                 break;
             };
             self.bytes -= count;
             drop_image(old);
         }
-        self.bytes += bytes;
-        self.entries.push_back((key, value, bytes));
     }
     /// Release all renderer resources when the owning route disappears.
     pub fn clear(&mut self, mut drop_image: impl FnMut(V)) {
@@ -277,9 +321,30 @@ pub struct CachedImage {
     pub tint: Option<Hsla>,
 }
 
-/// 160 MiB pixel LRU and up to six cancellable visible image loads.
+/// A decoded picture and the last frame that drew it. GPUI copies a picture into a texture when
+/// it is drawn and keeps both until told otherwise, so a picture scrolled past costs twice.
+struct Held {
+    entry: CachedImage,
+    /// `None` while it has no texture.
+    drawn: Cell<Option<u64>>,
+}
+
+impl Held {
+    fn draw(&self, frame: u64) -> CachedImage {
+        self.drawn.set(Some(frame));
+        self.entry.clone()
+    }
+}
+
+/// Byte-bounded pixel LRU and up to six cancellable visible image loads.
 pub struct ImageCache {
-    lru: ByteLru<Key, CachedImage>,
+    lru: ByteLru<Key, Held>,
+    /// Counts the frames that asked for pictures.
+    frame: u64,
+    swept: Instant,
+    hidden: Option<Instant>,
+    /// A visible picture found every loading slot taken this frame.
+    waiting: bool,
     pending: HashMap<Key, Task<()>>,
     visible: HashSet<Key>,
     failed: HashSet<Key>,
@@ -294,7 +359,11 @@ pub struct ImageCache {
 impl Default for ImageCache {
     fn default() -> Self {
         Self {
-            lru: ByteLru::new(160 * 1024 * 1024),
+            lru: ByteLru::new(crate::performance::Current::default().decision().artwork()),
+            frame: 0,
+            swept: Instant::now(),
+            hidden: None,
+            waiting: false,
             pending: HashMap::new(),
             visible: HashSet::new(),
             failed: HashSet::new(),
@@ -316,9 +385,68 @@ impl ImageCache {
         cache._release = Some(cx.on_release(|cache, cx| cache.clear(cx)));
         cache
     }
-    /// Whether visible images need loading or fade-in frames.
+    /// Hold at most `bytes` of pictures that are off screen.
+    pub fn set_budget(&mut self, bytes: usize, cx: &mut gpui::App) {
+        if self.lru.capacity == bytes {
+            return;
+        }
+        let visible = &self.visible;
+        self.lru.resize(
+            bytes,
+            |key| visible.contains(key),
+            |held| cx.drop_image(held.entry.image, None),
+        );
+    }
+    /// Whether visible images are fading in. One that is still loading needs no frames: it
+    /// notifies when it is there.
     pub fn moving(&self) -> bool {
-        self.fading || !self.pending.is_empty()
+        self.fading
+    }
+    /// The window went out of sight, or came back.
+    pub fn set_hidden(&mut self, hidden: bool) {
+        self.hidden = hidden.then(|| self.hidden.unwrap_or_else(Instant::now));
+    }
+    /// Whether the window has been out of sight long enough to give memory back.
+    pub fn away(&self) -> bool {
+        self.hidden.is_some_and(|since| since.elapsed() >= AWAY)
+    }
+    /// Give back the textures of pictures the last frame did not draw, or of all of them while
+    /// the window is away. The decoded pictures stay, so drawing one again only copies it.
+    pub fn release_textures(&mut self, cx: &mut gpui::App) {
+        let unused = self.unused_textures();
+        if !unused.is_empty() {
+            for image in unused {
+                cx.drop_image(image, None);
+            }
+            // Whatever still shows one of them draws it afresh.
+            cx.refresh_windows();
+        }
+    }
+    fn unused_textures(&mut self) -> Vec<Arc<RenderImage>> {
+        self.swept = Instant::now();
+        let away = self.away();
+        self.lru
+            .values()
+            .filter(|held| held.drawn.get().is_some_and(|at| away || at != self.frame))
+            .map(|held| {
+                held.drawn.set(None);
+                held.entry.image.clone()
+            })
+            .collect()
+    }
+    /// Decoded bytes held, and the bytes of those that also have a texture.
+    pub fn residency(&self) -> (usize, usize) {
+        let textures = (self.lru.values())
+            .filter(|held| held.drawn.get().is_some())
+            .filter_map(|held| held.entry.image.as_bytes(0))
+            .map(<[u8]>::len)
+            .sum();
+        (self.lru.bytes, textures)
+    }
+    /// The page that asked for pictures is gone, and the next one may ask for none.
+    pub fn leave(&mut self) {
+        self.begin_frame();
+        self.cancel();
     }
     /// Cancel visible loads after leaving Home; prefetches for the next page keep going.
     pub fn cancel(&mut self) {
@@ -329,12 +457,28 @@ impl ImageCache {
     pub fn begin_frame(&mut self) {
         self.visible.clear();
         self.fading = false;
+        self.waiting = false;
+        self.frame += 1;
     }
-    /// Cancel loads for cards that have left the virtualized visible range.
-    pub fn finish_frame(&mut self) {
+    /// Cancel loads for cards that have left the virtualized visible range, and give their
+    /// textures back from time to time.
+    pub fn finish_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drop_stale_loads() {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+        if self.swept.elapsed() >= SWEEP {
+            for image in self.unused_textures() {
+                // The window being drawn isn't among the app's windows, so it has to be named.
+                cx.drop_image(image, Some(window));
+            }
+        }
+    }
+    /// Whether that freed a slot for a visible picture that found none, which has to ask again.
+    fn drop_stale_loads(&mut self) -> bool {
         self.pending
             .retain(|key, _| self.visible.contains(key) || self.prefetched.contains(key));
         self.failed.retain(|key| self.visible.contains(key));
+        self.waiting && self.pending.len() < LOADING
     }
     /// Whether this image failed and its next fallback should be selected.
     pub fn failed(&mut self, url: &str, bounds: (f32, f32), scale: f32) -> bool {
@@ -359,12 +503,14 @@ impl ImageCache {
     /// Read a cached offscreen tile without keeping a load alive.
     pub fn cached(&mut self, url: &str, bounds: (f32, f32), scale: f32) -> Option<CachedImage> {
         let key = self.key(url, bounds, scale)?;
-        self.lru.get(&key).cloned()
+        let frame = self.frame;
+        self.lru.get(&key).map(|held| held.draw(frame))
     }
     /// The color of `url` at whatever size it was last decoded, without touching eviction order.
     pub fn tint(&self, url: &str) -> Option<Hsla> {
         let key = self.key(url, (0.0, 0.0), 1.0)?;
-        self.lru.latest(|cached| cached.url == key.url)?.tint
+        let found = self.lru.latest(|cached| cached.url == key.url)?;
+        found.entry.tint
     }
     /// The sharp copy of `url` last on screen, at whatever size.
     pub fn newest(&self, url: &str) -> Option<Arc<RenderImage>> {
@@ -372,7 +518,7 @@ impl ImageCache {
         let found = self
             .lru
             .latest(|cached| cached.url == key.url && cached.look == Look::Sharp)?;
-        Some(found.image.clone())
+        Some(found.draw(self.frame).image)
     }
     /// Request only images used by this frame; conversion also stays off GPUI.
     pub fn request(
@@ -431,19 +577,22 @@ impl ImageCache {
         cx: &mut Context<Self>,
     ) -> Option<CachedImage> {
         self.visible.insert(key.clone());
-        if let Some(entry) = self.lru.get(&key) {
-            self.fading |=
-                Instant::now().duration_since(entry.loaded) < crate::theme::DURATION_STANDARD;
-            return Some(entry.clone());
+        let frame = self.frame;
+        if let Some(held) = self.lru.get(&key) {
+            self.fading |= held.entry.loaded.elapsed() < crate::theme::DURATION_STANDARD;
+            return Some(held.draw(frame));
         }
         // A resize changes the size bucket every few pixels; show the same image at its last
         // size until this one decodes, otherwise the artwork blanks for the whole drag.
         let stale = self
             .lru
             .latest(|cached| cached.url == key.url && cached.look == key.look)
-            .cloned();
-        let busy = self.pending.len() >= 6 && !self.prefetched.contains(&key);
-        if self.failed.contains(&key) || self.pending.contains_key(&key) || busy {
+            .map(|held| held.draw(frame));
+        if self.failed.contains(&key) || self.pending.contains_key(&key) {
+            return stale;
+        }
+        if self.pending.len() >= LOADING && !self.prefetched.contains(&key) {
+            self.waiting = true;
             return stale;
         }
         let look = key.look;
@@ -516,17 +665,22 @@ impl ImageCache {
                                     .latest(|cached| {
                                         cached.url == completed.url && cached.look == completed.look
                                     })
-                                    .map_or_else(Instant::now, |entry| entry.loaded);
+                                    .map_or_else(Instant::now, |held| held.entry.loaded);
+                                let visible = &cache.visible;
                                 cache.lru.insert(
                                     completed,
-                                    CachedImage {
-                                        image,
-                                        loaded,
-                                        tint,
+                                    Held {
+                                        entry: CachedImage {
+                                            image,
+                                            loaded,
+                                            tint,
+                                        },
+                                        drawn: Cell::new(None),
                                     },
                                     bytes,
-                                    |entry| {
-                                        cx.drop_image(entry.image, Some(window));
+                                    |key| visible.contains(key),
+                                    |held| {
+                                        cx.drop_image(held.entry.image, Some(window));
                                     },
                                 );
                             }
@@ -545,8 +699,8 @@ impl ImageCache {
     /// Explicitly remove renderer atlas entries when a route is released.
     pub fn clear(&mut self, cx: &mut gpui::App) {
         self.pending.clear();
-        self.lru.clear(|entry| {
-            cx.drop_image(entry.image, None);
+        self.lru.clear(|held| {
+            cx.drop_image(held.entry.image, None);
         });
     }
 }
@@ -603,9 +757,9 @@ mod tests {
     #[test]
     fn latest_returns_newest_match_without_touching_order() {
         let mut cache = ByteLru::new(100);
-        cache.insert(("a", 64), "a-small", 1, |_| {});
-        cache.insert(("b", 64), "b", 1, |_| {});
-        cache.insert(("a", 128), "a-large", 1, |_| {});
+        cache.insert(("a", 64), "a-small", 1, |_| false, |_| {});
+        cache.insert(("b", 64), "b", 1, |_| false, |_| {});
+        cache.insert(("a", 128), "a-large", 1, |_| false, |_| {});
         assert_eq!(cache.latest(|key| key.0 == "a"), Some(&"a-large"));
         assert_eq!(cache.latest(|key| key.0 == "c"), None);
     }
@@ -613,19 +767,37 @@ mod tests {
     fn eviction_calls_disposer_and_accounts_every_byte() {
         let mut cache = ByteLru::new(10);
         let mut dropped = vec![];
-        cache.insert(1, "one", 4, |v| dropped.push(v));
-        cache.insert(2, "two", 4, |v| dropped.push(v));
+        cache.insert(1, "one", 4, |_| false, |v| dropped.push(v));
+        cache.insert(2, "two", 4, |_| false, |v| dropped.push(v));
         assert_eq!(cache.get(&1), Some(&"one"));
-        cache.insert(3, "three", 6, |v| dropped.push(v));
+        cache.insert(3, "three", 6, |_| false, |v| dropped.push(v));
         assert_eq!(dropped, ["two"]);
         assert_eq!(cache.bytes, 10);
-        cache.insert(1, "replacement", 3, |v| dropped.push(v));
+        cache.insert(1, "replacement", 3, |_| false, |v| dropped.push(v));
         assert_eq!(cache.bytes, 9);
-        cache.insert(4, "oversized", 11, |v| dropped.push(v));
+        cache.insert(4, "oversized", 11, |_| false, |v| dropped.push(v));
         assert_eq!(cache.bytes, 9);
         cache.clear(|v| dropped.push(v));
         assert_eq!(cache.bytes, 0);
         assert_eq!(dropped, ["two", "one", "oversized", "three", "replacement"]);
+    }
+    #[test]
+    fn a_smaller_budget_releases_old_pictures_before_visible_ones() {
+        let mut cache = ByteLru::new(12);
+        let mut dropped = vec![];
+        for key in 1..=3 {
+            cache.insert(key, key, 4, |_| false, |v| dropped.push(v));
+        }
+        // 1 is the oldest, but on screen.
+        cache.resize(8, |key| *key == 1, |v| dropped.push(v));
+        assert_eq!((cache.bytes, dropped.as_slice()), (8, [2].as_slice()));
+        // Everything on screen may exceed the budget, though never twice over.
+        cache.resize(4, |_| true, |v| dropped.push(v));
+        assert_eq!(cache.bytes, 8);
+        cache.insert(4, 4, 4, |_| true, |v| dropped.push(v));
+        assert_eq!((cache.bytes, dropped.as_slice()), (8, [2, 1].as_slice()));
+        cache.resize(4, |_| false, |v| dropped.push(v));
+        assert_eq!((cache.bytes, dropped.as_slice()), (4, [2, 1, 3].as_slice()));
     }
     #[test]
     fn fixture_urls_resolve_only_in_fixture_runs() {
@@ -652,14 +824,101 @@ mod tests {
         .unwrap();
         let tint = gpui::red();
         let key = cache.key(url, (372.0, 186.0), 2.0).unwrap();
-        let entry = CachedImage {
-            image,
-            loaded: Instant::now(),
-            tint: Some(tint),
+        let held = Held {
+            entry: CachedImage {
+                image,
+                loaded: Instant::now(),
+                tint: Some(tint),
+            },
+            drawn: Cell::new(None),
         };
-        cache.lru.insert(key, entry, 1, |_| {});
+        cache.lru.insert(key, held, 1, |_| false, |_| {});
         assert_eq!(cache.tint(url), Some(tint));
         assert_eq!(cache.tint("https://example.com/other.jpg"), None);
+    }
+    /// `count` one-megabyte pictures, the first the oldest.
+    fn holding(count: u32) -> (ImageCache, Vec<Key>) {
+        let mut cache = ImageCache::default();
+        let keys: Vec<_> = (0..count)
+            .map(|index| {
+                let url = format!("https://example.com/{index}.jpg");
+                cache.key(&url, (512.0, 512.0), 1.0).unwrap()
+            })
+            .collect();
+        for key in &keys {
+            let image = render_image(DecodedImage {
+                width: 512,
+                height: 512,
+                rgba: vec![0; 1 << 20],
+            });
+            let held = Held {
+                entry: CachedImage {
+                    image: image.unwrap(),
+                    loaded: Instant::now() - Duration::from_secs(5),
+                    tint: None,
+                },
+                drawn: Cell::new(None),
+            };
+            (cache.lru).insert(key.clone(), held, 1 << 20, |_| false, |_| {});
+        }
+        (cache, keys)
+    }
+    fn draw(cache: &mut ImageCache, range: std::ops::Range<u32>) {
+        cache.begin_frame();
+        for index in range {
+            let url = format!("https://example.com/{index}.jpg");
+            assert!(cache.cached(&url, (512.0, 512.0), 1.0).is_some());
+        }
+    }
+    #[test]
+    fn pictures_scrolled_past_keep_their_pixels_but_not_their_textures() {
+        const MIB: usize = 1 << 20;
+        let (mut cache, _) = holding(8);
+        assert_eq!(cache.residency(), (8 * MIB, 0));
+        draw(&mut cache, 0..5);
+        draw(&mut cache, 3..8);
+        assert_eq!(cache.residency(), (8 * MIB, 8 * MIB));
+        assert_eq!(cache.unused_textures().len(), 3);
+        assert_eq!(cache.residency(), (8 * MIB, 5 * MIB));
+        assert!(cache.unused_textures().is_empty());
+        // Another page without pictures, such as the player, leaves none on screen.
+        cache.leave();
+        assert_eq!(cache.unused_textures().len(), 5);
+        assert_eq!(cache.residency(), (8 * MIB, 0));
+    }
+    #[test]
+    fn a_window_gives_its_textures_back_only_once_it_has_been_away() {
+        let (mut cache, _) = holding(2);
+        draw(&mut cache, 0..2);
+        cache.set_hidden(true);
+        assert!(!cache.away() && cache.unused_textures().is_empty());
+        cache.hidden = Some(Instant::now() - AWAY);
+        // Hidden again without having been seen: still the same absence.
+        cache.set_hidden(true);
+        assert!(cache.away());
+        assert_eq!(cache.unused_textures().len(), 2);
+        cache.set_hidden(false);
+        assert!(!cache.away());
+        draw(&mut cache, 0..2);
+        assert!(cache.unused_textures().is_empty());
+    }
+    #[test]
+    fn a_loading_picture_asks_for_no_frames_until_a_slot_frees_for_another() {
+        let (mut cache, keys) = holding(8);
+        cache.begin_frame();
+        for key in &keys[..LOADING] {
+            cache.pending.insert(key.clone(), Task::ready(()));
+            cache.visible.insert(key.clone());
+        }
+        cache.waiting = true;
+        assert!(!cache.drop_stale_loads());
+        assert!(!cache.moving());
+        // One of the loading pictures scrolls away.
+        cache.visible.remove(&keys[0]);
+        assert!(cache.drop_stale_loads());
+        assert_eq!(cache.pending.len(), LOADING - 1);
+        cache.waiting = false;
+        assert!(!cache.drop_stale_loads());
     }
     #[test]
     fn alpha_is_straight_and_channels_are_bgra() {

@@ -48,6 +48,8 @@ impl fmt::Debug for EnvConfig {
 
 pub(super) struct State {
     pub(super) client: reqwest::Client,
+    /// The secure resolver behind `client`, told when a connection fails.
+    pub(super) dns: Option<super::dns::SecureDns>,
     pub(super) api_base: Option<Url>,
     pub(super) store: Arc<Store>,
     pub(super) runtime: Handle,
@@ -119,7 +121,7 @@ impl PanoramaEnv {
 
 impl State {
     fn new(config: EnvConfig) -> Result<Arc<Self>, CoreError> {
-        let client = fetch::client(config.api_base.as_ref())?;
+        let (client, dns) = fetch::client(config.api_base.as_ref())?;
         let (sequential, mut queue) = mpsc::unbounded_channel::<EnvFuture<'static, ()>>();
         config.runtime.spawn(
             async move {
@@ -131,6 +133,7 @@ impl State {
         );
         Ok(Arc::new(Self {
             client,
+            dns,
             api_base: config.api_base,
             store: config.store,
             runtime: config.runtime,

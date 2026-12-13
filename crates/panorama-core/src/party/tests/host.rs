@@ -446,9 +446,9 @@ fn load_resets_wait_counts() {
     }
     set_media(&mut host, now, 0.0);
     local(&mut host, now, MemberState::Ready);
-    report(&mut host, now, SAM, MemberState::Ready);
-    report(&mut host, now + 100, SAM, MemberState::Buffering);
-    assert_eq!(playing(&tick(&mut host, now + 1_601), SAM), Some(false));
+    report(&mut host, now + 1_000, SAM, MemberState::Ready);
+    report(&mut host, now + 1_100, SAM, MemberState::Buffering);
+    assert_eq!(playing(&tick(&mut host, now + 2_601), SAM), Some(false));
 }
 
 #[test]
@@ -1200,9 +1200,9 @@ fn new_media_ends_the_track_switch_grace() {
     );
     local(&mut host, 1_600, MemberState::Ready);
     report(&mut host, 1_700, SAM, MemberState::Ready);
-    tick(&mut host, 1_800);
-    report(&mut host, 2_000, SAM, MemberState::Buffering);
-    assert_eq!(waits(&tick(&mut host, 4_000)), 1);
+    tick(&mut host, 2_500);
+    report(&mut host, 2_600, SAM, MemberState::Buffering);
+    assert_eq!(waits(&tick(&mut host, 4_200)), 1);
 }
 
 #[test]
@@ -1438,4 +1438,107 @@ fn a_newly_opened_copy_of_another_length_is_told_again() {
     );
     let out = report_with(&mut host, 3_000, SAM, MemberState::Playing, long, true);
     assert_eq!(notices(&out)[0].kind, NoticeKind::DifferentLength);
+}
+
+fn wait_for_everyone(host: &mut HostSession, now: i64, wait: bool) {
+    host.handle(
+        now,
+        HostInput::Settings(HostSettings {
+            wait_for_everyone: wait,
+            ..HostSettings::default()
+        }),
+    );
+}
+
+#[test]
+fn a_pause_during_a_wait_outlasts_it() {
+    let mut host = held_by_sam();
+    assert!(host.resumes_by_itself());
+    let out = host.handle(3_000, HostInput::Local(Action::Pause));
+    assert_eq!(gate(&out, SAM), Some(Gate::Ready));
+    assert!(!host.resumes_by_itself());
+    report(&mut host, 4_000, SAM, MemberState::Paused);
+    assert_ne!(playing(&tick(&mut host, 60_000), SAM), Some(true));
+    let out = host.handle(61_000, HostInput::Local(Action::Play));
+    assert_eq!(playing(&out, SAM), Some(true));
+}
+
+#[test]
+fn a_host_who_waits_for_nobody_resumes_and_switches_without_them() {
+    let mut host = party();
+    wait_for_everyone(&mut host, 1_000, false);
+    host.handle(2_000, HostInput::Local(Action::Pause));
+    report(&mut host, 2_500, SAM, MemberState::Buffering);
+    let out = host.handle(3_000, HostInput::Local(Action::Play));
+    assert_eq!(playing(&out, SAM), Some(true));
+
+    set_media(&mut host, 10_000, 8.0);
+    assert_ne!(playing(&tick(&mut host, 12_000), SAM), Some(true));
+    let out = local(&mut host, 13_000, MemberState::Ready);
+    assert_eq!(
+        playing(&out, SAM),
+        Some(true),
+        "only the host is waited for"
+    );
+}
+
+#[test]
+fn someone_who_joins_a_playing_party_catches_up_alone() {
+    let mut host = party();
+    join(&mut host, 10_000, KIM, "Kim");
+    report_at(&mut host, 11_000, KIM, MemberState::Buffering, 11.0);
+    assert_eq!(waits(&tick(&mut host, 14_000)), 0);
+    // Playing, but still behind: not caught up.
+    report_at(&mut host, 15_000, KIM, MemberState::Playing, 11.0);
+    report_at(&mut host, 15_500, KIM, MemberState::Buffering, 15.0);
+    assert_eq!(waits(&tick(&mut host, 18_000)), 0);
+    let here = host.position(19_000);
+    report_at(&mut host, 19_000, KIM, MemberState::Playing, here);
+    report_at(&mut host, 20_000, KIM, MemberState::Buffering, here + 1.0);
+    assert_eq!(
+        waits(&tick(&mut host, 22_000)),
+        1,
+        "in step, it counts again"
+    );
+}
+
+#[test]
+fn rejoining_earns_no_fresh_waits() {
+    let mut host = party();
+    let mut held = 0;
+    for round in 0..6i64 {
+        let (now, conn) = (round * 20_000, ConnId(10 + round as u32));
+        let at = |ms: i64| ms as f64 / 1_000.0;
+        if round == 0 {
+            host.handle(now, HostInput::Disconnected { conn: SAM });
+        } else {
+            host.handle(
+                now,
+                HostInput::Disconnected {
+                    conn: ConnId(9 + round as u32),
+                },
+            );
+        }
+        join(&mut host, now, conn, "Sam");
+        let here = host.position(now + 100);
+        local_at(&mut host, now + 100, here);
+        let here = host.position(now + 200);
+        report_at(&mut host, now + 200, conn, MemberState::Playing, here);
+        report_at(
+            &mut host,
+            now + 300,
+            conn,
+            MemberState::Buffering,
+            here + at(100),
+        );
+        held += waits(&tick(&mut host, now + 2_000));
+        report_at(
+            &mut host,
+            now + 2_500,
+            conn,
+            MemberState::Paused,
+            here + at(100),
+        );
+    }
+    assert_eq!(held, 3);
 }

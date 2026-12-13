@@ -1170,6 +1170,7 @@ pub(super) fn preview(kind: &str) -> PartyView {
         sound: SoundMatch::default(),
         sound_epoch: 0,
         wants_sound: false,
+        resumes: false,
     })
 }
 

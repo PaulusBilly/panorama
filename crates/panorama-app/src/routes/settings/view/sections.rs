@@ -104,12 +104,33 @@ impl Controls<'_, '_> {
             ("ultra", "Ultra Fast", UltraFast),
         ]
         .map(|(id, name, p)| (id, name, s.torrent_profile == p, Action::Profile(p)));
-        let adaptive = self.switch(
-            "adaptive",
-            "Adaptive buffering",
-            s.adaptive,
-            Action::Adaptive,
-        );
+        let transfer = self.options([
+            (
+                "transfer-standard",
+                "Standard",
+                !s.adaptive_transfer,
+                Action::Transfer(false),
+            ),
+            (
+                "transfer-efficient",
+                "Efficiency",
+                s.adaptive_transfer,
+                Action::Transfer(true),
+            ),
+        ]);
+        let buffering = (!s.adaptive_transfer).then(|| {
+            row(
+                view,
+                "Adaptive buffering",
+                "Adjust parallel downloads to your connection.",
+                self.switch(
+                    "adaptive",
+                    "Adaptive buffering",
+                    s.adaptive,
+                    Action::Adaptive,
+                ),
+            )
+        });
         let streams = self.picker(
             "Stream cache",
             "Space for direct video streams.",
@@ -129,10 +150,11 @@ impl Controls<'_, '_> {
             .child(section("Downloads", t))
             .child(row(
                 view,
-                "Adaptive buffering",
-                "Adjust parallel downloads for direct streams to your connection.",
-                adaptive,
+                "Streaming mode",
+                "Efficiency buffers less video ahead. Skipping forward may take longer.",
+                transfer,
             ))
+            .children(buffering)
             .child(row(
                 view,
                 "Torrent profile",

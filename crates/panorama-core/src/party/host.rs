@@ -12,6 +12,9 @@ use super::{
 
 const HELLO_TIMEOUT_MS: i64 = 10_000;
 const READY_TIMEOUT_MS: i64 = 20_000;
+/// A report this soon after the host replaced what plays may have left before its sender heard,
+/// so it says nothing about the new media. No report carries what it is about.
+const CROSSING_MS: i64 = 1_000;
 const BUFFER_GRACE_MS: i64 = 1_500;
 /// Switching audio or subtitles makes mpv reload the stream, and everyone following the host
 /// stalls with it. Stalls this soon after a switch are the switch, not a slow connection.
@@ -32,6 +35,8 @@ const SETTLE_MS: i64 = 1_500;
 const ROSTER_EVERY_MS: i64 = 250;
 /// How far from the party's spot a paused player may report and still count as there.
 const OFF_SPOT: f64 = 3.0;
+/// Someone who joined a party already playing has caught up this near the timeline.
+const CAUGHT_UP: f64 = 2.0;
 const HOST_ID: u32 = 0;
 
 /// A connection, numbered by the transport.
@@ -129,12 +134,17 @@ pub struct HostSession {
     tracks: Option<TrackChoice>,
     /// When the host last switched tracks mid-film.
     switched_ms: Option<i64>,
+    /// When the host last left a film.
+    stopped_ms: Option<i64>,
     revision: u64,
     published: Option<Published>,
     published_ms: i64,
     roster: Vec<MemberView>,
     roster_ms: Option<i64>,
     sound: Printer,
+    /// Waits already spent on this media by people who dropped, by name, so a connection that
+    /// keeps breaking can't earn fresh ones by rejoining.
+    spent_waits: BTreeMap<String, u8>,
     ended: bool,
 }
 
@@ -147,6 +157,8 @@ enum Conn {
 #[derive(Debug)]
 struct Showing {
     media: PartyMedia,
+    /// When the media before this gave way to it.
+    replaced_ms: Option<i64>,
     phase: Phase,
     anchor_position: f64,
     anchor_host_ms: i64,
@@ -168,7 +180,7 @@ enum Phase {
     /// Everyone opens the media paused; the party starts once all are ready.
     WaitingForReady {
         since: i64,
-        skip_guests: bool,
+        hold: StartHold,
     },
     Playing,
     Paused,
@@ -177,6 +189,16 @@ enum Phase {
         member: u32,
         since: i64,
     },
+}
+
+/// Whom a start waits for, besides the host.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StartHold {
+    /// The lobby's Start: everyone.
+    Everyone,
+    /// A resume, seek or new source mid-film: everyone while the party waits for everyone.
+    AsSet,
+    HostOnly,
 }
 
 #[derive(Debug)]
@@ -197,6 +219,8 @@ struct Participant {
     told_length: bool,
     /// Asked for the host's sound, for as long as it stays connected.
     listens: bool,
+    /// Joined while the party played and has yet to reach it, so its stalls are its own.
+    joining: bool,
 }
 
 impl Participant {
@@ -216,6 +240,7 @@ impl Participant {
             told_release: false,
             told_length: false,
             listens: false,
+            joining: false,
         }
     }
 
@@ -260,7 +285,7 @@ impl Participant {
     /// The host's stalls always hold: the timeline is its picture, so playing on without it
     /// only plays friends ahead until the timeline snaps back to it.
     fn can_hold(&self) -> bool {
-        self.id == HOST_ID || self.waits < WAITS_PER_MEDIA
+        self.id == HOST_ID || (!self.joining && self.waits < WAITS_PER_MEDIA)
     }
 
     fn view(&self, is_host: bool) -> MemberView {
@@ -290,6 +315,11 @@ impl Published {
 }
 
 impl Showing {
+    /// Whether members' reports may still be about the media before this.
+    fn crossed(&self, now: i64) -> bool {
+        self.replaced_ms.is_some_and(|at| now - at < CROSSING_MS)
+    }
+
     fn playback(&self) -> PlaybackState {
         PlaybackState {
             playing: self.phase == Phase::Playing,
@@ -318,12 +348,14 @@ impl HostSession {
             showing: None,
             tracks: None,
             switched_ms: None,
+            stopped_ms: None,
             revision: 0,
             published: None,
             published_ms: 0,
             roster: Vec::new(),
             roster_ms: None,
             sound: Printer::default(),
+            spent_waits: BTreeMap::new(),
             ended: false,
         }
     }
@@ -365,14 +397,19 @@ impl HostSession {
                 if let Some(showing) = &mut self.showing
                     && showing.phase == Phase::Lobby
                 {
+                    let hold = if matches!(input, HostInput::StartAnyway) {
+                        StartHold::HostOnly
+                    } else {
+                        StartHold::Everyone
+                    };
                     let ready = Phase::WaitingForReady {
                         since: now_ms,
-                        skip_guests: matches!(input, HostInput::StartAnyway),
+                        hold,
                     };
                     showing.set(now_ms, ready, showing.anchor_position, self.host.duration);
                 }
             }
-            HostInput::Stop => self.stop(&mut out),
+            HostInput::Stop => self.stop(now_ms, &mut out),
             HostInput::Tracks(tracks) => {
                 let tracks = tracks.bounded();
                 if self.tracks.as_ref().is_some_and(|held| *held != tracks) {
@@ -434,6 +471,10 @@ impl HostSession {
                 problem,
             } => {
                 joined.report(now, state, position, duration);
+                joined.joining &= !(state == MemberState::Playing
+                    && self.showing.as_ref().is_some_and(|showing| {
+                        (position - showing.playback().expected_at(now)).abs() <= CAUGHT_UP
+                    }));
                 joined.release_matched = release_matched;
                 joined.problem = problem;
             }
@@ -485,6 +526,23 @@ impl HostSession {
         });
     }
 
+    #[cfg(test)]
+    pub(super) fn position(&self, now: i64) -> f64 {
+        let showing = self.showing.as_ref().expect("media");
+        showing.playback().expected_at(now)
+    }
+
+    /// Whether the party plays again by itself once those it waits for are ready. Pausing then
+    /// is the host's own pause, and it stays paused.
+    pub fn resumes_by_itself(&self) -> bool {
+        self.showing.as_ref().is_some_and(|showing| {
+            matches!(
+                showing.phase,
+                Phase::WaitingForReady { .. } | Phase::WaitingFor { .. }
+            )
+        })
+    }
+
     /// What holds the party's timeline now.
     pub fn gate(&self) -> Gate {
         match self.showing.as_ref().map(|showing| showing.phase) {
@@ -523,10 +581,14 @@ impl HostSession {
         let name = self.unique_name(name);
         let member_id = self.next_member;
         self.next_member += 1;
-        self.conns.insert(
-            conn,
-            Conn::Joined(Participant::new(member_id, name.clone())),
-        );
+        let member = Participant {
+            waits: self.spent_waits.remove(&name).unwrap_or(0),
+            joining: self.showing.as_ref().is_some_and(|showing| {
+                matches!(showing.phase, Phase::Playing | Phase::WaitingFor { .. })
+            }),
+            ..Participant::new(member_id, name.clone())
+        };
+        self.conns.insert(conn, Conn::Joined(member));
         out.push(HostOutput::Send {
             conn,
             msg: Down::Welcome { member_id },
@@ -578,6 +640,9 @@ impl HostSession {
 
     fn disconnect(&mut self, conn: ConnId, out: &mut Vec<HostOutput>) {
         if let Some(Conn::Joined(member)) = self.conns.remove(&conn) {
+            if member.waits > 0 {
+                self.spent_waits.insert(member.name.clone(), member.waits);
+            }
             self.notify(NoticeKind::Left, member.name, None, out);
         }
     }
@@ -594,12 +659,13 @@ impl HostSession {
             Some(Phase::Paused) => Phase::Paused,
             Some(_) => Phase::WaitingForReady {
                 since: now,
-                skip_guests: false,
+                hold: StartHold::AsSet,
             },
         };
         self.tracks = None;
         self.sound.clear();
         self.switched_ms = None;
+        self.spent_waits.clear();
         self.revision += 1;
         self.published = None;
         self.broadcast(
@@ -611,16 +677,22 @@ impl HostSession {
         );
         self.showing = Some(Showing {
             media,
+            replaced_ms: if phase == Phase::Lobby {
+                self.stopped_ms
+            } else {
+                Some(now)
+            },
             phase,
             anchor_position: within(at, None),
             anchor_host_ms: now,
         });
     }
 
-    fn stop(&mut self, out: &mut Vec<HostOutput>) {
+    fn stop(&mut self, now: i64, out: &mut Vec<HostOutput>) {
         if self.showing.take().is_none() {
             return;
         }
+        self.stopped_ms = Some(now);
         self.host.reset();
         for conn in self.conns.values_mut() {
             if let Conn::Joined(member) = conn {
@@ -630,6 +702,7 @@ impl HostSession {
         self.tracks = None;
         self.sound.clear();
         self.switched_ms = None;
+        self.spent_waits.clear();
         self.revision += 1;
         self.published = None;
         self.broadcast(
@@ -648,12 +721,13 @@ impl HostSession {
         let Some(showing) = &mut self.showing else {
             return;
         };
+        let unready = unready || showing.crossed(now);
         let position = showing.playback().expected_at(now);
         let (phase, position, kind) = match (action, showing.phase) {
             (Action::Play, Phase::Paused) if unready => (
                 Phase::WaitingForReady {
                     since: now,
-                    skip_guests: false,
+                    hold: StartHold::AsSet,
                 },
                 position,
                 NoticeKind::Played,
@@ -668,7 +742,7 @@ impl HostSession {
             ) if self.settings.wait_for_everyone => (
                 Phase::WaitingForReady {
                     since: now,
-                    skip_guests: false,
+                    hold: StartHold::AsSet,
                 },
                 to,
                 NoticeKind::Seeked,
@@ -713,14 +787,24 @@ impl HostSession {
         let mut notices = Vec::new();
         let mut stopped_at = None;
         let next = match phase {
-            Phase::WaitingForReady { since, skip_guests } => {
-                let timed_out = skip_guests || now - since > READY_TIMEOUT_MS;
+            Phase::WaitingForReady { since, hold } => {
+                let skips = match hold {
+                    StartHold::Everyone => false,
+                    StartHold::AsSet => !wait,
+                    StartHold::HostOnly => true,
+                };
+                let timed_out = skips || now - since > READY_TIMEOUT_MS;
                 let anchor = self.showing.as_ref().map(|showing| showing.anchor_position);
+                let crossing = self
+                    .showing
+                    .as_ref()
+                    .is_some_and(|showing| showing.crossed(now));
                 let (mut friends_held, mut host_held) = (false, false);
-                for member in self
-                    .participants_mut()
-                    .filter(|p| p.holds_start() || anchor.is_some_and(|at| p.paused_elsewhere(at)))
-                {
+                for member in self.participants_mut().filter(|p| {
+                    p.holds_start()
+                        || anchor.is_some_and(|at| p.paused_elsewhere(at))
+                        || (crossing && p.id != HOST_ID && p.state != MemberState::Failed)
+                }) {
                     // The host's picture is the party's: starting without it only plays
                     // friends ahead until the timeline snaps back to the host.
                     if member.id == HOST_ID {

@@ -6,6 +6,8 @@ pub struct Samples {
     pub start: Instant,
     last: Instant,
     intervals: Vec<f64>,
+    /// Most bytes of decoded pictures held, and of those with a texture.
+    pictures: (usize, usize),
 }
 impl Samples {
     /// Begin a run after startup and the hero fade have settled.
@@ -14,6 +16,7 @@ impl Samples {
             start: now,
             last: now,
             intervals: vec![],
+            pictures: (0, 0),
         }
     }
     /// Record completion of an actual GPUI rendered frame.
@@ -24,6 +27,11 @@ impl Samples {
             self.last = now;
         }
     }
+    /// Record what the image cache holds.
+    pub fn pictures(&mut self, (decoded, textures): (usize, usize)) {
+        self.pictures.0 = self.pictures.0.max(decoded);
+        self.pictures.1 = self.pictures.1.max(textures);
+    }
     /// Gates-ui's average and reciprocal mean of the slowest ceil(1%) intervals.
     pub fn report(&self, now: Instant) -> String {
         let elapsed = now.duration_since(self.start).as_secs_f64();
@@ -32,11 +40,13 @@ impl Samples {
         let count = sorted.len().div_ceil(100).max(1);
         let slow = sorted.iter().rev().take(count).sum::<f64>() / count as f64;
         format!(
-            "Home fixture scroll: cards=200 frames={} elapsed_s={elapsed:.3} average_fps={:.3} low_1pct_fps={:.3} worst_ms={:.3}",
+            "Home fixture scroll: cards=200 frames={} elapsed_s={elapsed:.3} average_fps={:.3} low_1pct_fps={:.3} worst_ms={:.3} decoded_mib={:.0} textures_mib={:.0}",
             sorted.len(),
             sorted.len() as f64 / elapsed,
             1.0 / slow,
-            sorted.last().copied().unwrap_or_default() * 1000.0
+            sorted.last().copied().unwrap_or_default() * 1000.0,
+            self.pictures.0 as f64 / 1048576.0,
+            self.pictures.1 as f64 / 1048576.0,
         )
     }
 }

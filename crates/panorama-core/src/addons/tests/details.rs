@@ -495,3 +495,99 @@ async fn a_slow_connection_failure_does_not_restart_the_stream_deadline() {
     assert_eq!(events, [StreamsEvent::Failed(FailureKind::Offline)]);
     assert_eq!(fake.hosts(), ["offline.test"]);
 }
+
+/// A hovered film's lookup waits while a film starts, at no cost to its deadline, its one
+/// retry or the addon, and goes at once when the user opens the film.
+#[tokio::test(start_paused = true)]
+async fn a_deferred_lookup_keeps_its_whole_deadline_and_its_retry() {
+    use crate::net::{Network, Priority};
+    let fake = Fake::default();
+    fake.set(
+        "slow.test",
+        "stream",
+        "tt1",
+        Reply::error(FailureKind::Network).delayed(1),
+    );
+    let network = Network::default();
+    let play = network.play();
+    let class = network.class(Priority::Speculative);
+    let client = client(&fake).await.at(class.clone());
+    let started = tokio::time::Instant::now();
+    let lookup = tokio::spawn(
+        client
+            .streams(&[home_addon("slow.test")], Kind::Movie, "tt1")
+            .collect::<Vec<_>>(),
+    );
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert!(fake.hosts().is_empty());
+    class.raise(Priority::Selected);
+    let events = lookup.await.unwrap();
+    assert_eq!(fake.hosts(), ["slow.test", "slow.test"]);
+    assert_eq!(started.elapsed().as_secs(), 15);
+    assert_eq!(events.len(), 1);
+
+    // Dropping a waiting lookup asks nobody.
+    let client = client.at(network.class(Priority::Speculative));
+    let waiting = client.streams(&[home_addon("slow.test")], Kind::Movie, "tt1");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    drop(waiting);
+    drop(play);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(fake.hosts().len(), 2);
+}
+
+/// One addon never answers and others answer with rubbish; the working one is usable at once
+/// and each failure keeps its own reason.
+#[tokio::test(start_paused = true)]
+async fn malformed_and_stalled_addons_fail_alone() {
+    let fake = Fake::default();
+    let client = client(&fake).await;
+    let raw = |bytes: &[u8]| Reply {
+        delay: Duration::ZERO,
+        value: Ok(bytes.to_vec()),
+    };
+    let working = json!({"streams":[{"url":"https://video.test/a"}]});
+    for (host, reply) in [
+        ("stalled.test", Reply::json(working.clone()).delayed(3600)),
+        ("cut.test", raw(b"{\"streams\":[{\"url\":")),
+        ("page.test", raw(b"<html>Bad gateway</html>")),
+        ("shape.test", Reply::json(json!({"streams":"none"}))),
+        ("working.test", Reply::json(working).delayed(1)),
+    ] {
+        fake.set(host, "stream", "tt1", reply);
+    }
+    let addons = [
+        "stalled.test",
+        "cut.test",
+        "page.test",
+        "shape.test",
+        "working.test",
+    ]
+    .map(home_addon);
+    let started = tokio::time::Instant::now();
+    let mut events = client.streams(&addons, Kind::Movie, "tt1");
+    let mut usable = None;
+    let mut last = None;
+    while let Some(event) = events.next().await {
+        let StreamsEvent::Groups(groups) = event else {
+            panic!("expected groups");
+        };
+        if usable.is_none()
+            && groups
+                .iter()
+                .any(|group| matches!(group.state, StreamState::Ready(_)))
+        {
+            usable = Some(started.elapsed());
+        }
+        last = Some(groups);
+    }
+    assert!(usable.unwrap() < Duration::from_secs(5), "{usable:?}");
+    assert!(started.elapsed() < Duration::from_secs(60));
+    let groups = last.unwrap();
+    let states: Vec<_> = groups.iter().map(|group| &group.state).collect();
+    assert_eq!(*states[0], StreamState::Failed(FailureKind::Timeout));
+    for state in &states[1..4] {
+        assert_eq!(**state, StreamState::Failed(FailureKind::InvalidResponse));
+    }
+    assert!(matches!(states[4], StreamState::Ready(sources) if sources.len() == 1));
+}

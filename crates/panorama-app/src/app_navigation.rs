@@ -245,6 +245,7 @@ impl AppShell {
         self.menu.dismiss();
         self.join.dismiss();
         self.zoom = None;
+        self.stop_playback_test(cx);
         window.focus(&self.focus, cx);
         self.present(window, cx);
         cx.notify();
@@ -252,6 +253,10 @@ impl AppShell {
 
     pub(super) fn present(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.history.current_id();
+        if self.mounted.as_ref().is_some_and(|entry| entry.id != id) {
+            let images = self.state.read(cx).images.clone();
+            images.update(cx, |images, _| images.leave());
+        }
         let existing = self
             .cache
             .iter()
@@ -293,6 +298,15 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         if self.login.is_some() || self.lobby.is_some() || self.prompt.is_some() {
+            return;
+        }
+        if self.test.is_some() {
+            if event.keystroke.key == "escape" {
+                self.stop_playback_test(cx);
+                window.focus(&self.focus, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            }
             return;
         }
         let key = event.keystroke.key.as_str();

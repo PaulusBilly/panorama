@@ -421,7 +421,7 @@ impl Player {
             }
             // Opening this player again plays the copy chosen here.
             if let Some(playing) = state.playback.as_mut() {
-                playing.groups = groups.as_ref().clone();
+                playing.groups = groups.clone();
                 playing.source = source;
             }
         });
@@ -456,14 +456,10 @@ impl Player {
     /// The user's play, pause or seek, when a party decides it. `true` when the party took it.
     pub(super) fn route_through_party(&self, command: &Command, cx: &gpui::App) -> bool {
         let state = self.state.read(cx);
-        if !state
-            .party
-            .as_ref()
-            .is_some_and(|party| party.steers_playback())
-        {
+        let Some(party) = state.party.as_ref().filter(|party| party.steers_playback()) else {
             return false;
-        }
-        let Some(action) = user_action(command, &self.model) else {
+        };
+        let Some(action) = user_action(command, &self.model, party.resumes_by_itself()) else {
             return false;
         };
         state.party_action(action);

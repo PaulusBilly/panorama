@@ -165,21 +165,18 @@ fn one_matching_stretch_proves_nothing() {
     pair.play(30.0);
     offset_of(pair.found);
 
-    // The same studio jingle in two unrelated films.
-    let jingle = |seed| {
-        move |at: f64| {
-            film(
-                if (600.0..620.0).contains(&at) {
-                    7
-                } else {
-                    seed
-                },
-                at,
-            )
-        }
-    };
-    let mut pair = Pair::new(jingle(1), jingle(2));
-    assert_eq!(pair.play(90.0), SoundMatch::Listening);
+    // The same studio jingle in two unrelated films. At 26 s, three separate stretches each
+    // hold well over half of it.
+    for seconds in [20.0, 26.0] {
+        let jingle = |seed| {
+            move |at: f64| {
+                let shared = (610.0..610.0 + seconds).contains(&at);
+                film(if shared { 7 } else { seed }, at)
+            }
+        };
+        let mut pair = Pair::new(jingle(1), jingle(2));
+        assert_eq!(pair.play(90.0), SoundMatch::Listening, "{seconds} s");
+    }
 }
 
 #[test]

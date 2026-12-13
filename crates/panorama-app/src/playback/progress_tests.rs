@@ -29,6 +29,7 @@ async fn signed_out_core_progress_changes_no_library_and_emits_no_actions() {
         data_dir: Default::default(),
         discord: None,
         runtime: tokio::runtime::Handle::current(),
+        network: Default::default(),
         session: Some(session.clone()),
         addons: Some(
             panorama_core::addons::AddonClient::new(
@@ -41,6 +42,9 @@ async fn signed_out_core_progress_changes_no_library_and_emits_no_actions() {
         images: None,
         store: None,
         device: Default::default(),
+        performance: Default::default(),
+        reports: Default::default(),
+        error_reporting: Default::default(),
         prefs_writer: None,
         fixture_file: None,
         credits: None,

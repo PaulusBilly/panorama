@@ -16,7 +16,7 @@ use panorama_core::{
     addons::{FilmDetails, StreamState},
     party::{Gate, MemberState, PartyMedia, PartyRelease},
 };
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 
 gpui::actions!(panorama_lobby, [NextControl, PreviousControl, CloseLobby]);
 
@@ -281,20 +281,22 @@ impl PartyLobby {
     ) {
         if changing
             && let Side::Host(selection) = &mut self.side
-            && let Some(lookup) = self.state.read(cx).source_lookups.get(&selection.video_id)
+            && let Some(lookup) = self
+                .state
+                .read(cx)
+                .source_lookups
+                .for_video(selection.film.kind, &selection.video_id)
         {
             for group in lookup.groups.iter() {
                 if !matches!(&group.state, StreamState::Ready(streams) if !streams.is_empty()) {
                     continue;
                 }
-                if let Some(existing) = selection.groups.iter_mut().find(|g| g.addon == group.addon)
-                {
-                    if !matches!(&existing.state, StreamState::Ready(streams) if !streams.is_empty())
-                    {
-                        *existing = group.clone();
-                    }
-                } else {
-                    selection.groups.push(group.clone());
+                // Only an addon with something new copies the shared groups.
+                let at = selection.groups.iter().position(|g| g.addon == group.addon);
+                match at.map(|at| (at, &selection.groups[at].state)) {
+                    Some((_, StreamState::Ready(streams))) if !streams.is_empty() => {}
+                    Some((at, _)) => Arc::make_mut(&mut selection.groups)[at] = group.clone(),
+                    None => Arc::make_mut(&mut selection.groups).push(group.clone()),
                 }
             }
         }
@@ -653,6 +655,7 @@ pub fn preview(host: bool) -> PartyView {
         sound: Default::default(),
         sound_epoch: 0,
         wants_sound: false,
+        resumes: false,
     })
 }
 

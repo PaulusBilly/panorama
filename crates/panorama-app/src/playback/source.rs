@@ -1,5 +1,57 @@
 use super::model::PlaybackError;
-use panorama_core::{addons::StreamSource, media::fetch::MediaSource, torrent::TorrentSource};
+use panorama_core::{
+    addons::StreamSource,
+    media::{fetch::MediaSource, proxy::HttpTransfer},
+    torrent::TorrentSource,
+};
+
+/// `PANORAMA_HTTP_TRANSPORT=adaptive` or `=proxy` picks the proxy's upstream transfer for
+/// this run, over the setting. Any other value, or none, leaves the setting in charge.
+pub fn transfer_from_env() -> Option<HttpTransfer> {
+    parse_transfer(std::env::var("PANORAMA_HTTP_TRANSPORT").ok().as_deref())
+}
+
+fn parse_transfer(mode: Option<&str>) -> Option<HttpTransfer> {
+    match mode.map(|mode| mode.trim().to_ascii_lowercase()).as_deref() {
+        Some("adaptive") => Some(HttpTransfer::Adaptive),
+        Some("proxy") => Some(HttpTransfer::Chunked),
+        _ => None,
+    }
+}
+
+/// FFmpeg resolves the host and follows later redirects itself. Only opt in for
+/// an explicitly trusted media origin, never every source returned by an addon.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HttpRoute {
+    Proxy,
+    Direct(url::Origin),
+}
+
+impl HttpRoute {
+    pub fn from_env() -> Self {
+        Self::parse(
+            std::env::var("PANORAMA_HTTP_TRANSPORT").ok().as_deref(),
+            std::env::var("PANORAMA_DIRECT_ORIGIN").ok().as_deref(),
+        )
+    }
+
+    fn parse(mode: Option<&str>, origin: Option<&str>) -> Self {
+        if mode.is_some_and(|s| s.trim().eq_ignore_ascii_case("direct"))
+            && let Some(raw) = origin.map(str::trim)
+            && let Ok(url) = url::Url::parse(raw)
+            && url.scheme() == "https"
+            && raw.trim_end_matches('/') == url.origin().ascii_serialization()
+        {
+            return Self::Direct(url.origin());
+        }
+        Self::Proxy
+    }
+
+    pub fn permits(&self, source: &MediaSource) -> bool {
+        matches!(self, Self::Direct(origin) if url::Url::parse(source.as_str())
+            .is_ok_and(|url| &url.origin() == origin))
+    }
+}
 
 #[derive(Debug)]
 pub enum ResolvedSource {
@@ -69,7 +121,10 @@ pub(super) fn refresh(
                 else {
                     return Ok(original);
                 };
-                let mut events = client.streams(&[descriptor], kind, &video);
+                let recovery = services
+                    .network
+                    .class(panorama_core::net::Priority::Selected);
+                let mut events = client.at(recovery).streams(&[descriptor], kind, &video);
                 while let Some(event) = events.next().await {
                     if let StreamsEvent::Groups(groups) = event
                         && let Some(at) = selected.find(&groups)
@@ -89,6 +144,43 @@ pub(super) fn refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_environment_selects_the_proxy_transfer_only_when_named() {
+        assert_eq!(
+            parse_transfer(Some(" Adaptive ")),
+            Some(HttpTransfer::Adaptive)
+        );
+        assert_eq!(parse_transfer(Some("proxy")), Some(HttpTransfer::Chunked));
+        for other in [None, Some("direct"), Some(""), Some("adaptively")] {
+            assert_eq!(parse_transfer(other), None);
+        }
+        // Adaptive is a proxy transfer, never direct playback.
+        let origin = Some("https://media.invalid");
+        assert_eq!(HttpRoute::parse(Some("adaptive"), origin), HttpRoute::Proxy);
+    }
+
+    #[test]
+    fn direct_requires_an_explicit_trusted_origin() {
+        let origin = Some("https://media.invalid");
+        for mode in [None, Some("proxy"), Some("1"), Some("directly")] {
+            assert_eq!(HttpRoute::parse(mode, origin), HttpRoute::Proxy);
+        }
+        for invalid in [
+            None,
+            Some("http://media.invalid"),
+            Some("https://media.invalid/path"),
+            Some("https://user@media.invalid"),
+        ] {
+            assert_eq!(HttpRoute::parse(Some("direct"), invalid), HttpRoute::Proxy);
+        }
+        let route = HttpRoute::parse(Some("direct"), origin);
+        let permits = |link| route.permits(&MediaSource::new(link).unwrap());
+        assert!(permits("https://media.invalid/file.mp4"));
+        assert!(!permits("https://media.invalid:9443/file.mp4"));
+        assert!(!permits("https://media.invalid.other.invalid/file.mp4"));
+    }
+
     #[test]
     fn all_source_branches_are_redacted() {
         for (value, kind) in [

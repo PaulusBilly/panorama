@@ -143,3 +143,118 @@ fn a_rate_limited_single_range_gets_help_before_a_network_dip() {
         assert_eq!(policy.update(&input).parallel, expected);
     }
 }
+
+fn transfer(buffered: Option<f64>) -> TransferInput {
+    TransferInput {
+        buffered_seconds: buffered,
+        playback_speed: 1.0,
+        media_bytes_per_second: Some(5_000_000.0),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn transfer_bursts_with_staggered_requests_after_an_open_and_while_the_player_waits() {
+    for input in [
+        TransferInput {
+            bursting: true,
+            ..transfer(Some(30.0))
+        },
+        TransferInput {
+            buffering: true,
+            ..transfer(Some(30.0))
+        },
+        transfer(Some(1.0)),
+        // No sample yet: just opened or just sought.
+        transfer(None),
+    ] {
+        let plan = plan_transfer(&input, 2_097_152);
+        assert_eq!(
+            (plan.parallel, plan.idle, plan.run_chunks, plan.stagger),
+            (3, false, 3, true)
+        );
+    }
+    let background = TransferInput {
+        bursting: true,
+        background: true,
+        ..transfer(None)
+    };
+    assert_eq!(plan_transfer(&background, 2_097_152).parallel, 2);
+}
+
+#[test]
+fn transfer_tapers_to_one_stream_and_idles_between_the_marks() {
+    let plan = |input: TransferInput| plan_transfer(&input, 2_097_152);
+    let low = plan(transfer(Some(4.0)));
+    assert_eq!((low.parallel, low.idle, low.stagger), (2, false, false));
+    let healthy = plan(transfer(Some(TRANSFER_LOW_SECONDS + 1.0)));
+    assert_eq!((healthy.parallel, healthy.idle), (1, false));
+    // One request fills to the goal, at least two seconds: 10 MB is five chunks.
+    assert_eq!(healthy.run_chunks, 5);
+    assert!(plan(transfer(Some(TRANSFER_GOAL_SECONDS))).idle);
+    let draining = TransferInput {
+        was_idle: true,
+        ..transfer(Some(TRANSFER_LOW_SECONDS + 0.5))
+    };
+    assert!(plan(draining).idle);
+    let refill = TransferInput {
+        was_idle: true,
+        ..transfer(Some(TRANSFER_LOW_SECONDS - 0.5))
+    };
+    assert!(!plan(refill).idle);
+    // Double speed drains twice as fast.
+    let fast = TransferInput {
+        playback_speed: 2.0,
+        ..transfer(Some(TRANSFER_GOAL_SECONDS + 1.0))
+    };
+    assert!(!plan(fast).idle);
+    // Requests never exceed sixteen chunks, and without a bitrate are four.
+    assert_eq!(
+        plan(TransferInput {
+            media_bytes_per_second: Some(1e9),
+            ..transfer(Some(11.0))
+        })
+        .run_chunks,
+        16
+    );
+    assert_eq!(
+        plan(TransferInput {
+            media_bytes_per_second: None,
+            ..transfer(Some(11.0))
+        })
+        .run_chunks,
+        4
+    );
+}
+
+#[test]
+fn transfer_keeps_more_after_trouble_and_less_in_the_background() {
+    let plan = |input: TransferInput| plan_transfer(&input, 2_097_152);
+    let unsteady = TransferInput {
+        unsteady: true,
+        ..transfer(Some(TRANSFER_GOAL_SECONDS))
+    };
+    assert!(!plan(unsteady).idle);
+    assert_eq!(
+        plan(unsteady).goal_seconds,
+        2 * TRANSFER_GOAL_SECONDS as u32
+    );
+    let background = TransferInput {
+        background: true,
+        ..transfer(Some(10.0))
+    };
+    assert!(plan(background).idle);
+    let background_low = TransferInput {
+        background: true,
+        ..transfer(Some(4.0))
+    };
+    assert_eq!(plan(background_low).parallel, 1);
+}
+
+#[test]
+fn burst_covers_about_three_seconds_within_bounds() {
+    assert_eq!(burst_chunks(None, 2_097_152), 6);
+    assert_eq!(burst_chunks(Some(1_000_000.0), 2_097_152), 6);
+    assert_eq!(burst_chunks(Some(6_000_000.0), 2_097_152), 9);
+    assert_eq!(burst_chunks(Some(100_000_000.0), 2_097_152), 24);
+}

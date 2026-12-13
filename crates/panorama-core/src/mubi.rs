@@ -1,7 +1,10 @@
 //! Awards and festivals from MUBI's public web API: its id for a film, every festival entry
 //! and prize the film has, and the festivals' own pages. Optional like the rest of the film
 //! page's sections; callers fall back to Wikidata (`crate::credits`) when MUBI has nothing.
-use crate::credits::{Award, AwardResult, CreditsError, Event, json, text};
+use crate::{
+    credits::{Award, AwardResult, CreditsError, Event, json, text},
+    net::Class,
+};
 use serde_json::Value;
 use std::{collections::HashMap, time::Duration};
 use url::Url;
@@ -79,6 +82,7 @@ pub struct FestivalPage {
 #[derive(Clone)]
 pub struct MubiClient {
     http: reqwest::Client,
+    class: Class,
 }
 
 impl MubiClient {
@@ -99,7 +103,18 @@ impl MubiClient {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| CreditsError::Network)?;
-        Ok(Self { http })
+        Ok(Self {
+            http,
+            class: Class::default(),
+        })
+    }
+
+    /// The same client, whose requests wait their turn as `class`.
+    pub fn at(&self, class: Class) -> Self {
+        Self {
+            class,
+            ..self.clone()
+        }
     }
 
     /// MUBI's id for the film, or `None` when no result is the same film.
@@ -173,6 +188,7 @@ impl MubiClient {
 
     async fn api(&self, url: Url) -> Result<Value, CreditsError> {
         json(
+            &self.class,
             self.http
                 .get(url)
                 .header(reqwest::header::ACCEPT, "application/json"),
@@ -185,6 +201,7 @@ impl MubiClient {
         url.path_segments_mut()
             .map_err(|_| CreditsError::Invalid)?
             .push(slug);
+        let _permit = self.class.admit().await;
         let mut response = self
             .http
             .get(url)

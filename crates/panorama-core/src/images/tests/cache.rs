@@ -175,3 +175,24 @@ fn restart_removes_abandoned_temporary_files() {
     let _loader = ImageLoader::new(config.clone()).unwrap();
     assert_eq!(files(&config.cache_dir).len(), 0);
 }
+
+#[test]
+fn a_late_decode_failure_only_discards_the_original_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = options(dir.path());
+    let cache = super::super::cache::Cache::new(&config).unwrap();
+    let key = "a".repeat(64);
+    let path = config.cache_dir.join("aa").join(&key);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let bad = vec![0; 8193];
+    let mut replacement = bad.clone();
+    replacement[8192] = 1;
+    fs::write(&path, &replacement).unwrap();
+    cache.discard(&key, &bad).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), replacement);
+    cache.discard(&key, &replacement[..8192]).unwrap();
+    assert!(path.exists());
+    cache.discard(&key, &replacement).unwrap();
+    assert!(!path.exists());
+    cache.discard(&key, &bad).unwrap();
+}

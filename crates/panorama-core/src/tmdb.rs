@@ -3,6 +3,7 @@
 use crate::{
     addons::{Episode, Kind},
     credits::text,
+    net::Class,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -55,6 +56,7 @@ pub enum TmdbError {
 #[derive(Clone)]
 pub struct TmdbClient {
     http: reqwest::Client,
+    class: Class,
 }
 
 impl TmdbClient {
@@ -67,7 +69,18 @@ impl TmdbClient {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| TmdbError::Network)?;
-        Ok(Self { http })
+        Ok(Self {
+            http,
+            class: Class::default(),
+        })
+    }
+
+    /// The same client, whose requests wait their turn as `class`.
+    pub fn at(&self, class: Class) -> Self {
+        Self {
+            class,
+            ..self.clone()
+        }
     }
 
     /// Whether TMDB accepts the key.
@@ -173,6 +186,7 @@ impl TmdbClient {
         } else {
             request.bearer_auth(key)
         };
+        let _permit = self.class.admit().await;
         let response = request.send().await.map_err(|_| TmdbError::Network)?;
         match response.status().as_u16() {
             401 => return Err(TmdbError::Rejected),

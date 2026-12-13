@@ -59,7 +59,7 @@ pub async fn play(
         return;
     };
     let start = selection.start.seconds();
-    let Ok(active) = backend.resolve(selection, cancel.clone()).await else {
+    let Ok(active) = backend.resolve_local(selection, cancel.clone()).await else {
         let _ = events.unbounded_send(Status::Failed);
         return;
     };

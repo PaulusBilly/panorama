@@ -68,6 +68,8 @@ pub struct AppShell {
     zoom: Option<crate::zoom::Zoom>,
     /// The card the open film page grew from.
     returning: Option<crate::zoom::Returning>,
+    /// Settings' Test playback, over the whole window while it runs.
+    pub(crate) test: Option<Entity<crate::playback_test::PlaybackTest>>,
     pub(crate) focus: FocusHandle,
     _keystrokes: gpui::Subscription,
     titlebar: Titlebar,
@@ -79,6 +81,7 @@ pub struct AppShell {
     _party: gpui::Subscription,
     invite_written: bool,
     _handoff: Task<()>,
+    _visibility: gpui::Subscription,
 }
 
 impl AppShell {
@@ -106,6 +109,14 @@ impl AppShell {
         let state_observer = cx.observe(&state, |_, _, cx| cx.notify());
         let party_observer = cx.observe_in(&state, window, |shell, _, window, cx| {
             shell.follow_party(window, cx);
+        });
+        let images = state.read(cx).images.clone();
+        let visibility = cx.observe_window_visibility(window, move |_, visibility, window, cx| {
+            images.update(cx, |images, _| images.set_hidden(!visibility.is_visible()));
+            if visibility.is_visible() {
+                // Textures may have been given back, so the last frame can't be shown again.
+                window.refresh();
+            }
         });
         let handoff = cx.spawn_in(window, async move |shell, cx| {
             loop {
@@ -142,6 +153,7 @@ impl AppShell {
             mounted: None,
             zoom: None,
             returning: None,
+            test: None,
             focus,
             _keystrokes: keystrokes,
             titlebar: Titlebar::new(cx),
@@ -153,6 +165,7 @@ impl AppShell {
             _party: party_observer,
             invite_written: false,
             _handoff: handoff,
+            _visibility: visibility,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -182,6 +195,29 @@ impl AppShell {
         }
         if args.open_update_menu {
             shell.menu.toggle(MenuKind::Update);
+        }
+        if args.open_report && args.fixtures {
+            shell.state.update(cx, |state, _| {
+                state.report_preview = true;
+                if let Some(services) = &state.services {
+                    crate::fixtures::playback_report(&services.reports);
+                }
+            });
+        }
+        if let Some(shown) = args.error_reporting.as_deref().filter(|_| args.fixtures) {
+            shell.state.update(cx, |state, _| {
+                state.error_reporting_preview = Some(shown == "sample");
+                if let Some(services) = &state.services {
+                    let allowed = crate::error_reporting::Consent {
+                        errors: shown == "on",
+                        performance: false,
+                    };
+                    let _ = services.error_reporting.set(None, allowed);
+                }
+            });
+        }
+        if args.test_playback {
+            shell.start_playback_test(Default::default(), cx);
         }
         if args.open_join {
             shell.toggle_join(window, cx);

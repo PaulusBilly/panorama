@@ -10,6 +10,7 @@ pub fn begin_shutdown(state: &mut AppState) -> impl Future<Output = ()> + use<> 
         .as_ref()
         .filter(|_| first)
         .map(|host| host.shutdown());
+    let test = state.test_host.take();
     async move {
         futures::join!(
             async {
@@ -20,6 +21,11 @@ pub fn begin_shutdown(state: &mut AppState) -> impl Future<Output = ()> + use<> 
             async {
                 if let Some(done) = player {
                     let _ = done.await;
+                }
+            },
+            async {
+                if let Some(test) = test {
+                    test.close().await;
                 }
             }
         );

@@ -1,7 +1,7 @@
 use crate::services::Services;
 pub use panorama_core::torrent::TorrentProfile;
 use panorama_core::{
-    media::proxy::ProxyOptions,
+    media::proxy::{HttpTransfer, ProxyOptions},
     store::{Key, Store},
     torrent::TorrentOptions,
 };
@@ -21,7 +21,13 @@ const GIB: u64 = 1 << 30;
 pub struct Settings {
     pub device: crate::device::Device,
     pub hardware: bool,
+    /// How much this computer is asked to do; never synced.
+    pub performance: crate::performance::Choice,
+    /// Measured buffering for the chunked transfer.
     pub adaptive: bool,
+    /// Adaptive transfer: long sequential requests instead of one per 2 MiB chunk.
+    /// `PANORAMA_HTTP_TRANSPORT=adaptive` or `=proxy` overrides it for one run.
+    pub adaptive_transfer: bool,
     /// Parent chosen by the user. Neither engine ever owns that directory.
     pub cache_root: Option<PathBuf>,
     /// Independent on-disk budgets. Zero removes the cap but keeps the disk reserve.
@@ -36,7 +42,9 @@ impl Default for Settings {
         Self {
             device: Default::default(),
             hardware: true,
+            performance: Default::default(),
             adaptive: options.adaptive,
+            adaptive_transfer: options.transfer == HttpTransfer::Adaptive,
             cache_root: None,
             cache_gib: options.cache.max_disk_bytes / GIB,
             torrent_cache_gib: TorrentOptions::default().max_cache_bytes / GIB,
@@ -98,7 +106,12 @@ impl Settings {
         let mut options = ProxyOptions {
             adaptive: self.adaptive,
             ..Default::default()
-        };
+        }
+        .with_transfer(if self.adaptive_transfer {
+            HttpTransfer::Adaptive
+        } else {
+            HttpTransfer::Chunked
+        });
         options.cache.directory = dir.join("media-cache");
         options.cache.max_disk_bytes = budget_bytes(self.cache_gib);
         options
@@ -177,20 +190,36 @@ impl Services {
     }
 
     pub(crate) fn save_settings(&self, next: &Settings) -> Result<(), ()> {
-        match self.store.as_deref() {
-            Some(store) => {
-                next.save(store)?;
-                self.device.set(next.device);
-                Ok(())
-            }
-            None => Ok(()),
+        if let Some(store) = self.store.as_deref() {
+            next.save(store)?;
+            self.device.set(next.device);
         }
+        self.performance.choose(next.performance, next.hardware);
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::performance::Choice;
+
+    #[test]
+    fn efficiency_survives_relaunch_without_changing_standard_buffering() {
+        let store = Store::open_in_memory().unwrap();
+        let mut settings = Settings::load(&store);
+        settings.adaptive = false;
+        for (efficient, transfer) in [
+            (true, HttpTransfer::Adaptive),
+            (false, HttpTransfer::Chunked),
+        ] {
+            settings.adaptive_transfer = efficient;
+            settings.save(&store).unwrap();
+            let saved = Settings::load(&store);
+            assert_eq!(saved.proxy_options(Path::new("example")).transfer, transfer);
+            assert!(!saved.adaptive);
+        }
+    }
 
     #[test]
     fn playback_preferences_round_trip_and_invalid_writes_leave_the_last_good_value() {
@@ -207,6 +236,18 @@ mod tests {
         let options = restored.proxy_options(Path::new("example"));
         assert_eq!(options.cache.max_disk_bytes, 8 * GIB);
         assert!(!options.adaptive);
+        assert_eq!(options.transfer, HttpTransfer::Chunked);
+        let adaptive = Settings {
+            adaptive_transfer: true,
+            ..restored.clone()
+        }
+        .proxy_options(Path::new("example"));
+        assert_eq!(adaptive.transfer, HttpTransfer::Adaptive);
+        assert!(
+            !adaptive.adaptive,
+            "measured buffering stays a separate switch"
+        );
+        assert_eq!(adaptive.cache.max_disk_bytes, 8 * GIB);
         settings.cache_gib = u64::MAX;
         assert!(settings.save(&store).is_err());
         assert!(Settings::load(&store) == restored);
@@ -218,10 +259,25 @@ mod tests {
     #[test]
     fn legacy_settings_keep_their_budgets_and_profile() {
         let old: Settings = serde_json::from_str(r#"{"cache_gib":4,"hardware":false}"#).unwrap();
+        assert!(!old.adaptive_transfer);
         assert_eq!(old.cache_gib, 4);
         assert!(!old.hardware);
         assert_eq!(old.torrent_cache_gib, 10);
         assert_eq!(old.torrent_profile, TorrentProfile::Default);
+        assert_eq!(old.performance, Choice::Automatic);
+    }
+
+    #[test]
+    fn a_chosen_performance_profile_survives_relaunch() {
+        let store = Store::open_in_memory().unwrap();
+        for choice in Choice::ALL {
+            let settings = Settings {
+                performance: choice,
+                ..Default::default()
+            };
+            settings.save(&store).unwrap();
+            assert_eq!(Settings::load(&store).performance, choice);
+        }
     }
 
     #[test]

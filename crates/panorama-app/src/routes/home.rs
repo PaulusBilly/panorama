@@ -313,6 +313,7 @@ impl Home {
                 .benchmark
                 .get_or_insert_with(|| crate::debug::performance::Samples::new(now));
             samples.frame(now);
+            samples.pictures(self.images.read(cx).residency());
             let elapsed = now.duration_since(samples.start).as_secs_f32();
             let max = f32::from(self.scroll.max_offset().y);
             let fraction = if elapsed < 2.5 {
@@ -326,7 +327,12 @@ impl Home {
             if elapsed >= 5.0 {
                 let report = samples.report(now);
                 crate::debug::log(report);
-                cx.quit();
+                // Dev only: stay open, so what is kept after browsing can be measured.
+                if std::env::var_os("PANORAMA_BENCH_HOLD").is_some() {
+                    self.args.bench_scroll = false;
+                } else {
+                    cx.quit();
+                }
             }
         }
     }
@@ -345,10 +351,8 @@ impl GridHost for Home {
     ) {
         self.step_card(index, forward, window, cx);
     }
-    fn hover_card(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(film) = self.grid.films.get(index) {
-            crate::prefetch::hovered(&self.state, film.kind, &film.id, cx);
-        }
+    fn hover_card(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
+        crate::prefetch::hovered(&self.state, &self.grid.films, index, window, cx);
     }
     fn open_film(&mut self, film: FilmDetails, window: &mut Window, cx: &mut Context<Self>) {
         open_film(&self.state, &self.shell, film, window, cx);
@@ -446,6 +450,9 @@ fn fixture_benchmark() -> Vec<FilmDetails> {
         .map(|index| {
             let mut film = fixture[index % fixture.len()].clone();
             film.id = format!("fixture:{index}");
+            if crate::fixtures::bench_art().is_some() {
+                film.background = crate::fixtures::bench_still(index);
+            }
             film
         })
         .collect()

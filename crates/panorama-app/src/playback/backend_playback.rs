@@ -1,14 +1,29 @@
 use super::*;
 
+/// Seconds left to play at which the film needs the network to itself. Efficiency playback
+/// holds 10 to 12, so this is below what it lets the buffer fall to.
+const LOW_BUFFER: f64 = 6.0;
+/// Reports this soon after a seek may still describe the old position.
+const SEEK_SETTLE: Duration = Duration::from_secs(1);
+
 pub(super) enum Transport {
     File,
     Http(SessionHandle),
+    /// libmpv fetches the source itself; see `media::direct`.
+    Direct {
+        size: u64,
+    },
     Torrent(TorrentStream),
 }
 
 pub(super) struct NativePlayback {
     pub(super) library: MpvLibrary,
-    pub(super) hardware: bool,
+    pub(super) setup: Setup,
+    /// Skip costly scaling and dithering.
+    pub(super) light: bool,
+    /// mpv's forward buffer limit, followed while the video plays.
+    pub(super) video_buffer: u64,
+    pub(super) services: std::sync::Weak<crate::services::Services>,
     pub(super) device: crate::device::Device,
     /// Directory holding the Aspekta faces for libass; `None` falls back to system fonts.
     pub(super) fonts: Option<PathBuf>,
@@ -20,6 +35,7 @@ pub(super) struct NativePlayback {
     pub(super) shutdown: bool,
     pub(super) diagnostics: bool,
     pub(super) stats: Option<super::super::diagnostics::Diagnostics>,
+    pub(super) record: super::super::report::Recorder,
     pub(super) last_sample: std::cell::Cell<Option<(u64, bool)>>,
     pub(super) pending_seek: Option<f64>,
     pub(super) reported_time: bool,
@@ -28,6 +44,17 @@ pub(super) struct NativePlayback {
     pub(super) subtitles_due: Vec<panorama_core::addons::SubtitleSource>,
     /// The file has loaded (its track list arrived), so subtitle files can be added.
     pub(super) file_loaded: bool,
+    /// Tells the other clients how much of the network playing needs; `None` for a file.
+    pub(super) network: Option<Play>,
+    /// Whether the torrent downloads at a limit, and when a seek last lifted it. `None` when
+    /// limits are switched off.
+    pub(super) torrent_pace: Option<std::cell::Cell<TorrentPace>>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct TorrentPace {
+    limited: bool,
+    sought: Option<tokio::time::Instant>,
 }
 
 impl NativePlayback {
@@ -40,11 +67,35 @@ impl NativePlayback {
             let _ = player.add_subtitle(file.url.as_str(), &file.addon, &file.lang);
         }
     }
+
+    /// Low memory, or its return, changes how much the player may hold.
+    fn follow_buffer(&mut self) {
+        let (Some(player), Some(services)) = (&self.player, self.services.upgrade()) else {
+            return;
+        };
+        let limit = services.performance.decision().video_buffer();
+        if limit != self.video_buffer
+            && player
+                .set_property("demuxer-max-bytes", limit as f64)
+                .is_ok()
+        {
+            self.video_buffer = limit;
+            self.record.buffer_limit(limit);
+            if let Some(log) = &self.stats {
+                log.buffer_limit(limit);
+            }
+        }
+    }
 }
 
 impl Playback for NativePlayback {
+    fn setup(&mut self, recovery: Recovery) -> Setup {
+        self.setup = recovery.apply(self.setup);
+        self.setup
+    }
     fn local_stream(&self) -> Option<&str> {
-        (!matches!(self.transport, Transport::File)).then_some(&self.url)
+        // A direct URL is the provider's own, never a loopback one to hand out.
+        matches!(self.transport, Transport::Http(_) | Transport::Torrent(_)).then_some(&self.url)
     }
     fn load(
         &mut self,
@@ -54,13 +105,24 @@ impl Playback for NativePlayback {
         paused: bool,
         start: Option<f64>,
     ) -> Result<(), PlaybackError> {
+        if let Some(log) = &self.stats {
+            log.drawing(self.setup, self.light, self.video_buffer);
+        }
         let mut player = self
             .library
             .create(PlayerOptions {
                 wid: window,
-                extra: init_options(self.fonts.as_deref(), self.hardware)
+                extra: init_options(self.fonts.as_deref(), self.setup.hardware)
                     .into_iter()
+                    .chain(draw_options(self.setup, self.light, self.video_buffer))
                     .chain(self.device.mpv())
+                    .chain(
+                        matches!(self.transport, Transport::Direct { .. })
+                            .then_some(panorama_mpv::DIRECT_HTTP_OPTIONS)
+                            .into_iter()
+                            .flatten()
+                            .map(|&(name, value)| (name.into(), value.into())),
+                    )
                     .collect(),
             })
             .map_err(PlaybackError::from)?;
@@ -76,6 +138,8 @@ impl Playback for NativePlayback {
             .load_at(&self.url, start)
             .map_err(PlaybackError::from)?;
         self.player = Some(player);
+        self.record
+            .started(self.setup, self.light, self.video_buffer);
         Ok(())
     }
 
@@ -85,6 +149,19 @@ impl Playback for NativePlayback {
         };
         if let Command::Seek(seconds) = command {
             self.pending_seek = Some(*seconds);
+        }
+        if matches!(command, Command::Seek(_) | Command::SeekRelative(_))
+            && let Some(network) = &self.network
+        {
+            network.report(Need::Urgent);
+            if let (Transport::Torrent(stream), Some(pace)) = (&self.transport, &self.torrent_pace)
+            {
+                stream.set_download_limit(None);
+                pace.set(TorrentPace {
+                    limited: false,
+                    sought: Some(tokio::time::Instant::now()),
+                });
+            }
         }
         if let Command::AddSubtitles(files) = command {
             self.subtitles_due.extend(files.iter().cloned());
@@ -135,6 +212,12 @@ impl Playback for NativePlayback {
         {
             self.file_loaded = true;
             self.add_due_subtitles();
+        }
+        if events
+            .iter()
+            .any(|event| matches!(event, PlayerEvent::DemuxerCacheState(_)))
+        {
+            self.follow_buffer();
         }
         for event in &events {
             if *event == PlayerEvent::Shutdown {
@@ -196,8 +279,23 @@ impl Playback for NativePlayback {
     }
 
     fn cache(&self, cache: &CacheState, now_ms: u64, duration: Option<f64>) -> Option<LinkHealth> {
-        let Transport::Http(session) = &self.transport else {
-            return None;
+        if let Some(network) = &self.network {
+            network.report(network_need(cache, duration));
+        }
+        if let (Transport::Torrent(stream), Some(pace)) = (&self.transport, &self.torrent_pace) {
+            let mut now = pace.get();
+            let settled = now.sought.is_none_or(|at| at.elapsed() >= SEEK_SETTLE);
+            let limit = settled
+                .then(|| torrent_limit(cache, stream.file_size, duration, now.limited))
+                .flatten();
+            stream.set_download_limit(limit);
+            now.limited = limit.is_some();
+            pace.set(now);
+        }
+        let session = match &self.transport {
+            Transport::Http(session) => session,
+            Transport::Direct { size } => return Some(direct_health(cache, *size, duration)),
+            Transport::File | Transport::Torrent(_) => return None,
         };
         let stats = session.stats();
         let source_mbps = stats
@@ -231,6 +329,7 @@ impl Playback for NativePlayback {
             })
         {
             log.sample(cache, link, stats.parallel, stats.target_ahead_seconds);
+            self.record.parallel(stats.parallel);
             self.last_sample.set(Some((now_ms, cache.buffering)));
         }
         Some(link)
@@ -240,7 +339,7 @@ impl Playback for NativePlayback {
         match &self.transport {
             Transport::Http(session) => session.stats().error.map(media_error),
             Transport::Torrent(stream) => stream.stats().error.map(torrent_error),
-            Transport::File => None,
+            Transport::File | Transport::Direct { .. } => None,
         }
     }
 
@@ -265,7 +364,7 @@ impl Playback for NativePlayback {
                 Transport::Torrent(stream) => {
                     let _ = stream.close().await;
                 }
-                Transport::File => {}
+                Transport::File | Transport::Direct { .. } => {}
             }
             self.cancel.cancel();
         })
@@ -283,6 +382,75 @@ impl Playback for NativePlayback {
             }
         })
     }
+}
+
+/// Bytes a second a torrent may take while plenty is buffered: half as much again as playing
+/// uses, so the rest of the connection stays free and the buffer still grows. `None`, full
+/// speed, whenever that is not certain.
+fn torrent_limit(
+    cache: &CacheState,
+    size: u64,
+    duration: Option<f64>,
+    limited: bool,
+) -> Option<u32> {
+    let duration = duration.filter(|seconds| *seconds > 0.0)?;
+    let speed = cache.playback_speed.max(0.25);
+    let enough = if limited { 20.0 } else { 30.0 };
+    let healthy = !cache.buffering
+        && cache
+            .buffered_seconds
+            .is_some_and(|seconds| seconds / speed >= enough);
+    // librqbit acquires a whole 16 KiB request at once. A smaller per-second
+    // quota would reject the request instead of waiting for it.
+    let rate = size as f64 / duration * speed * 1.5;
+    (healthy && rate.is_finite() && rate > 0.0).then_some((rate as u32).max(16 * 1024))
+}
+
+/// How much playing needs the network: all of it while little is buffered, unless that little
+/// is the end of the film.
+fn network_need(cache: &CacheState, duration: Option<f64>) -> Need {
+    let ending = duration
+        .zip(cache.cache_end_seconds)
+        .is_some_and(|(duration, end)| end >= duration - 1.0);
+    let enough = cache
+        .buffered_seconds
+        .is_some_and(|seconds| seconds / cache.playback_speed.max(0.25) >= LOW_BUFFER);
+    if !cache.buffering && (ending || enough) {
+        Need::Healthy
+    } else {
+        Need::Urgent
+    }
+}
+
+/// Link health from mpv's own measurements, as there is no proxy to ask. Whether mpv is
+/// still filling its cache is left to the health model to infer from the buffer.
+fn direct_health(cache: &CacheState, size: u64, duration: Option<f64>) -> LinkHealth {
+    LinkHealth {
+        source_mbps: duration
+            .filter(|duration| *duration > 0.0)
+            .map(|duration| size as f64 * 8.0 / duration / 1_000_000.0),
+        download_mbps: cache
+            .input_bytes_per_second
+            .map(|rate| rate * 8.0 / 1_000_000.0),
+        transfer_demanded: None,
+    }
+}
+
+/// The renderer, its cost and the memory it may read ahead into.
+fn draw_options(setup: Setup, light: bool, video_buffer: u64) -> Vec<(String, String)> {
+    [
+        ("vo".to_owned(), setup.renderer.mpv().to_owned()),
+        ("demuxer-max-bytes".to_owned(), video_buffer.to_string()),
+    ]
+    .into_iter()
+    .chain(
+        light
+            .then_some(panorama_mpv::FAST_RENDER_OPTIONS)
+            .into_iter()
+            .flatten()
+            .map(|&(name, value)| (name.into(), value.into())),
+    )
+    .collect()
 }
 
 /// Init options, including the bundled faces libass loads before any subtitle renders.
@@ -326,6 +494,103 @@ async fn wait_for_close(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_torrent_is_limited_only_while_plenty_is_buffered() {
+        // Eight megabits a second.
+        let size = 100_000_000;
+        let at = |buffered, buffering, speed| CacheState {
+            buffered_seconds: buffered,
+            buffering,
+            playback_speed: speed,
+            ..Default::default()
+        };
+        let limit = |cache: &CacheState, limited| torrent_limit(cache, size, Some(100.0), limited);
+        assert_eq!(limit(&at(Some(29.0), false, 1.0), false), None);
+        assert_eq!(limit(&at(Some(30.0), false, 1.0), false), Some(1_500_000));
+        assert_eq!(limit(&at(Some(21.0), false, 1.0), true), Some(1_500_000));
+        assert_eq!(limit(&at(Some(19.0), false, 1.0), true), None);
+        assert_eq!(limit(&at(Some(40.0), false, 2.0), false), None);
+        assert_eq!(limit(&at(Some(60.0), false, 2.0), false), Some(3_000_000));
+        assert_eq!(limit(&at(Some(60.0), true, 1.0), true), None);
+        assert_eq!(limit(&at(None, false, 1.0), true), None);
+        let full = at(Some(60.0), false, 1.0);
+        assert_eq!(torrent_limit(&full, size, None, true), None);
+        assert_eq!(torrent_limit(&full, size, Some(0.0), true), None);
+        assert_eq!(
+            torrent_limit(&full, 1024, Some(60.0), true),
+            Some(16 * 1024)
+        );
+        assert_eq!(torrent_limit(&full, 0, Some(60.0), true), None);
+    }
+
+    #[test]
+    fn playback_needs_the_network_to_itself_only_while_the_buffer_is_low() {
+        let cache = |buffered, end, buffering, speed| CacheState {
+            buffered_seconds: buffered,
+            cache_end_seconds: end,
+            buffering,
+            playback_speed: speed,
+            ..Default::default()
+        };
+        for (state, need) in [
+            (cache(None, None, false, 1.0), Need::Urgent),
+            (cache(Some(5.0), Some(65.0), false, 1.0), Need::Urgent),
+            (cache(Some(10.0), Some(70.0), false, 1.0), Need::Healthy),
+            (cache(Some(10.0), Some(70.0), false, 2.0), Need::Urgent),
+            (cache(Some(30.0), Some(90.0), true, 1.0), Need::Urgent),
+            (cache(Some(2.0), Some(99.5), false, 1.0), Need::Healthy),
+        ] {
+            assert_eq!(network_need(&state, Some(100.0)), need, "{state:?}");
+        }
+    }
+
+    /// A 20 Mbps film when the link falls from 100 Mbps to 10, one simulated second at a time.
+    #[test]
+    fn a_link_that_falls_behind_claims_the_network_then_suggests_a_lighter_source() {
+        use crate::playback::health::Health;
+        let (source, mut buffer, mut buffering) = (20.0, 0.0_f64, false);
+        let (mut health, mut stalls) = (Health::default(), 0);
+        let (mut claimed, mut emptied, mut suggested) = (None, None, None);
+        for second in 0..180 {
+            let rate = if second < 10 { 100.0 } else { 10.0 };
+            buffer = (buffer + rate / source - if buffering { 0.0 } else { 1.0 }).min(30.0);
+            if buffer <= 0.0 && !buffering {
+                (buffering, buffer) = (true, 0.0);
+                stalls += 1;
+                emptied.get_or_insert(second);
+            } else if buffering && buffer >= 5.0 {
+                buffering = false;
+            }
+            let cache = CacheState {
+                buffered_seconds: Some(buffer),
+                buffering,
+                playback_speed: 1.0,
+                ..Default::default()
+            };
+            if second >= 10 && network_need(&cache, Some(7200.0)) == Need::Urgent {
+                claimed.get_or_insert(second);
+            }
+            let link = LinkHealth {
+                source_mbps: Some(source),
+                download_mbps: Some(rate),
+                transfer_demanded: Some(buffer < 30.0),
+            };
+            health.observe(link, buffering, Some(buffer), stalls);
+            if second < 10 {
+                assert!(!health.too_heavy);
+            } else if health.too_heavy {
+                suggested.get_or_insert(second);
+            }
+        }
+        // Other downloads give way before the film stops, not after.
+        assert!(
+            claimed.unwrap() < emptied.unwrap(),
+            "{claimed:?} {emptied:?}"
+        );
+        assert!(suggested.unwrap() > emptied.unwrap(), "{suggested:?}");
+        assert!(suggested.unwrap() < 120, "{suggested:?}");
+    }
+
     #[tokio::test]
     async fn close_timeout_and_disconnect_release_the_host() {
         for completion in [Some(Err(panorama_mpv::MpvError::ShutdownTimeout)), None] {
@@ -362,6 +627,27 @@ mod tests {
     }
 
     #[test]
+    fn direct_options_are_all_accepted_by_the_mpv_host() {
+        for (name, value) in panorama_mpv::DIRECT_HTTP_OPTIONS {
+            assert!(panorama_mpv::EXTRA_OPTIONS.contains(name), "{name}");
+            assert!(!value.contains('\0'));
+        }
+    }
+
+    #[test]
+    fn direct_health_uses_mpv_measurements() {
+        let cache = CacheState {
+            input_bytes_per_second: Some(2_500_000.0),
+            ..CacheState::default()
+        };
+        let link = direct_health(&cache, 1_000_000_000, Some(800.0));
+        assert_eq!(link.source_mbps, Some(10.0));
+        assert_eq!(link.download_mbps, Some(20.0));
+        assert_eq!(link.transfer_demanded, None);
+        assert_eq!(direct_health(&cache, 1, Some(0.0)).source_mbps, None);
+    }
+
+    #[test]
     fn disabling_hardware_decoding_overrides_the_platform_default() {
         assert!(panorama_mpv::EXTRA_OPTIONS.contains(&"hwdec"));
         assert!(init_options(None, false).contains(&("hwdec".into(), "no".into())));
@@ -370,6 +656,26 @@ mod tests {
                 .iter()
                 .any(|(name, _)| name == "hwdec")
         );
+    }
+
+    #[test]
+    fn a_light_profile_draws_fast_and_keeps_hardware_decoding() {
+        let setup = Setup {
+            renderer: crate::performance::Renderer::Gpu,
+            hardware: true,
+        };
+        let light = draw_options(setup, true, 64 << 20);
+        assert!(light.contains(&("vo".into(), "gpu".into())));
+        assert!(light.contains(&("demuxer-max-bytes".into(), "67108864".into())));
+        assert!(light.contains(&("scale".into(), "bilinear".into())));
+        assert!(!light.iter().any(|(name, _)| name == "hwdec"));
+        for (name, _) in &light {
+            assert!(
+                panorama_mpv::EXTRA_OPTIONS.contains(&name.as_str()),
+                "{name}"
+            );
+        }
+        assert_eq!(draw_options(setup, false, 1).len(), 2);
     }
 
     #[test]
@@ -390,7 +696,10 @@ mod tests {
                 "target-colorspace-hint-mode"
             ]
         );
-        for name in names.into_iter().chain(["mute", "sub-visibility"]) {
+        for name in names
+            .into_iter()
+            .chain(["mute", "sub-visibility", "demuxer-max-bytes"])
+        {
             assert!(panorama_mpv::PROPERTIES.contains(&name), "{name}");
         }
     }

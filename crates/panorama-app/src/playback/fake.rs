@@ -3,6 +3,7 @@ use super::{
     health::LinkHealth,
     host::Command,
     model::PlaybackError,
+    picture::{Recovery, Setup},
     selection::PlaybackSelection,
 };
 use futures::future::BoxFuture;
@@ -73,6 +74,8 @@ pub struct Script {
     pub error: Option<PlaybackError>,
     pub events: Vec<PlayerEvent>,
     pub torrent: Option<TorrentStats>,
+    /// Why loading into the player fails.
+    pub refused: Option<PlaybackError>,
 }
 
 impl Default for Script {
@@ -87,6 +90,7 @@ impl Default for Script {
                 PlayerEvent::PlaybackRestart,
             ],
             torrent: None,
+            refused: None,
         }
     }
 }
@@ -95,6 +99,8 @@ pub struct FakeBackend {
     state: Option<FixtureState>,
     pub scripts: Mutex<VecDeque<Script>>,
     pub log: Arc<Mutex<Vec<String>>>,
+    /// Renderers reported as failed.
+    pub failed: Mutex<Vec<crate::performance::Renderer>>,
 }
 
 impl FakeBackend {
@@ -103,6 +109,7 @@ impl FakeBackend {
             state,
             scripts: Mutex::new(VecDeque::new()),
             log: Arc::default(),
+            failed: Mutex::default(),
         }
     }
 }
@@ -155,6 +162,7 @@ impl Backend for FakeBackend {
                     | FixtureState::NoPeers => vec![],
                     _ => vec![
                         PlayerEvent::HwdecCurrent(Some("no".into())),
+                        PlayerEvent::VideoOutput(Some("gpu-next".into())),
                         PlayerEvent::Duration(Some(6100.0)),
                         PlayerEvent::TimePos(Some(1200.0)),
                         PlayerEvent::PlaybackRestart,
@@ -223,6 +231,7 @@ impl Backend for FakeBackend {
                 events,
                 link,
                 torrent,
+                refused: script.refused,
                 log: self.log.clone(),
             });
             Ok(playback)
@@ -231,6 +240,10 @@ impl Backend for FakeBackend {
 
     fn shutdown(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
+    }
+
+    fn renderer_failed(&self, renderer: crate::performance::Renderer) {
+        lock(&self.failed).push(renderer);
     }
 
     fn link_interval(&self) -> Duration {
@@ -317,10 +330,29 @@ struct FakePlayback {
     events: Vec<PlayerEvent>,
     link: Option<LinkHealth>,
     torrent: Option<TorrentStats>,
+    refused: Option<PlaybackError>,
     log: Arc<Mutex<Vec<String>>>,
 }
 
 impl Playback for FakePlayback {
+    fn setup(&mut self, recovery: Recovery) -> Setup {
+        let setup = recovery.apply(Setup {
+            renderer: crate::performance::Renderer::GpuNext,
+            hardware: true,
+        });
+        if recovery != Recovery::default() {
+            lock(&self.log).push(format!(
+                "setup:{}:{}",
+                setup.renderer.mpv(),
+                if setup.hardware {
+                    "hardware"
+                } else {
+                    "software"
+                }
+            ));
+        }
+        setup
+    }
     fn load(
         &mut self,
         _: Option<RawWindow>,
@@ -330,7 +362,7 @@ impl Playback for FakePlayback {
         start: Option<f64>,
     ) -> Result<(), PlaybackError> {
         lock(&self.log).push(start.map_or_else(|| "load".into(), |start| format!("load@{start}")));
-        Ok(())
+        self.refused.map_or(Ok(()), Err)
     }
 
     fn command(&mut self, command: &Command) -> Result<(), PlaybackError> {

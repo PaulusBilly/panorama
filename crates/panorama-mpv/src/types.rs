@@ -177,6 +177,15 @@ pub struct CacheState {
     pub playback_speed: f64,
 }
 
+/// Frames dropped since the file opened; `None` where mpv has not counted.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DroppedFrames {
+    /// Decoded in time but not drawn in time.
+    pub output: Option<u64>,
+    /// Skipped by a decoder that fell behind the sound.
+    pub decoder: Option<u64>,
+}
+
 /// Sanitized end-file reason.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EndReason {
@@ -238,6 +247,12 @@ pub enum PlayerEvent {
     DemuxerCacheState(CacheState),
     /// Active hardware decoder, if any.
     HwdecCurrent(Option<String>),
+    /// The renderer drawing the video, or none while nothing is open or it could not start.
+    VideoOutput(Option<String>),
+    /// The film's frame rate as its container states it.
+    FrameRate(Option<f64>),
+    /// Frames this file has dropped so far.
+    FramesDropped(DroppedFrames),
     /// Copied and parsed tracks.
     TrackList(Vec<Track>),
     /// Copied output device list.

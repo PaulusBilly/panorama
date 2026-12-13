@@ -606,7 +606,7 @@ impl GridHost for Festival {
         cx.stop_propagation();
         cx.notify();
     }
-    fn hover_card(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn hover_card(&mut self, index: usize, _: &Window, cx: &mut Context<Self>) {
         self.prefetch(index, cx);
     }
     fn open_film(&mut self, film: FilmDetails, window: &mut Window, cx: &mut Context<Self>) {
@@ -852,7 +852,8 @@ impl Render for Festival {
             cx.on_next_frame(window, |festival, _, cx| festival.load_more(cx));
         }
         if view.active {
-            self.images.update(cx, |images, _| images.finish_frame());
+            self.images
+                .update(cx, |images, cx| images.finish_frame(window, cx));
         }
         if self.loading
             || self.opening()

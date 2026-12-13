@@ -333,10 +333,8 @@ impl GridHost for Search {
         cx.stop_propagation();
         cx.notify();
     }
-    fn hover_card(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(film) = self.grid.films.get(index) {
-            crate::prefetch::hovered(&self.state, film.kind, &film.id, cx);
-        }
+    fn hover_card(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
+        crate::prefetch::hovered(&self.state, &self.grid.films, index, window, cx);
     }
     fn open_film(&mut self, film: FilmDetails, window: &mut Window, cx: &mut Context<Self>) {
         super::home::open_film(&self.state, &self.shell, film, window, cx);
@@ -465,7 +463,8 @@ impl Render for Search {
             );
         }
         if view.active {
-            self.images.update(cx, |images, _| images.finish_frame());
+            self.images
+                .update(cx, |images, cx| images.finish_frame(window, cx));
         }
         if self.loading
             || self.grid.moving(view.reduced)

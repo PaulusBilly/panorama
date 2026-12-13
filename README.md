@@ -65,6 +65,8 @@ Module-level detail, dependency rationale, and test coverage are in [ARCHITECTUR
 - Your Stremio password is sent to Stremio only. The session lives in Panorama's local SQLite store until you sign out.
 - Addon metadata, URLs, and stream fields are treated as untrusted, length-capped, and never rendered as markup.
 - Source URLs and loopback session tokens are never logged. The media proxy and torrent engine bind to `127.0.0.1` and require a per-session token.
+- Error reports to Sentry are off until you turn them on in Settings → Diagnostics. [ERROR-REPORTING.md](ERROR-REPORTING.md) lists every field and how to check it.
+- HTTP sources play through that proxy. The [direct playback experiment](crates/panorama-core/DIRECT_PLAYBACK.md) lets libmpv fetch eligible files from one explicitly trusted HTTPS origin.
 
 ## Fonts
 

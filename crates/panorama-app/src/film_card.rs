@@ -125,10 +125,10 @@ pub fn render<V: GridHost>(
                 .cursor_pointer()
                 .role(gpui::Role::Button)
                 .aria_label(format!("Open details for {}", film.name))
-                .on_hover(cx.listener(move |host: &mut V, over, _, cx| {
+                .on_hover(cx.listener(move |host: &mut V, over, window, cx| {
                     host.film_grid().hover(index, *over);
                     if *over {
-                        host.hover_card(index, cx);
+                        host.hover_card(index, window, cx);
                     }
                     cx.notify();
                 }))

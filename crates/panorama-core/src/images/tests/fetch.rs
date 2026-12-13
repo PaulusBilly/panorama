@@ -102,3 +102,48 @@ async fn timeout_uses_paused_tokio_clock() {
         &server.url("/slow/timeout"),
     );
 }
+
+#[tokio::test]
+async fn warming_downloads_once_and_the_page_that_follows_downloads_nothing() {
+    let server = server::Server::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let loader = server.loader(options(dir.path()));
+    let load = request(&server, "/slow/banner", 40, 40);
+    // Opening the page while its banner is still warming joins that download.
+    let (warmed, shown, ()) = tokio::join!(
+        loader.warm(&load.url, 40),
+        loader.load(load.clone()),
+        async {
+            server.wait_requests(1).await;
+            server.counts.release.add_permits(1);
+        }
+    );
+    warmed.unwrap();
+    assert_eq!(shown.unwrap().width, 40);
+    loader.warm(&load.url, 40).await.unwrap();
+    loader.load(load).await.unwrap();
+    assert_eq!(server.requests(), 1);
+    let broken = ImageUrl::parse(&server.url("/unsupported")).unwrap();
+    let error = loader.warm(&broken, 40).await.unwrap_err();
+    assert_error(error, ImageError::Unsupported, &server.url("/unsupported"));
+}
+
+/// Warmed artwork waits while a film starts; showing it joins the same download and sends it.
+#[tokio::test]
+async fn warming_waits_for_playback_until_the_image_is_shown() {
+    let server = server::Server::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let network = crate::net::Network::default();
+    let loader = server.loader(options(dir.path())).on(network.clone());
+    let _play = network.play();
+    let shown = request(&server, "/png", 30, 30);
+    let warming = tokio::spawn({
+        let (loader, url) = (loader.clone(), shown.url.clone());
+        async move { loader.warm(&url, 30).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(server.requests(), 0);
+    loader.load(shown).await.unwrap();
+    warming.await.unwrap().unwrap();
+    assert_eq!(server.requests(), 1);
+}

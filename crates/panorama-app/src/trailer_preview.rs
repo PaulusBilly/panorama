@@ -11,7 +11,7 @@ use crate::{
     transition::Tween,
 };
 use gpui::{App, Context, Div, Global, RenderImage, Task, Window, div, img, prelude::*, px};
-use panorama_core::addons::Kind;
+use panorama_core::{addons::Kind, trailer::Trailer};
 use panorama_mpv::{Clip, ClipState};
 use std::{
     sync::Arc,
@@ -31,6 +31,8 @@ pub struct TrailerPreview {
     film: String,
     lookup: Option<Task<()>>,
     clip: Option<Clip>,
+    /// Keeps the clip's downloads going while it plays.
+    source: Option<Trailer>,
     image: Option<Arc<RenderImage>>,
     fade: Tween,
     /// Letterbox baked into the top and bottom of the video, as a share of its height, smallest
@@ -69,6 +71,7 @@ impl TrailerPreview {
                     trailer.clip = library
                         .clip(&found.playlist, pixels.0, pixels.1, None, false)
                         .ok();
+                    trailer.source = trailer.clip.is_some().then_some(found);
                     cx.notify();
                 }
             });
@@ -77,6 +80,7 @@ impl TrailerPreview {
             film: id.to_owned(),
             lookup: Some(lookup),
             clip: None,
+            source: None,
             image: None,
             fade: Tween::fixed(0.0),
             bars: (1.0, 0),
@@ -127,6 +131,7 @@ impl TrailerPreview {
                 .is_some_and(|clip| clip.state() == ClipState::Failed)
             {
                 self.clip = None;
+                self.source = None;
             }
             return;
         };
@@ -157,6 +162,7 @@ impl TrailerPreview {
     pub fn stop(&mut self) {
         self.lookup = None;
         self.clip = None;
+        self.source = None;
     }
 
     /// Releases the last frame from the window's atlas.
@@ -327,6 +333,7 @@ impl BannerTrailer {
         if !self.started {
             self.started = true;
             self.trailer = Handoff::take(id, cx).or_else(|| {
+                let services = services.filter(|s| s.performance.decision().trailers);
                 services.map(|services| {
                     TrailerPreview::start(kind, id, size, services, window, cx, move |view| {
                         banner(view).trailer.as_mut()

@@ -120,7 +120,15 @@ impl Client {
             self.option(key, value)?;
         }
         // SAFETY: Live exclusively initialized handle with owned option strings copied by mpv.
-        check(unsafe { (self.api.initialize)(self.handle as Handle) })?;
+        let started = check(unsafe { (self.api.initialize)(self.handle as Handle) });
+        // `force-window=immediate` opens the video output here, and mpv reports its failure as
+        // a bad parameter. Every option was accepted above, so nothing else is left to refuse.
+        #[cfg(not(target_os = "macos"))]
+        let started = started.map_err(|error| match &options.wid {
+            Some(_) => MpvError::VideoOutput,
+            None => error,
+        });
+        started?;
         for (index, name) in receive::OBSERVED.iter().enumerate() {
             let name = cstring(name)?;
             // SAFETY: mpv copies the name; format NODE provides typed, owned event copying.

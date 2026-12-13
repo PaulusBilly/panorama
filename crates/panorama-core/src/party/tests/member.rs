@@ -692,6 +692,7 @@ fn another_release_or_a_closed_film_drops_the_offset() {
     for closing in [load(2, "B"), MemberInput::Down(Down::Stop { revision: 2 })] {
         let mut member = watching_at(3_000);
         member.handle(6_000, closing);
+        member.handle(8_000, MemberInput::Reopened);
         let out = member.handle(9_000, state(3, true, 600.0, 9_000));
         assert_eq!(seeks(&out), [600.0]);
     }
@@ -720,4 +721,59 @@ fn a_members_own_switch_or_offset_never_holds_the_party() {
     member.handle(3_400, MemberInput::Tick);
     let out = member.handle(3_500, player(MemberState::Buffering, 104.5));
     assert_eq!(held(&out), MemberState::Away);
+}
+
+fn reported_state(out: &[MemberOutput]) -> Option<MemberState> {
+    reports(out).last().map(|up| match up {
+        Up::Report { state, .. } => *state,
+        _ => unreachable!(),
+    })
+}
+
+#[test]
+fn the_copy_before_says_nothing_about_the_hosts_new_one() {
+    let mut member = watching();
+    member.handle(2_500, load(1, "A"));
+    member.handle(2_600, MemberInput::Reopened);
+    member.handle(5_000, player(MemberState::Paused, 105.0));
+    let out = member.handle(6_000, load(2, "B"));
+    assert_eq!(reported_state(&out), Some(MemberState::Loading));
+    let mut out = member.handle(6_100, state(3, false, 106.0, 6_100));
+    out.extend(member.handle(6_200, player(MemberState::Paused, 106.0)));
+    out.extend(member.handle(9_900, state(4, true, 106.0, 9_900)));
+    out.extend(member.handle(12_000, player(MemberState::Playing, 300.0)));
+    assert!(reports(&out).is_empty(), "{out:?}");
+    assert!(player_commands(&out).is_empty(), "{out:?}");
+    let out = member.handle(13_000, MemberInput::Reopened);
+    assert_near(seeks(&out)[0], 109.1);
+    let out = member.handle(13_100, player(MemberState::Buffering, 109.1));
+    assert_eq!(reported_state(&out), Some(MemberState::Buffering));
+}
+
+#[test]
+fn a_player_that_missed_its_command_is_told_again() {
+    let mut member = watching();
+    let out = member.handle(4_000, player(MemberState::Paused, 104.0));
+    assert_eq!(player_commands(&out), [MemberOutput::SetPaused(false)]);
+    let out = member.handle(5_000, MemberInput::Tick);
+    assert!(player_commands(&out).is_empty(), "not on every tick");
+    member.handle(5_500, state(2, false, 105.5, 5_500));
+    member.handle(5_600, player(MemberState::Playing, 105.5));
+    let out = member.handle(8_600, player(MemberState::Playing, 108.6));
+    assert_eq!(player_commands(&out), [MemberOutput::SetPaused(true)]);
+    // A copy that ran out is where it should be.
+    let mut member = watching();
+    member.handle(4_000, player(MemberState::Paused, 7_200.0));
+    let out = member.handle(8_000, MemberInput::Tick);
+    assert!(player_commands(&out).is_empty());
+}
+
+#[test]
+fn a_wait_for_this_player_leaves_its_refill_alone() {
+    let mut member = watching();
+    member.handle(4_000, player(MemberState::Buffering, 104.0));
+    let out = member.handle(5_600, state(2, false, 104.0, 5_600));
+    assert_eq!(player_commands(&out), [MemberOutput::SetPaused(true)]);
+    let out = member.handle(8_000, state(3, true, 104.0, 8_000));
+    assert_eq!(player_commands(&out), [MemberOutput::SetPaused(false)]);
 }

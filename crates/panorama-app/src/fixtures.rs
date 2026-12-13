@@ -4,6 +4,7 @@ use panorama_core::{
     },
     stremio::{ContinueItem, FilmMeta, ResumePoint},
 };
+use std::sync::Arc;
 
 /// Bundled stills served for `fixture://<name>` image URLs; one is deliberately bright.
 pub const STILLS: [(&str, &[u8]); 3] = [
@@ -41,6 +42,18 @@ pub fn worst_party() -> Vec<(&'static str, panorama_core::party::MemberState)> {
     ]
 }
 
+/// Dev only: `PANORAMA_BENCH_ART=<dir>` draws fixture films with the artwork
+/// `spikes/image-bench --art <dir>` made, through the real disk cache, decoder and resizer.
+/// Nothing is downloaded: the addresses don't resolve.
+pub fn bench_art() -> Option<std::path::PathBuf> {
+    std::env::var_os("PANORAMA_BENCH_ART").map(Into::into)
+}
+
+/// Where card `index`'s artwork is cached; there are 96.
+pub fn bench_still(index: usize) -> Option<url::Url> {
+    url::Url::parse(&format!("https://bench.invalid/{}.jpg", index % 96)).ok()
+}
+
 pub fn films() -> Vec<FilmDetails> {
     (0..9)
         .map(|index| FilmDetails {
@@ -62,8 +75,11 @@ pub fn films() -> Vec<FilmDetails> {
             cast: vec![],
             people: vec![],
             poster: None,
-            background: url::Url::parse(&format!("fixture://{}", STILLS[FILM_STILLS[index]].0))
-                .ok(),
+            background: if bench_art().is_some() {
+                bench_still(index)
+            } else {
+                url::Url::parse(&format!("fixture://{}", STILLS[FILM_STILLS[index]].0)).ok()
+            },
             logo: None,
             imdb_rating: Some(["7.6", "7.9", "7.8"][index % 3].into()),
             links: vec![],
@@ -193,7 +209,7 @@ pub fn streams(empty: bool) -> StreamsEvent {
     }));
     let key = serde_json::from_value::<AddonKey>("fixture#0".into());
     match (stream, key) {
-        (Ok(stream), Ok(addon)) => StreamsEvent::Groups(vec![StreamGroup {
+        (Ok(stream), Ok(addon)) => StreamsEvent::Groups(Arc::new(vec![StreamGroup {
             addon,
             name: "Fixture".into(),
             state: StreamState::Ready(vec![StreamSource {
@@ -202,7 +218,7 @@ pub fn streams(empty: bool) -> StreamsEvent {
                 title: Some("1080p DDP5.1".into()),
                 description: Some("1080p DDP5.1".into()),
             }]),
-        }]),
+        }])),
         _ => StreamsEvent::NoSources,
     }
 }
@@ -518,4 +534,78 @@ pub fn awards() -> Vec<panorama_core::credits::Award> {
         },
     )
     .collect()
+}
+
+/// Made-up plays for a capture of Diagnostics' report.
+pub fn playback_report(reports: &crate::playback::report::Reports) {
+    use crate::{
+        performance::Renderer,
+        playback::{
+            health::LinkHealth,
+            model::{HostEvent, PlaybackError, PlaybackModel},
+            picture::Setup,
+            report::{Answer, Kind, Lookup, Party, Stage, Transport},
+        },
+    };
+    use panorama_core::{
+        addons::FailureKind, media::proxy::HttpTransfer, party::transport::PathKind,
+    };
+    use std::time::{Duration, Instant};
+    let ms = |ms| Some(Duration::from_millis(ms));
+    reports.lookup(Some(Lookup {
+        started: Instant::now(),
+        first_answer: ms(412),
+        first_playable: ms(640),
+        finished: ms(25_004),
+        failure: None,
+        nobody_asked: false,
+        answers: vec![
+            Answer::Sources {
+                found: 18,
+                playable: 16,
+            },
+            Answer::Empty,
+            Answer::Failed(FailureKind::Timeout),
+        ],
+        more: 0,
+    }));
+    let failed = reports.begin(Kind::Film, false);
+    failed.transport(Transport::Torrent);
+    failed.failed(PlaybackError::NoPeers);
+    let playing = reports.begin(Kind::Film, true);
+    playing.transport(Transport::Proxy {
+        transfer: HttpTransfer::Chunked,
+        reason: "selected",
+    });
+    let setup = Setup {
+        renderer: Renderer::GpuNext,
+        hardware: true,
+    };
+    playing.started(setup, false, 128 << 20);
+    playing.parallel(3);
+    for (stage, at) in [
+        (Stage::Answered, 184),
+        (Stage::Resolved, 201),
+        (Stage::PlayerStarted, 246),
+        (Stage::Opened, 530),
+        (Stage::Buffered, 571),
+        (Stage::Decoder, 590),
+        (Stage::Restarted, 618),
+        (Stage::Moved, 660),
+    ] {
+        playing.preview(stage, at);
+    }
+    let model = PlaybackModel::new(String::new(), Default::default());
+    playing.observe(
+        &HostEvent::Link(LinkHealth {
+            source_mbps: Some(14.2),
+            download_mbps: Some(61.8),
+            transfer_demanded: Some(true),
+        }),
+        &model,
+    );
+    reports.party(Party {
+        drift: Some(-0.084),
+        ..Party::new(false, [Some(PathKind::Direct)])
+    });
 }

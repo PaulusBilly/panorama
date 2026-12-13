@@ -1,7 +1,8 @@
 use futures::{StreamExt, channel::mpsc};
 use panorama_core::{
     addons::{AddonClient, CatalogRef, CoreAddonTransport, FilmDetails, Kind, ResourceEvent},
-    images::{ImageLoader, ImageLoaderOptions, ImageRequest, ImageTarget, ImageUrl},
+    images::{ImageLoader, ImageLoaderOptions, ImageUrl},
+    net::{Network, Priority},
     store::{self, Store, StoreError},
     stremio::{
         ContinueItem, CoreChange, CoreSession, Descriptor, ResumePoint,
@@ -48,10 +49,18 @@ pub struct ServicesHost {
 /// Live services, or in-process fixtures with no external I/O.
 pub struct Services {
     pub(crate) device: crate::device::Current,
+    /// How much this computer is asked to do, and what it reports about itself.
+    pub performance: crate::performance::Current,
+    /// What recent plays did, for the report in Settings. Never written to disk.
+    pub reports: crate::playback::report::Reports,
+    /// Sends failures to Sentry once the user turns that on.
+    pub error_reporting: crate::error_reporting::Reporting,
     pub data_dir: std::path::PathBuf,
     pub discord: Option<panorama_core::discord::DiscordPresence>,
     /// Executor retained by the process host.
     pub runtime: Handle,
+    /// Decides which client's requests go first, and how many run while a film plays.
+    pub network: Network,
     /// Persisted account session, used only on Tokio.
     pub session: Option<Arc<Mutex<CoreSession>>>,
     /// Cache-first addon client.
@@ -128,6 +137,7 @@ impl ServicesHost {
             let fixture_file = FixtureFile::unique();
             return Ok(Arc::new(Services {
                 runtime: self.runtime.clone(),
+                network: Network::default(),
                 data_dir: self.data_dir().unwrap_or_default(),
                 // A presence with no IPC paths: the toggle works, nothing connects, and the
                 // opt-in lands in a temporary file instead of the user's settings.
@@ -139,9 +149,18 @@ impl ServicesHost {
                 )),
                 session: None,
                 addons: None,
-                images: None,
+                images: crate::fixtures::bench_art().and_then(|dir| {
+                    ImageLoader::new(ImageLoaderOptions {
+                        cache_dir: dir.join("cache"),
+                        ..Default::default()
+                    })
+                    .ok()
+                }),
                 store: None,
                 device: Default::default(),
+                performance: Default::default(),
+                reports: Default::default(),
+                error_reporting: crate::error_reporting::Reporting::preview(),
                 prefs_writer: None,
                 fixture_file: Some(fixture_file),
                 credits: None,
@@ -219,30 +238,52 @@ impl ServicesHost {
             panorama_core::discord::SystemConnector,
         );
         let device_store = store.clone();
-        let device = tokio::task::spawn_blocking(move || {
-            crate::settings_prefs::Settings::load(&device_store).device
+        let runtime = self.runtime.clone();
+        let (settings, performance, error_reporting) = tokio::task::spawn_blocking(move || {
+            let settings = crate::settings_prefs::Settings::load(&device_store);
+            let performance =
+                crate::performance::Current::new(settings.performance, settings.hardware);
+            let reporting = crate::error_reporting::Reporting::start(
+                runtime,
+                &device_store,
+                performance.clone(),
+            );
+            (settings, performance, reporting)
         })
         .await
         .unwrap_or_default();
+        let network = Network::default();
+        let visible = network.class(Priority::Visible);
+        let guesses = network.class(Priority::Speculative);
         Ok(Arc::new(Services {
-            device: crate::device::Current::new(device),
+            device: crate::device::Current::new(settings.device),
+            performance,
+            reports: crate::playback::report::Reports::new(error_reporting.clone()),
+            error_reporting,
             data_dir,
             discord: Some(discord),
             runtime: self.runtime.clone(),
+            network: network.clone(),
             session: Some(Arc::new(Mutex::new(session))),
-            addons: Some(addons),
-            images: Some(images),
+            addons: Some(addons.at(visible.clone())),
+            images: Some(images.on(network)),
             prefs_writer: Some(
                 crate::playback::prefs::PrefsWriter::spawn(&self.runtime, store.clone()).0,
             ),
             store: Some(store),
             fixture_file: None,
-            credits: panorama_core::credits::CreditsClient::new().ok(),
-            mubi: panorama_core::mubi::MubiClient::new().ok(),
-            tmdb: panorama_core::tmdb::TmdbClient::new().ok(),
+            credits: panorama_core::credits::CreditsClient::new()
+                .ok()
+                .map(|client| client.at(visible.clone())),
+            mubi: panorama_core::mubi::MubiClient::new()
+                .ok()
+                .map(|client| client.at(visible.clone())),
+            tmdb: panorama_core::tmdb::TmdbClient::new()
+                .ok()
+                .map(|client| client.at(visible)),
             trailers: panorama_core::trailer::TrailerClient::new()
                 .ok()
-                .map(Arc::new),
+                .map(|client| Arc::new(client.at(guesses))),
             clips: tokio::sync::OnceCell::new(),
         }))
     }
@@ -400,8 +441,19 @@ impl Services {
         kind: Kind,
         id: String,
     ) -> (Job<()>, mpsc::UnboundedReceiver<ResourceEvent<FilmDetails>>) {
+        self.details_as(Priority::Visible, kind, id)
+    }
+
+    /// [`Self::details`] at another priority.
+    pub fn details_as(
+        self: &Arc<Self>,
+        priority: Priority,
+        kind: Kind,
+        id: String,
+    ) -> (Job<()>, mpsc::UnboundedReceiver<ResourceEvent<FilmDetails>>) {
         let (sender, receiver) = mpsc::unbounded();
         let services = self.clone();
+        let class = self.network.class(priority);
         let job = self.runtime.spawn(async move {
             let (Some(client), Some(session)) = (&services.addons, &services.session) else {
                 let event = crate::fixtures::details(&id).map_or(
@@ -412,7 +464,7 @@ impl Services {
                 return;
             };
             let addons = session.lock().await.installed_addons();
-            let mut events = client.details(&addons, kind, &id, None);
+            let mut events = client.at(class).details(&addons, kind, &id, None);
             while let Some(event) = events.next().await {
                 if sender.unbounded_send(event).is_err() {
                     break;
@@ -422,31 +474,31 @@ impl Services {
         (Job(job), receiver)
     }
 
-    /// Bring a film's backdrop and logo into the disk cache. The small target skips keeping a
-    /// full-size decode; the page decodes the cached original at its own size.
-    pub fn warm_artwork(self: &Arc<Self>, film: &FilmDetails) -> Job<()> {
+    /// Bring a film's backdrop, for a page `banner` pixels wide, and its logo into the disk
+    /// cache. The page then decodes the cached originals at its own size.
+    pub fn warm_artwork(self: &Arc<Self>, film: &FilmDetails, banner: u32) -> Job<()> {
         let loader = self.images.clone();
-        let parse = |url: Option<&url::Url>| ImageUrl::parse(url?.as_str()).ok();
-        let banner = parse(film.background.as_ref().or(film.poster.as_ref()));
-        // The page's slot is unknown here; a logo always fits w780 and a banner may not.
-        let logo = parse(film.logo.as_ref()).map(|url| url.sized_for(768));
-        let requests = [banner, logo]
-            .into_iter()
-            .flatten()
-            .map(|url| ImageRequest {
-                url,
-                target: ImageTarget {
-                    max_width: 64,
-                    max_height: 64,
-                },
-            })
-            .collect::<Vec<_>>();
+        let wanted = |url: Option<&url::Url>, width| {
+            let url = ImageUrl::parse(url?.as_str()).ok()?;
+            Some((url.sized_for(width), width))
+        };
+        let wanted = [
+            wanted(film.background.as_ref().or(film.poster.as_ref()), banner),
+            wanted(film.logo.as_ref(), 768),
+        ];
         Job(self.runtime.spawn(async move {
             if let Some(loader) = loader {
-                futures::future::join_all(requests.into_iter().map(|request| loader.load(request)))
+                let wanted = wanted.iter().flatten();
+                futures::future::join_all(wanted.map(|(url, width)| loader.warm(url, *width)))
                     .await;
             }
         }))
+    }
+
+    /// What this computer plays well, under the output the user chose.
+    pub fn taste(&self) -> crate::performance::Taste {
+        let output = crate::playback::prefs::load(self.store.as_deref()).output;
+        self.performance.taste(output.video)
     }
 
     /// The source `video_id` last played from, kept in the local store.
@@ -578,7 +630,19 @@ impl Services {
         id: String,
         knows: bool,
     ) -> Job<Option<panorama_core::tmdb::Titles>> {
+        self.titles_as(Priority::Visible, kind, id, knows)
+    }
+
+    /// [`Self::titles`] at another priority.
+    pub fn titles_as(
+        self: &Arc<Self>,
+        priority: Priority,
+        kind: Kind,
+        id: String,
+        knows: bool,
+    ) -> Job<Option<panorama_core::tmdb::Titles>> {
         let services = self.clone();
+        let class = self.network.class(priority);
         Job(self.runtime.spawn(async move {
             let store = services.store.clone();
             let cached = |key: Option<&panorama_core::store::Key>| {
@@ -599,7 +663,7 @@ impl Services {
                 {
                     Some(titles) => titles,
                     None => {
-                        let titles = tmdb.titles(&api_key, kind, &id).await;
+                        let titles = tmdb.at(class.clone()).titles(&api_key, kind, &id).await;
                         if let Ok(titles) = &titles
                             && let Ok(bytes) = serde_json::to_vec(titles)
                         {
@@ -620,7 +684,7 @@ impl Services {
             {
                 Some(title) => title,
                 None => {
-                    let title = wikidata.original_title(&id).await;
+                    let title = wikidata.at(class).original_title(&id).await;
                     if let Ok(title) = &title
                         && let Ok(bytes) = serde_json::to_vec(title)
                     {

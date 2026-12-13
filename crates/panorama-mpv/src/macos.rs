@@ -30,6 +30,16 @@ fn is_low_headroom(potential: f64) -> bool {
     potential.is_nan() || potential < HDR_HEADROOM
 }
 
+/// Whether the attached screens show HDR as HDR rather than mapped to SDR: `None` when they
+/// differ, as the player may open on either, or off the main thread.
+pub fn displays_hdr() -> Option<bool> {
+    let mut screens = NSScreen::screens(MainThreadMarker::new()?)
+        .into_iter()
+        .map(|screen| !low_headroom(Some(&screen)));
+    let first = screens.next()?;
+    screens.all(|hdr| hdr == first).then_some(first)
+}
+
 /// `panorama_surface_state` of the `panorama-macvk` mpv patch (libmpv/patches).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

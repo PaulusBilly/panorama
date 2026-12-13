@@ -219,14 +219,14 @@ impl Player {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let paused = self.model.paused;
+        let will_play = self.toggle_will_play(cx);
         let handle = &self.focus.controls[Control::Play as usize];
         if !handle.is_focused(window) {
             return div().absolute().size(px(1.0)).child(focus_ring(
                 div()
                     .id("player-play")
                     .role(gpui::Role::Button)
-                    .aria_label(if paused { "Play" } else { "Pause" })
+                    .aria_label(if will_play { "Play" } else { "Pause" })
                     .absolute()
                     .size(px(1.0))
                     .opacity(0.0)
@@ -245,8 +245,8 @@ impl Player {
             Button {
                 control: Control::Play,
                 id: "player-play",
-                label: if paused { "Play" } else { "Pause" },
-                icon: if paused {
+                label: if will_play { "Play" } else { "Pause" },
+                icon: if will_play {
                     "player-play-filled.svg"
                 } else {
                     "player-pause-filled.svg"

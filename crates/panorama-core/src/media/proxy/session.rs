@@ -1,6 +1,10 @@
 //! Session state and probing.
 
-use super::{CHUNK_BYTES, MediaProxyStats, ProxyOptions};
+use super::{
+    CHUNK_BYTES, HttpTransfer, MediaProxyStats, ProxyOptions,
+    adaptive::Adaptive,
+    pace::{self, Band, Pace},
+};
 use super::{EventSink, MediaProxyEvent};
 use crate::media::policy::MAX_PARALLEL;
 use crate::media::{
@@ -86,11 +90,19 @@ pub(super) struct State {
     pub idle_generation: u64,
     pub idle_armed: bool,
     pub schedule_armed: bool,
+    pub adaptive: Adaptive,
+    pub pace: Pace,
+    /// The connection budget, at most `MAX_PARALLEL`.
+    pub connections: usize,
 }
 impl State {
-    pub fn parallel(&self) -> usize {
+    /// Requests allowed at once, whatever the policy asks for.
+    pub fn hard_limit(&self) -> usize {
         let limit = if self.background { 2 } else { MAX_PARALLEL };
-        self.demand.min(self.stall_cap).min(limit)
+        self.stall_cap.min(self.connections).min(limit)
+    }
+    pub fn parallel(&self) -> usize {
+        self.demand.min(self.hard_limit())
     }
     pub fn start_transfer(&mut self) {
         if self.active == 0
@@ -144,6 +156,12 @@ pub(super) struct Session {
     pub base_cooldown: Duration,
     pub max_cooldown: Duration,
     pub adaptive: bool,
+    pub transfer: HttpTransfer,
+    /// Wakes readers held while the adaptive transfer is idle or at capacity.
+    pub wake: Notify,
+    /// When downloads may slow down, if at all; `lifted` wakes the ones waiting.
+    pub pace: Option<Band>,
+    pub lifted: Notify,
     pub observer: Arc<Mutex<Option<EventSink>>>,
     pub created_at: Instant,
     pub unix_epoch_ms: u64,
@@ -215,6 +233,9 @@ impl Session {
                 idle_generation: 0,
                 idle_armed: false,
                 schedule_armed: false,
+                adaptive: Adaptive::default(),
+                pace: Pace::default(),
+                connections: options.connections.clamp(1, MAX_PARALLEL),
             }),
             stop_signal,
             tasks: Default::default(),
@@ -225,6 +246,13 @@ impl Session {
             base_cooldown,
             max_cooldown: options.stall_timeout.mul_f64(3.75),
             adaptive: options.adaptive,
+            transfer: options.transfer,
+            wake: Notify::new(),
+            pace: options.paced.then_some(match options.transfer {
+                HttpTransfer::Chunked => pace::CHUNKED,
+                HttpTransfer::Adaptive => pace::ADAPTIVE,
+            }),
+            lifted: Notify::new(),
             observer,
             created_at: now,
             unix_epoch_ms: SystemTime::now()
@@ -306,10 +334,12 @@ impl Session {
             resume_buffer_seconds: 5,
             cache: self.cache.stats(),
             error: state.error.clone(),
+            transfer: self.transfer,
         }
     }
     pub fn set_read_ahead(self: &Arc<Self>, mut sample: BufferingSample) {
         let mut state = lock(&self.state);
+        self.pace_sample(&mut state, &sample);
         let previous = state.parallel();
         if state.stall_cap < MAX_PARALLEL
             && Instant::now() >= state.paused_until
@@ -317,6 +347,12 @@ impl Session {
         {
             state.stall_cap += 1;
             state.last_stall = Instant::now();
+        }
+        if self.transfer == HttpTransfer::Adaptive {
+            state.adaptive.sample = Some((Instant::now(), sample));
+            drop(state);
+            self.schedule();
+            return;
         }
         if self.adaptive {
             sample.download_mbps = state.rate();
@@ -403,6 +439,7 @@ impl Session {
         }
         state.stall_cap = state.parallel().saturating_sub(1).max(1);
         state.last_stall = now;
+        state.adaptive.unsteady_at = Some(now);
         let wait = server_wait.max(state.cooldown);
         if let Some(until) = Instant::now().checked_add(wait) {
             state.paused_until = state.paused_until.max(until);

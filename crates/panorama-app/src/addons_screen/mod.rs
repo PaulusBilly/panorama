@@ -361,7 +361,8 @@ impl Render for Addons {
             if current == Screen::Ready {
                 page = page.child(self.source_section(view, window, cx));
             }
-            self.images.update(cx, |images, _| images.finish_frame());
+            self.images
+                .update(cx, |images, cx| images.finish_frame(window, cx));
         }
         page = page.child(self.tmdb_section(view, window, cx));
         // Debug scrolls (`--scroll`), once the list has laid out.

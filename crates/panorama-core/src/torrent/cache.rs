@@ -168,7 +168,12 @@ impl Cache {
                     chunk.allocate(charge)?;
                     chunk.set_len(BLOCK)?;
                     let mut actual = chunk.allocated_size()?;
-                    // APFS can report a new file's blocks late, until a flush settles them.
+                    // APFS can grant only part of a contiguous reservation. Materialize the
+                    // new, empty block before checking its physical size again.
+                    #[cfg(target_os = "macos")]
+                    if actual < charge {
+                        (&chunk).write_all(&[0; BLOCK as usize])?;
+                    }
                     if actual != charge {
                         chunk.sync_all()?;
                         actual = chunk.allocated_size()?;
@@ -297,6 +302,26 @@ mod tests {
         cache.retire().unwrap();
         assert_eq!(lock(&budget).used, 0);
         assert!(cache.write(0, 0, &[1]).is_err());
+    }
+
+    #[test]
+    fn new_blocks_remain_zero_filled_and_charged_at_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let budget = Budget::new(dir.path(), BLOCK * 32).unwrap();
+        let cache = Cache::new(dir.path().join("partial"), budget.clone()).unwrap();
+        for index in 0..32 {
+            cache.write(0, index * BLOCK + 17, &[1]).unwrap();
+        }
+        assert_eq!(lock(&budget).used, BLOCK * 32);
+        let mut bytes = vec![255; BLOCK as usize];
+        cache.read(0, BLOCK * 31, &mut bytes).unwrap();
+        assert_eq!(bytes[17], 1);
+        bytes[17] = 0;
+        assert!(bytes.iter().all(|byte| *byte == 0));
+        assert_eq!(
+            cache.write(0, BLOCK * 32, &[1]),
+            Err(TorrentError::Disk(DiskError::Full))
+        );
     }
 
     #[test]

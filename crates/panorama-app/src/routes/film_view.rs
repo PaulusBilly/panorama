@@ -379,7 +379,8 @@ impl Render for Film {
             page = page.child(sections.opacity(reveal));
         }
         if view.active {
-            self.images.update(cx, |images, _| images.finish_frame());
+            self.images
+                .update(cx, |images, cx| images.finish_frame(window, cx));
         }
         let holding = self.revealed.is_none() && self.launched.elapsed() < REVEAL_LIMIT;
         if holding

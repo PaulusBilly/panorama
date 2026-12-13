@@ -67,6 +67,25 @@ impl Diagnostics {
         ));
     }
 
+    /// The path an HTTP source took to the player: `direct`, or
+    /// `proxy reason=<label> transfer=<chunked|adaptive>`.
+    pub(super) fn transport(&self, path: &str) {
+        let _ = self.0.try_send(format!("transport={path}"));
+    }
+
+    pub(super) fn drawing(&self, setup: super::picture::Setup, light: bool, buffer: u64) {
+        let _ = self.0.try_send(format!(
+            "renderer={} light={light} hardware_allowed={} buffer_limit_mib={}",
+            setup.renderer.mpv(),
+            setup.hardware,
+            buffer >> 20,
+        ));
+    }
+
+    pub(super) fn buffer_limit(&self, bytes: u64) {
+        let _ = self.0.try_send(format!("buffer_limit_mib={}", bytes >> 20));
+    }
+
     pub(super) fn hardware(&self, accelerated: bool) {
         let _ = self.0.try_send(format!("hardware_decode={accelerated}"));
     }

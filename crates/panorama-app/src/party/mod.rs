@@ -79,6 +79,8 @@ pub struct PartyView {
     pub sound_epoch: u64,
     /// Host: a member matches by sound, so this player should listen to itself.
     pub wants_sound: bool,
+    /// Host: the party is paused only until those it waits for are ready.
+    pub resumes: bool,
 }
 
 /// Whether this person's subtitles and audio follow the host's. Kept per install.
@@ -214,6 +216,7 @@ impl PartyView {
             sound: SoundMatch::default(),
             sound_epoch: 0,
             wants_sound: false,
+            resumes: false,
         }
     }
 
@@ -302,14 +305,16 @@ pub fn switched_source(playing: Option<&PartyMedia>, next: &PartyMedia) -> bool 
 
 /// A user's play, pause or seek as the absolute action the party decides on. Anything else is
 /// not the party's.
-pub fn user_action(command: &Command, model: &PlaybackModel) -> Option<Action> {
+/// `resumes` is a party that plays again by itself: its paused player is not the user's pause,
+/// so toggling asks for one.
+pub fn user_action(command: &Command, model: &PlaybackModel, resumes: bool) -> Option<Action> {
     let within = |to: f64| {
         let end = model.duration.filter(|d| d.is_finite() && *d > 0.0);
         to.is_finite()
             .then(|| to.clamp(0.0, end.unwrap_or(86_400.0).min(86_400.0)))
     };
     match *command {
-        Command::TogglePause if model.paused => Some(Action::Play),
+        Command::TogglePause if model.paused && !resumes => Some(Action::Play),
         Command::TogglePause => Some(Action::Pause),
         Command::SetPaused(true) => Some(Action::Pause),
         Command::SetPaused(false) => Some(Action::Play),

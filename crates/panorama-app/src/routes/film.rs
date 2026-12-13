@@ -34,7 +34,7 @@ pub struct Film {
     metadata: Option<FilmDetails>,
     loading: bool,
     details_error: bool,
-    groups: Vec<StreamGroup>,
+    groups: Arc<Vec<StreamGroup>>,
     selected: Option<crate::playback::selection::SourceRef>,
     resume: Option<panorama_core::stremio::ResumePoint>,
     meta_base: Option<url::Url>,
@@ -173,7 +173,7 @@ impl Film {
             film.installed = state.installed.clone();
             film.sync_sources(state);
             if changed {
-                film.load_sources(true, cx);
+                film.load_sources(false, cx);
                 film.subscribe_library(cx);
             }
             cx.notify();
@@ -205,7 +205,7 @@ impl Film {
             metadata,
             loading: true,
             details_error: false,
-            groups: vec![],
+            groups: Arc::default(),
             selected: None,
             resume: None,
             meta_base: None,

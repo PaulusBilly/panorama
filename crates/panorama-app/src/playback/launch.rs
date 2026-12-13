@@ -1,17 +1,18 @@
 //! Play straight from Home: the player opens at once, and its loader covers the source and
 //! subtitle lookups the film page used to run before handing over.
 use super::selection::{
-    LastSource, PlaybackSelection, SourceRef, StartMode, SubtitleLookup, automatic, binge_source,
-    ranked,
+    Advice, LastSource, PlaybackSelection, SourceRef, StartMode, SubtitleLookup, automatic,
+    binge_source, ranked,
 };
 use crate::{
     app_state::AppState,
     services::{Job, Services},
 };
-use futures::{FutureExt, StreamExt, channel::mpsc};
+use futures::{FutureExt, StreamExt};
 use gpui::{Context, Task};
 use panorama_core::{
     addons::{AddonKey, FilmDetails, Kind, StreamGroup, StreamSource, StreamState, StreamsEvent},
+    net::Priority,
     party::{PartyRelease, ReleaseMetadata},
     stremio::{Descriptor, ResumePoint},
     torrent::TorrentSource,
@@ -40,7 +41,7 @@ impl Pick {
         &self,
         groups: &[StreamGroup],
         last: Option<&LastSource>,
-        capacity: Option<super::health::Capacity>,
+        advice: &Advice,
     ) -> Option<SourceRef> {
         match (self, last) {
             (Self::Binge(group), _) => binge_source(groups, group),
@@ -53,7 +54,7 @@ impl Pick {
             ) => crate::party::copies::find(mine, groups),
             (Self::Party { host, .. }, _) => hosts_file(host, groups),
             (Self::Ranked, Some(last)) => last.find(groups),
-            (Self::Ranked, None) => automatic(groups, capacity),
+            (Self::Ranked, None) => automatic(groups, advice),
         }
     }
 
@@ -62,42 +63,42 @@ impl Pick {
         &self,
         groups: &[StreamGroup],
         last: Option<&LastSource>,
-        capacity: Option<super::health::Capacity>,
+        advice: &Advice,
     ) -> Option<SourceRef> {
         let found = match self {
             // Never the ranking's pick: it may be another cut.
             Self::Party { host, .. } => {
                 return self
-                    .early(groups, last, capacity)
+                    .early(groups, last, advice)
                     .or_else(|| hosts_file(host, groups));
             }
             Self::Ranked | Self::Binge(_) => last.and_then(|last| last.release(groups)),
         };
-        found.or_else(|| automatic(groups, capacity))
+        found.or_else(|| automatic(groups, advice))
     }
 }
 
 impl Pick {
     /// Like [`Pick::last`], for when no more addons will answer. A party release none of this
     /// install's addons offer, but whose host plays a torrent, plays that torrent from a group of
-    /// its own appended to `groups`.
+    /// its own appended to `groups`, which are copied only then if anyone else holds them.
     pub fn settle(
         &self,
-        groups: &mut Vec<StreamGroup>,
+        groups: &mut Arc<Vec<StreamGroup>>,
         last: Option<&LastSource>,
-        capacity: Option<super::health::Capacity>,
+        advice: &Advice,
     ) -> Option<SourceRef> {
         if let Self::Party { host, .. } = self
-            && self.last(groups, last, capacity).is_none()
+            && self.last(groups, last, advice).is_none()
             && let Some(group) = host_copy(host)
         {
-            groups.push(group);
+            Arc::make_mut(groups).push(group);
             return Some(SourceRef {
                 group: groups.len() - 1,
                 stream: 0,
             });
         }
-        self.last(groups, last, capacity)
+        self.last(groups, last, advice)
     }
 }
 
@@ -178,7 +179,10 @@ pub fn subtitle_lookup(
     let lookup = services.clone();
     let mut job = Job(services.runtime.clone().spawn(async move {
         match &lookup.addons {
-            Some(client) => client.subtitles(&addons, kind, &id).await,
+            Some(client) => {
+                let chosen = lookup.network.class(Priority::Selected);
+                client.at(chosen).subtitles(&addons, kind, &id).await
+            }
             None => vec![],
         }
     }));
@@ -216,25 +220,10 @@ impl AppState {
             let (services, id) = (services.clone(), id.clone());
             async move { services.metadata_base(kind, &id).await }
         }));
-        let (sender, mut receiver) = mpsc::unbounded();
-        let job = Job(services.runtime.clone().spawn({
-            let video_id = video_id.clone();
-            async move {
-                match &services.addons {
-                    Some(client) => {
-                        let mut events = client.streams(&addons, kind, &video_id);
-                        while let Some(event) = events.next().await {
-                            if sender.unbounded_send(event).is_err() {
-                                break;
-                            }
-                        }
-                    }
-                    None => {
-                        let _ = sender.unbounded_send(crate::fixtures::streams(false));
-                    }
-                }
-            }
-        }));
+        // Joins the lookup a hover or the film page already started for this video.
+        let Some(mut receiver) = self.follow_sources(kind, &video_id, cx) else {
+            return;
+        };
         let start = resume.as_ref().map_or(StartMode::Restart, |point| {
             StartMode::Resume(point.offset_secs)
         });
@@ -242,11 +231,10 @@ impl AppState {
             let id = id.clone();
             let video_id = video_id.clone();
             async move |state, cx| {
-                let _job = job;
                 let mut meta_base = meta_base;
                 let meta_base = (&mut meta_base.0).await.ok().flatten();
                 let mut film = Some(film);
-                let mut latest = vec![];
+                let mut latest = Arc::default();
                 let mut gave_up = false;
                 while let Some(event) = receiver.next().await {
                     let groups = match event {
@@ -258,10 +246,10 @@ impl AppState {
                         _ => continue,
                     };
                     let picked = state.update(cx, |state, cx| {
-                        state.streams = Some((id.clone(), Arc::new(groups.clone())));
+                        state.streams = Some((id.clone(), groups.clone()));
                         // Holding out for the release in progress, or for the source this video
                         // last played from; without either, the best so far starts at once.
-                        let source = pick.early(&groups, last.as_ref(), state.capacity);
+                        let source = pick.early(&groups, last.as_ref(), &state.advice());
                         latest = groups.clone();
                         if let Some(source) = source
                             && let Some(film) = film.take()
@@ -285,9 +273,9 @@ impl AppState {
                 }
                 let _ = state.update(cx, |state, cx| {
                     let answered = latest.len();
-                    let fallback = pick.settle(&mut latest, last.as_ref(), state.capacity);
+                    let fallback = pick.settle(&mut latest, last.as_ref(), &state.advice());
                     if latest.len() != answered {
-                        state.streams = Some((id.clone(), Arc::new(latest.clone())));
+                        state.streams = Some((id.clone(), latest.clone()));
                     }
                     let Some(film) = film.take() else {
                         return;
@@ -320,7 +308,7 @@ impl AppState {
             }
         });
         self.playback = None;
-        self.launch = Some(Launch {
+        let replaced = self.launch.replace(Launch {
             id,
             video_id,
             film: kept,
@@ -330,6 +318,10 @@ impl AppState {
             choice: None,
             _task: task,
         });
+        // A lookup only the replaced play waited on stops, and so does what a hover started.
+        drop(replaced);
+        self.prefetch.settle(None);
+        self.source_lookups.release();
         cx.notify();
     }
 }

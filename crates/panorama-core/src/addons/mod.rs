@@ -38,6 +38,7 @@ use stremio_core::{
 use tokio::task::JoinHandle;
 
 use crate::{
+    net::Class,
     store::{Key, Store},
     stremio::Descriptor,
 };
@@ -50,6 +51,7 @@ pub struct AddonClient {
     salt: [u8; 32],
     runtime: tokio::runtime::Handle,
     generation: Option<u64>,
+    class: Class,
 }
 
 /// Stremio's protected Local Files addon. It is served by Stremio's own streaming server on
@@ -158,7 +160,16 @@ impl AddonClient {
             salt,
             runtime,
             generation: None,
+            class: Class::default(),
         })
+    }
+
+    /// The same client, whose requests wait their turn as `class`.
+    pub fn at(&self, class: Class) -> Self {
+        Self {
+            class,
+            ..self.clone()
+        }
     }
 
     /// Returns an installation's opaque identity without exposing its transport URL.
@@ -262,6 +273,17 @@ impl AddonClient {
     }
 
     async fn request(
+        &self,
+        addon: &Installation,
+        path: ResourcePath,
+        seconds: u64,
+    ) -> Result<sanitize::Response, FailureKind> {
+        let _permit = self.class.admit().await;
+        self.admitted(addon, path, seconds).await
+    }
+
+    /// [`Self::request`], for a caller holding the permit itself.
+    async fn admitted(
         &self,
         addon: &Installation,
         path: ResourcePath,

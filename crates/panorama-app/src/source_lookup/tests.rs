@@ -1,0 +1,436 @@
+use super::*;
+
+fn key(id: &str) -> LookupKey {
+    (Kind::Movie, id.to_owned())
+}
+
+fn groups() -> Arc<Vec<StreamGroup>> {
+    let StreamsEvent::Groups(groups) = crate::fixtures::streams(false) else {
+        unreachable!()
+    };
+    groups
+}
+
+/// Starts or joins like the app does, counting the lookups actually started.
+fn ensure(
+    lookups: &mut SourceLookups,
+    key: &LookupKey,
+    again: bool,
+    ttl: Duration,
+    kept: bool,
+    now: Instant,
+    started: &mut Vec<u64>,
+) -> bool {
+    lookups.ensure(key.clone(), again, ttl, kept, now, |token| {
+        started.push(token);
+        Task::ready(())
+    })
+}
+
+fn drain(receiver: &mut (impl Stream<Item = StreamsEvent> + Unpin)) -> (Vec<StreamsEvent>, bool) {
+    let mut events = vec![];
+    loop {
+        match futures::FutureExt::now_or_never(receiver.next()) {
+            Some(Some(event)) => events.push(event),
+            other => return (events, other.is_some()),
+        }
+    }
+}
+
+#[test]
+fn hover_film_and_play_share_one_lookup_while_it_runs() {
+    let now = Instant::now();
+    let mut lookups = SourceLookups::default();
+    let mut started = vec![];
+    let film = key("tt1");
+    assert!(ensure(
+        &mut lookups,
+        &film,
+        false,
+        FRESH,
+        true,
+        now,
+        &mut started
+    ));
+    assert!(lookups.busy());
+    assert!(!ensure(
+        &mut lookups,
+        &film,
+        false,
+        FRESH,
+        true,
+        now,
+        &mut started
+    ));
+    assert!(!ensure(
+        &mut lookups,
+        &film,
+        false,
+        LAUNCH_FRESH,
+        false,
+        now,
+        &mut started
+    ));
+    assert_eq!(started.len(), 1);
+    // The same id under another kind is another request path, so another lookup.
+    let show = (Kind::Series, "tt1".to_owned());
+    assert!(ensure(
+        &mut lookups,
+        &show,
+        false,
+        FRESH,
+        true,
+        now,
+        &mut started
+    ));
+    assert_eq!(started.len(), 2);
+}
+
+#[test]
+fn a_late_joiner_gets_the_partial_answer_then_the_rest() {
+    let now = Instant::now();
+    let mut lookups = SourceLookups::default();
+    let film = key("tt1");
+    let mut started = vec![];
+    ensure(&mut lookups, &film, false, FRESH, true, now, &mut started);
+    let token = started[0];
+    let partial = Arc::new(groups()[..1].to_vec());
+    assert!(lookups.apply(&film, token, StreamsEvent::Groups(partial.clone())));
+    let mut play = lookups.subscribe(&film).unwrap();
+    assert!(lookups.apply(&film, token, StreamsEvent::Groups(groups())));
+    lookups.finish(&film, token);
+    let (events, ended) = drain(&mut play);
+    assert_eq!(
+        events,
+        [
+            StreamsEvent::Groups(partial),
+            StreamsEvent::Groups(groups())
+        ]
+    );
+    assert!(ended);
+    // Joining a finished lookup replays it and ends at once.
+    let (events, ended) = drain(&mut lookups.subscribe(&film).unwrap());
+    assert_eq!(events, [StreamsEvent::Groups(groups())]);
+    assert!(ended);
+}
+
+#[test]
+fn every_consumer_holds_the_same_rows_as_the_lookup() {
+    let now = Instant::now();
+    let mut lookups = SourceLookups::default();
+    let film = key("tt1");
+    let mut started = vec![];
+    ensure(&mut lookups, &film, false, FRESH, true, now, &mut started);
+    let mut plays = [(); 3].map(|()| lookups.subscribe(&film).unwrap());
+    let (partial, all) = (groups(), groups());
+    for answer in [&partial, &all] {
+        lookups.apply(&film, started[0], StreamsEvent::Groups(answer.clone()));
+    }
+    lookups.finish(&film, started[0]);
+    let same = |event: &StreamsEvent, sent: &Arc<Vec<StreamGroup>>| matches!(event, StreamsEvent::Groups(got) if Arc::ptr_eq(got, sent));
+    for play in &mut plays {
+        let (events, ended) = drain(play);
+        assert!(ended && events.len() == 2);
+        assert!(same(&events[0], &partial) && same(&events[1], &all));
+    }
+    // So does a play that joins once it has finished.
+    let (events, _) = drain(&mut lookups.subscribe(&film).unwrap());
+    assert!(events.len() == 1 && same(&events[0], &all));
+    drop(events);
+    // A replaced answer is let go; only the test and the lookup still hold the last one.
+    assert_eq!(
+        (Arc::strong_count(&partial), Arc::strong_count(&all)),
+        (1, 2)
+    );
+    lookups.invalidate();
+    assert_eq!(Arc::strong_count(&all), 1);
+}
+
+#[test]
+fn retry_asks_once_more_and_carries_the_waiting_play_over() {
+    let now = Instant::now();
+    let mut lookups = SourceLookups::default();
+    let film = key("tt1");
+    let mut started = vec![];
+    ensure(&mut lookups, &film, false, FRESH, true, now, &mut started);
+    let mut play = lookups.subscribe(&film).unwrap();
+    ensure(&mut lookups, &film, true, FRESH, true, now, &mut started);
+    assert_eq!(started.len(), 2);
+    // The replaced lookup's answer arrives late and is dropped.
+    assert!(!lookups.apply(&film, started[0], StreamsEvent::Groups(groups())));
+    assert!(lookups.get(Kind::Movie, "tt1").unwrap().groups.is_empty());
+    assert!(lookups.apply(&film, started[1], StreamsEvent::Groups(groups())));
+    let (events, ended) = drain(&mut play);
+    assert_eq!(events, [StreamsEvent::Groups(groups())]);
+    assert!(!ended);
+}
+
+#[test]
+fn an_account_or_addon_change_forgets_every_answer_and_drops_late_ones() {
+    let now = Instant::now();
+    let mut lookups = SourceLookups::default();
+    let (film, other) = (key("tt1"), key("tt2"));
+    let mut started = vec![];
+    ensure(&mut lookups, &film, false, FRESH, true, now, &mut started);
+    ensure(&mut lookups, &other, false, FRESH, true, now, &mut started);
+    assert!(lookups.apply(&other, started[1], StreamsEvent::Groups(groups())));
+    lookups.finish(&other, started[1]);
+    let mut play = lookups.subscribe(&film).unwrap();
+    assert!(lookups.apply(&film, started[0], StreamsEvent::Groups(groups())));
+    let mut cached = lookups.subscribe(&other).unwrap();
+    let waiting = lookups.invalidate();
+    assert_eq!(drain(&mut cached), (vec![], true));
+    assert!(lookups.get(Kind::Movie, "tt2").is_none());
+    assert!(!lookups.apply(&film, started[0], StreamsEvent::Groups(groups())));
+    // The waiting play is told to discard the old account's sources and follows a new lookup.
+    assert_eq!(waiting.len(), 1);
+    let (events, _) = drain(&mut play);
+    assert_eq!(events, [StreamsEvent::Groups(Arc::default())]);
+    let (waiting_key, subscribers) = waiting.into_iter().next().unwrap();
+    lookups.begin(waiting_key, false, subscribers, now, |token| {
+        started.push(token);
+        Task::ready(())
+    });
+    assert!(!ensure(
+        &mut lookups,
+        &film,
+        false,
+        FRESH,
+        true,
+        now,
+        &mut started
+    ));
+    assert!(lookups.apply(&film, started[2], StreamsEvent::NoSources));
+    let (events, _) = drain(&mut play);
+    assert_eq!(events, [StreamsEvent::NoSources]);
+}
+
+#[test]
+fn a_lookup_with_no_addon_to_ask_is_retried_soon_not_kept_for_ten_minutes() {
+    let now = Instant::now();
+    let mut lookups = SourceLookups::default();
+    let film = key("tt1");
+    let mut started = vec![];
+    ensure(&mut lookups, &film, false, FRESH, true, now, &mut started);
+    lookups.apply(&film, started[0], StreamsEvent::NoSources);
+    lookups.finish(&film, started[0]);
+    assert!(lookups.fresh(&film, now + Duration::from_secs(14), FRESH));
+    assert!(!lookups.fresh(&film, now + Duration::from_secs(16), FRESH));
+}
+
+#[test]
+fn a_failed_hover_can_recover_on_the_next_visit() {
+    let now = Instant::now();
+    let mut lookups = SourceLookups::default();
+    let film = key("a");
+    let mut started = vec![];
+    ensure(&mut lookups, &film, false, FRESH, true, now, &mut started);
+    lookups.apply(
+        &film,
+        started[0],
+        StreamsEvent::Failed(FailureKind::Offline),
+    );
+    lookups.finish(&film, started[0]);
+    assert!(!lookups.fresh(&film, now + Duration::from_secs(16), FRESH));
+    // A play joining it later still learns it failed.
+    let (events, ended) = drain(&mut lookups.subscribe(&film).unwrap());
+    assert_eq!(events, [StreamsEvent::Failed(FailureKind::Offline)]);
+    assert!(ended);
+}
+
+#[test]
+fn a_finished_lookup_serves_the_page_for_ten_minutes_but_a_play_for_two() {
+    let now = Instant::now();
+    let mut lookups = SourceLookups::default();
+    let film = key("a");
+    let mut started = vec![];
+    ensure(&mut lookups, &film, false, FRESH, true, now, &mut started);
+    lookups.apply(&film, started[0], StreamsEvent::Groups(groups()));
+    lookups.finish(&film, started[0]);
+    let later = now + Duration::from_secs(3 * 60);
+    assert!(lookups.fresh(&film, later, FRESH));
+    assert!(!lookups.fresh(&film, later, LAUNCH_FRESH));
+    assert!(!lookups.fresh(&film, now + Duration::from_secs(600), FRESH));
+    assert!(!lookups.busy());
+}
+
+#[test]
+fn a_lookup_only_a_play_waited_on_stops_when_the_play_goes() {
+    let now = Instant::now();
+    let mut lookups = SourceLookups::default();
+    let (hovered, played, shared) = (key("a"), key("b"), key("c"));
+    let mut started = vec![];
+    ensure(
+        &mut lookups,
+        &hovered,
+        false,
+        FRESH,
+        true,
+        now,
+        &mut started,
+    );
+    ensure(
+        &mut lookups,
+        &played,
+        false,
+        LAUNCH_FRESH,
+        false,
+        now,
+        &mut started,
+    );
+    ensure(
+        &mut lookups,
+        &shared,
+        false,
+        LAUNCH_FRESH,
+        false,
+        now,
+        &mut started,
+    );
+    let first = lookups.subscribe(&played).unwrap();
+    let second = lookups.subscribe(&shared).unwrap();
+    let third = lookups.subscribe(&shared).unwrap();
+    drop((first, second));
+    lookups.release();
+    assert!(lookups.get(Kind::Movie, "a").is_some());
+    assert!(lookups.get(Kind::Movie, "b").is_none());
+    // One consumer leaving leaves the lookup running for the other.
+    assert!(lookups.get(Kind::Movie, "c").is_some());
+    drop(third);
+    lookups.release();
+    assert!(lookups.get(Kind::Movie, "c").is_none());
+}
+
+/// Hovers on `id`, true when its lookup started.
+fn hover(lookups: &mut SourceLookups, id: &str, replace: bool, now: Instant) -> (bool, bool) {
+    let mut started = false;
+    let settled = lookups.hover(key(id), replace, now, |_| {
+        started = true;
+        Task::ready(())
+    });
+    (settled, started)
+}
+
+#[test]
+fn a_hover_on_another_film_replaces_the_stale_one_only_once_it_lasts() {
+    let now = Instant::now();
+    let mut lookups = SourceLookups::default();
+    assert_eq!(hover(&mut lookups, "a", false, now), (true, true));
+    assert_eq!(hover(&mut lookups, "a", false, now), (true, false));
+    assert_eq!(hover(&mut lookups, "b", false, now), (false, false));
+    assert!(lookups.get(Kind::Movie, "a").is_some());
+    assert_eq!(hover(&mut lookups, "b", true, now), (true, true));
+    assert!(lookups.get(Kind::Movie, "a").is_none());
+    // A finished one is an answer worth keeping.
+    let token = lookups.films[&key("b")].token;
+    lookups.finish(&key("b"), token);
+    assert_eq!(hover(&mut lookups, "c", false, now), (true, true));
+    assert!(lookups.get(Kind::Movie, "b").is_some());
+}
+
+#[test]
+fn choosing_a_film_takes_its_hover_over_and_stops_any_other() {
+    let now = Instant::now();
+    let mut started = vec![];
+    // Played from its card: the same lookup runs on, and later hovers leave it alone.
+    let mut lookups = SourceLookups::default();
+    hover(&mut lookups, "a", false, now);
+    assert!(lookups.choose(&key("a")));
+    assert!(!ensure(
+        &mut lookups,
+        &key("a"),
+        false,
+        LAUNCH_FRESH,
+        false,
+        now,
+        &mut started
+    ));
+    let playing = lookups.subscribe(&key("a")).unwrap();
+    assert_eq!(hover(&mut lookups, "b", true, now), (true, false));
+    lookups.release();
+    assert!(lookups.get(Kind::Movie, "a").is_some());
+    drop(playing);
+    lookups.release();
+    assert!(lookups.get(Kind::Movie, "a").is_none());
+
+    // Another film chosen: the hover's was for nothing.
+    hover(&mut lookups, "a", false, now);
+    assert!(!lookups.choose(&key("b")));
+    assert!(lookups.get(Kind::Movie, "a").is_none());
+}
+
+#[test]
+fn finished_lookups_are_bounded_but_running_ones_are_never_dropped() {
+    let now = Instant::now();
+    let mut lookups = SourceLookups::default();
+    let mut started = vec![];
+    for index in 0..KEPT + 10 {
+        let film = key(&format!("tt{index}"));
+        let at = now + Duration::from_millis(index as u64);
+        ensure(&mut lookups, &film, false, FRESH, true, at, &mut started);
+        lookups.finish(&film, *started.last().unwrap());
+    }
+    assert!(lookups.films.len() <= KEPT);
+    assert!(lookups.get(Kind::Movie, "tt0").is_none());
+
+    let mut running = SourceLookups::default();
+    for index in 0..KEPT + 10 {
+        let film = key(&format!("tt{index}"));
+        ensure(&mut running, &film, false, FRESH, true, now, &mut started);
+    }
+    assert_eq!(running.films.len(), KEPT + 10);
+    for index in 0..KEPT + 10 {
+        let film = key(&format!("tt{index}"));
+        running.finish(&film, running.films[&film].token);
+    }
+    assert_eq!(running.films.len(), KEPT);
+}
+
+#[test]
+fn a_lookup_has_a_fault_only_when_every_addon_failed() {
+    let failed = |kind| StreamGroup {
+        state: StreamState::Failed(kind),
+        ..groups()[0].clone()
+    };
+    let mut lookups = SourceLookups::default();
+    let mut finish = |id: &str, events: Vec<StreamsEvent>| {
+        let mut started = vec![];
+        let film = key(id);
+        let now = Instant::now();
+        ensure(&mut lookups, &film, false, FRESH, true, now, &mut started);
+        for event in events {
+            lookups.apply(&film, started[0], event);
+        }
+        assert_eq!(lookups.finish(&film, started[0] + 100), None, "replaced");
+        lookups.finish(&film, started[0])
+    };
+    let answers = |groups| vec![StreamsEvent::Groups(Arc::new(groups))];
+    let timeout = || failed(FailureKind::Timeout);
+    assert_eq!(
+        finish("a", answers(vec![timeout(), timeout()])),
+        Some(FailureKind::Timeout)
+    );
+    assert_eq!(
+        finish("b", answers(vec![timeout(), groups()[0].clone()])),
+        None
+    );
+    assert_eq!(finish("c", vec![]), None);
+    assert_eq!(finish("d", vec![StreamsEvent::NoSources]), None);
+    let offline = StreamsEvent::Failed(FailureKind::Offline);
+    assert_eq!(finish("e", vec![offline]), Some(FailureKind::Offline));
+}
+
+/// Prints the fixed size of a cached lookup and its rows, for the memory estimate in
+/// `crates/panorama-core/ADDON_LOOKUPS.md`. Run with `--ignored --nocapture`.
+#[test]
+#[ignore = "prints sizes"]
+fn print_entry_sizes() {
+    use panorama_core::addons::StreamSource;
+    println!(
+        "SourceLookup {} B, key {} B, StreamGroup {} B, StreamSource {} B",
+        std::mem::size_of::<SourceLookup>(),
+        std::mem::size_of::<LookupKey>(),
+        std::mem::size_of::<StreamGroup>(),
+        std::mem::size_of::<StreamSource>(),
+    );
+}

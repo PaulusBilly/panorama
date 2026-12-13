@@ -1,0 +1,22 @@
+# Standalone on purpose: its own workspace and lock, so it never touches the app's build.
+[workspace]
+
+[package]
+name = "image-bench"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+# What the app decodes with, at its version and features.
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+# Under test.
+fast_image_resize = "=6.2.0"
+jpeg-decoder = { version = "=0.3.2", default-features = false }
+
+# Names files the way the app's image cache does.
+sha2 = "=0.10.9"
+
+[profile.release]
+debug = false

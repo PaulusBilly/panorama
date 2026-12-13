@@ -1,4 +1,7 @@
+use super::traits::Traits;
+use crate::performance::{Profile, Taste};
 use panorama_core::addons::{FilmDetails, StreamGroup, StreamSource, StreamState};
+use std::sync::Arc;
 use url::Url;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -28,7 +31,8 @@ pub struct PlaybackSelection {
     pub film: FilmDetails,
     /// What is playing: the film's own id, or an episode's.
     pub video_id: String,
-    pub groups: Vec<StreamGroup>,
+    /// Shared with the lookup they came from; `Arc::make_mut` copies them on a change.
+    pub groups: Arc<Vec<StreamGroup>>,
     pub source: SourceRef,
     pub start: StartMode,
     pub meta_base: Option<Url>,
@@ -142,25 +146,32 @@ fn label(source: &StreamSource) -> String {
         .join("\n")
 }
 
-/// The stream to start with: the best of [`ranked`].
+/// The best of [`ranked`].
+#[cfg(test)]
 pub fn first_source(groups: &[StreamGroup]) -> Option<SourceRef> {
     ranked(groups).first().copied()
 }
 
-/// Keep the normal ranking unless its first direct link exceeds the recent budget.
-/// A label without an explicit bitrate is insufficient evidence to demote a source.
-pub fn automatic(
-    groups: &[StreamGroup],
-    capacity: Option<super::health::Capacity>,
-) -> Option<SourceRef> {
-    let Some(limit) = capacity.and_then(|c| c.budget(std::time::Instant::now())) else {
-        return first_source(groups);
-    };
-    within_budget(groups, limit)
+/// What an automatic pick knows beyond the labels: the link's recent speed and this computer.
+#[derive(Clone, Debug, Default)]
+pub struct Advice {
+    pub capacity: Option<super::health::Capacity>,
+    pub taste: Taste,
 }
 
-fn within_budget(groups: &[StreamGroup], limit: f64) -> Option<SourceRef> {
-    let mut choices = ranked(groups).into_iter();
+/// The source to start with when nothing was chosen: the best [`recommended`] one, unless it is
+/// a direct link that exceeds the recent budget. A label without an explicit bitrate is
+/// insufficient evidence to demote a source.
+pub fn automatic(groups: &[StreamGroup], advice: &Advice) -> Option<SourceRef> {
+    let choices = recommended(groups, &advice.taste);
+    match (advice.capacity).and_then(|c| c.budget(std::time::Instant::now())) {
+        Some(limit) => within_budget(groups, choices, limit),
+        None => choices.first().copied(),
+    }
+}
+
+fn within_budget(groups: &[StreamGroup], choices: Vec<SourceRef>, limit: f64) -> Option<SourceRef> {
+    let mut choices = choices.into_iter();
     let best = choices.next()?;
     let bitrate = |at: SourceRef| {
         let StreamState::Ready(streams) = &groups[at.group].state else {
@@ -231,6 +242,51 @@ pub fn binge_source(groups: &[StreamGroup], group: &str) -> Option<SourceRef> {
 /// 1080p ahead of 4K unless the 4K stream is healthy, oversized files pushed down and dead
 /// torrents last. Ties keep the account's addon order.
 pub fn ranked(groups: &[StreamGroup]) -> Vec<SourceRef> {
+    ordered(groups, |_| 0)
+}
+
+/// [`ranked`], moved by what this computer plays well. Reliability still comes first: no
+/// preference lifts a dead torrent or puts an ordinary torrent above a direct link.
+pub fn recommended(groups: &[StreamGroup], taste: &Taste) -> Vec<SourceRef> {
+    ordered(groups, |source| preference(Traits::of(source), taste))
+}
+
+/// Points for or against a source on this computer. A trait the label leaves out, or support
+/// the system doesn't report, counts neither way, except that Compatibility avoids 4K unless
+/// it is known to be decoded in hardware.
+fn preference(video: Traits, taste: &Taste) -> i32 {
+    let decodes = (video.codec).and_then(|codec| taste.decoders.decodes(codec, video.ten_bit));
+    let light = taste.profile == Profile::Compatibility;
+    let mut points = match decodes {
+        Some(false) if video.is_4k() => -400,
+        Some(false) if light && video.height.is_some_and(|height| height >= 1080) => -120,
+        _ => 0,
+    };
+    if light {
+        if video.is_4k() {
+            points -= if decodes == Some(true) { 60 } else { 200 };
+        }
+        // Mapping HDR down to an SDR screen is work a slow GPU can skip.
+        if video.hdr == Some(true) && taste.hdr != Some(true) {
+            points -= 150;
+        }
+    }
+    if taste.profile == Profile::High
+        && video.is_4k()
+        && video.hdr == Some(true)
+        && decodes == Some(true)
+        && taste.hdr == Some(true)
+    {
+        points += 60;
+    }
+    if taste.strained.iter().any(|slow| video.as_heavy_as(slow)) {
+        points -= 300;
+    }
+    points.max(-500)
+}
+
+fn ordered(groups: &[StreamGroup], adjust: impl Fn(&StreamSource) -> i32) -> Vec<SourceRef> {
+    let adjust = &adjust;
     let mut scored = groups
         .iter()
         .enumerate()
@@ -245,7 +301,10 @@ pub fn ranked(groups: &[StreamGroup]) -> Vec<SourceRef> {
                 .filter_map(move |(stream, source)| {
                     let resolved = super::source::resolve(source).ok()?;
                     let direct = matches!(resolved, super::source::ResolvedSource::Http(_));
-                    Some((score(source, direct), SourceRef { group, stream }))
+                    Some((
+                        score(source, direct) + adjust(source),
+                        SourceRef { group, stream },
+                    ))
                 })
         })
         .collect::<Vec<_>>();
@@ -312,6 +371,7 @@ fn after(text: &str, marker: &str) -> Option<f32> {
 #[cfg(test)]
 mod ranking {
     use super::*;
+    use crate::performance::Decoders;
     use panorama_core::addons::AddonKey;
 
     #[test]
@@ -322,14 +382,15 @@ mod ranking {
             link("1080p 8 Mb/s"),
             torrent('a', "720p 2 Mbps"),
         ]]);
-        assert_eq!(automatic(&sources, None), Some(at(0, 0)));
-        assert_eq!(within_budget(&sources, 20.), Some(at(0, 1)));
-        assert_eq!(within_budget(&sources, 12.), Some(at(0, 2)));
-        assert_eq!(within_budget(&sources, 4.), Some(at(0, 2)));
+        let within = |groups: &[StreamGroup], limit| within_budget(groups, ranked(groups), limit);
+        assert_eq!(automatic(&sources, &Advice::default()), Some(at(0, 0)));
+        assert_eq!(within(&sources, 20.), Some(at(0, 1)));
+        assert_eq!(within(&sources, 12.), Some(at(0, 2)));
+        assert_eq!(within(&sources, 4.), Some(at(0, 2)));
         assert_eq!(label_mbps("16,2 Mbps"), Some(16.2));
         assert_eq!(label_mbps("2160p 24 GB 8 MB/s"), None);
         let unknown = groups(vec![vec![link("4K"), link("720p 4 Mbps")]]);
-        assert_eq!(within_budget(&unknown, 8.), Some(at(0, 0)));
+        assert_eq!(within(&unknown, 8.), Some(at(0, 0)));
     }
 
     fn torrent(hash: char, label: &str) -> StreamSource {
@@ -396,6 +457,128 @@ mod ranking {
             torrent('b', "Film 2160p WEB-DL\n👤 400 💾 14 GB"),
         ]]);
         assert_eq!(first_source(&groups), Some(at(0, 1)));
+    }
+
+    fn best(labels: &[&str], taste: &Taste) -> String {
+        let groups = groups(vec![labels.iter().map(|label| link(label)).collect()]);
+        labels[recommended(&groups, taste)[0].stream].to_owned()
+    }
+
+    const ALL: Decoders = Decoders {
+        h264: Some(true),
+        hevc: Some(true),
+        hevc_10bit: Some(true),
+        vp9: Some(true),
+        av1: Some(false),
+    };
+
+    #[test]
+    fn knowing_nothing_about_the_computer_leaves_the_ranking_alone() {
+        let groups = groups(vec![
+            vec![
+                torrent('a', "Film 2160p AV1 HDR\n👤 400 💾 14 GB"),
+                torrent('b', "Film 1080p x264\n👤 20 💾 3 GB"),
+            ],
+            vec![link("Film 720p"), link("Film 2160p HEVC DV")],
+        ]);
+        assert_eq!(recommended(&groups, &Taste::default()), ranked(&groups));
+    }
+
+    #[test]
+    fn a_playable_encode_beats_one_the_gpu_cannot_decode() {
+        let taste = Taste {
+            decoders: ALL,
+            ..Default::default()
+        };
+        assert_eq!(
+            best(&["Film 2160p AV1", "Film 1080p x264"], &taste),
+            "Film 1080p x264"
+        );
+        assert_eq!(
+            best(&["Film 2160p AV1", "Film 2160p HEVC"], &taste),
+            "Film 2160p HEVC"
+        );
+        // An unlabelled codec and unreported support are both no evidence.
+        assert_eq!(
+            best(&["Film 2160p", "Film 1080p x264"], &taste),
+            "Film 2160p"
+        );
+        assert_eq!(
+            best(&["Film 2160p AV1", "Film 1080p x264"], &Taste::default()),
+            "Film 2160p AV1"
+        );
+    }
+
+    #[test]
+    fn compatibility_weighs_decoding_and_not_resolution_alone() {
+        let taste = Taste {
+            profile: Profile::Compatibility,
+            decoders: ALL,
+            ..Default::default()
+        };
+        assert_eq!(
+            best(&["Film 2160p HDR HEVC", "Film 1080p x264"], &taste),
+            "Film 1080p x264"
+        );
+        // A 4K file the GPU decodes costs less than a 1080p one it can't.
+        assert_eq!(
+            best(&["Film 1080p AV1", "Film 2160p HEVC SDR"], &taste),
+            "Film 2160p HEVC SDR"
+        );
+        let hdr = Taste {
+            hdr: Some(true),
+            ..taste
+        };
+        assert_eq!(
+            best(&["Film 2160p", "Film 1080p HDR HEVC"], &hdr),
+            "Film 1080p HDR HEVC"
+        );
+    }
+
+    #[test]
+    fn high_performance_prefers_4k_hdr_only_where_it_is_known_to_play() {
+        let labels = ["Film 2160p HEVC SDR", "Film 2160p HEVC HDR"];
+        let taste = |decoders, hdr| Taste {
+            profile: Profile::High,
+            decoders,
+            hdr,
+            ..Default::default()
+        };
+        assert_eq!(best(&labels, &taste(ALL, Some(true))), labels[1]);
+        assert_eq!(best(&labels, &taste(ALL, None)), labels[0]);
+        assert_eq!(
+            best(&labels, &taste(Decoders::default(), Some(true))),
+            labels[0]
+        );
+    }
+
+    #[test]
+    fn a_release_that_dropped_frames_gives_way_to_a_lighter_one() {
+        let taste = Taste {
+            strained: vec![Traits::parse("Film 2160p HEVC")],
+            ..Default::default()
+        };
+        assert_eq!(
+            best(&["Film 2160p HEVC", "Film 1080p HEVC"], &taste),
+            "Film 1080p HEVC"
+        );
+        assert_eq!(best(&["Film 2160p HEVC"], &taste), "Film 2160p HEVC");
+    }
+
+    #[test]
+    fn no_preference_puts_an_ordinary_torrent_above_a_direct_link() {
+        let groups = groups(vec![vec![
+            link("Film 2160p AV1 HDR"),
+            torrent('a', "Film 1080p x264\n👤 80 💾 3 GB"),
+            torrent('b', "Film 1080p x264\n👤 0 💾 3 GB"),
+        ]]);
+        let taste = Taste {
+            profile: Profile::Compatibility,
+            decoders: ALL,
+            strained: vec![Traits::parse("Film 2160p AV1")],
+            ..Default::default()
+        };
+        assert_eq!(recommended(&groups, &taste), [at(0, 0), at(0, 1), at(0, 2)]);
     }
 
     #[test]

@@ -22,6 +22,10 @@ fn main() -> ExitCode {
         }
     };
     let _logger = debug::logger();
+    if args.synthetic_panic {
+        panorama_app::error_reporting::mark_synthetic();
+    }
+    panorama_app::error_reporting::watch_panics();
     let runtime = match services::runtime() {
         Ok(runtime) => runtime,
         Err(StartupError::Failed(message)) => {
@@ -157,6 +161,13 @@ fn main() -> ExitCode {
                     })
                 })
                 .detach();
+                if args.synthetic_panic {
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(Duration::from_secs(5)).await;
+                        panic!("synthetic panic, https://synthetic.test/?token=SYNTH-TOKEN");
+                    })
+                    .detach();
+                }
                 let view = cx.new(|cx| AppShell::new(args, state, outcome, window, cx));
                 cx.new(|cx| gpui_component::Root::new(view, window, cx))
             },

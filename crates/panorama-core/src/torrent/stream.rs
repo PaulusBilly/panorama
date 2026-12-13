@@ -3,6 +3,7 @@ use super::{TorrentError, TorrentState, TorrentStats, lock, runtime::Host};
 use librqbit::{ManagedTorrent, Session};
 use std::{
     collections::{HashMap, HashSet},
+    num::NonZeroU32,
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -318,9 +319,23 @@ impl TorrentStream {
         self.playback.entry.snapshot()
     }
 
+    /// Download at most this many bytes a second, or as fast as peers send. The engine asks
+    /// peers for less, so unlike reading slowly this does keep the traffic off the connection.
+    /// It covers everything the engine downloads, and ends with this stream.
+    pub fn set_download_limit(&self, bytes_per_second: Option<u32>) {
+        let limit = bytes_per_second.and_then(NonZeroU32::new);
+        if let Some(session) = self.playback.entry.session.upgrade()
+            // Setting it again would allow another second's worth at once.
+            && session.ratelimits.get_download_bps() != limit
+        {
+            session.ratelimits.set_download_bps(limit);
+        }
+    }
+
     /// Invalidate the URL and readers, release the lease, and await pausing.
     pub async fn close(&self) -> Result<(), TorrentError> {
         self.playback.stop.cancel();
+        self.set_download_limit(None);
         if let Some(host) = self.host.upgrade() {
             if host.shared.stop.is_cancelled() {
                 return Ok(());
@@ -339,5 +354,6 @@ impl TorrentStream {
 impl Drop for TorrentStream {
     fn drop(&mut self) {
         self.playback.stop.cancel();
+        self.set_download_limit(None);
     }
 }

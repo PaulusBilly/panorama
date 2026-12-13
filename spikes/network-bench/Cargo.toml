@@ -1,0 +1,20 @@
+# Standalone on purpose: its own workspace and lock, so it never touches the app's build.
+[workspace]
+
+[package]
+name = "network-bench"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+# Under test, beside the app's own `net.rs`.
+tower = { version = "=0.5.3", features = ["limit", "retry", "timeout", "util"] }
+# At the app's versions.
+reqwest = { version = "=0.12.28", default-features = false, features = ["stream"] }
+tokio = { version = "=1.53.2", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util", "test-util"] }
+futures = "=0.3.34"
+
+[profile.release]
+debug = false

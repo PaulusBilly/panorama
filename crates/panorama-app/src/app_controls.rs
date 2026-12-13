@@ -136,7 +136,7 @@ impl AppShell {
                 crate::playback::selection::PlaybackSelection {
                     video_id: film.id.clone(),
                     film: film.clone(),
-                    groups: crate::fixtures::player_groups(),
+                    groups: crate::fixtures::player_groups().into(),
                     source: crate::playback::selection::SourceRef {
                         group: 0,
                         stream: 4,

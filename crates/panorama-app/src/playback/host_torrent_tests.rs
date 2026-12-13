@@ -6,7 +6,9 @@ const HASH: &str = "0123456789abcdef0123456789abcdef01234567";
 
 fn torrent_selection() -> PlaybackSelection {
     let mut selection = selection();
-    if let panorama_core::addons::StreamState::Ready(streams) = &mut selection.groups[0].state {
+    if let panorama_core::addons::StreamState::Ready(streams) =
+        &mut Arc::make_mut(&mut selection.groups)[0].state
+    {
         streams[0].stream = serde_json::from_value(serde_json::json!({
             "infoHash": HASH,
             "sources": ["tracker:udp://tracker.invalid:6969/secret-path"],
@@ -46,7 +48,9 @@ async fn no_peers_then_keep_waiting_returns_to_finding_peers_and_plays() {
     let mut selection = torrent_selection();
     selection.start = StartMode::Resume(30.0);
     // The only source, so no-peers is shown with "Keep waiting" instead of falling back.
-    if let panorama_core::addons::StreamState::Ready(streams) = &mut selection.groups[0].state {
+    if let panorama_core::addons::StreamState::Ready(streams) =
+        &mut Arc::make_mut(&mut selection.groups)[0].state
+    {
         streams.truncate(1);
     }
     runner.control(Command::Headless(Box::new(selection))).await;

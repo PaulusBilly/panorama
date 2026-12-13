@@ -1,7 +1,7 @@
 //! Finds how far a member's copy runs from the host's by its sound, and keeps checking. One
 //! match proves little: music repeats and silence matches silence. An offset counts only once
 //! separate stretches of the film, each matching nowhere else, have agreed on it.
-use std::collections::VecDeque;
+use std::{collections::VecDeque, ops::Range};
 
 use super::{
     offset::TimelineOffset,
@@ -250,10 +250,17 @@ impl Aligner {
     /// is too quiet.
     fn compare(&self, steps: i32) -> Option<(f64, u32, u32)> {
         let (from, to) = self.overlap(steps)?;
+        let (voiced, share) = self.apart(steps, from, 0..STRETCH);
+        (voiced >= VOICED_FROM).then_some((share, from, to))
+    }
+
+    /// How many of the prints at `part` of the stretch from `from` both copies have something
+    /// to hear in, and the share of their bits that differ.
+    fn apart(&self, steps: i32, from: u32, part: Range<usize>) -> (u32, f64) {
         let theirs = (from - self.first_print) as usize;
         let mine = (from * STEPS) as i32 + steps - self.first_step;
         let (mut voiced, mut differ) = (0, 0);
-        for index in 0..STRETCH {
+        for index in part {
             let host = self.theirs[theirs + index];
             let here = self.steps[mine as usize + index * STEPS as usize];
             if host & here & VOICED != 0 {
@@ -261,12 +268,18 @@ impl Aligner {
                 differ += ((host ^ here) & BITS).count_ones();
             }
         }
-        (voiced >= VOICED_FROM).then(|| {
-            (
-                f64::from(differ) / f64::from(voiced * BITS.count_ones()),
-                from,
-                to,
-            )
+        let share = f64::from(differ) / f64::from((voiced * BITS.count_ones()).max(1));
+        (voiced, share)
+    }
+
+    /// Whether every third of the stretch matches. Well over half of one can be a theme two
+    /// films share, with the rest of it nothing alike.
+    fn throughout(&self, steps: i32, from: u32) -> bool {
+        const THIRD: usize = STRETCH / 3;
+        (0..3).all(|third| {
+            let part = third * THIRD..(third + 1) * THIRD;
+            let (voiced, share) = self.apart(steps, from, part);
+            voiced < THIRD as u32 / 4 || share <= CLOSE
         })
     }
 
@@ -308,7 +321,7 @@ impl Aligner {
         if shares.len() < BREADTH {
             return Search::Quiet;
         }
-        if best > CLOSE || elsewhere - best < APART {
+        if best > CLOSE || elsewhere - best < APART || !self.throughout(steps, from) {
             return Search::Nothing;
         }
         Search::Found(Found {

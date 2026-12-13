@@ -329,3 +329,123 @@ async fn a_silent_peer_does_not_hold_up_the_next() {
     assert!(accepted.is_ok(), "the member waited on the silent peer");
     quiet.abort();
 }
+
+/// Carries packets between a guest and `target`, losing one in every `lose` each way and
+/// holding the rest for `delay`. Returns the address to dial and the count lost.
+async fn lossy(
+    target: std::net::SocketAddr,
+    lose: usize,
+    delay: Duration,
+) -> (
+    std::net::SocketAddr,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tokio::net::UdpSocket;
+    let front = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let back = Arc::new(UdpSocket::bind("[::1]:0").await.unwrap());
+    back.connect(target).await.unwrap();
+    let address = front.local_addr().unwrap();
+    let lost = Arc::new(AtomicUsize::new(0));
+    let guest = Arc::new(Mutex::new(None));
+    for up in [true, false] {
+        let (front, back, guest, lost) = (front.clone(), back.clone(), guest.clone(), lost.clone());
+        tokio::spawn(async move {
+            let mut buffer = vec![0; 65536];
+            let mut packet = 0_usize;
+            loop {
+                packet += 1;
+                let length = if up {
+                    let Ok((length, from)) = front.recv_from(&mut buffer).await else {
+                        continue;
+                    };
+                    *guest.lock().unwrap() = Some(from);
+                    length
+                } else {
+                    let Ok(length) = back.recv(&mut buffer).await else {
+                        continue;
+                    };
+                    length
+                };
+                if packet.is_multiple_of(lose) {
+                    lost.fetch_add(1, Ordering::SeqCst);
+                    continue;
+                }
+                let bytes = buffer[..length].to_vec();
+                let (front, back, guest) = (front.clone(), back.clone(), guest.clone());
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    let to = *guest.lock().unwrap();
+                    let _ = match (up, to) {
+                        (false, Some(to)) => front.send_to(&bytes, to).await,
+                        _ => back.send(&bytes).await,
+                    };
+                });
+            }
+        });
+    }
+    (address, lost)
+}
+
+/// The host listens on IPv6 loopback only, so the guest has no way to it but the lossy one.
+#[tokio::test]
+async fn party_lines_arrive_once_and_in_order_over_loss_and_delay() {
+    const LINES: usize = 200;
+    let delay = Duration::from_millis(30);
+    let host = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+        .clear_ip_transports()
+        .bind_addr("[::1]:0")
+        .unwrap()
+        .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
+        .alpns(vec![ALPN.to_vec()])
+        .bind()
+        .await
+        .unwrap();
+    let (address, lost) = lossy(host.bound_sockets()[0], 10, delay).await;
+    let invite = Invite {
+        addr: EndpointAddr::new(host.id()).with_ip_addr(address),
+        secret: PartySecret::generate().unwrap(),
+    };
+    let echo = tokio::spawn(async move {
+        let conn = host.accept().await.unwrap().await.unwrap();
+        let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+        let mut buffer = [0; 4096];
+        while let Ok(Some(length)) = recv.read(&mut buffer).await {
+            if send.write_all(&buffer[..length]).await.is_err() {
+                break;
+            }
+        }
+    });
+    let (guest, _) = PartyEndpoint::bind_on(None, Network::Loopback)
+        .await
+        .unwrap();
+    let conn = guest.connect(&invite).await.expect("connect");
+    let (mut sender, mut receiver) = conn.split();
+    let sending = async {
+        for index in 0..LINES {
+            sender.send(&index.to_string()).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let receiving = async {
+        for index in 0..LINES {
+            assert_eq!(
+                receiver.recv().await.unwrap().as_deref(),
+                Some(index.to_string().as_str())
+            );
+        }
+    };
+    timeout(Duration::from_secs(20), async {
+        tokio::join!(sending, receiving)
+    })
+    .await
+    .expect("the party stalled");
+    let path = sender.path().expect("a selected path");
+    assert_eq!(path.kind, PathKind::Direct);
+    assert!(path.rtt >= 2 * delay, "{:?}", path.rtt);
+    assert!(lost.load(std::sync::atomic::Ordering::SeqCst) >= 5);
+    echo.abort();
+}

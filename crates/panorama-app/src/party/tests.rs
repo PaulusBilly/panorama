@@ -192,33 +192,41 @@ fn user_commands_become_absolute_actions() {
     let playing = model(Status::Ready, false, Some(100.0));
     let paused = model(Status::Ready, true, Some(100.0));
     assert_eq!(
-        user_action(&Command::TogglePause, &playing),
+        user_action(&Command::TogglePause, &playing, false),
         Some(Action::Pause)
     );
     assert_eq!(
-        user_action(&Command::TogglePause, &paused),
+        user_action(&Command::TogglePause, &paused, false),
         Some(Action::Play)
     );
     assert_eq!(
-        user_action(&Command::SetPaused(false), &paused),
+        user_action(&Command::SetPaused(false), &paused, false),
         Some(Action::Play)
     );
     assert_eq!(
-        user_action(&Command::SeekRelative(-10.0), &playing),
+        user_action(&Command::SeekRelative(-10.0), &playing, false),
         Some(Action::Seek { to: 90.0 })
     );
     assert_eq!(
-        user_action(&Command::SeekRelative(-500.0), &playing),
+        user_action(&Command::SeekRelative(-500.0), &playing, false),
         Some(Action::Seek { to: 0.0 })
     );
     assert_eq!(
-        user_action(&Command::Seek(9_000.0), &playing),
+        user_action(&Command::Seek(9_000.0), &playing, false),
         Some(Action::Seek { to: 6_000.0 })
     );
-    assert_eq!(user_action(&Command::Seek(f64::NAN), &playing), None);
-    assert_eq!(user_action(&Command::SetVolume(40), &playing), None);
-    assert_eq!(user_action(&Command::SetSpeed(1.05), &playing), None);
-    assert_eq!(user_action(&Command::SetAudioDelay(150), &playing), None);
+    assert_eq!(
+        user_action(&Command::TogglePause, &paused, true),
+        Some(Action::Pause),
+        "pausing during a wait keeps the party paused"
+    );
+    assert_eq!(user_action(&Command::Seek(f64::NAN), &playing, false), None);
+    assert_eq!(user_action(&Command::SetVolume(40), &playing, false), None);
+    assert_eq!(user_action(&Command::SetSpeed(1.05), &playing, false), None);
+    assert_eq!(
+        user_action(&Command::SetAudioDelay(150), &playing, false),
+        None
+    );
 }
 
 fn torrent(file: u16, title: &str) -> StreamSource {
@@ -246,11 +254,11 @@ fn a_party_launch_takes_only_the_hosts_own_file() {
         "com.host#m",
         vec![torrent(3, "Film 2160p"), link("Film 2160p")],
     )];
-    assert_eq!(pick.early(&others, None, None), None);
-    assert_eq!(pick.last(&others, None, None), None);
+    assert_eq!(pick.early(&others, None, &Default::default()), None);
+    assert_eq!(pick.last(&others, None, &Default::default()), None);
     let mut later = others;
     later.push(group("com.other#m", vec![torrent(2, "Another name")]));
-    assert_eq!(pick.early(&later, None, None), at(1, 0));
+    assert_eq!(pick.early(&later, None, &Default::default()), at(1, 0));
 }
 
 #[test]
@@ -262,37 +270,48 @@ fn a_look_alike_is_left_for_the_guest_to_choose() {
             "Film 1080p",
         )],
     )));
-    let mut groups = vec![group(
+    let mut groups = std::sync::Arc::new(vec![group(
         "com.debrid#m",
         vec![source(
             json!({ "url": "https://b.test/2", "behaviorHints": { "bingeGroup": "d|1080p" } }),
             "Film 1080p",
         )],
-    )];
-    assert_eq!(pick.early(&groups, None, None), None);
-    assert_eq!(pick.settle(&mut groups, None, None), None);
-    assert_eq!(groups.len(), 1, "a host with no torrent has no copy to add");
+    )]);
+    assert_eq!(pick.early(&groups, None, &Default::default()), None);
+    let shared = groups.clone();
+    assert_eq!(pick.settle(&mut groups, None, &Default::default()), None);
+    assert!(
+        std::sync::Arc::ptr_eq(&groups, &shared),
+        "a host with no torrent has no copy to add, so the rows stay shared"
+    );
 }
 
 #[test]
 fn an_agreed_copy_opens_again_and_the_hosts_file_stands_in_for_it() {
-    let mut groups = vec![
+    let mut groups = std::sync::Arc::new(vec![
         group("com.a#m", vec![torrent(2, "Film 2160p")]),
         group("com.b#m", vec![link("Film 720p"), link("Film 480p")]),
-    ];
+    ]);
     let host = release_of(&groups[0]);
     let agreed = |groups: &[StreamGroup]| Pick::Party {
         host: host.clone(),
         accepted: copies::describe(groups, at(1, 0).unwrap()).map(Box::new),
     };
     let pick = agreed(&groups);
-    assert_eq!(pick.early(&groups, None, None), at(1, 0));
+    assert_eq!(pick.early(&groups, None, &Default::default()), at(1, 0));
     // Two links that read the same could be different files.
     let twins = vec![group("com.b#m", vec![link("Film 720p"), link("Film 720p")])];
-    assert_eq!(pick.early(&twins, None, None), None);
-    groups.truncate(1);
-    assert_eq!(pick.early(&groups, None, None), None, "holds out for it");
-    assert_eq!(pick.settle(&mut groups, None, None), at(0, 0));
+    assert_eq!(pick.early(&twins, None, &Default::default()), None);
+    std::sync::Arc::make_mut(&mut groups).truncate(1);
+    assert_eq!(
+        pick.early(&groups, None, &Default::default()),
+        None,
+        "holds out for it"
+    );
+    assert_eq!(
+        pick.settle(&mut groups, None, &Default::default()),
+        at(0, 0)
+    );
 }
 
 #[test]
@@ -622,10 +641,16 @@ fn no_match_with_a_host_torrent_plays_the_torrent() {
         info_hash: HASH.into(),
         file_idx: Some(2),
     }));
-    let mut groups = vec![group("com.other#a", vec![link("Another film")])];
+    let shared = std::sync::Arc::new(vec![group("com.other#a", vec![link("Another film")])]);
+    let mut groups = shared.clone();
     let picked = hosts(release.clone())
-        .settle(&mut groups, None, None)
+        .settle(&mut groups, None, &Default::default())
         .expect("a source");
+    assert_eq!(
+        shared.len(),
+        1,
+        "other readers of the lookup don't see the host's copy"
+    );
     let chosen = &groups[picked.group];
     let StreamState::Ready(streams) = &chosen.state else {
         panic!("the torrent's group is ready");

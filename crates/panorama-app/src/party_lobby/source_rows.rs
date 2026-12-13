@@ -102,7 +102,7 @@ mod tests {
         PlaybackSelection {
             video_id: film.id.clone(),
             film,
-            groups: crate::fixtures::player_groups(),
+            groups: crate::fixtures::player_groups().into(),
             source: SourceRef { group: 0, stream },
             start: crate::playback::selection::StartMode::Restart,
             meta_base: None,

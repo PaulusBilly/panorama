@@ -1,0 +1,70 @@
+   3 A hangs | current | {V6: 3}
+   3 A hangs | hickory+policy serial | {V6: 3}
+   3 A hangs | hickory+policy | {V6: 3}
+   3 A hangs | hickory-default | {Deadline: 3}
+   3 A hangs | hickory-tuned | {V6: 3}
+   3 A has no records | current | {V6: 10}
+   3 A has no records | hickory+policy serial | {V6: 10}
+   3 A has no records | hickory+policy | {V6: 10}
+   3 A has no records | hickory-default | {V6: 10}
+   3 A has no records | hickory-tuned | {V6: 10}
+   3 AAAA after 2.5 s | current | {V4: 3}
+   3 AAAA after 2.5 s | hickory+policy serial | {V4: 3}
+   3 AAAA after 2.5 s | hickory+policy | {V4: 3}
+   3 AAAA after 2.5 s | hickory-default | {Both: 3}
+   3 AAAA after 2.5 s | hickory-tuned | {Both: 3}
+   3 AAAA hangs | current | {V4: 3}
+   3 AAAA hangs | hickory+policy serial | {V4: 3}
+   3 AAAA hangs | hickory+policy | {V4: 3}
+   3 AAAA hangs | hickory-default | {Deadline: 3}
+   3 AAAA hangs | hickory-tuned | {V4: 3}
+   3 AAAA has no records | current | {V4: 10}
+   3 AAAA has no records | hickory+policy serial | {V4: 10}
+   3 AAAA has no records | hickory+policy | {V4: 10}
+   3 AAAA has no records | hickory-default | {V4: 10}
+   3 AAAA has no records | hickory-tuned | {V4: 10}
+   3 NXDOMAIN | current | {System: 10}
+   3 NXDOMAIN | hickory+policy serial | {System: 10}
+   3 NXDOMAIN | hickory+policy | {System: 10}
+   3 NXDOMAIN | hickory-default | {System: 10}
+   3 NXDOMAIN | hickory-tuned | {System: 10}
+   3 both resolvers hang | current | {System: 2}
+   3 both resolvers hang | hickory+policy serial | {System: 2}
+   3 both resolvers hang | hickory+policy | {System: 2}
+   3 both resolvers hang | hickory-default | {Deadline: 2}
+   3 both resolvers hang | hickory-tuned | {System: 2}
+   3 both resolvers refuse | current | {System: 10}
+   3 both resolvers refuse | hickory+policy serial | {System: 10}
+   3 both resolvers refuse | hickory+policy | {System: 10}
+   3 both resolvers refuse | hickory-default | {System: 10}
+   3 both resolvers refuse | hickory-tuned | {System: 10}
+   3 first resolver hangs | current | {Both: 3}
+   3 first resolver hangs | hickory+policy serial | {System: 3}
+   3 first resolver hangs | hickory+policy | {Both: 3}
+   3 first resolver hangs | hickory-default | {Both: 3}
+   3 first resolver hangs | hickory-tuned | {Both: 3}
+   3 first resolver refuses | current | {Both: 10}
+   3 first resolver refuses | hickory+policy serial | {Both: 10}
+   3 first resolver refuses | hickory+policy | {Both: 10}
+   3 first resolver refuses | hickory-default | {Both: 10}
+   3 first resolver refuses | hickory-tuned | {Both: 10}
+   3 first resolver sends HTTP 500 | current | {Both: 10}
+   3 first resolver sends HTTP 500 | hickory+policy serial | {Both: 10}
+   3 first resolver sends HTTP 500 | hickory+policy | {Both: 10}
+   3 first resolver sends HTTP 500 | hickory-default | {Both: 10}
+   3 first resolver sends HTTP 500 | hickory-tuned | {Both: 10}
+   3 first resolver sends garbage | current | {Both: 10}
+   3 first resolver sends garbage | hickory+policy serial | {System: 10}
+   3 first resolver sends garbage | hickory+policy | {System: 10}
+   3 first resolver sends garbage | hickory-default | {System: 10}
+   3 first resolver sends garbage | hickory-tuned | {System: 10}
+   3 sinkhole answer | current | {System: 10}
+   3 sinkhole answer | hickory+policy serial | {System: 10}
+   3 sinkhole answer | hickory+policy | {System: 10}
+   3 sinkhole answer | hickory-default | {Sinkhole: 10}
+   3 sinkhole answer | hickory-tuned | {Sinkhole: 10}
+   3 untrusted certificate | current | {System: 10}
+   3 untrusted certificate | hickory+policy serial | {System: 10}
+   3 untrusted certificate | hickory+policy | {System: 10}
+   3 untrusted certificate | hickory-default | {System: 10}
+   3 untrusted certificate | hickory-tuned | {System: 10}

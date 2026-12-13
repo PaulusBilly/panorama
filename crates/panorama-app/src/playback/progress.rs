@@ -24,6 +24,17 @@ pub trait ProgressSink: Send + Sync + 'static {
     fn clear(&self);
 }
 
+/// Keeps nothing: a test clip is not something the user watched.
+pub struct NoProgress;
+
+impl ProgressSink for NoProgress {
+    fn send(&self, _: Progress) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::ready(()))
+    }
+    fn presence(&self, _: &PlaybackSelection, _: &PlaybackModel) {}
+    fn clear(&self) {}
+}
+
 pub struct CoreProgress(pub Arc<Services>);
 
 impl ProgressSink for CoreProgress {

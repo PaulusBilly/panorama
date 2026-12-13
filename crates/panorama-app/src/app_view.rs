@@ -2,7 +2,9 @@ use super::*;
 
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let player = matches!(self.history.current(), Route::Player { .. });
+        let testing = self.test.is_some();
+        // Video is drawn under the window's content, so nothing may be painted over it.
+        let player = testing || matches!(self.history.current(), Route::Player { .. });
         if player != self.player_transparent {
             self.player_transparent = player;
             // The player fades the traffic lights with its chrome; other routes always show them.
@@ -41,13 +43,18 @@ impl Render for AppShell {
         let moving = !self.reduced_motion && (self.menu.moving(false) || self.join.moving(false));
         let real_playback =
             self.args.play_file.is_some() || self.args.play_url.is_some() || self.args.play_torrent;
-        let playback_ready = !real_playback
-            || self
-                .state
-                .read(cx)
-                .player
-                .as_ref()
-                .is_some_and(|player| player.capture_ready);
+        let playback_ready = match &self.test {
+            Some(test) => test.read(cx).capture_ready(),
+            None => {
+                !real_playback
+                    || self
+                        .state
+                        .read(cx)
+                        .player
+                        .as_ref()
+                        .is_some_and(|player| player.capture_ready)
+            }
+        };
         let capture_waiting = self.screenshot.is_some() && !self.capture_scheduled;
         let settling = self.zoom.is_some()
             || (self.state.read(cx).quiet.as_ref()).is_some_and(crate::zoom::Quiet::active);
@@ -71,7 +78,7 @@ impl Render for AppShell {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .children(self.mounted.as_ref().map(|mounted| {
+            .children(self.mounted.as_ref().filter(|_| !testing).map(|mounted| {
                 div()
                     .id(("route", mounted.id))
                     .flex_1()
@@ -90,7 +97,7 @@ impl Render for AppShell {
         let account = self.state.read(cx).account.clone();
         let update = (self.state.read(cx).update.as_ref()).map(|ready| ready.version.clone());
         let in_party = self.state.read(cx).active_party().is_some();
-        let sidebar = route.has_sidebar().then(|| {
+        let sidebar = (route.has_sidebar() && !testing).then(|| {
             self.sidebar.render(
                 route.destination(),
                 &account,
@@ -123,7 +130,7 @@ impl Render for AppShell {
             self.menu
                 .render(view, &account, update.as_deref(), anchor, window, cx)
         });
-        let pill = (!matches!(route, Route::Player { .. }) && self.lobby.is_none())
+        let pill = (!player && self.lobby.is_none())
             .then(|| self.state.read(cx).active_party())
             .flatten()
             .map(|party| {
@@ -244,6 +251,9 @@ impl Render for AppShell {
                     shell.keyboard_navigation = false;
                     cx.notify();
                     match event.button {
+                        gpui::MouseButton::Navigate(_) if shell.test.is_some() => {
+                            shell.stop_playback_test(cx)
+                        }
                         gpui::MouseButton::Navigate(NavigationDirection::Back) => {
                             shell.back(window, cx)
                         }
@@ -256,6 +266,7 @@ impl Render for AppShell {
                 }),
             )
             .child(body)
+            .children(self.test.clone())
             .children(sidebar)
             .children(pill)
             .when(self.menu.open, |shell| shell.child(self.menu.catcher(cx)))

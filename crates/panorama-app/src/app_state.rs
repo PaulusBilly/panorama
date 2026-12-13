@@ -65,7 +65,7 @@ pub struct AppState {
     pub loading: bool,
     /// Whether an appended page is being requested.
     pub loading_more: bool,
-    /// The single 160 MiB renderer cache shared across retained Home entries.
+    /// The single renderer cache shared across retained Home entries.
     pub images: gpui::Entity<crate::image_cache::ImageCache>,
     pub continue_watching: gpui::Entity<crate::continue_watching::ContinueWatching>,
     /// Last selected card, shown while Film metadata arrives.
@@ -83,8 +83,10 @@ pub struct AppState {
     pub capacity: Option<crate::playback::health::Capacity>,
     /// Source lookups by film, reused between the hover prefetch and the film page.
     pub source_lookups: crate::source_lookup::SourceLookups,
+    /// The priority of the latest lookup a hover started, raised if its film is chosen.
+    pub hover_class: Option<panorama_core::net::Class>,
     /// The film whose lookup feeds `streams`; a prefetch must not overwrite an open Player's.
-    pub streams_for: Option<String>,
+    pub streams_for: Option<crate::source_lookup::LookupKey>,
     /// Films warmed ahead of a click.
     pub prefetch: crate::prefetch::Prefetch,
     /// Stream groups for a film; Film keeps this current so an open Player follows late addons.
@@ -96,7 +98,18 @@ pub struct AppState {
     pub closing: bool,
     pub player: Option<crate::playback::shell::ShellPlayerState>,
     pub last_decoder: Option<String>,
+    /// The renderer and dropped frames the built-in player last reported.
+    pub last_renderer: Option<String>,
+    pub last_dropped: panorama_mpv::DroppedFrames,
     pub playback_host: Option<crate::playback::host::PlaybackHost>,
+    /// The player behind Settings' Test playback, only while it runs.
+    pub test_host: Option<crate::playback_test::Host>,
+    /// Settings opens with its playback report shown, for a capture.
+    pub report_preview: bool,
+    /// A capture of Settings' Error reporting, and whether its sample is open.
+    pub error_reporting_preview: Option<bool>,
+    /// How the last Test playback went.
+    pub test_result: Option<crate::playback_test::Outcome>,
     /// The watch party this window is in.
     pub party: Option<crate::party::Party>,
     /// A film to open by id once the account is ready.
@@ -110,6 +123,7 @@ pub struct AppState {
     request: Option<Task<()>>,
     auth: Option<Task<()>>,
     reload: Option<Task<()>>,
+    device: Option<Task<()>>,
 }
 
 /// How long after the addons arrive their servers are checked, so the check never competes
@@ -194,13 +208,20 @@ impl AppState {
             quiet: None,
             capacity: None,
             source_lookups: Default::default(),
+            hover_class: None,
             streams_for: None,
             prefetch: Default::default(),
             streams: None,
             playback: None,
             launch: None,
             last_decoder: None,
+            last_renderer: None,
+            last_dropped: Default::default(),
             playback_host: None,
+            test_host: None,
+            test_result: None,
+            report_preview: false,
+            error_reporting_preview: None,
             party: None,
             pending_play: None,
             update: None,
@@ -225,11 +246,77 @@ impl AppState {
             request: None,
             auth: None,
             reload: None,
+            device: None,
         };
         state.subscribe(cx);
         state.load(false, cx);
         state.check_runtime(cx);
+        state.watch_device(cx);
         state
+    }
+
+    /// Reads what this computer is once, then its memory and screens while Panorama runs, and
+    /// keeps the artwork cache within what they allow.
+    fn watch_device(&mut self, cx: &mut Context<Self>) {
+        let Some(services) = self.services.clone() else {
+            return;
+        };
+        self.device = Some(cx.spawn(async move |state, cx| {
+            let detect = services
+                .runtime
+                .spawn_blocking(crate::performance::detect)
+                .await;
+            if let Ok(device) = detect {
+                services.performance.detected(device);
+            }
+            let mut before = None;
+            loop {
+                let sample = services
+                    .runtime
+                    .spawn_blocking(crate::performance::sample)
+                    .await
+                    .unwrap_or_default();
+                let updated = state.update(cx, |state, cx| {
+                    #[cfg(target_os = "macos")]
+                    let sample = crate::performance::Sample {
+                        hdr: panorama_mpv::displays_hdr(),
+                        ..sample
+                    };
+                    services.performance.sampled(sample);
+                    let decision = services.performance.decision();
+                    state.images.update(cx, |images, cx| {
+                        let budget = if images.away() {
+                            decision.artwork_away()
+                        } else {
+                            decision.artwork()
+                        };
+                        images.set_budget(budget, cx);
+                        images.release_textures(cx);
+                    });
+                    if before.replace(decision) != Some(decision) {
+                        cx.notify();
+                    }
+                });
+                if updated.is_err() {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(crate::performance::SAMPLE_EVERY)
+                    .await;
+            }
+        }));
+    }
+
+    /// What automatic source picks go by.
+    pub fn advice(&self) -> crate::playback::selection::Advice {
+        crate::playback::selection::Advice {
+            capacity: self.capacity,
+            taste: self
+                .services
+                .as_ref()
+                .map(|services| services.taste())
+                .unwrap_or_default(),
+        }
     }
 
     /// Loads libmpv on a blocking worker so Home can say why playback won't work before anyone
@@ -305,6 +392,9 @@ impl AppState {
                         }
                         state.installed = addons;
                         state.account_known = true;
+                        if changed {
+                            state.forget_sources(cx);
+                        }
                         if changed
                             && !matches!(state.account, Account::Authenticating | Account::Error(_))
                         {
@@ -512,6 +602,7 @@ impl AppState {
                         Ok((email, addons)) => {
                             state.account = Account::SignedIn(email);
                             state.installed = addons;
+                            state.forget_sources(cx);
                             state.load(false, cx);
                             state.check_addons(HEALTH_AFTER, cx);
                         }
@@ -540,6 +631,7 @@ impl AppState {
         self.remembered = None;
         self.installed.clear();
         self.account = Account::SignedOut;
+        self.forget_sources(cx);
         let Some(services) = self.services.clone() else {
             return;
         };
@@ -596,6 +688,7 @@ impl AppState {
                                 .update(cx, |watching, cx| watching.restart(Some(services), cx));
                             state.subscribe(cx);
                             state.load(false, cx);
+                            state.watch_device(cx);
                         }
                         Err(StartupError::Locked) => {
                             state.runtime_error = Some("Panorama is already open.".into())

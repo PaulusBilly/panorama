@@ -10,10 +10,9 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use image::DynamicImage;
 use sha2::{Digest, Sha256};
 
-use super::{ImageError, ImageLoaderOptions, ImageUrl, decode};
+use super::{ImageError, ImageLoaderOptions, ImageUrl};
 
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -52,7 +51,7 @@ impl Cache {
             #[cfg(test)]
             blocked_lock: Mutex::new(None),
         };
-        cache.with_lock(|index, _| cache.prune(index))?;
+        cache.with_scan(|index, _| cache.prune(index))?;
         Ok(cache)
     }
 
@@ -64,7 +63,9 @@ impl Cache {
         self.root.join(&key[..2]).join(key)
     }
 
-    pub(super) fn read(&self, key: &str) -> Result<(Option<DynamicImage>, u64), ImageError> {
+    /// The original's bytes, read whole before the lock is released. Decoding them is left to
+    /// the caller, so one picture never waits for another's; see [`Self::discard`].
+    pub(super) fn read(&self, key: &str) -> Result<(Option<Vec<u8>>, u64), ImageError> {
         self.with_lock(|index, lock| {
             let generation = generation(lock)?;
             let path = self.path(key);
@@ -80,24 +81,54 @@ impl Cache {
                 .take(self.body_cap.saturating_add(1))
                 .read_to_end(&mut bytes)
                 .map_err(|_| ImageError::Cache)?;
-            let decoded = if bytes.len() as u64 > self.body_cap {
-                Err(ImageError::TooLarge)
-            } else {
-                decode::decode(&bytes)
+            if bytes.len() as u64 > self.body_cap {
+                drop(file);
+                fs::remove_file(&path).map_err(|_| ImageError::Cache)?;
+                index.remove(&path);
+                return Ok((None, generation));
+            }
+            let modified = touch(&file, index)?;
+            index.insert(
+                path,
+                Entry {
+                    bytes: bytes.len() as u64,
+                    modified,
+                },
+            );
+            Ok((Some(bytes), generation))
+        })
+    }
+
+    /// Removes an original that turned out not to decode, unless it was replaced meanwhile.
+    pub(super) fn discard(&self, key: &str, bytes: &[u8]) -> Result<(), ImageError> {
+        self.with_lock(|index, _| {
+            let path = self.path(key);
+            let mut file = match File::open(&path) {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(_) => return Err(ImageError::Cache),
             };
-            match decoded {
-                Ok(image) => {
-                    touch(&file, index)?;
-                    Ok((Some(image), generation))
-                }
-                Err(_) => {
-                    drop(file);
-                    fs::remove_file(&path).map_err(|_| ImageError::Cache)?;
-                    index.remove(&path);
-                    Ok((None, generation))
+            if file.metadata().map_err(|_| ImageError::Cache)?.len() != bytes.len() as u64 {
+                return Ok(());
+            }
+            let mut buf = [0; 8192];
+            for part in bytes.chunks(buf.len()) {
+                let chunk = &mut buf[..part.len()];
+                file.read_exact(chunk).map_err(|_| ImageError::Cache)?;
+                if chunk != part {
+                    return Ok(());
                 }
             }
+            drop(file);
+            fs::remove_file(&path).map_err(|_| ImageError::Cache)?;
+            index.remove(&path);
+            Ok(())
         })
+    }
+
+    /// Whether an original is on disk. It may still turn out not to decode.
+    pub(super) fn contains(&self, key: &str) -> Result<bool, ImageError> {
+        self.with_lock(|_, _| Ok(self.path(key).is_file()))
     }
 
     pub(super) fn local_generation(&self) -> u64 {
@@ -120,7 +151,7 @@ impl Cache {
         epoch: u64,
         local_epoch: u64,
     ) -> Result<(), ImageError> {
-        self.with_lock(|index, lock| {
+        self.with_scan(|index, lock| {
             if self.local_generation() != local_epoch
                 || generation(lock)? != epoch
                 || bytes.len() as u64 > self.budget
@@ -149,7 +180,7 @@ impl Cache {
     }
 
     pub(super) fn clear(&self) -> Result<(), ImageError> {
-        self.with_lock(|index, lock| {
+        self.with_scan(|index, lock| {
             let epoch = generation(lock)?.wrapping_add(1);
             lock.seek(SeekFrom::Start(0))
                 .map_err(|_| ImageError::Cache)?;
@@ -169,6 +200,19 @@ impl Cache {
         })
     }
 
+    /// Runs `action` holding the lock, with the index rebuilt from disk. What other processes
+    /// added counts toward the budget, so whatever adds or evicts starts here.
+    fn with_scan<T>(
+        &self,
+        action: impl FnOnce(&mut HashMap<PathBuf, Entry>, &mut File) -> Result<T, ImageError>,
+    ) -> Result<T, ImageError> {
+        self.with_lock(|index, lock| {
+            *index = scan(&self.root)?;
+            action(index, lock)
+        })
+    }
+
+    /// Runs `action` holding the lock. The index may miss what other processes just changed.
     fn with_lock<T>(
         &self,
         action: impl FnOnce(&mut HashMap<PathBuf, Entry>, &mut File) -> Result<T, ImageError>,
@@ -196,7 +240,6 @@ impl Cache {
         }
         #[cfg(not(test))]
         lock.lock().map_err(|_| ImageError::Cache)?;
-        *index = scan(&self.root)?;
         action(&mut index, &mut lock)
     }
 
@@ -279,13 +322,14 @@ fn generation(lock: &mut File) -> Result<u64, ImageError> {
     Ok(u64::from_le_bytes(bytes))
 }
 
-fn touch(file: &File, index: &HashMap<PathBuf, Entry>) -> Result<(), ImageError> {
+fn touch(file: &File, index: &HashMap<PathBuf, Entry>) -> Result<SystemTime, ImageError> {
     let latest = index.values().map(|entry| entry.modified).max();
     let now = SystemTime::now();
     let time = latest
         .and_then(|time| time.checked_add(Duration::from_millis(1)))
         .map_or(now, |time| time.max(now));
-    file.set_modified(time).map_err(|_| ImageError::Cache)
+    file.set_modified(time).map_err(|_| ImageError::Cache)?;
+    Ok(time)
 }
 
 struct Temporary(PathBuf);

@@ -220,7 +220,8 @@ impl Render for Home {
             });
         }
         if view.active {
-            self.images.update(cx, |images, _| images.finish_frame());
+            self.images
+                .update(cx, |images, cx| images.finish_frame(window, cx));
         }
         let changing = self.switcher.moving(Instant::now(), view.reduced)
             || (!view.reduced && self.images.read(cx).moving())

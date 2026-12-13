@@ -6,7 +6,8 @@
 //! ([`relay`]) that has the segments ready before libmpv asks.
 mod relay;
 
-use relay::Relay;
+use crate::net::Class;
+use relay::{Lease, Relay};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -60,6 +61,7 @@ pub struct TrailerClient {
     /// A stream's own playlist, by its link.
     segments: Mutex<HashMap<Url, (String, Instant)>>,
     relay: tokio::sync::OnceCell<Option<Arc<Relay>>>,
+    class: Class,
 }
 
 impl TrailerClient {
@@ -79,7 +81,13 @@ impl TrailerClient {
             playlists: Mutex::new(HashMap::new()),
             segments: Mutex::new(HashMap::new()),
             relay: tokio::sync::OnceCell::new(),
+            class: Class::default(),
         })
+    }
+
+    /// Makes every request, the clips' video included, wait its turn as `class`.
+    pub fn at(self, class: Class) -> Self {
+        Self { class, ..self }
     }
 
     /// The film's trailer at its best quality, ready for libmpv. `kind` is the addon type
@@ -105,15 +113,17 @@ impl TrailerClient {
         let cut = trim(&media).ok_or(TrailerError::Unavailable)?;
         let relay = self
             .relay
-            .get_or_init(Relay::start)
+            .get_or_init(|| Relay::start(self.class.clone()))
             .await
             .as_ref()
             .ok_or(TrailerError::Network)?;
+        let (playlist, lease) = relay
+            .add(cut.init, &cut.segments)
+            .ok_or(TrailerError::Network)?;
         Ok(Trailer {
-            playlist: relay
-                .add(cut.init, &cut.segments)
-                .ok_or(TrailerError::Network)?,
+            playlist,
             width: variant.width,
+            _lease: lease,
         })
     }
 
@@ -232,6 +242,7 @@ impl TrailerClient {
     }
 
     async fn text(&self, request: reqwest::RequestBuilder) -> Result<String, TrailerError> {
+        let _permit = self.class.admit().await;
         let mut response = request.send().await.map_err(|_| TrailerError::Network)?;
         match response.status().as_u16() {
             200 => {}
@@ -374,12 +385,12 @@ fn best_variant(master: &str) -> Option<Variant> {
     best.map(|(_, variant)| variant)
 }
 
-/// A trailer ready for libmpv.
-#[derive(Clone, Debug, PartialEq)]
+/// A trailer ready for libmpv. Dropping it ends its downloads, so keep it as long as it plays.
 pub struct Trailer {
     /// The stream's playlist from the segment the clip starts in, as a loopback link.
     pub playlist: String,
     pub width: u32,
+    _lease: Lease,
 }
 
 /// A stream's segments from the one the clip starts in, and the header segment fragmented MP4
@@ -622,9 +633,10 @@ https://rr1---sn-a.googlevideo.com/videoplayback/sq/3/x.ts
     /// The relay serves a clip's playlist under its own path and nothing else.
     #[tokio::test]
     async fn the_relay_serves_only_its_clips() {
-        let relay = relay::Relay::start().await.unwrap();
+        let relay = relay::Relay::start(Class::default()).await.unwrap();
         let cut = trim(MEDIA).unwrap();
-        let link = Url::parse(&relay.add(None, &cut.segments[2..]).unwrap()).unwrap();
+        let (link, lease) = relay.add(None, &cut.segments[2..]).unwrap();
+        let link = Url::parse(&link).unwrap();
         assert_eq!(link.host_str(), Some("127.0.0.1"));
         let http = reqwest::Client::new();
         let playlist = http.get(link.clone()).send().await.unwrap();
@@ -635,7 +647,8 @@ https://rr1---sn-a.googlevideo.com/videoplayback/sq/3/x.ts
              #EXTINF:6.5,\n0.ts\n#EXTINF:3.5,\n1.ts\n#EXT-X-ENDLIST\n"
         );
         let header = Url::parse("https://rr1---sn-a.googlevideo.com/videoplayback/init").unwrap();
-        let fragmented = Url::parse(&relay.add(Some(header), &cut.segments[3..]).unwrap()).unwrap();
+        let (fragmented, _lease) = relay.add(Some(header), &cut.segments[3..]).unwrap();
+        let fragmented = Url::parse(&fragmented).unwrap();
         assert!(
             http.get(fragmented)
                 .send()
@@ -658,7 +671,27 @@ https://rr1---sn-a.googlevideo.com/videoplayback/sq/3/x.ts
         for url in [other, missing, headless] {
             assert_eq!(http.get(url).send().await.unwrap().status(), 404);
         }
-        assert_eq!(http.post(link).send().await.unwrap().status(), 405);
+        assert_eq!(http.post(link.clone()).send().await.unwrap().status(), 405);
+        drop(lease);
+        assert_eq!(http.get(link).send().await.unwrap().status(), 404);
+    }
+
+    /// A trailer asked for while a film starts downloads nothing, and giving it up leaves
+    /// nothing in line.
+    #[tokio::test]
+    async fn a_dropped_clip_stops_downloading() {
+        let network = crate::net::Network::default();
+        let play = network.play();
+        let class = network.class(crate::net::Priority::Speculative);
+        let relay = relay::Relay::start(class).await.unwrap();
+        let cut = trim(MEDIA).unwrap();
+        let (_, lease) = relay.add(None, &cut.segments).unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(network.load(), (1, 0));
+        drop(lease);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(network.load(), (0, 0));
+        drop(play);
     }
 
     #[test]

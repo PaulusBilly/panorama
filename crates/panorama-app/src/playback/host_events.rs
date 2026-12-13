@@ -1,9 +1,13 @@
 use super::*;
+use crate::playback::traits::Traits;
 
 /// Automatic source changes allowed in one play before its failure is shown.
 const MAX_FALLBACKS: u8 = 3;
 /// How long a source may go without a first frame before the next one is tried.
 const STUCK_AFTER: Duration = Duration::from_secs(45);
+
+/// How often a play's memory use is read for the report.
+const MEMORY_EVERY: Duration = Duration::from_secs(10);
 
 /// The furthest one position report may move past the last one without a seek.
 const MAX_LEAP: f64 = 30.0;
@@ -88,6 +92,21 @@ impl Runner {
             .map(|active| active.events())
             .unwrap_or_default();
         for event in events {
+            if let PlayerEvent::FrameRate(rate) = &event {
+                self.frame_rate = *rate;
+            }
+            let drawn = self.watch.drawn();
+            if let Some(trouble) = self.watch.observe(&event, Instant::now()) {
+                // What follows, such as the player shutting down, is this failure's doing.
+                self.trouble = Some(trouble);
+                break;
+            }
+            if !drawn
+                && self.watch.drawn()
+                && let (Some(_), Some(setup)) = (self.recovery.renderer, self.setup)
+            {
+                self.backend.renderer_failed(setup.renderer.other());
+            }
             // Once playing, the position only creeps forward, and a seek sets it itself: a
             // leap is mpv calling a stream that died its end, and goes nowhere.
             if let PlayerEvent::TimePos(Some(seconds)) = &event
@@ -221,7 +240,7 @@ impl Runner {
 
     fn next_source(&self) -> Option<SourceRef> {
         let selection = self.selection.as_ref()?;
-        crate::playback::selection::ranked(&selection.groups)
+        crate::playback::selection::recommended(&selection.groups, &self.backend.taste())
             .into_iter()
             .filter(|source| {
                 self.party.as_ref().is_none_or(|host| {
@@ -243,15 +262,106 @@ impl Runner {
             return;
         };
         crate::debug::log(format!("player fallback after={error:?}"));
+        self.record.failed(error);
         self.fallbacks += 1;
         selection.source = source;
         self.start(selection, self.window.clone(), true).await;
         self.emit(HostEvent::FallingBack);
     }
 
+    /// Open the same source where it was with another renderer or decoder. When neither is left
+    /// to try, stop and say so rather than play sound over a black window.
+    pub(super) async fn recover(&mut self, trouble: Trouble) {
+        let next = self
+            .setup
+            .and_then(|setup| self.recovery.after(trouble, setup));
+        crate::debug::log(format!("player trouble={trouble:?} next={next:?}"));
+        let Some(mut selection) = self.selection.clone() else {
+            return;
+        };
+        if self.position > 0.0 {
+            selection.start = StartMode::Resume(self.position);
+        }
+        let Some(next) = next else {
+            // Slowness is not proof of failure: keep waiting, as for any slow source.
+            let error = match trouble {
+                Trouble::Stuck => return,
+                Trouble::Renderer => PlaybackError::VideoOutput,
+                Trouble::Decoder => PlaybackError::Decode,
+            };
+            self.selection = Some(selection);
+            self.record.exhausted(error);
+            self.stop().await;
+            self.emit(HostEvent::Failed(error));
+            return;
+        };
+        let paused = self.model.paused;
+        self.record.redrawn(trouble);
+        self.start(selection, self.window.clone(), true).await;
+        self.recovery = next;
+        if paused {
+            self.emit(HostEvent::Mpv(PlayerEvent::Pause(true)));
+        }
+    }
+
+    /// Once a second: frames this computer dropped. The player carries on as it is; the next
+    /// one and the next recommendation take it into account.
+    fn watch_frames(&mut self) {
+        let steady = self.model.status == Status::Ready
+            && self.model.advancing()
+            && !self.model.paused
+            && !self.model.seeking()
+            && !self.background;
+        let Some(stage) = self.smoothness.observe(
+            Instant::now().into_std(),
+            self.model.dropped,
+            self.frame_rate,
+            steady,
+        ) else {
+            return;
+        };
+        if let Some(source) = self
+            .selection
+            .as_ref()
+            .and_then(PlaybackSelection::selected)
+        {
+            self.backend.strained(stage, Traits::of(source));
+        }
+    }
+
+    fn read_memory(&mut self) {
+        if self.active.is_none()
+            || (self.memory_read).is_some_and(|last| last.elapsed() < MEMORY_EVERY)
+        {
+            return;
+        }
+        self.memory_read = Some(Instant::now());
+        let record = self.record.clone();
+        tokio::task::spawn_blocking(move || record.memory(crate::settings_metrics::memory()));
+    }
+
     /// Once a second: a transport failure, or else the torrent's health. The engine reports
     /// `Stalled` and `NoPeers` only together with an error, so an error replaces the reading.
     pub(super) fn poll_stats(&mut self) {
+        self.watch_frames();
+        self.read_memory();
+        if self.active.is_some()
+            && !matches!(self.model.status, Status::Error(_) | Status::NoPeers)
+            && let Some(trouble) = self.watch.check(Instant::now())
+        {
+            // With nothing left to change, a stuck player only waits.
+            if trouble != Trouble::Stuck
+                || self
+                    .setup
+                    .is_some_and(|setup| self.recovery.after(trouble, setup).is_some())
+            {
+                self.trouble = Some(trouble);
+                return;
+            }
+            if !self.can_fall_back(PlaybackError::SourceUnavailable) {
+                self.record.stuck();
+            }
+        }
         if self.model.status == Status::NoPeers {
             return;
         }

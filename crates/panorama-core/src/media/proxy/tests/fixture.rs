@@ -17,6 +17,8 @@ pub struct Faults {
     pub failed: bool,
     pub changed_size: bool,
     pub delay: bool,
+    /// Every 64 KiB of every response takes this long.
+    pub part_time: Duration,
 }
 pub struct Data {
     pub bytes: Bytes,
@@ -33,9 +35,12 @@ pub struct Data {
 pub struct Fixture(pub Arc<Data>);
 impl Fixture {
     pub fn new() -> Self {
+        Self::sized(9 * 1_048_576 + 123)
+    }
+    pub fn sized(length: usize) -> Self {
         Self(Arc::new(Data {
             bytes: Bytes::from(
-                (0..9 * 1_048_576 + 123)
+                (0..length)
                     .map(|index| (index % 251) as u8)
                     .collect::<Vec<_>>(),
             ),
@@ -100,6 +105,7 @@ impl MediaFetch for Fixture {
                 failed,
                 changed_size,
                 delay,
+                part_time,
             ) = {
                 let fault = lock(&fixture.0.faults);
                 (
@@ -114,6 +120,7 @@ impl MediaFetch for Fixture {
                     fault.failed,
                     fault.changed_size,
                     fault.delay,
+                    fault.part_time,
                 )
             };
             if failed {
@@ -197,6 +204,9 @@ impl MediaFetch for Fixture {
                         }
                         if slow && start == 0 && position == 65536 {
                             tokio::time::sleep(Duration::from_millis(400)).await;
+                        }
+                        if !part_time.is_zero() {
+                            tokio::time::sleep(part_time).await;
                         }
                         let length = if drop_body {
                             1_000_000.min(bytes.len() - position)

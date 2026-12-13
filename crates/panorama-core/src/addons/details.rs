@@ -8,7 +8,7 @@ use super::{
     supports,
 };
 use crate::{store::Key, stremio::Descriptor};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 /// Aggregating addons such as AIOStreams can take this long on a slow link; one answering
 /// sooner still shows its sources at once.
@@ -245,10 +245,12 @@ impl AddonClient {
                     async move {
                         let ask = || async {
                             client
-                                .request(&addon, path.clone(), STREAM_SECONDS)
+                                .admitted(&addon, path.clone(), STREAM_SECONDS)
                                 .await
                                 .and_then(sanitize::sources)
                         };
+                        // The deadline and the retry count from when the request may go.
+                        let _permit = client.class.admit().await;
                         // A quick failure, as a dropped connection, gets one more try; a
                         // timeout does not, since a second wait would double it.
                         let started = tokio::time::Instant::now();
@@ -284,7 +286,7 @@ impl AddonClient {
                     let playable = matches!(group.state, StreamState::Ready(_));
                     answered[index] = Some(group);
                     if playable && !pending.is_empty() {
-                        let partial = answered.iter().flatten().cloned().collect();
+                        let partial = Arc::new(answered.iter().flatten().cloned().collect());
                         if sender.send(StreamsEvent::Groups(partial)).await.is_err() {
                             return;
                         }
@@ -299,7 +301,7 @@ impl AddonClient {
                         .send(StreamsEvent::Failed(FailureKind::Offline))
                         .await;
                 } else {
-                    let _ = sender.send(StreamsEvent::Groups(groups)).await;
+                    let _ = sender.send(StreamsEvent::Groups(Arc::new(groups))).await;
                 }
             }
             .boxed()

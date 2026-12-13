@@ -1,6 +1,7 @@
 mod view;
 use crate::{
     device::{Audio, Device},
+    performance::{self, Choice},
     playback::{controls, output::Channels},
     routes::player::subtitles::Lang,
     settings_prefs::TorrentProfile,
@@ -60,9 +61,11 @@ impl Sub {
 use crate::{
     app::AppShell,
     app_state::AppState,
+    error_reporting::{Consent, Reporting},
     playback::{
         output::{self, Video},
         prefs,
+        report::{Machine, Report},
         subtitle_prefs::{self, Field},
     },
     router::SettingsTab as Tab,
@@ -79,6 +82,8 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 #[derive(Clone, Copy)]
 enum Action {
     Hardware,
+    Performance(Choice),
+    Transfer(bool),
     Adaptive,
     Video(Video),
     Subtitle(Sub),
@@ -96,6 +101,16 @@ enum Action {
     Test,
     Details,
     Log,
+    /// Show the playback report, or bring the one shown up to date.
+    Preview,
+    Copy,
+    Close,
+    Play,
+    /// Turn error reports off, or show what one holds before turning them on.
+    ErrorReports,
+    AllowErrorReports,
+    CloseSample,
+    PerformanceSamples,
 }
 
 #[derive(Default)]
@@ -128,6 +143,11 @@ pub(super) struct Page {
     test: Option<Task<()>>,
     details: bool,
     has_log: bool,
+    report: Option<Report>,
+    /// The report shown is on the clipboard.
+    copied: bool,
+    /// What an error report holds, shown before any is allowed.
+    error_sample: Option<Vec<(&'static str, String)>>,
 }
 
 impl Page {
@@ -139,7 +159,8 @@ impl Page {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&state, |this, state, cx| {
-            this.load(state.read(cx).services.clone(), cx)
+            this.load(state.read(cx).services.clone(), cx);
+            cx.notify();
         })
         .detach();
         if let Some(shell) = shell.upgrade() {
@@ -170,6 +191,9 @@ impl Page {
             test: None,
             details: false,
             has_log: false,
+            report: None,
+            copied: false,
+            error_sample: None,
         };
         page.load(state_ref.services.clone(), cx);
         page
@@ -199,6 +223,20 @@ impl Page {
                     page.player = player;
                     page.has_log = log;
                     page.ready = true;
+                    if page
+                        .shell
+                        .upgrade()
+                        .is_some_and(|shell| shell.read(cx).state.read(cx).report_preview)
+                    {
+                        page.preview(cx);
+                    }
+                    if let Some(services) = &page.services
+                        && page.shell.upgrade().is_some_and(|shell| {
+                            shell.read(cx).state.read(cx).error_reporting_preview == Some(true)
+                        })
+                    {
+                        page.error_sample = Some(services.error_reporting.sample());
+                    }
                     page.monitor(cx);
                 } else {
                     page.error = Some("Couldn’t load settings. Reopen this page to try again.");
@@ -251,6 +289,28 @@ impl Page {
         }));
     }
 
+    /// Takes the report as it stands, with the memory reading made off the main thread.
+    fn preview(&mut self, cx: &mut Context<Self>) {
+        let Some(services) = self.services.clone() else {
+            return;
+        };
+        let reading = services
+            .runtime
+            .clone()
+            .spawn_blocking(settings_metrics::memory);
+        cx.spawn(async move |this, cx| {
+            let memory = reading.await.unwrap_or_default();
+            let machine = Machine::new(&services.performance.view(), memory);
+            let report = services.reports.report(Some(&machine));
+            let _ = this.update(cx, |page, cx| {
+                page.report = Some(report);
+                page.copied = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn save(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
         let mut next = self.settings.clone();
         change(&mut next);
@@ -276,6 +336,39 @@ impl Page {
                     page.error = Some(
                         "Couldn’t save settings. Check the cache drive or choose another folder.",
                     );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The live choice is the one shown, so a page left open elsewhere can't bring back an
+    /// old one.
+    fn allow_reports(&mut self, cx: &mut Context<Self>, next: Consent) {
+        let Some(services) = self.services.clone() else {
+            return;
+        };
+        self.saving = true;
+        self.error = None;
+        self.error_sample = None;
+        let job = services.runtime.clone().spawn_blocking(move || {
+            services
+                .error_reporting
+                .set(services.store.as_deref(), next)
+        });
+        cx.spawn(async move |this, cx| {
+            let saved = matches!(job.await, Ok(Ok(())));
+            let _ = this.update(cx, |page, cx| {
+                page.saving = false;
+                if !saved {
+                    page.error = Some(if next.errors {
+                        "Couldn’t save your error reporting choice. Try again."
+                    } else {
+                        "Error reporting is off until you close Panorama, but the choice wasn’t saved. Select the switch to try again."
+                    });
+                    page.scroll.set_offset(Default::default());
                 }
                 cx.notify();
             });
@@ -331,6 +424,8 @@ impl Page {
                 }
             }
             Action::Hardware => self.save(cx, |s| s.hardware = !s.hardware),
+            Action::Performance(choice) => self.save(cx, |s| s.performance = choice),
+            Action::Transfer(efficient) => self.save(cx, |s| s.adaptive_transfer = efficient),
             Action::Adaptive => self.save(cx, |s| s.adaptive = !s.adaptive),
             Action::Cache(size) => self.save(cx, |s| s.cache_gib = size),
             Action::Reset => self.save(cx, |s| s.cache_root = None),
@@ -406,6 +501,53 @@ impl Page {
                 if let Some(writer) = &services.prefs_writer {
                     writer.save(subtitle_prefs::KEY, self.player.subtitles.to_bytes());
                 }
+            }
+            Action::Preview => self.preview(cx),
+            Action::Copy => {
+                if let Some(report) = &self.report {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(report.text()));
+                    self.copied = true;
+                }
+            }
+            Action::Close => self.report = None,
+            Action::ErrorReports => {
+                let reporting = &services.error_reporting;
+                if reporting.consent().errors || reporting.unsaved() {
+                    self.allow_reports(cx, Consent::default());
+                } else if reporting.available() {
+                    self.error_sample = match self.error_sample {
+                        Some(_) => None,
+                        None => Some(reporting.sample()),
+                    };
+                }
+            }
+            // Only from the sample, so nobody turns this on without having seen one.
+            Action::AllowErrorReports if self.error_sample.is_some() => self.allow_reports(
+                cx,
+                Consent {
+                    errors: true,
+                    performance: false,
+                },
+            ),
+            Action::AllowErrorReports => {}
+            Action::CloseSample => self.error_sample = None,
+            Action::PerformanceSamples => {
+                let consent = services.error_reporting.consent();
+                if consent.errors {
+                    self.allow_reports(
+                        cx,
+                        Consent {
+                            performance: !consent.performance,
+                            ..consent
+                        },
+                    );
+                }
+            }
+            Action::Play => {
+                let output = self.player.output.clone();
+                let _ = self
+                    .shell
+                    .update(cx, |shell, cx| shell.start_playback_test(output, cx));
             }
             Action::Details => self.details = !self.details,
             Action::Log => cx.reveal_path(&services.data_dir.join("playback.log")),

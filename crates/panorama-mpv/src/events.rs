@@ -1,4 +1,4 @@
-use crate::{AudioDevice, CacheState, PlayerEvent, Track, TrackKind};
+use crate::{AudioDevice, CacheState, DroppedFrames, PlayerEvent, Track, TrackKind};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Node {
@@ -86,6 +86,7 @@ pub(crate) fn tracks(node: &Node) -> Vec<Track> {
 
 pub(crate) struct Properties {
     cache: CacheState,
+    dropped: DroppedFrames,
 }
 
 impl Default for Properties {
@@ -95,8 +96,13 @@ impl Default for Properties {
                 playback_speed: 1.0,
                 ..Default::default()
             },
+            dropped: DroppedFrames::default(),
         }
     }
+}
+
+fn count(value: &Node) -> Option<u64> {
+    value.integer().and_then(|count| u64::try_from(count).ok())
 }
 
 impl Properties {
@@ -117,6 +123,16 @@ impl Properties {
                 PlayerEvent::PausedForCache(value.flag())
             }
             "cache-buffering-state" => PlayerEvent::CacheBufferingState(value.number()),
+            "current-vo" => PlayerEvent::VideoOutput(value.string()),
+            "container-fps" => PlayerEvent::FrameRate(value.number()),
+            "frame-drop-count" => {
+                self.dropped.output = count(&value);
+                PlayerEvent::FramesDropped(self.dropped)
+            }
+            "decoder-frame-drop-count" => {
+                self.dropped.decoder = count(&value);
+                PlayerEvent::FramesDropped(self.dropped)
+            }
             "hwdec-current" => PlayerEvent::HwdecCurrent(value.string()),
             "track-list" => PlayerEvent::TrackList(tracks(&value)),
             "audio-device-list" => {
@@ -219,6 +235,21 @@ mod tests {
                 vec![PlayerEvent::EofReached(expected)]
             );
         }
+    }
+
+    #[test]
+    fn dropped_frames_keep_both_counters_and_unknown_is_not_zero() {
+        let mut properties = Properties::default();
+        let mut last = |name, value| match properties.event(name, value).pop() {
+            Some(PlayerEvent::FramesDropped(dropped)) => dropped,
+            other => panic!("{other:?}"),
+        };
+        let first = last("frame-drop-count", Node::Integer(4));
+        assert_eq!((first.output, first.decoder), (Some(4), None));
+        let both = last("decoder-frame-drop-count", Node::Integer(2));
+        assert_eq!((both.output, both.decoder), (Some(4), Some(2)));
+        let gone = last("frame-drop-count", Node::None);
+        assert_eq!((gone.output, gone.decoder), (None, Some(2)));
     }
 
     #[test]

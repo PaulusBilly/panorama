@@ -1,6 +1,7 @@
 //! The film page's sections below the hero. Cast and crew come with the metadata addon's
 //! answer (`app_extras`, as TMDB-backed addons such as AIOMetadata send it); awards come from
 //! MUBI (`crate::mubi`), else Wikidata. Both are optional: without them the section is left out.
+use crate::net::Class;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
@@ -72,6 +73,7 @@ pub enum CreditsError {
 #[derive(Clone)]
 pub struct CreditsClient {
     http: reqwest::Client,
+    class: Class,
 }
 
 impl CreditsClient {
@@ -85,7 +87,18 @@ impl CreditsClient {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| CreditsError::Network)?;
-        Ok(Self { http })
+        Ok(Self {
+            http,
+            class: Class::default(),
+        })
+    }
+
+    /// The same client, whose requests wait their turn as `class`.
+    pub fn at(&self, class: Class) -> Self {
+        Self {
+            class,
+            ..self.clone()
+        }
     }
 
     /// Awards won and nominated for, newest first.
@@ -103,7 +116,7 @@ impl CreditsClient {
             .get(WIKIDATA_SPARQL)
             .query(&[("query", query.as_str())])
             .header(reqwest::header::ACCEPT, "application/sparql-results+json");
-        Ok(awards_from_sparql(&json(request).await?))
+        Ok(awards_from_sparql(&json(&self.class, request).await?))
     }
 
     /// The film's original title, when it is not an English one. Going by the title and not
@@ -121,7 +134,7 @@ impl CreditsClient {
             .get(WIKIDATA_SPARQL)
             .query(&[("query", query.as_str())])
             .header(reqwest::header::ACCEPT, "application/sparql-results+json");
-        Ok(original_from_sparql(&json(request).await?))
+        Ok(original_from_sparql(&json(&self.class, request).await?))
     }
 }
 
@@ -141,7 +154,11 @@ fn original_from_sparql(results: &Value) -> Option<String> {
     text(&results["results"]["bindings"][0]["title"]["value"])
 }
 
-pub(crate) async fn json(request: reqwest::RequestBuilder) -> Result<Value, CreditsError> {
+pub(crate) async fn json(
+    class: &Class,
+    request: reqwest::RequestBuilder,
+) -> Result<Value, CreditsError> {
+    let _permit = class.admit().await;
     let mut response = request
         .send()
         .await

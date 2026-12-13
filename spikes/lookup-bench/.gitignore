@@ -1,0 +1,4 @@
+/target
+# Raw samples, about 6 MB. run.sh recreates them; the tables are kept.
+/results/*.csv
+/results/*/*.csv

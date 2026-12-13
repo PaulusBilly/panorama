@@ -7,6 +7,7 @@ mod host;
 mod member;
 mod protocol;
 mod release;
+mod sequences;
 mod sound;
 
 const SECRET: &str = "0123456789abcdef0123456789abcdef";

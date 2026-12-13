@@ -21,19 +21,28 @@ url.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 raw-window-handle.workspace = true
+# Opt-in error reports. No default features: no automatic events, breadcrumbs, contexts or HTTP
+# client. `backtrace` gives a panic's addresses without names or paths.
+sentry = { version = "=0.49.6", default-features = false, features = ["debug-images"] }
+backtrace = "=0.3.76"
 gpui.workspace = true
 gpui-component.workspace = true
 gpui-platform.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 velopack = "=1.3.39-g8d2844f"
-windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_System_Memory", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "=0.2.190"
 objc2 = "=0.6.5"
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSProcessInfo", "NSString"] }
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSButton", "NSControl", "NSResponder", "NSView", "NSWindow", "objc2-core-foundation"] }
+
+# The far end of the party in examples/network_load_bench.rs.
+[dev-dependencies]
+proptest.workspace = true
+iroh.workspace = true
 
 [build-dependencies]
 embed-resource = "=3.0.12"

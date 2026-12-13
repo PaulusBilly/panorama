@@ -1,6 +1,7 @@
 use super::*;
 
 mod fixture;
+mod pacing;
 mod policy;
 mod stall;
 mod swarm;

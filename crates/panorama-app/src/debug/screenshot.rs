@@ -29,6 +29,10 @@ pub fn schedule<T: 'static>(
                 })
                 .await;
             }
+            let test = cx.update(|cx| state.update(cx, |state, _| state.test_host.take()));
+            if let Some(test) = test {
+                test.close().await;
+            }
             let _ = outcome.send(result);
             cx.update(|cx| cx.quit());
         })

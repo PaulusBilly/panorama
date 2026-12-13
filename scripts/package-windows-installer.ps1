@@ -2,6 +2,7 @@
 # Builds the Velopack release under target/velopack/ from the verified folder that
 # package-windows.ps1 assembles: PanoramaApp-win-Setup.exe, the full .nupkg, a delta from the
 # previous release when one is there, and releases.win.json, the feed the app updates from.
+# Published, the installer is renamed Panorama-<version>-Windows-Setup.exe.
 # Needs vpk at the same version as the velopack crate:
 #   dotnet tool install -g vpk --version 1.3.39-g8d2844f
 # With -Publish it first pulls the previous release from GitHub (so a delta can be made) and
@@ -39,13 +40,25 @@ if ($Publish) {
 # The pack id names the install folder, %LocalAppData%\<packId>, which uninstall deletes whole.
 # It must not be "Panorama": that folder holds panorama.db, the user's sign-in and history.
 vpk pack --packId PanoramaApp --packVersion $version --packTitle Panorama --packAuthors Panorama `
-    --packDir $stage --mainExe panorama.exe --icon $icon --runtime win-x64 --outputDir $out
+    --packDir $stage --mainExe panorama.exe --icon $icon --runtime win-x64 --outputDir $out `
+    --noPortable
 if ($LASTEXITCODE) { throw "vpk pack failed ($LASTEXITCODE)" }
 
 if ($Publish) {
     vpk upload github --repoUrl $repoUrl --token $env:GITHUB_TOKEN --outputDir $out `
         --publish --releaseName "Panorama $version" --tag "v$version" --merge
     if ($LASTEXITCODE) { throw "vpk upload failed ($LASTEXITCODE)" }
+
+    # Velopack names the installer after the pack id. The release offers it under a name people
+    # can read; the updater never downloads it, only the feed and packages beside it.
+    $env:GH_TOKEN = $env:GITHUB_TOKEN
+    $release = gh api "repos/PaulusBilly/panorama/releases/tags/v$version" | ConvertFrom-Json
+    if ($LASTEXITCODE) { throw "reading release v$version failed ($LASTEXITCODE)" }
+    $installer = $release.assets | Where-Object name -eq 'PanoramaApp-win-Setup.exe'
+    if (-not $installer) { throw 'the release has no PanoramaApp-win-Setup.exe to rename' }
+    gh api -X PATCH "repos/PaulusBilly/panorama/releases/assets/$($installer.id)" `
+        -f name="Panorama-$version-Windows-Setup.exe" | Out-Null
+    if ($LASTEXITCODE) { throw "renaming the installer failed ($LASTEXITCODE)" }
 }
 
 $setup = Join-Path $out 'PanoramaApp-win-Setup.exe'

@@ -40,7 +40,7 @@ pub fn selection(id: &str, args: &Args) -> Option<PlaybackSelection> {
     Some(PlaybackSelection {
         video_id: crate::fixtures::resume_episode(id).unwrap_or_else(|| film.id.clone()),
         film,
-        groups,
+        groups: groups.into(),
         source: SourceRef::default(),
         start: StartMode::Restart,
         meta_base: None,

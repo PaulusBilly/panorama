@@ -2,11 +2,13 @@ use super::{
     backend::{Backend, NativeBackend, Playback, close},
     fake::{FakeBackend, FixtureState},
     model::{HostEvent, PlaybackError, PlaybackModel, Status, TorrentHealth},
-    progress::{CoreProgress, Progress, ProgressSink},
+    picture::{Recovery, Setup, Trouble, Watch},
+    progress::{CoreProgress, NoProgress, Progress, ProgressSink},
+    report::{Kind, Recorder, Reports},
     selection::{PlaybackSelection, SourceRef, StartMode},
     subtitle_render::SubtitleSetup,
 };
-use crate::services::Services;
+use crate::{performance::Smoothness, services::Services};
 use futures::{StreamExt, channel::mpsc, future::BoxFuture, stream::FuturesUnordered};
 use panorama_core::{party::PartyRelease, stremio::PlaybackSample, torrent::CancellationToken};
 use panorama_mpv::{PlayerEvent, RawWindow};
@@ -24,7 +26,7 @@ pub enum Command {
     },
     SwitchSource(SourceRef),
     /// Replace the addon groups while Film still delivers sources.
-    Groups(Vec<panorama_core::addons::StreamGroup>),
+    Groups(Arc<Vec<panorama_core::addons::StreamGroup>>),
     /// A party guest's player may move on by itself only to the host's own file; `None` lets
     /// it move to any source.
     Party(Option<PartyRelease>),
@@ -84,6 +86,22 @@ impl PlaybackHost {
             &services.runtime,
             backend,
             Arc::new(CoreProgress(services.clone())),
+            (services.reports.clone(), Kind::Film),
+        )
+    }
+
+    /// Plays `file` with this install's player and settings, and nothing else: no history, no
+    /// account, no presence.
+    pub fn test(services: &Arc<Services>, file: PathBuf) -> Self {
+        Self::with_backend(
+            &services.runtime,
+            Arc::new(NativeBackend::new(
+                Arc::downgrade(services),
+                Some(file),
+                false,
+            )),
+            Arc::new(NoProgress),
+            (services.reports.clone(), Kind::Test),
         )
     }
 
@@ -91,10 +109,13 @@ impl PlaybackHost {
         runtime: &tokio::runtime::Handle,
         backend: Arc<dyn Backend>,
         progress: Arc<dyn ProgressSink>,
+        reports: (Reports, Kind),
     ) -> Self {
         let (commands, incoming) = tokio::sync::mpsc::unbounded_channel();
         let (events, receiver) = mpsc::unbounded();
-        runtime.spawn(Runner::new(backend, progress, events).run(incoming));
+        let mut runner = Runner::new(backend, progress, events);
+        runner.reports = reports;
+        runtime.spawn(runner.run(incoming));
         drop(receiver);
         Self { commands }
     }
@@ -158,6 +179,15 @@ struct Runner {
     listen: bool,
     /// A failure held back because another source can be tried; acted on by `fall_back`.
     fallback_due: Option<super::model::PlaybackError>,
+    /// Whether this player has shown a picture, and what earlier players of the same source
+    /// changed to get one.
+    watch: Watch,
+    recovery: Recovery,
+    setup: Option<Setup>,
+    /// The picture failed in a way another renderer or decoder may avoid; acted on by `recover`.
+    trouble: Option<Trouble>,
+    smoothness: Smoothness,
+    frame_rate: Option<f64>,
     link_interval: Duration,
     origin: Instant,
     /// The latest subtitle and output settings, replayed onto every new player.
@@ -165,6 +195,10 @@ struct Runner {
     output: Option<Vec<(&'static str, String)>>,
     /// The addons' subtitle files for this film.
     addon_subtitles: Vec<panorama_core::addons::SubtitleSource>,
+    reports: (Reports, Kind),
+    /// What this play is doing, for the report.
+    record: Recorder,
+    memory_read: Option<Instant>,
 }
 
 impl Runner {
@@ -201,11 +235,20 @@ impl Runner {
             party: None,
             listen: false,
             fallback_due: None,
+            watch: Watch::default(),
+            recovery: Recovery::default(),
+            setup: None,
+            trouble: None,
+            smoothness: Smoothness::default(),
+            frame_rate: None,
             link_interval,
             origin: Instant::now(),
             subtitles: None,
             output: None,
             addon_subtitles: Vec::new(),
+            reports: (Reports::default(), Kind::Film),
+            record: Recorder::default(),
+            memory_read: None,
         }
     }
 
@@ -216,13 +259,22 @@ impl Runner {
                 self.fallback_due = Some(*error);
                 return;
             }
+            self.record.exhausted(*error);
         }
         self.model.apply(event.clone());
+        self.record.observe(&event, &self.model);
         let _ = self.events.unbounded_send(event);
     }
 
     async fn stop(&mut self) {
+        std::mem::take(&mut self.record).stopped();
+        self.memory_read = None;
         self.source_since = None;
+        self.watch = Watch::default();
+        self.recovery = Recovery::default();
+        self.trouble = None;
+        self.smoothness = Smoothness::default();
+        self.frame_rate = None;
         self.generation = self.generation.wrapping_add(1);
         if let Some(active) = self.active.take() {
             close(active).await;
@@ -265,6 +317,7 @@ impl Runner {
             self.emit(HostEvent::Volume(100));
             self.emit(HostEvent::Muted(false));
         }
+        self.record = self.reports.0.begin(self.reports.1, continuing);
         self.window = window;
         self.position = selection.start.seconds();
         self.resume = match selection.start {
@@ -291,10 +344,10 @@ impl Runner {
         let generation = self.generation;
         let cancel = CancellationToken::new();
         self.cancel = Some(cancel.clone());
-        let backend = self.backend.clone();
-        self.pending.push(Box::pin(async move {
-            (generation, backend.resolve(selection, cancel).await)
-        }));
+        // Called now rather than when first polled, so the backend reports to this play.
+        let opening = self.backend.clone().resolve(selection, cancel);
+        self.pending
+            .push(Box::pin(async move { (generation, opening.await) }));
     }
 
     async fn opened(
@@ -311,6 +364,7 @@ impl Runner {
         match result {
             Ok(mut active) => {
                 self.emit(HostEvent::Loading);
+                self.setup = Some(active.setup(self.recovery));
                 // mpv opens the file at the resume point: no reading the opening, then seeking.
                 let result = active.load(
                     self.window.clone(),
@@ -321,6 +375,7 @@ impl Runner {
                 );
                 self.active = Some(active);
                 match result {
+                    Err(PlaybackError::VideoOutput) => self.trouble = Some(Trouble::Renderer),
                     Err(error) => self.emit(HostEvent::Failed(error)),
                     Ok(()) => self.replay_settings(),
                 }
@@ -481,6 +536,9 @@ impl Runner {
                 Some((generation, result)) = self.pending.next(), if !self.pending.is_empty() => self.opened(generation, result).await,
                 _ = poll.tick(), if self.active.is_some() => self.tick().await,
                 _ = stats.tick(), if self.source_since.is_some() || self.active.is_some() => self.poll_stats(),
+            }
+            if let Some(trouble) = self.trouble.take() {
+                self.recover(trouble).await;
             }
             if self.fallback_due.is_some() {
                 self.fall_back().await;

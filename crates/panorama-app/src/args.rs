@@ -69,6 +69,16 @@ pub struct Args {
     pub update_ready: bool,
     /// Open the sidebar's Join watch party field before capture.
     pub open_join: bool,
+    /// Open Diagnostics' playback report over made-up plays before capture.
+    pub open_report: bool,
+    /// Show Diagnostics' Error reporting before capture: `off`, `sample` or
+    /// `on`. Fixtures only, and nothing is sent.
+    pub error_reporting: Option<String>,
+    /// Debug: panic once the window is up, to check that a packaged build's crash report
+    /// arrives. Reports only if the user turned that on.
+    pub synthetic_panic: bool,
+    /// Run Diagnostics' Test playback at startup.
+    pub test_playback: bool,
     /// Open the sign-in dialog before capture.
     pub open_sign_in: bool,
     /// Open the watch party lobby over a made-up party: `true` as its host, `false` as a friend.
@@ -172,6 +182,10 @@ impl Args {
             open_update_menu: false,
             update_ready: false,
             open_join: false,
+            open_report: false,
+            error_reporting: None,
+            synthetic_panic: false,
+            test_playback: false,
             open_sign_in: false,
             open_party_lobby: None,
             party_alone: false,
@@ -349,6 +363,19 @@ impl Args {
                 "--open-update-menu" => result.open_update_menu = true,
                 "--update-ready" => result.update_ready = true,
                 "--open-join" => result.open_join = true,
+                "--open-report" => result.open_report = true,
+                "--synthetic-panic" => result.synthetic_panic = true,
+                "--error-reporting" => {
+                    result.error_reporting = Some(
+                        match args.next().as_deref().and_then(|value| value.to_str()) {
+                            Some(state @ ("off" | "sample" | "on")) => state.into(),
+                            _ => {
+                                return Err("--error-reporting needs off, sample or on".into());
+                            }
+                        },
+                    );
+                }
+                "--test-playback" => result.test_playback = true,
                 "--open-sign-in" => result.open_sign_in = true,
                 "--party-alone" => result.party_alone = true,
                 "--open-party-lobby" => {

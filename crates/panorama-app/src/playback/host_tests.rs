@@ -34,7 +34,9 @@ fn selection() -> PlaybackSelection {
     else {
         panic!("fixture");
     };
-    if let panorama_core::addons::StreamState::Ready(streams) = &mut groups[0].state {
+    if let panorama_core::addons::StreamState::Ready(streams) =
+        &mut Arc::make_mut(&mut groups)[0].state
+    {
         streams.push(streams[0].clone());
     }
     PlaybackSelection {
@@ -320,6 +322,7 @@ async fn channel_host_bridge_runs_without_gpui() {
         &tokio::runtime::Handle::current(),
         backend,
         Arc::new(RecordingProgress::default()),
+        (Reports::default(), Kind::Film),
     );
     let mut events = host.events().unwrap();
     host.send(Command::Headless(Box::new(selection())));
@@ -333,6 +336,84 @@ async fn channel_host_bridge_runs_without_gpui() {
     .await
     .unwrap();
     host.send(Command::Stop);
+}
+
+/// One whole play, with a made-up secret in every field an addon or a provider controls.
+#[tokio::test]
+async fn a_play_is_reported_through_its_fallback_without_what_it_played() {
+    use crate::playback::report::tests::{SECRETS, assert_clean};
+    let (mut runner, backend, _) = setup();
+    let mut selection = selection();
+    let secret = SECRETS.join(" ");
+    selection.film.name = secret.clone();
+    selection.film.id = secret.clone();
+    selection.video_id = secret.clone();
+    for group in Arc::make_mut(&mut selection.groups) {
+        group.name = secret.clone();
+        if let panorama_core::addons::StreamState::Ready(streams) = &mut group.state {
+            for stream in streams {
+                stream.title = Some(secret.clone());
+                stream.description = Some(secret.clone());
+            }
+        }
+    }
+    lock(&backend.scripts).extend([
+        Script {
+            error: Some(PlaybackError::SourceExpired),
+            ..Default::default()
+        },
+        Script::default(),
+    ]);
+    runner.control(Command::Headless(Box::new(selection))).await;
+    resolve(&mut runner).await;
+    runner.fall_back().await;
+    resolve(&mut runner).await;
+    runner.poll_stats();
+    let text = runner.reports.0.report(None).text();
+    assert_clean(&text);
+    let (second, first) = text.split_once("\nPlay 1\n").unwrap();
+    assert!(first.contains("Result: Source expired"), "{first}");
+    assert!(second.contains("continuing the play before it"), "{second}");
+    assert!(second.contains("Result: Still open"), "{second}");
+    assert!(second.contains("first picture inferred"), "{second}");
+    runner.control(Command::Stop).await;
+    let text = runner.reports.0.report(None).text();
+    assert!(text.contains("Result: Closed before the end"), "{text}");
+}
+
+/// A source that fails while another is left is not an error report; the last one is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_play_that_ran_out_of_sources_is_sent_as_an_error() {
+    use crate::{
+        error_reporting::tests::{Capture, ERRORS},
+        playback::report::{
+            Reports,
+            tests::{SECRETS, assert_clean},
+        },
+    };
+    let capture = Capture::start();
+    let (mut runner, backend, _) = setup();
+    runner.reports.0 = Reports::new(capture.reporting(ERRORS));
+    let mut selection = selection();
+    selection.film.name = SECRETS.join(" ");
+    selection.film.id = SECRETS.join(" ");
+    for _ in 0..8 {
+        lock(&backend.scripts).push_back(Script {
+            error: Some(PlaybackError::SourceUnavailable),
+            ..Default::default()
+        });
+    }
+    runner.control(Command::Headless(Box::new(selection))).await;
+    resolve(&mut runner).await;
+    assert!(runner.fallback_due.is_some());
+    capture.reports(0);
+    while runner.fallback_due.is_some() {
+        runner.fall_back().await;
+        resolve(&mut runner).await;
+    }
+    let report = capture.reports(1).remove(0);
+    assert_eq!(report["tags"]["cause"], "source unavailable");
+    assert_clean(&capture.bodies()[0]);
 }
 
 #[path = "host_regression_tests.rs"]
@@ -449,7 +530,9 @@ async fn a_guests_failing_source_moves_only_to_the_hosts_own_file() {
             ..Default::default()
         });
         let mut selection = selection();
-        if let panorama_core::addons::StreamState::Ready(streams) = &mut selection.groups[0].state {
+        if let panorama_core::addons::StreamState::Ready(streams) =
+            &mut Arc::make_mut(&mut selection.groups)[0].state
+        {
             let mut copy = streams[0].clone();
             let stream = serde_json::json!({ "infoHash": hash, "fileIdx": 0 });
             copy.stream = serde_json::from_value(stream).unwrap();
@@ -607,4 +690,142 @@ async fn listening_carries_over_to_the_next_source_until_it_is_turned_off() {
         .await;
     resolve(&mut runner).await;
     assert!(heard(&backend).is_empty());
+}
+
+fn video(selected: bool) -> PlayerEvent {
+    PlayerEvent::TrackList(vec![panorama_mpv::Track {
+        id: 1,
+        kind: panorama_mpv::TrackKind::Video,
+        title: None,
+        lang: None,
+        codec: None,
+        default: false,
+        forced: false,
+        external: false,
+        source: None,
+        hearing_impaired: false,
+        selected,
+    }])
+}
+
+fn refused() -> Script {
+    Script {
+        refused: Some(PlaybackError::VideoOutput),
+        ..Default::default()
+    }
+}
+
+fn setups(backend: &FakeBackend) -> Vec<String> {
+    lock(&backend.log)
+        .iter()
+        .filter(|line| line.starts_with("setup") || line.starts_with("load"))
+        .cloned()
+        .collect()
+}
+
+async fn recover(runner: &mut Runner) {
+    let trouble = runner.trouble.take().expect("trouble");
+    runner.recover(trouble).await;
+}
+
+#[tokio::test]
+async fn a_renderer_that_cannot_open_is_replaced_at_the_same_spot_once() {
+    let (mut runner, backend, _) = setup();
+    lock(&backend.scripts).extend([
+        refused(),
+        Script {
+            events: vec![
+                PlayerEvent::VideoOutput(Some("gpu".into())),
+                video(true),
+                PlayerEvent::TimePos(Some(42.0)),
+                PlayerEvent::PlaybackRestart,
+            ],
+            ..Default::default()
+        },
+    ]);
+    let mut selection = selection();
+    selection.start = StartMode::Resume(42.0);
+    runner.control(Command::Headless(Box::new(selection))).await;
+    runner.control(Command::SetPaused(true)).await;
+    resolve(&mut runner).await;
+    recover(&mut runner).await;
+    assert!(runner.model.paused, "still paused in the new player");
+    resolve(&mut runner).await;
+    assert_eq!(
+        setups(&backend),
+        ["load@42", "setup:gpu:hardware", "load@42"]
+    );
+    assert_eq!(runner.model.status, Status::Ready);
+    assert_eq!(runner.fallbacks, 0, "the source was never at fault");
+    assert!(!runner.model.falling_back);
+    assert_eq!(
+        *lock(&backend.failed),
+        [crate::performance::Renderer::GpuNext]
+    );
+}
+
+#[tokio::test]
+async fn two_failed_renderers_say_so_instead_of_trying_every_source() {
+    let (mut runner, backend, _) = setup();
+    lock(&backend.scripts).extend([refused(), refused()]);
+    runner
+        .control(Command::Headless(Box::new(selection())))
+        .await;
+    for _ in 0..2 {
+        resolve(&mut runner).await;
+        recover(&mut runner).await;
+    }
+    assert_eq!(
+        runner.model.status,
+        Status::Error(PlaybackError::VideoOutput)
+    );
+    assert!(runner.active.is_none() && runner.pending.is_empty());
+    assert!(runner.fallback_due.is_none());
+    assert!(lock(&backend.failed).is_empty());
+    // Retry starts over.
+    runner.control(Command::Retry).await;
+    resolve(&mut runner).await;
+    assert_eq!(runner.model.status, Status::Ready);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hanging_decoder_gives_way_to_software_and_the_renderer_stays() {
+    let (mut runner, backend, _) = setup();
+    let stuck = || Script {
+        events: vec![
+            PlayerEvent::VideoOutput(Some("gpu-next".into())),
+            video(true),
+            PlayerEvent::DemuxerCacheState(panorama_mpv::CacheState {
+                buffered_seconds: Some(30.0),
+                ..Default::default()
+            }),
+        ],
+        ..Default::default()
+    };
+    lock(&backend.scripts).extend([stuck(), stuck(), stuck()]);
+    runner
+        .control(Command::Headless(Box::new(selection())))
+        .await;
+    for _ in 0..2 {
+        resolve(&mut runner).await;
+        runner.poll_stats();
+        assert_eq!(runner.trouble, None);
+        tokio::time::advance(Duration::from_secs(13)).await;
+        runner.poll_stats();
+        recover(&mut runner).await;
+    }
+    resolve(&mut runner).await;
+    tokio::time::advance(Duration::from_secs(13)).await;
+    runner.poll_stats();
+    assert_eq!(runner.trouble, None, "nothing is left to change");
+    assert_eq!(
+        setups(&backend),
+        [
+            "load",
+            "setup:gpu-next:software",
+            "load",
+            "setup:gpu:hardware",
+            "load"
+        ]
+    );
 }

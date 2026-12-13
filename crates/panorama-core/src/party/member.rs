@@ -29,6 +29,11 @@ const LOAD_EVERY_MS: i64 = 2_000;
 /// this much in hand for a late start.
 const PRINT_MS: i64 = 1_000 / RATE as i64 / 4;
 const PRINTS_AHEAD_MS: i64 = 5_000;
+/// The furthest past the party a seek may aim to cover its own loading.
+const MAX_LEAD: f64 = 15.0;
+/// A player that still plays against a paused party, or the other way round, this long after
+/// it was last told is told again: a file still opening can lose what it was told.
+const TELL_AGAIN_MS: i64 = 3_000;
 
 // ponytail: one input lives per message and goes at once; boxing `Down` buys nothing.
 #[allow(clippy::large_enum_variant)]
@@ -62,7 +67,7 @@ pub enum MemberInput {
     /// caught up, its loading holds nobody.
     Detour,
     /// The player opened a new file and lost whatever it was told before; the party's
-    /// timeline applies again.
+    /// timeline applies again. Reports after this one are about the new file.
     Reopened,
     Leave,
     /// About every 250 ms.
@@ -117,6 +122,17 @@ pub struct MemberSession {
     gate: Option<Gate>,
     speed: f64,
     last_seek_ms: Option<i64>,
+    /// The last seek, until the player is there.
+    landing: Option<Landing>,
+    /// How far past the party the next seek aims: what the last one needed to land on it.
+    lead: f64,
+    /// When the player was last paused or resumed.
+    told_ms: i64,
+    /// The host's media has yet to open here, so what the player says, plays and hears is
+    /// still the copy before it.
+    opening: bool,
+    /// The player has a file, or is opening one.
+    has_file: bool,
     /// Back to zero with every load: it belongs to one pair of copies.
     offset: TimelineOffset,
     /// When a changed offset is due to move the player.
@@ -127,6 +143,8 @@ pub struct MemberSession {
     sound: SoundMatch,
     /// When the prints taken so far will have been earned.
     prints_until_ms: i64,
+    /// How far ahead of the party this copy last was, in seconds.
+    drift: Option<f64>,
     /// Held paused at the start of a copy the party has not reached yet.
     early: bool,
     detour: bool,
@@ -156,6 +174,13 @@ struct Player {
     state: MemberState,
     position: f64,
     duration: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Landing {
+    target: f64,
+    /// The party has played on since the seek, so how long it takes to land is what it costs.
+    timed: bool,
 }
 
 /// Hands on the host's media at most once every [`LOAD_EVERY_MS`], the latest winning.
@@ -213,7 +238,13 @@ impl MemberSession {
             tracks: None,
             gate: None,
             speed: 1.0,
+            drift: None,
             last_seek_ms: None,
+            landing: None,
+            lead: SEEK_LEAD,
+            told_ms: 0,
+            opening: false,
+            has_file: false,
             offset: TimelineOffset::default(),
             offset_due_ms: None,
             listens: false,
@@ -257,11 +288,20 @@ impl MemberSession {
                 position,
                 duration,
             } => {
+                // The copy before can still play, pause or end here; only its failing or the
+                // person leaving says anything about the host's media.
+                let (state, position, duration) = match state {
+                    MemberState::Failed | MemberState::Away => (state, position, duration),
+                    _ if self.opening => (MemberState::Loading, 0.0, None),
+                    _ => (state, position, duration),
+                };
+                self.has_file = true;
                 self.player = Some(Player {
                     state,
                     position,
                     duration,
                 });
+                self.landed(now_ms);
                 let party_plays = self.playback.is_some_and(|playback| playback.playing);
                 // Just after a seek the player may still read as where it was.
                 let settled = self.offset_due_ms.is_none()
@@ -282,7 +322,10 @@ impl MemberSession {
                 if self.offset != offset {
                     self.offset = offset;
                     self.offset_due_ms = Some(now_ms + OFFSET_SETTLE_MS);
-                    self.detour = true;
+                    // A copy still opening starts from its offset, with everyone else.
+                    self.detour |= self
+                        .player
+                        .is_some_and(|player| player.state != MemberState::Loading);
                 }
             }
             MemberInput::Listen(on) => {
@@ -295,7 +338,7 @@ impl MemberSession {
                 }
             }
             MemberInput::Heard(batch) => {
-                if self.listens && self.host_shares {
+                if self.listens && self.host_shares && !self.opening {
                     self.aligner.hear(&batch);
                 }
             }
@@ -307,6 +350,12 @@ impl MemberSession {
                 self.tracks = None;
                 // A new file starts at normal speed.
                 self.speed = 1.0;
+                self.forget_seek();
+                // While newer media waits its turn to load, this is still the copy before it.
+                self.opening = self.opener.pending.is_some();
+                self.has_file = true;
+                // What the file before it last said is not news about this one.
+                self.player = None;
             }
             MemberInput::Local(action) => {
                 if self.link == Link::Joined {
@@ -329,9 +378,13 @@ impl MemberSession {
             return out;
         }
         if let Some(media) = self.opener.due(now_ms) {
+            self.opening = std::mem::replace(&mut self.has_file, true);
+            // One set while this waited was for the copy before.
+            self.forget_offset();
             out.push(MemberOutput::Load(media));
         }
         self.follow(now_ms, &mut out);
+        self.tell_again(now_ms, &mut out);
         if moved {
             self.correct(now_ms, &mut out);
         }
@@ -355,6 +408,8 @@ impl MemberSession {
             Down::Welcome { member_id } => {
                 if self.link == Link::Joining {
                     self.link = Link::Joined;
+                    // What is open from before may not be what the host plays.
+                    self.await_file();
                     out.push(MemberOutput::Welcomed { member_id });
                     if self.listens {
                         out.push(MemberOutput::Send(Up::Listen { on: true }));
@@ -378,14 +433,11 @@ impl MemberSession {
                 self.tracks = None;
                 // Opening a new source resets the player's speed.
                 self.speed = 1.0;
-                self.last_seek_ms = None;
+                self.forget_seek();
                 self.forget_offset();
                 self.aligner.forget();
                 self.detour = false;
-                // The length it last reported belongs to the copy now closing.
-                if let Some(player) = &mut self.player {
-                    player.duration = None;
-                }
+                self.await_file();
                 self.opener.offer(media);
             }
             Down::State {
@@ -430,7 +482,9 @@ impl MemberSession {
                 self.playback = None;
                 self.applied = None;
                 self.tracks = None;
-                self.last_seek_ms = None;
+                self.opening = false;
+                self.has_file = false;
+                self.forget_seek();
                 self.forget_offset();
                 self.aligner.forget();
                 self.detour = false;
@@ -459,6 +513,64 @@ impl MemberSession {
 
     fn stale(&self, revision: u64) -> bool {
         self.revision.is_some_and(|held| revision < held)
+    }
+
+    /// What the player has open is not known to be the host's media until it opens again, and
+    /// what it last reported belongs to that copy.
+    fn await_file(&mut self) {
+        self.opening = self.has_file;
+        if let Some(player) = &mut self.player {
+            player.duration = None;
+            if !matches!(player.state, MemberState::Away | MemberState::Failed) {
+                (player.state, player.position) = (MemberState::Loading, 0.0);
+            }
+        }
+    }
+
+    fn forget_seek(&mut self) {
+        self.last_seek_ms = None;
+        self.landing = None;
+        self.lead = SEEK_LEAD;
+    }
+
+    fn seek(&mut self, now: i64, to: f64, out: &mut Vec<MemberOutput>) {
+        let to = self.on_copy(to);
+        self.last_seek_ms = Some(now);
+        self.landing = Some(Landing {
+            target: to,
+            timed: self.playback.is_some_and(|playback| playback.playing),
+        });
+        out.push(MemberOutput::Seek(to));
+    }
+
+    fn pause(&mut self, now: i64, paused: bool, out: &mut Vec<MemberOutput>) {
+        self.told_ms = now;
+        if paused && let Some(landing) = &mut self.landing {
+            landing.timed = false;
+        }
+        out.push(MemberOutput::SetPaused(paused));
+    }
+
+    /// Learns from a seek that just landed how long the next one needs. On a slow connection a
+    /// seek aimed at the party lands far behind it, and aiming the next the same way never
+    /// catches up.
+    fn landed(&mut self, now: i64) {
+        let (Some(landing), Some(at), Some(player)) =
+            (self.landing, self.last_seek_ms, self.player)
+        else {
+            return;
+        };
+        let here = player.position - landing.target;
+        let still = matches!(player.state, MemberState::Loading | MemberState::Buffering);
+        let since = (now - at) as f64 / 1000.0;
+        // Before the seek takes hold the player still says where it was.
+        if still || !(-JUMP..=since + JUMP).contains(&here) {
+            return;
+        }
+        self.landing = None;
+        if landing.timed && player.state == MemberState::Playing {
+            self.lead = (since - here).clamp(SEEK_LEAD, MAX_LEAD);
+        }
     }
 
     fn forget_offset(&mut self) {
@@ -496,7 +608,7 @@ impl MemberSession {
     /// after its offset changed. A playing timeline needs the host's clock to place, so it
     /// waits for the first pong.
     fn follow(&mut self, now: i64, out: &mut Vec<MemberOutput>) {
-        let Some(playback) = self.playback else {
+        let Some(playback) = self.playback.filter(|_| !self.opening) else {
             return;
         };
         let offset_due = self.offset_due_ms.is_some_and(|due| now >= due);
@@ -518,23 +630,59 @@ impl MemberSession {
             (applied.expected_at(playback.anchor_host_ms) - playback.anchor_position).abs()
                 < CONTINUOUS
         });
-        if !continues || self.offset_due_ms.is_some() {
-            let lead = if offset_due && playback.playing {
-                SEEK_LEAD
+        // Where this player stopped to refill is where the party now waits for it. Seeking there
+        // would throw away what it has fetched since.
+        let refilling = !playback.playing
+            && self.landing.is_none()
+            && self.offset_due_ms.is_none()
+            && self.applied.is_some()
+            && self.player.is_some_and(|player| {
+                player.state == MemberState::Buffering
+                    && (player.position - wanted).abs() < CONTINUOUS
+            });
+        if (!continues && !refilling) || self.offset_due_ms.is_some() {
+            let lead = if playback.playing && (offset_due || self.lead > 2.0 * SEEK_LEAD) {
+                self.lead
             } else {
                 0.0
             };
-            out.push(MemberOutput::Seek(self.on_copy(wanted + lead)));
-            self.last_seek_ms = Some(now);
+            self.seek(now, wanted + lead, out);
             self.offset_due_ms = None;
         }
-        out.push(MemberOutput::SetPaused(!playback.playing || early));
+        self.pause(now, !playback.playing || early, out);
         self.early = early;
         self.applied = Some(playback);
     }
 
+    fn tell_again(&mut self, now: i64, out: &mut Vec<MemberOutput>) {
+        let (Some(player), Some(playback)) = (self.player, self.applied) else {
+            return;
+        };
+        if self.opening || self.early || now - self.told_ms < TELL_AGAIN_MS {
+            return;
+        }
+        let strayed = matches!(
+            (playback.playing, player.state),
+            (true, MemberState::Paused | MemberState::Ready) | (false, MemberState::Playing)
+        );
+        // A copy that ran out stays paused at its end.
+        let ended = player
+            .duration
+            .is_some_and(|duration| player.position >= duration - JUMP);
+        if strayed && !ended {
+            self.pause(now, !playback.playing, out);
+        }
+    }
+
+    /// How far ahead of the party this player is, in seconds; `None` unless both are playing
+    /// and the host's clock is known.
+    pub fn drift(&self) -> Option<f64> {
+        self.drift
+    }
+
     fn correct(&mut self, now: i64, out: &mut Vec<MemberOutput>) {
-        if self.early || self.offset_due_ms.is_some() {
+        self.drift = None;
+        if self.early || self.opening || self.offset_due_ms.is_some() {
             return;
         }
         let (Some(player), Some(playback)) = (self.player, self.applied) else {
@@ -542,12 +690,16 @@ impl MemberSession {
         };
         let host_now = self.clock.host_now(now);
         let correction = match host_now {
-            Some(host_now) if playback.playing && player.state == MemberState::Playing => correct(
-                player.position,
-                self.on_copy(self.offset.to_local(playback.expected_at(host_now))),
-                self.speed,
-                self.last_seek_ms.map_or(i64::MAX, |at| now - at),
-            ),
+            Some(host_now) if playback.playing && player.state == MemberState::Playing => {
+                let expected = self.on_copy(self.offset.to_local(playback.expected_at(host_now)));
+                self.drift = Some(player.position - expected);
+                correct(
+                    player.position,
+                    expected,
+                    self.speed,
+                    self.last_seek_ms.map_or(i64::MAX, |at| now - at),
+                )
+            }
             _ if self.speed != 1.0 => Correction::Speed(1.0),
             _ => Correction::None,
         };
@@ -555,8 +707,7 @@ impl MemberSession {
             Correction::None => {}
             Correction::Speed(speed) => self.set_speed(speed, out),
             Correction::Seek(to) => {
-                out.push(MemberOutput::Seek(self.on_copy(to)));
-                self.last_seek_ms = Some(now);
+                self.seek(now, to - SEEK_LEAD + self.lead, out);
                 self.set_speed(1.0, out);
             }
         }

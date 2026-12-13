@@ -159,3 +159,32 @@ A quick merge by hand, when the offsets are negligible:
 
 Bring `findings.md` and both raw logs to the Windows session. Each failing scenario becomes a
 regression test in `crates/panorama-core/src/party/tests/` before it gets a fix.
+
+## 7. Recovery acceptance, Windows and Mac
+
+Two real machines, a test clip or a film you may use on both, and both builds from the same
+commit. Run it once with Windows as host and once with the Mac as host. Keep both traces
+(step 2). Anything in the last column that does not happen is a failure.
+
+Use your own files or a local test server. Don't put real addon links or account details in
+the notes.
+
+| id | do | expect |
+| --- | --- | --- |
+| R1 | Join 10 minutes into a playing film. | The host never pauses. The guest lands within half a second of the host. |
+| R2 | **Wait for everyone** on. Block the guest's network for 10 s, long enough to empty its cache. | One `notice WaitingFor`, then both play on. The guest does not seek while it refills. |
+| R3 | The same, but the host presses pause during the wait. | The party stays paused after the guest recovers, until somebody presses play. |
+| R4 | **Wait for everyone** off. Stall the guest for 10 s. | The host never pauses. The guest returns to the host's spot by itself. |
+| R5 | Limit the guest to a connection on which a seek takes over 3 s, then stall it once. | At most three `apply seek` lines on the guest, then `apply speed` or nothing. No repeating seeks. |
+| R6 | Turn the guest's Wi-Fi off for 60 s, then on. | It rejoins by itself, or with Rejoin, and the film that is open plays on without reopening. |
+| R7 | Drop the guest during a wait, three times. | The party waits for that person three times in all for one film, not three times per rejoin. |
+| R8 | The host changes source mid-film, then again within two seconds. | Nobody starts before the last source is open on both, or 20 s pass. |
+| R9 | The guest picks another copy or quality while the party plays. | The host never pauses. The guest catches up with no offset carried over. |
+| R10 | Match by sound, then set an offset by hand, then play for five minutes. | The offset stays as set. Automatic, pressed again, returns to the match. |
+| R11 | Match by sound, then pick another copy before it has matched. | No offset moves until the new copy has played for half a minute or more. |
+| R12 | With sharing off on the host, ask to match. | The guest is told the host doesn't share. No `sound` lines leave either machine. |
+| R13 | Play the same film, a dub, a different cut, and a passthrough audio track. | A match only where a clap or door slam lines up by ear. The dub and the other cut don't move. |
+| R14 | Five people for 90 minutes: one late join, a seek, a retry, one minimized, two dropped. | No restart needed to rejoin. Every group pause in the trace has a name and a reason. |
+
+Record for each role: time to match, the guest's drift after five minutes and after ninety, and
+who started each group pause.

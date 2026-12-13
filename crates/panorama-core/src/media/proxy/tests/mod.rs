@@ -1,7 +1,10 @@
 //! Test equivalents from `tests/unit/media-proxy.test.ts`.
+mod adaptive;
 mod failures;
+mod faults;
 mod fixture;
 mod integrity;
+mod pace;
 mod regression;
 mod upstream;
 use super::*;

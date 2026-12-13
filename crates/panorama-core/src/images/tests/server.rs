@@ -37,6 +37,7 @@ pub(super) struct Counts {
     pub peak: AtomicUsize,
     pub entered: Notify,
     pub release: Semaphore,
+    cards: std::sync::OnceLock<Arc<Vec<Vec<u8>>>>,
 }
 
 impl Default for Counts {
@@ -48,6 +49,7 @@ impl Default for Counts {
             peak: AtomicUsize::new(0),
             entered: Notify::new(),
             release: Semaphore::new(0),
+            cards: Default::default(),
         }
     }
 }
@@ -109,6 +111,11 @@ impl Server {
             .build()
             .unwrap();
         ImageLoader::with_client(options, client).unwrap()
+    }
+
+    /// Serves `bodies` at `/card/<index>`.
+    pub fn serve_cards(&self, bodies: Arc<Vec<Vec<u8>>>) {
+        self.counts.cards.set(bodies).ok();
     }
 
     pub fn requests(&self) -> usize {
@@ -215,6 +222,10 @@ async fn handler(
                 .body(Body::empty())
                 .unwrap();
         }
+    }
+    if let (Some(card), Some(cards)) = (path.strip_prefix("/card/"), counts.cards.get()) {
+        let card: usize = card.parse().unwrap();
+        return Response::new(Body::from(cards[card].clone()));
     }
     if path == "/chunked" {
         let chunks =

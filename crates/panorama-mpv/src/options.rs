@@ -71,3 +71,35 @@ pub(crate) const LOW_HEADROOM_OPTIONS: &[(&str, &str)] = &[
     ("tone-mapping-param", "0.6"),
     ("hdr-reference-white", "120"),
 ];
+
+/// The lightest way to draw a frame: mpv's own `fast` profile, spelled out because `profile`
+/// itself could rewrite options callers must not reach.
+pub const FAST_RENDER_OPTIONS: &[(&str, &str)] = &[
+    ("scale", "bilinear"),
+    ("dscale", "bilinear"),
+    ("dither", "no"),
+    ("correct-downscaling", "no"),
+    ("linear-downscaling", "no"),
+    ("sigmoid-upscaling", "no"),
+    ("hdr-compute-peak", "no"),
+    ("allow-delayed-peak-detect", "yes"),
+];
+
+/// Options for a player that fetches a remote HTTP(S) source itself instead of reading
+/// the loopback proxy. mpv already resumes a dropped transfer from its byte offset; these
+/// also retry an open or seek refused with a 5xx or a network error, and cap every retry
+/// series at three, backing off 0, 1 and 3 seconds, before the file fails. A source
+/// without byte ranges is never reconnected, since that would restart it from byte zero.
+/// Certificates are verified (mpv's default is not to), the environment's HTTP proxy is
+/// ignored as the loopback proxy's client ignores it, and a silent connection is dropped
+/// after 10 seconds rather than the 60 the proxy path allows.
+pub const DIRECT_HTTP_OPTIONS: &[(&str, &str)] = &[
+    ("tls-verify", "yes"),
+    ("network-timeout", "10"),
+    (
+        "stream-lavf-o",
+        "reconnect=1,reconnect_streamed=0,reconnect_on_network_error=1,\
+         reconnect_on_http_error=5xx,reconnect_max_retries=3,reconnect_delay_max=3,\
+         http_proxy=",
+    ),
+];

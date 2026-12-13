@@ -1,0 +1,36 @@
+Apple M2
+rustc 1.99.0 (b940084d7 2026-09-28)
+sources, before:
+d90dc496bd126151d580c4156cb38ccbfad64dc8047c2f404ca458322b098901  dns.rs
+afd4c6c8e04a403a44e2fb00545bcda3542037f9a83a839234d930fd3cd8fcd5  source_lookup.rs
+85ab85789e555328ba0127b11629a1efb2b11f9eecd7be69d8e41a6dad77d151  types.rs
+sources, after:
+ecfe32632c9c41fde9ac4527cd6faff3940d0ea9bdb1b4ef83fe59af6d9c9c20  crates/panorama-core/src/stremio/dns.rs
+d1427d058ded115a0d4419581cb95a23471595d17adbedf6d6222b5a4279f7a2  crates/panorama-app/src/source_lookup.rs
+cb90014dbf47f1f88044f928bf8e4dd93acc488b05c8b3f553d21c28598bb2b7  crates/panorama-core/src/addons/types.rs
+2026-12-12 15:20 UTC
+dns run 1 before: load before { 3.46 3.85 3.81 }
+dns run 1 before: load after { 2.84 3.62 3.73 }, other build at the end: no, peak memory 17.5 MiB
+dns run 1 after: load before { 2.84 3.62 3.73 }
+dns run 1 after: load after { 3.26 3.64 3.73 }, other build at the end: no, peak memory 16.8 MiB
+dns run 2 before: load before { 3.26 3.64 3.73 }
+dns run 2 before: load after { 3.07 3.54 3.69 }, other build at the end: no, peak memory 16.7 MiB
+dns run 2 after: load before { 3.07 3.54 3.69 }
+dns run 2 after: load after { 2.63 3.36 3.61 }, other build at the end: no, peak memory 17.1 MiB
+dns run 3 before: load before { 2.63 3.36 3.61 }
+dns run 3 before: load after { 2.45 3.21 3.54 }, other build at the end: no, peak memory 17.6 MiB
+dns run 3 after: load before { 2.45 3.21 3.54 }
+dns run 3 after: load after { 2.55 3.15 3.50 }, other build at the end: no, peak memory 16.5 MiB
+cache run 1 before: load before { 2.55 3.15 3.50 }
+cache run 1 before: load after { 2.58 3.14 3.50 }, other build at the end: no, peak memory 28.8 MiB
+cache run 1 after: load before { 2.58 3.14 3.50 }
+cache run 1 after: load after { 2.61 3.14 3.50 }, other build at the end: no, peak memory 25.4 MiB
+cache run 2 before: load before { 2.61 3.14 3.50 }
+cache run 2 before: load after { 2.97 3.21 3.52 }, other build at the end: no, peak memory 28.9 MiB
+cache run 2 after: load before { 2.97 3.21 3.52 }
+cache run 2 after: load after { 3.05 3.22 3.52 }, other build at the end: no, peak memory 25.3 MiB
+cache run 3 before: load before { 3.05 3.22 3.52 }
+cache run 3 before: load after { 3.12 3.23 3.52 }, other build at the end: no, peak memory 28.8 MiB
+cache run 3 after: load before { 3.12 3.23 3.52 }
+cache run 3 after: load after { 2.95 3.19 3.51 }, other build at the end: no, peak memory 28.4 MiB
+finished

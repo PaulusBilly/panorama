@@ -27,6 +27,8 @@ pub enum PlaybackError {
     TorrentCache,
     Network,
     Decode,
+    /// Neither renderer could open on this computer.
+    VideoOutput,
     Unknown,
 }
 
@@ -51,6 +53,10 @@ impl PlaybackError {
             }
             Self::Network => "The connection dropped. Check your connection and try again.",
             Self::Decode => "This video could not be played. Try another source.",
+            Self::VideoOutput if cfg!(windows) => {
+                "Panorama couldn't show video with this graphics driver. Update the driver, then try again."
+            }
+            Self::VideoOutput => "Panorama couldn't show video. Restart Panorama, then try again.",
             Self::Unknown => "Playback stopped unexpectedly. Try again.",
         }
     }
@@ -73,6 +79,7 @@ impl From<MpvError> for PlaybackError {
             MpvError::UnsupportedPlatform => Self::Runtime(RuntimeProblem::Unsupported),
             MpvError::Loading => Self::SourceUnavailable,
             MpvError::NothingToPlay => Self::NoVideoFile,
+            MpvError::VideoOutput => Self::VideoOutput,
             MpvError::Demuxer | MpvError::Output => Self::Decode,
             _ => Self::Unknown,
         }
@@ -141,6 +148,9 @@ pub struct PlaybackModel {
     pub devices: Vec<super::output::Device>,
     pub source: SourceRef,
     pub hwdec: Option<String>,
+    /// mpv's renderer, and the frames it and the decoder dropped from this file.
+    pub renderer: Option<String>,
+    pub dropped: panorama_mpv::DroppedFrames,
     video_codec: Option<&'static str>,
     pub fullscreen: bool,
     /// Set from the start for a torrent source, then updated from the engine's stats.
@@ -215,7 +225,20 @@ impl PlaybackModel {
         if self.picture != Picture::Shown {
             return None;
         }
-        let backend = match self.hwdec.as_deref()? {
+        let backend = self.decoder()?;
+        Some(match self.video_codec {
+            Some(codec) => format!("{backend} · {codec}"),
+            None => backend.to_owned(),
+        })
+    }
+
+    pub fn video_codec(&self) -> Option<&'static str> {
+        self.video_codec
+    }
+
+    /// The decoder mpv named, whether or not it has shown a frame.
+    pub fn decoder(&self) -> Option<&'static str> {
+        Some(match self.hwdec.as_deref()? {
             "no" => "Software (CPU)",
             "videotoolbox" => "VideoToolbox",
             "videotoolbox-copy" => "VideoToolbox (copy)",
@@ -231,10 +254,6 @@ impl PlaybackModel {
             "vulkan-copy" => "Vulkan Video (copy)",
             "" | "none" | "auto" | "auto-safe" => return None,
             _ => "Hardware",
-        };
-        Some(match self.video_codec {
-            Some(codec) => format!("{backend} · {codec}"),
-            None => backend.to_owned(),
         })
     }
 
@@ -259,6 +278,8 @@ impl PlaybackModel {
             devices: vec![],
             source,
             hwdec: None,
+            renderer: None,
+            dropped: Default::default(),
             video_codec: None,
             fullscreen: false,
             torrent: None,
@@ -308,6 +329,8 @@ impl PlaybackModel {
                 self.cue = None;
                 self.deaf = None;
                 self.hwdec = None;
+                self.renderer = None;
+                self.dropped = Default::default();
                 self.video_codec = None;
                 self.torrent = None;
                 if self.picture == Picture::Shown {
@@ -439,6 +462,8 @@ impl PlaybackModel {
                 self.cache_seconds = finite(cache.buffered_seconds);
             }
             PlayerEvent::HwdecCurrent(value) => self.hwdec = value,
+            PlayerEvent::VideoOutput(value) => self.renderer = value,
+            PlayerEvent::FramesDropped(value) => self.dropped = value,
             PlayerEvent::SubText(text) => {
                 self.cue = text
                     .as_deref()

@@ -35,4 +35,70 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Built into the app so episodes come from TMDB without a key of the user's own.
           PANORAMA_TMDB_KEY: ${{ secrets.PANORAMA_TMDB_KEY }}
+          # Where error reports go once a user allows them. Without it the switch is unavailable.
+          PANORAMA_SENTRY_DSN: ${{ secrets.PANORAMA_SENTRY_DSN }}
+          # Function names and lines go to panorama.pdb, which the package leaves out.
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
         run: pwsh scripts/package-windows-installer.ps1 -Publish
+      - name: Keep the symbols of the published program
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-symbols
+          path: |
+            target/release/panorama.pdb
+            target/package/panorama-windows-x64/panorama.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  # Apart from the build, so nothing the build runs can reach the upload token. Every download
+  # here is pinned to its contents.
+  windows-symbols:
+    needs: windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      - name: Is Sentry set up?
+        id: gate
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
+        run: |
+          if [ -n "$SENTRY_AUTH_TOKEN" ] && [ -n "$SENTRY_ORG" ] && [ -n "$SENTRY_PROJECT" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Symbols not uploaded: SENTRY_AUTH_TOKEN, SENTRY_ORG or SENTRY_PROJECT is missing."
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.gate.outputs.ready == 'true'
+        with:
+          name: windows-symbols
+          path: symbols
+      - name: Download the Sentry CLI
+        if: steps.gate.outputs.ready == 'true'
+        run: |
+          curl -sSfo sentry.tgz https://registry.npmjs.org/sentry/-/sentry-4.8.0.tgz
+          echo "54dedb5e978f4d0c5a7ca82b58e5c07156fe3cd7ac30a00b2192720181ec164a53c7aec9d39c772ab36def9f0fe62a20697d2ddf185517f9eea26d19abf3a7a9  sentry.tgz" | sha512sum --check --strict
+          mkdir cli
+          tar -xzf sentry.tgz -C cli
+      - name: Find the published program's build id
+        if: steps.gate.outputs.ready == 'true'
+        id: build
+        env:
+          SENTRY_CLI_NO_TELEMETRY: "1"
+          SENTRY_CLI_NO_UPDATE_CHECK: "1"
+        run: |
+          exe=$(find symbols -name panorama.exe)
+          id=$(node cli/package/dist/bin.cjs debug-files check "$exe" --json | jq -er '.objects[0].debugId')
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+      - name: Upload the matching symbols
+        if: steps.gate.outputs.ready == 'true'
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
+          SENTRY_CLI_NO_TELEMETRY: "1"
+          SENTRY_CLI_NO_UPDATE_CHECK: "1"
+          BUILD_ID: ${{ steps.build.outputs.id }}
+        run: node cli/package/dist/bin.cjs debug-files upload symbols --type pdb --id "$BUILD_ID" --require-all --wait

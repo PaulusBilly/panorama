@@ -3,7 +3,10 @@
 //! opens the first one twice; through the relay it reads them from memory. The relay fetches
 //! over pooled connections, starts on a clip's first segment as soon as the clip is known, and
 //! stays a segment ahead of playback. Clips sit under unguessable paths on 127.0.0.1 only.
-use crate::media::{lock, token};
+use crate::{
+    media::{lock, token},
+    net::Class,
+};
 use bytes::Bytes;
 use futures::{
     FutureExt,
@@ -17,10 +20,10 @@ use std::{
     collections::HashMap,
     convert::Infallible,
     net::Ipv4Addr,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, task::AbortHandle};
 use url::Url;
 
 /// Largest segment taken; a 1080p segment of a few seconds is a few megabytes.
@@ -34,15 +37,41 @@ const KEEP_BEHIND: usize = 3;
 
 type Fetch = Shared<BoxFuture<'static, Option<Bytes>>>;
 
+/// A download under way on its own task, stopped on drop unless a reader is still taking it.
+struct Download {
+    fetch: Fetch,
+    task: AbortHandle,
+}
+
+impl Drop for Download {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Keeps a clip available. Dropping it forgets the clip and stops its downloads.
+pub(super) struct Lease {
+    relay: Weak<Relay>,
+    token: String,
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        if let Some(relay) = self.relay.upgrade() {
+            lock(&relay.clips).remove(&self.token);
+        }
+    }
+}
+
 struct Clip {
     playlist: Bytes,
     /// A fragmented MP4 stream's header and its download, fetched with the first segment.
-    init: Option<Fetch>,
+    init: Option<Download>,
     /// Segments are MPEG-TS, or fragmented MP4 after a header.
     kind: &'static str,
     sources: Vec<Url>,
     /// Each segment's download, started ahead of need and dropped once played past.
-    fetches: Mutex<Vec<Option<Fetch>>>,
+    fetches: Mutex<Vec<Option<Download>>>,
     made: Instant,
 }
 
@@ -50,10 +79,11 @@ pub(super) struct Relay {
     port: u16,
     http: reqwest::Client,
     clips: Mutex<HashMap<String, Arc<Clip>>>,
+    class: Class,
 }
 
 impl Relay {
-    pub(super) async fn start() -> Option<Arc<Self>> {
+    pub(super) async fn start(class: Class) -> Option<Arc<Self>> {
         let http = reqwest::Client::builder()
             .use_rustls_tls()
             .https_only(true)
@@ -75,6 +105,7 @@ impl Relay {
             port: listener.local_addr().ok()?.port(),
             http,
             clips: Mutex::new(HashMap::new()),
+            class,
         });
         let serving = Arc::downgrade(&relay);
         tokio::spawn(async move {
@@ -100,12 +131,13 @@ impl Relay {
     }
 
     /// Serves `segments` (seconds, link), after the header segment `init` if the stream has
-    /// one, as a playlist and returns its loopback link. Starts downloading at once.
+    /// one, as a playlist and returns its loopback link, good while the lease is held. Starts
+    /// downloading at once.
     pub(super) fn add(
         self: &Arc<Self>,
         init: Option<Url>,
         segments: &[(f64, Url)],
-    ) -> Option<String> {
+    ) -> Option<(String, Lease)> {
         let longest = segments
             .iter()
             .map(|(seconds, _)| seconds.ceil() as u64)
@@ -130,7 +162,7 @@ impl Relay {
             init: init.map(|url| self.download(url)),
             kind,
             sources: segments.iter().map(|(_, url)| url.clone()).collect(),
-            fetches: Mutex::new(vec![None; segments.len()]),
+            fetches: Mutex::new(segments.iter().map(|_| None).collect()),
             made: Instant::now(),
         });
         {
@@ -148,7 +180,9 @@ impl Relay {
             clips.insert(token.clone(), clip.clone());
         }
         self.fetch(&clip, 0);
-        Some(format!("http://127.0.0.1:{}/{token}/index.m3u8", self.port))
+        let link = format!("http://127.0.0.1:{}/{token}/index.m3u8", self.port);
+        let relay = Arc::downgrade(self);
+        Some((link, Lease { relay, token }))
     }
 
     /// Segment `index`'s download, started if it is not under way. Segments well behind are
@@ -160,20 +194,21 @@ impl Relay {
         for done in fetches.iter_mut().take(index.saturating_sub(KEEP_BEHIND)) {
             *done = None;
         }
-        if let Some(fetch) = &fetches[index] {
-            return Some(fetch.clone());
-        }
-        let fetch = self.download(url);
-        fetches[index] = Some(fetch.clone());
-        Some(fetch)
+        let download = fetches[index].get_or_insert_with(|| self.download(url));
+        Some(download.fetch.clone())
     }
 
     /// Downloads `url`, starting now rather than when first awaited.
-    fn download(&self, url: Url) -> Fetch {
-        let http = self.http.clone();
-        let fetch = async move { download(&http, url).await }.boxed().shared();
-        tokio::spawn(fetch.clone());
-        fetch
+    fn download(&self, url: Url) -> Download {
+        let (http, class) = (self.http.clone(), self.class.clone());
+        let fetch = async move {
+            let _permit = class.admit().await;
+            download(&http, url).await
+        }
+        .boxed()
+        .shared();
+        let task = tokio::spawn(fetch.clone()).abort_handle();
+        Download { fetch, task }
     }
 
     async fn answer(self: Arc<Self>, request: Request<Incoming>) -> Response<Full<Bytes>> {
@@ -201,7 +236,7 @@ impl Relay {
         if file == "init.mp4"
             && let Some(init) = &clip.init
         {
-            return match init.clone().await {
+            return match init.fetch.clone().await {
                 Some(bytes) => respond(StatusCode::OK, "video/mp4", bytes),
                 None => respond(StatusCode::BAD_GATEWAY, "", Bytes::new()),
             };

@@ -1,5 +1,5 @@
 use chrono::{Datelike, Utc};
-use std::{fmt, pin::Pin};
+use std::{fmt, pin::Pin, sync::Arc};
 
 use futures::Stream;
 use serde::{Deserialize, Serialize};
@@ -318,7 +318,8 @@ pub enum StreamsEvent {
     NoSources,
     /// Results in account order, including isolated failures. Sent each time an addon answers
     /// with something playable, holding the addons heard from so far, and once all have.
-    Groups(Vec<StreamGroup>),
+    /// Shared, so passing an answer on to another reader never copies its rows.
+    Groups(Arc<Vec<StreamGroup>>),
     /// Invalid input or offline failure.
     Failed(FailureKind),
 }

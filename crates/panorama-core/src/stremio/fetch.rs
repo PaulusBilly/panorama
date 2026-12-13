@@ -8,14 +8,14 @@ use stremio_core::{
 };
 use url::{Host, Origin, Url};
 
-use super::{CoreError, CoreErrorKind, env::State};
+use super::{CoreError, CoreErrorKind, dns::SecureDns, env::State};
 
 pub(super) const BODY_LIMIT: usize = 8 * 1024 * 1024;
 pub(super) const TIMEOUT: Duration = Duration::from_secs(30);
 /// How long finding, connecting to and shaking hands with a server may take. A network that
 /// filters a host by name often lets the connection open and then drops the handshake, which
-/// would otherwise look like a server that's slow to answer. Longer than the secure lookups
-/// so the system resolver still gets its turn.
+/// would otherwise look like a server that's slow to answer. The secure lookup may use at
+/// most four seconds of it, so the system resolver still gets its turn.
 pub(super) const CONNECT: Duration = Duration::from_secs(15);
 
 pub(super) fn redirect_error(
@@ -46,17 +46,29 @@ pub(super) fn redirect_error(
     None
 }
 
-pub(super) fn client(api_base: Option<&Url>) -> Result<reqwest::Client, CoreError> {
+pub(super) fn client(
+    api_base: Option<&Url>,
+) -> Result<(reqwest::Client, Option<SecureDns>), CoreError> {
     let mut builder = client_builder(api_base)?;
     // Tests point the client at a local server; only the real one looks hosts up securely.
-    if api_base.is_none()
-        && let Some(dns) = super::dns::SecureDns::new()
-    {
-        builder = builder.dns_resolver(Arc::new(dns));
+    let dns = api_base.is_none().then(SecureDns::new).flatten();
+    if let Some(dns) = &dns {
+        builder = builder.dns_resolver(Arc::new(dns.clone()));
     }
-    builder
+    let client = builder
         .build()
-        .map_err(|_| CoreErrorKind::Environment.into())
+        .map_err(|_| CoreError::from(CoreErrorKind::Environment))?;
+    Ok((client, dns))
+}
+
+/// Lets the resolver know a connection failed, so a bad secure answer isn't reused. The
+/// error's own URL names the host that failed, a redirect target included.
+fn connect_failed(state: &State, url: &Url, error: &reqwest::Error) {
+    if error.is_connect()
+        && let (Some(dns), Some(host)) = (&state.dns, error.url().unwrap_or(url).host_str())
+    {
+        dns.connect_failed(host);
+    }
 }
 
 pub(super) fn client_builder(api_base: Option<&Url>) -> Result<reqwest::ClientBuilder, CoreError> {
@@ -121,7 +133,7 @@ pub(super) async fn fetch<
     }
     let mut builder = state
         .client
-        .request(parts.method.clone(), url)
+        .request(parts.method.clone(), url.clone())
         .headers(parts.headers);
     if parts.method != Method::GET && parts.method != Method::HEAD {
         let bytes = serde_json::to_vec(&body)
@@ -130,7 +142,10 @@ pub(super) async fn fetch<
             .header(http::header::CONTENT_TYPE, "application/json")
             .body(bytes);
     }
-    let mut response = builder.send().await.map_err(network_error)?;
+    let mut response = builder.send().await.map_err(|error| {
+        connect_failed(&state, &url, &error);
+        network_error(error)
+    })?;
     if !response.status().is_success() {
         return Err(EnvError::Fetch(format!(
             "HTTP status {}",
@@ -173,6 +188,9 @@ pub(super) async fn manifest(
     use crate::addons::manage::InstallError;
     const LIMIT: usize = 256 * 1024;
     let mut response = state.client.get(url).send().await.map_err(|error| {
+        if let Ok(url) = Url::parse(url) {
+            connect_failed(&state, &url, &error);
+        }
         if error.is_timeout() && !error.is_connect() {
             InstallError::Timeout
         } else {
@@ -205,10 +223,13 @@ pub(super) async fn reach(
     deadline: Duration,
 ) -> crate::addons::Health {
     use crate::addons::Health;
-    match state.client.get(url).timeout(deadline).send().await {
+    match state.client.get(url.clone()).timeout(deadline).send().await {
         Ok(response) if response.status().is_success() => Health::Reachable,
         Ok(_) => Health::Failing,
-        Err(error) => failure(error.is_connect(), error.is_timeout()),
+        Err(error) => {
+            connect_failed(&state, &url, &error);
+            failure(error.is_connect(), error.is_timeout())
+        }
     }
 }
 

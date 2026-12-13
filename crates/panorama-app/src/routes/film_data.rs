@@ -229,7 +229,7 @@ impl Film {
         self.sources_seen = None;
         self.sources_loading = true;
         self.sources_error = false;
-        self.groups.clear();
+        self.groups = Arc::default();
         self.selected = None;
         let kind = self.kind;
         self.state.update(cx, |state, cx| {
@@ -240,7 +240,8 @@ impl Film {
     }
     /// Take what the shared lookup has so far. One playable source is enough to show the page.
     pub(super) fn sync_sources(&mut self, state: &crate::app_state::AppState) {
-        let Some(lookup) = (self.target.as_ref()).and_then(|id| state.source_lookups.get(id))
+        let Some(lookup) =
+            (self.target.as_ref()).and_then(|id| state.source_lookups.get(self.kind, id))
         else {
             return;
         };
@@ -250,14 +251,14 @@ impl Film {
             .is_some_and(|seen| Arc::ptr_eq(seen, &lookup.groups));
         if !seen {
             self.sources_seen = Some(lookup.groups.clone());
-            self.groups = (*lookup.groups).clone();
+            self.groups = lookup.groups.clone();
             // The source this video last played from, while its addon still offers it.
             let last = self.target.as_ref().and_then(|id| {
                 let services = state.services.as_ref()?;
                 services.last_source(id)?.find(&self.groups)
             });
             self.selected = last
-                .or_else(|| crate::playback::selection::automatic(&self.groups, state.capacity));
+                .or_else(|| crate::playback::selection::automatic(&self.groups, &state.advice()));
         }
         self.sources_error = lookup.failed
             || self

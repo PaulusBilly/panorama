@@ -119,7 +119,7 @@ fn the_party_plays_the_hosts_selected_release() {
     let selection = PlaybackSelection {
         video_id: film.id.clone(),
         film,
-        groups: crate::fixtures::player_groups(),
+        groups: crate::fixtures::player_groups().into(),
         source: SourceRef {
             group: 0,
             stream: 1,

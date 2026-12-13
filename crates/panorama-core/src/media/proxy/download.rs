@@ -15,7 +15,7 @@ use futures::StreamExt;
 use std::{sync::Arc, time::Duration};
 use tokio::time::Instant;
 
-struct Active(Arc<Session>);
+pub(super) struct Active(pub(super) Arc<Session>);
 impl Drop for Active {
     fn drop(&mut self) {
         lock(&self.0.state).active -= 1;
@@ -99,6 +99,7 @@ impl Session {
                         break;
                     };
                     let part = part?;
+                    let read = part.len();
                     {
                         let mut data = lock(&chunk.data);
                         if part.len() as u64 > length - data.data.len() as u64 {
@@ -110,6 +111,7 @@ impl Session {
                         .samples
                         .push_back((Instant::now(), part.len()));
                     chunk.notify.notify_waiters();
+                    self.paced(read).await;
                 }
                 if lock(&chunk.data).data.len() as u64 != length {
                     return Err(MediaError::Transport);
@@ -141,6 +143,7 @@ impl Session {
                 self.fail(failure.clone());
                 return Err(failure);
             }
+            self.lift_for_trouble();
             let throttled = matches!(error, MediaError::Timeout | MediaError::Status(429 | 503));
             if throttled {
                 self.throttle(retry_after.as_deref());

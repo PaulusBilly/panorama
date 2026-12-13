@@ -1,6 +1,7 @@
-use std::{io::Cursor, sync::Arc};
+use std::{borrow::Cow, io::Cursor};
 
-use image::{DynamicImage, ImageFormat, ImageReader, imageops::FilterType};
+use image::{DynamicImage, ImageFormat, ImageReader, RgbImage, RgbaImage};
+use panorama_resize::Layout;
 
 use super::{DecodedImage, ImageError, ImageTarget};
 
@@ -25,17 +26,44 @@ pub(super) fn decode(bytes: &[u8]) -> Result<DynamicImage, ImageError> {
     })
 }
 
-pub(super) fn resize(image: Arc<DynamicImage>, target: ImageTarget) -> DecodedImage {
-    let rgba = if image.width() <= target.max_width && image.height() <= target.max_height {
+/// Scales down to fit `target`, never up. Opaque pictures only gain their alpha channel once
+/// they are small.
+pub(super) fn resize(
+    image: &DynamicImage,
+    target: ImageTarget,
+) -> Result<DecodedImage, ImageError> {
+    let from = (image.width(), image.height());
+    let rgba = if from.0 <= target.max_width && from.1 <= target.max_height {
         image.to_rgba8()
     } else {
-        image
-            .resize(target.max_width, target.max_height, FilterType::Triangle)
-            .into_rgba8()
+        let to = fit(from, target);
+        let resize = |pixels: &[u8], layout| {
+            panorama_resize::resize(pixels, layout, from, to).ok_or(ImageError::Decode)
+        };
+        if let DynamicImage::ImageRgb8(rgb) = image {
+            let pixels = resize(rgb.as_raw(), Layout::Rgb)?;
+            let rgb = RgbImage::from_raw(to.0, to.1, pixels).ok_or(ImageError::Decode)?;
+            DynamicImage::ImageRgb8(rgb).into_rgba8()
+        } else {
+            let rgba = match image {
+                DynamicImage::ImageRgba8(rgba) => Cow::Borrowed(rgba),
+                _ => Cow::Owned(image.to_rgba8()),
+            };
+            let pixels = resize(rgba.as_raw(), Layout::Rgba)?;
+            RgbaImage::from_raw(to.0, to.1, pixels).ok_or(ImageError::Decode)?
+        }
     };
-    DecodedImage {
+    Ok(DecodedImage {
         width: rgba.width(),
         height: rgba.height(),
         rgba: rgba.into_raw(),
-    }
+    })
+}
+
+/// The largest size inside `target` with the picture's shape.
+fn fit((width, height): (u32, u32), target: ImageTarget) -> (u32, u32) {
+    let ratio = (f64::from(target.max_width) / f64::from(width))
+        .min(f64::from(target.max_height) / f64::from(height));
+    let side = |length: u32| ((f64::from(length) * ratio).round() as u32).max(1);
+    (side(width), side(height))
 }

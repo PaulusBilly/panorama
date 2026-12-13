@@ -80,8 +80,19 @@ impl Controls<'_, '_> {
         on: bool,
         action: Action,
     ) -> Stateful<Div> {
+        self.switch_if(true, id, label, on, action)
+    }
+
+    fn switch_if(
+        &mut self,
+        enabled: bool,
+        id: &'static str,
+        label: &'static str,
+        on: bool,
+        action: Action,
+    ) -> Stateful<Div> {
         let t = self.view.theme;
-        self.click(id, label, action, false)
+        self.click(id, label, action, !enabled)
             .role(gpui::Role::Switch)
             .aria_toggled(if on {
                 gpui::accesskit::Toggled::True
@@ -212,6 +223,126 @@ fn row(
         )
 }
 
+/// What the built-in player last reported, for Diagnostics.
+#[derive(Default)]
+struct Played {
+    decoder: Option<String>,
+    renderer: Option<String>,
+    dropped: panorama_mpv::DroppedFrames,
+    test: Option<crate::playback_test::Outcome>,
+}
+
+/// What the choice does here; Automatic also names the profile it settled on.
+fn performance_text(choice: Choice, view: Option<&performance::View>) -> String {
+    match choice {
+        Choice::Automatic => match view.filter(|view| view.choice == choice) {
+            Some(view) if view.decision.budget != view.decision.profile => format!(
+                "Using {}. Low memory reduced the video buffer to {} MiB.",
+                view.decision.profile.label(),
+                view.decision.video_buffer() >> 20
+            ),
+            Some(view) => format!(
+                "Using {}. {}",
+                view.decision.profile.label(),
+                view.decision.reason.text()
+            ),
+            None => "Suits this computer.".into(),
+        },
+        Choice::Compatibility => {
+            "Lighter rendering, smaller buffers and no trailer previews, for older computers."
+                .into()
+        }
+        Choice::Balanced => "Full-quality rendering with moderate buffers.".into(),
+        Choice::High => "The largest buffers, and 4K HDR sources first where they play.".into(),
+    }
+}
+
+fn renderer_name(mpv: &str) -> &'static str {
+    match mpv {
+        "gpu-next" => "GPU Next",
+        "gpu" => "GPU",
+        _ => "Other",
+    }
+}
+
+fn dropped_text(dropped: panorama_mpv::DroppedFrames) -> String {
+    match (dropped.output, dropped.decoder) {
+        (None, None) => "Not reported".into(),
+        (output, decoder) => {
+            let count = |frames: Option<u64>| {
+                frames.map_or_else(|| "unknown".to_owned(), |frames| frames.to_string())
+            };
+            format!("{} late · {} skipped", count(output), count(decoder))
+        }
+    }
+}
+
+/// Diagnostics rows about the computer: title, detail and value.
+fn facts(view: &performance::View) -> [(&'static str, String, String); 6] {
+    let unknown = || "Not reported".to_owned();
+    let gib = |bytes: u64| format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64);
+    let device = &view.device;
+    let gpu = device.gpu.as_ref();
+    [
+        (
+            "Performance",
+            match view.pressure {
+                performance::Pressure::Normal => view.decision.reason.text().to_owned(),
+                _ if view.decision.budget != view.decision.profile => format!(
+                    "{} Memory is low, so buffers and artwork use less.",
+                    view.decision.reason.text()
+                ),
+                _ => format!("{} Memory is low.", view.decision.reason.text()),
+            },
+            view.decision.profile.label().to_owned(),
+        ),
+        (
+            "Processor",
+            String::new(),
+            device
+                .cores
+                .map_or_else(unknown, |cores| format!("{cores} logical cores")),
+        ),
+        (
+            "System memory",
+            view.available_bytes
+                .map(|bytes| format!("{} available.", gib(bytes)))
+                .unwrap_or_default(),
+            device.memory_bytes.map_or_else(unknown, gib),
+        ),
+        (
+            "Graphics",
+            [
+                gpu.and_then(|gpu| gpu.driver.as_ref())
+                    .map(|driver| format!("Driver {driver}.")),
+                gpu.and_then(|gpu| gpu.shared_limit)
+                    .map(|bytes| format!("Up to {} of shared memory.", gib(bytes))),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" "),
+            gpu.map_or_else(unknown, |gpu| gpu.name.clone()),
+        ),
+        (
+            "Hardware decoding support",
+            "Reported by the system. Individual videos can still need software decoding."
+                .to_owned(),
+            device.decoders.summary().unwrap_or_else(unknown),
+        ),
+        (
+            "Display",
+            "HDR support of the attached displays.".to_owned(),
+            match view.hdr {
+                Some(true) => "HDR",
+                Some(false) => "SDR",
+                None => "Unknown or mixed",
+            }
+            .to_owned(),
+        ),
+    ]
+}
+
 fn memory_text(bytes: Option<u64>) -> String {
     bytes.map_or_else(
         || "Unavailable".into(),
@@ -306,10 +437,28 @@ impl Render for Page {
                     .child(error),
             );
         }
-        let last_decoder = self
+        let played = self
             .shell
             .upgrade()
-            .and_then(|shell| shell.read(cx).state.read(cx).last_decoder.clone());
+            .map(|shell| {
+                let state = shell.read(cx).state.read(cx);
+                Played {
+                    decoder: state.last_decoder.clone(),
+                    renderer: state.last_renderer.clone(),
+                    dropped: state.last_dropped,
+                    test: state.test_result,
+                }
+            })
+            .unwrap_or_default();
+        let performance = self
+            .services
+            .as_ref()
+            .map(|services| services.performance.view());
+        let capture_end = self.shell.upgrade().is_some_and(|shell| {
+            let state = shell.read(cx).state.read(cx);
+            (self.report.is_some() && state.report_preview)
+                || state.error_reporting_preview.is_some()
+        });
         let mut c = Controls {
             view,
             window,
@@ -324,20 +473,34 @@ impl Render for Page {
                 page = page.child(div().mt(px(24.)).body().child("Loading settings…"));
             }
         } else {
+            if capture_end {
+                self.scroll.scroll_to_bottom();
+            }
             let content = match self.tab {
-                Tab::Playback => c.playback(settings, &self.player),
+                Tab::Playback => c.playback(settings, &self.player, performance.as_ref()),
                 Tab::Subtitles => c.subtitles(&self.player.subtitles),
                 Tab::Controls => {
                     c.controls(self.player.controls, settings.device, self.discord.as_ref())
                 }
                 Tab::Storage => c.storage(settings, self.services.as_deref()),
-                Tab::Diagnostics => c.diagnostics(
-                    &self.speed,
-                    self.memory,
-                    self.details,
-                    self.has_log,
-                    last_decoder,
-                ),
+                Tab::Diagnostics => {
+                    let page = c.diagnostics(
+                        &self.speed,
+                        self.memory,
+                        self.details,
+                        self.has_log,
+                        played,
+                        performance.as_ref(),
+                        self.report.as_ref(),
+                        self.copied,
+                    );
+                    page.when_some(self.services.as_ref(), |page, services| {
+                        page.child(c.error_reporting(
+                            &services.error_reporting,
+                            self.error_sample.as_deref(),
+                        ))
+                    })
+                }
             };
             if self.tab == Tab::Subtitles {
                 let header = page
@@ -380,7 +543,12 @@ impl Render for Page {
 }
 
 impl Controls<'_, '_> {
-    fn playback(&mut self, settings: &Settings, player: &prefs::Loaded) -> Div {
+    fn playback(
+        &mut self,
+        settings: &Settings,
+        player: &prefs::Loaded,
+        performance: Option<&performance::View>,
+    ) -> Div {
         let view = self.view;
         let theme = view.theme;
         let output = player.output.video;
@@ -399,6 +567,19 @@ impl Controls<'_, '_> {
             settings.hardware,
             Action::Hardware,
         );
+        let profiles = Choice::ALL.map(|choice| {
+            (
+                match choice {
+                    Choice::Automatic => "performance-automatic",
+                    Choice::Compatibility => "performance-compatibility",
+                    Choice::Balanced => "performance-balanced",
+                    Choice::High => "performance-high",
+                },
+                choice.label(),
+                choice == settings.performance,
+                Action::Performance(choice),
+            )
+        });
         let d = settings.device;
         let channels = Channels::ALL.map(|ch| {
             (
@@ -433,6 +614,12 @@ impl Controls<'_, '_> {
         );
         let mut page = div()
             .child(section("Video", theme))
+            .child(row(
+                view,
+                "Performance",
+                performance_text(settings.performance, performance),
+                self.options(profiles),
+            ))
             .child(row(
                 view,
                 "Hardware decoding",
@@ -484,7 +671,10 @@ impl Controls<'_, '_> {
             .child(self.pill("mpv-import", "Import", Action::Import, false));
         let ahead = self.seconds(
             "Read ahead",
-            "Target duration in memory, up to 256 MiB.",
+            &format!(
+                "Target duration in memory, up to {} MiB with this performance setting.",
+                performance.map_or(128, |view| view.decision.video_buffer() >> 20)
+            ),
             d.cache_seconds,
             &[15, 30, 60, 120, 300],
             |n| {
@@ -525,13 +715,17 @@ impl Controls<'_, '_> {
         .child(resume)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn diagnostics(
         &mut self,
         speed: &Speed,
         memory: Memory,
         details: bool,
         has_log: bool,
-        last_decoder: Option<String>,
+        played: Played,
+        performance: Option<&performance::View>,
+        report: Option<&Report>,
+        copied: bool,
     ) -> Div {
         let view = self.view;
         let theme = view.theme;
@@ -576,22 +770,85 @@ impl Controls<'_, '_> {
                 false,
             )
             .aria_expanded(details);
+        let play = self.pill(
+            "play-test",
+            if played.test.is_some() {
+                "Play again"
+            } else {
+                "Play clip"
+            },
+            Action::Play,
+            false,
+        );
+        let preview = self
+            .pill(
+                "report",
+                if report.is_some() {
+                    "Refresh"
+                } else {
+                    "Preview"
+                },
+                Action::Preview,
+                false,
+            )
+            .aria_expanded(report.is_some());
+        let report = report.map(|report| self.report(report, copied));
         let mut page = div()
             .child(section("Connection", theme))
             .child(row(view, "Download speed", detail, test))
             .child(section("Playback", theme))
             .child(row(
                 view,
+                "Test playback",
+                played.test.map_or(
+                    "Plays a six-second generated clip in the built-in player. Uses no network and isn’t added to your history.",
+                    |outcome| outcome.text(),
+                ),
+                play,
+            ))
+            .child(row(
+                view,
                 "Video decoder",
-                if last_decoder.is_some() {
+                if played.decoder.is_some() {
                     "Last reported by the built-in player since Panorama opened."
                 } else {
                     "Play a video in Panorama to see which decoder it uses."
                 },
                 div()
                     .body()
-                    .child(last_decoder.unwrap_or_else(|| "Not reported".into())),
+                    .child(played.decoder.unwrap_or_else(|| "Not reported".into())),
             ))
+            .child(row(
+                view,
+                "Renderer",
+                performance.and_then(|view| view.replaced).map_or(
+                    "Draws the decoded video.".to_owned(),
+                    |failed| {
+                        format!(
+                            "{} couldn’t start, so Panorama switched.",
+                            renderer_name(failed.mpv())
+                        )
+                    },
+                ),
+                div().body().child(
+                    played
+                        .renderer
+                        .as_deref()
+                        .map_or("Not reported", renderer_name),
+                ),
+            ))
+            .child(row(
+                view,
+                "Dropped frames",
+                "Late to the screen and skipped by the decoder, in the last video.",
+                div().body().child(dropped_text(played.dropped)),
+            ))
+            .when_some(performance, |page, performance| {
+                page.child(section("This computer", theme))
+                    .children(facts(performance).map(|(title, detail, value)| {
+                        row(view, title, detail, div().body().child(value))
+                    }))
+            })
             .child(section("Panorama memory", theme))
             .child(row(
                 view,
@@ -601,6 +858,13 @@ impl Controls<'_, '_> {
             ))
             .child(row(view, "GPU memory", help, div().body().child(gpu)))
             .child(section("Troubleshooting", theme))
+            .child(row(
+                view,
+                "Playback report",
+                "Timings, transport and errors from your last five plays. Kept on this computer until Panorama closes.",
+                preview,
+            ))
+            .children(report)
             .child(row(
                 view,
                 "Developer details",
@@ -627,9 +891,192 @@ impl Controls<'_, '_> {
     }
 }
 
+impl Controls<'_, '_> {
+    /// Exactly what Copy report copies.
+    fn report(&mut self, report: &Report, copied: bool) -> Div {
+        let theme = self.view.theme;
+        let narrow = self.view.column().width < 560.;
+        let copy = self.pill(
+            "copy-report",
+            if copied { "Copied" } else { "Copy report" },
+            Action::Copy,
+            false,
+        );
+        let close = self.pill("close-report", "Close", Action::Close, false);
+        let sections = report.sections.iter().enumerate().map(|(index, section)| {
+            div()
+                .when(index > 0, |group| group.mt(px(20.)))
+                .child(div().label().mb(px(6.)).child(section.title.clone()))
+                .children(preview_rows(&section.rows, narrow, theme))
+        });
+        let preview = preview_box("report-preview", "Playback report", theme)
+            .children(sections)
+            .when(report.sections.len() < 2, |preview| {
+                preview.child(
+                    div()
+                        .mt(px(20.))
+                        .text_color(theme.ink_muted)
+                        .child("No plays yet. Play a film or the test clip, then refresh."),
+                )
+            });
+        preview_footer(
+            preview,
+            "No titles, links, names or addresses.",
+            [copy, close],
+            theme,
+        )
+    }
+
+    fn error_reporting(
+        &mut self,
+        reporting: &Reporting,
+        sample: Option<&[(&'static str, String)]>,
+    ) -> Div {
+        let view = self.view;
+        let theme = view.theme;
+        let consent = reporting.consent();
+        let available = reporting.available();
+        let reports = self.switch_if(
+            available,
+            "error-reports",
+            "Send error reports",
+            consent.errors,
+            Action::ErrorReports,
+        );
+        let timing = self.switch_if(
+            consent.errors,
+            "performance-samples",
+            "Share performance samples",
+            consent.performance,
+            Action::PerformanceSamples,
+        );
+        let sample = sample.filter(|_| !consent.errors).map(|rows| {
+            let narrow = view.column().width < 560.;
+            let enable = self.pill(
+                "allow-error-reports",
+                "Enable reporting",
+                Action::AllowErrorReports,
+                false,
+            );
+            let cancel = self.pill("close-error-sample", "Cancel", Action::CloseSample, false);
+            let preview = preview_box("error-sample", "Sample error report", theme)
+                .child(div().label().mb(px(6.)).child("Sample error report"))
+                .children(preview_rows(rows, narrow, theme));
+            preview_footer(
+                preview,
+                "Crash reports include the code location. Sentry may infer your approximate location from your IP address.",
+                [enable, cancel],
+                theme,
+            )
+        });
+        div()
+            .child(section("Error reporting", theme))
+            .child(row(
+                view,
+                "Send error reports",
+                if available {
+                    "Share technical failures with Sentry. Titles, links and account details stay private."
+                } else {
+                    "Unavailable. This build of Panorama has nowhere to send reports."
+                },
+                reports,
+            ))
+            .children(sample)
+            .child(row(
+                view,
+                "Share performance samples",
+                "Include timing for 5% of playback sessions.",
+                timing,
+            ))
+    }
+}
+
+fn preview_rows(
+    rows: &[(&'static str, String)],
+    narrow: bool,
+    theme: Theme,
+) -> impl Iterator<Item = Div> {
+    rows.iter().map(move |(label, value)| {
+        div()
+            .flex()
+            .gap(px(16.))
+            .py(px(3.))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(if narrow { 140. } else { 200. }))
+                    .text_color(theme.ink_muted)
+                    .child(*label),
+            )
+            .child(div().flex_1().min_w_0().child(value.clone()))
+    })
+}
+
+fn preview_box(id: &'static str, label: &'static str, theme: Theme) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(gpui::Role::Document)
+        .aria_label(label)
+        .mt(px(18.))
+        .max_h(px(360.))
+        .overflow_y_scroll()
+        .border_1()
+        .border_color(theme.rule)
+        .p(px(16.))
+        .body()
+        .text_size(px(14.))
+}
+
+/// A preview over its note and buttons.
+fn preview_footer(
+    preview: Stateful<Div>,
+    note: &'static str,
+    buttons: [Stateful<Div>; 2],
+    theme: Theme,
+) -> Div {
+    div()
+        .border_b_1()
+        .border_color(theme.rule)
+        .pb(px(18.))
+        .child(preview)
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .mt(px(12.))
+                .child(
+                    div()
+                        .max_w_full()
+                        .body()
+                        .text_size(px(14.))
+                        .text_color(theme.ink_muted)
+                        .child(note),
+                )
+                .child(div().flex().gap(px(10.)).children(buttons)),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn automatic_explains_a_temporary_buffer_reduction() {
+        let current = performance::Current::default();
+        current.sampled(performance::Sample {
+            pressure: Some(performance::Pressure::Critical),
+            ..Default::default()
+        });
+        let view = current.view();
+        let detail = performance_text(Choice::Automatic, Some(&view));
+        assert!(detail.contains("Balanced"));
+        assert!(detail.contains("64 MiB"));
+        current.choose(Choice::High, true);
+        assert!(!performance_text(Choice::High, Some(&current.view())).contains("64 MiB"));
+    }
+
     #[test]
     fn unavailable_is_distinct_from_zero_usage() {
         assert_eq!(memory_text(None), "Unavailable");

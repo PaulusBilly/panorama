@@ -11,6 +11,7 @@ use futures::StreamExt;
 use gpui::{Context, Task};
 use panorama_core::{
     addons::{FilmDetails, Kind, ResourceEvent},
+    net::Priority,
     party::{
         Action, Compatibility, Gate, HostSettings, MemberState, PartyMedia, Problem,
         ReleaseMetadata, SoundBatch, SoundMatch, TimelineOffset, TrackChoice,
@@ -36,6 +37,9 @@ pub struct Party {
     media: Option<PartyMedia>,
     /// Member: the copy this person plays against `media`, once there is one they may play.
     copy: Option<GuestCopy>,
+    /// Member: `copy` was chosen and has yet to open, so what plays, and what is heard, is
+    /// still the copy before it.
+    opening_copy: bool,
     /// Member: this person asked for their copy to be matched by sound, in this party.
     matching: bool,
     /// Member: the host's latest track choice, once it has named its tracks.
@@ -166,6 +170,7 @@ impl Party {
             service,
             media: None,
             copy: None,
+            opening_copy: false,
             matching: false,
             lobby_selection: None,
             host_tracks: None,
@@ -221,6 +226,7 @@ impl Party {
             return self.view.wants_sound;
         }
         self.matching
+            && !self.opening_copy
             && !matches!(
                 self.view.sound,
                 SoundMatch::Off | SoundMatch::NotShared | SoundMatch::DifferentCut
@@ -261,7 +267,7 @@ impl Party {
         let SoundMatch::Matched(found) = self.view.sound else {
             return;
         };
-        if !self.matching || self.copy().is_none() {
+        if !self.matching || self.opening_copy || self.copy().is_none() {
             return;
         }
         let Some(copy) = self.copy.as_mut().filter(|copy| {
@@ -318,6 +324,7 @@ impl Party {
         };
         if self.copy().is_none_or(|copy| copy.mine != mine) {
             self.replace_copy(Some(GuestCopy::new(media, mine)));
+            self.opening_copy = true;
         }
         self.source_failed = false;
         self.trouble = None;
@@ -334,7 +341,11 @@ impl Party {
                 .filter(|mine| self.may_play(mine))
                 .map(|mine| GuestCopy::new(media, mine));
             self.replace_copy(copy);
+        } else if self.opening_copy && self.matching {
+            // Anything matched since it was chosen was about the copy before it.
+            self.restart_matching();
         }
+        self.opening_copy = false;
         self.tell_copy();
     }
 
@@ -395,6 +406,13 @@ impl Party {
             Role::Member => self.invite.as_deref(),
         }
         .is_some_and(|current| super::handoff::same_party(current, raw))
+    }
+
+    /// Whether the paused party plays again by itself once those it waits for are ready, so a
+    /// press of pause means it should not.
+    pub fn resumes_by_itself(&self) -> bool {
+        self.steers_playback()
+            && (self.view.resumes || matches!(self.view.gate, Some(Gate::Waiting(_))))
     }
 
     /// Whether the user's play, pause and seek go through the party instead of the player.
@@ -573,6 +591,7 @@ impl AppState {
             name,
             settings,
             sync,
+            services.reports.clone(),
         );
         let role = Role::Host {
             invite: None,
@@ -598,11 +617,21 @@ impl AppState {
         let sync = self.party_sync();
         // Joining the same party again keeps the copy and offset agreed for it, and whether
         // its sound is matched.
-        let (copy, matching) = self
+        // The film already open here plays on if the host still plays it.
+        let (copy, opening_copy, matching, resume, reported) = self
             .party
             .as_mut()
             .filter(|party| !party.view.is_host() && party.same_invite(raw))
-            .map(|party| (party.copy.take(), party.matching))
+            .map(|party| {
+                let resume = party.hosts_media().cloned();
+                (
+                    party.copy.take(),
+                    party.opening_copy,
+                    party.matching,
+                    resume,
+                    party.reported.get(),
+                )
+            })
             .unwrap_or_default();
         let spawned = service::member(
             &services.runtime,
@@ -610,13 +639,17 @@ impl AppState {
             name.clone(),
             invite,
             sync,
+            services.reports.clone(),
         );
         self.attach_party(spawned, Role::Member, cx);
         if let Some(party) = self.party.as_mut() {
             party.invite = Some(raw.to_owned());
             party.joined_as = Some(name);
             party.copy = copy;
+            party.opening_copy = opening_copy;
             party.matching = matching;
+            party.resume_on_rejoin = resume;
+            party.reported.set(reported);
             if matching {
                 party.restart_matching();
             }
@@ -647,17 +680,10 @@ impl AppState {
                 if !still {
                     return;
                 }
-                let Some(previous) = state.party.as_ref() else {
-                    return;
-                };
-                let resume = previous.hosts_media().cloned();
-                let report = previous.reported.get();
                 if state.join_party(&invite, name, cx).is_ok()
                     && let Some(party) = state.party.as_mut()
                 {
                     party.rejoins = tries;
-                    party.resume_on_rejoin = resume;
-                    party.reported.set(report);
                 }
             });
         }));
@@ -834,8 +860,12 @@ impl AppState {
         cx.notify();
     }
 
-    /// Member: the player opened a new file, so the party's timeline applies again.
+    /// Member: the player opened a new file, so the party's timeline applies again. While the
+    /// host's next film is still being looked up here, the file is the one before it.
     pub fn party_reopened(&self) {
+        if self.playback.is_none() || self.pending_play.is_some() {
+            return;
+        }
         if let Some(party) = &self.party {
             party.send(Input::Reopened);
         }
@@ -958,7 +988,8 @@ impl AppState {
         match &play.stage {
             Stage::Waiting if ready => {
                 let services = self.services.clone()?;
-                let (job, mut receiver) = services.details(play.kind, play.film_id.clone());
+                let (job, mut receiver) =
+                    services.details_as(Priority::Selected, play.kind, play.film_id.clone());
                 let film_id = play.film_id.clone();
                 play.stage = Stage::Fetching {
                     _task: cx.spawn(async move |state, cx| {
@@ -1068,13 +1099,14 @@ impl AppState {
                 {
                     party.media = Some(media);
                     party.tell_copy();
+                    // First, so the report after it is about the file that stayed open.
+                    party.send(Input::Reopened);
                     let (state, position, duration) = party.report_for(party.told_blocked);
                     party.send(Input::Report {
                         state,
                         position,
                         duration,
                     });
-                    party.send(Input::Reopened);
                     cx.notify();
                     return;
                 }
@@ -1498,9 +1530,170 @@ mod tests {
         assert_eq!(party.copy().unwrap().offset.millis(), 1_300);
         assert_eq!(
             listens(&mut received),
-            [true],
-            "the new copy is matched afresh"
+            [true, true],
+            "matched afresh when it is chosen, and again once it plays"
         );
+    }
+
+    #[test]
+    fn a_copy_still_opening_is_not_given_the_match_of_the_one_before() {
+        let (mut party, mut received) = guest();
+        let (mine, other) = (copy_of("Film 720p WEB-DL"), copy_of("Film 480p"));
+        party.accept(mine.clone());
+        party.plays(Some(mine));
+        party.set_matching(true);
+        finds(&mut party, SoundMatch::Listening);
+        assert!(party.needs_sound());
+        party.accept(other.clone());
+        assert!(!party.needs_sound(), "the old copy is still what plays");
+        // The old copy's sound went on being compared under the new choice.
+        let found = SoundMatch::Matched(TimelineOffset::from_millis(1_300));
+        finds(&mut party, found);
+        assert_eq!(party.copy().unwrap().offset.millis(), 0);
+        let mut delayed = party.view.clone();
+        delayed.sound = found;
+        party.plays(Some(other));
+        party.show(delayed);
+        assert_eq!(party.copy().unwrap().offset.millis(), 0);
+        assert_eq!(told(&mut received).0, Some(0));
+        assert!(party.needs_sound());
+    }
+
+    #[test]
+    fn a_wait_that_ends_by_itself_is_one_to_pause() {
+        let (mut party, _received) = hosting();
+        party.media = Some(media());
+        assert!(!party.resumes_by_itself());
+        party.view.resumes = true;
+        assert!(party.resumes_by_itself());
+        let (mut party, _received) = guest();
+        party.view.gate = Some(Gate::Waiting(2));
+        assert!(party.resumes_by_itself());
+        party.view.link = Link::Ended(EndReason::Reconnecting);
+        assert!(!party.resumes_by_itself(), "controls are local again");
+    }
+
+    #[derive(Clone, Debug)]
+    enum Op {
+        /// The host moves to another release.
+        Host(usize),
+        Choose(usize),
+        /// The copy chosen last opens.
+        Open,
+        ByHand(i32),
+        Automatic(bool),
+        /// The service matches what it has been hearing.
+        Find,
+        /// The oldest view still on its way arrives.
+        Deliver,
+    }
+
+    fn any_op() -> impl proptest::strategy::Strategy<Value = Op> {
+        use proptest::prelude::*;
+        prop_oneof![
+            1 => (0..2usize).prop_map(Op::Host),
+            3 => (0..3usize).prop_map(Op::Choose),
+            4 => Just(Op::Open),
+            2 => (-5_000..5_000i32).prop_map(Op::ByHand),
+            2 => any::<bool>().prop_map(Op::Automatic),
+            4 => Just(Op::Find),
+            5 => Just(Op::Deliver),
+        ]
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig {
+            failure_persistence: None,
+            ..Default::default()
+        })]
+
+        /// However late a match arrives, it moves only the pair of copies it was heard in, and
+        /// never one set by hand.
+        #[test]
+        fn late_matches_never_move_another_copy_or_a_manual_offset(
+            ops in proptest::collection::vec(any_op(), 1..60),
+        ) {
+            let hosts = |index: usize| {
+                let mut media = media();
+                media.release.label = format!("Film {index} 1080p");
+                media
+            };
+            let copies = ["Film 720p WEB-DL", "Film 480p", "Film 576p"].map(copy_of);
+            let offset_of = |host: usize, copy: usize| (host * 10 + copy + 1) as i32 * 10_000;
+            let (mut party, mut received) = guest();
+            party.media = Some(hosts(0));
+            let (mut host, mut chosen) = (0, 0);
+            let mut plays: Option<(usize, usize)> = None;
+            let mut by_hand: Option<i32> = None;
+            let mut service = party.view.clone();
+            let mut late = std::collections::VecDeque::new();
+            for op in ops {
+                match op {
+                    Op::Host(next) if next != host => {
+                        host = next;
+                        party.media = Some(hosts(next));
+                        (plays, by_hand) = (None, None);
+                        service.sound = SoundMatch::Listening;
+                    }
+                    Op::Host(_) => {}
+                    Op::Choose(copy) => {
+                        if party.copy().is_none_or(|held| held.mine != copies[copy]) {
+                            by_hand = None;
+                        }
+                        chosen = copy;
+                        party.accept(copies[copy].clone());
+                    }
+                    Op::Open => {
+                        party.plays(Some(copies[chosen].clone()));
+                        plays = party.copy().map(|_| (host, chosen));
+                    }
+                    Op::ByHand(millis) => {
+                        if let Some(copy) = party.copy.as_mut().filter(|copy| copy.host == hosts(host)) {
+                            copy.offset = TimelineOffset::from_millis(millis);
+                            copy.by_hand = true;
+                            by_hand = Some(millis);
+                        }
+                    }
+                    Op::Automatic(on) => {
+                        party.set_matching(on);
+                        if on {
+                            by_hand = None;
+                        }
+                    }
+                    Op::Find => {
+                        if let Some((host, copy)) = plays.filter(|_| party.needs_sound()) {
+                            service.sound = SoundMatch::Matched(TimelineOffset::from_millis(
+                                offset_of(host, copy),
+                            ));
+                            late.push_back(service.clone());
+                        }
+                    }
+                    Op::Deliver => {
+                        if let Some(view) = late.pop_front() {
+                            party.show(view);
+                        }
+                    }
+                }
+                while let Ok(input) = received.try_recv() {
+                    if let Input::Listen { on, epoch } = input {
+                        service.sound_epoch = epoch;
+                        service.sound = if on { SoundMatch::Listening } else { SoundMatch::Off };
+                        late.push_back(service.clone());
+                    }
+                }
+                let Some(copy) = party.copy() else { continue };
+                let offset = copy.offset.millis();
+                let own = copies.iter().position(|known| *known == copy.mine).unwrap();
+                match by_hand {
+                    Some(millis) => proptest::prop_assert_eq!(offset, millis),
+                    None => proptest::prop_assert!(
+                        // An offset once set by hand may stand until a match replaces it.
+                        offset.abs() < 10_000 || offset == offset_of(host, own),
+                        "copy {own} was given {offset}"
+                    ),
+                }
+            }
+        }
     }
 
     #[test]

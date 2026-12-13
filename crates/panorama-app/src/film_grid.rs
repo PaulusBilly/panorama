@@ -91,7 +91,7 @@ pub trait GridHost: Sized + 'static {
         cx: &mut Context<Self>,
     );
     /// The pointer entered card `index`.
-    fn hover_card(&mut self, _index: usize, _cx: &mut Context<Self>) {}
+    fn hover_card(&mut self, _index: usize, _window: &Window, _cx: &mut Context<Self>) {}
     fn open_film(&mut self, film: FilmDetails, window: &mut Window, cx: &mut Context<Self>);
     /// Open from a clicked preview, for hosts that can hold still while its artwork grows.
     fn zoom_film(
@@ -154,7 +154,7 @@ impl FilmGrid {
                 .and_then(|index| self.films.get(index))
                 .map_or(SourceQuality::Unasked, |film| {
                     let id = crate::source_lookup::sources_id(film.kind, &film.id);
-                    SourceQuality::of(state.source_lookups.get(&id))
+                    SourceQuality::of(state.source_lookups.get(film.kind, &id))
                 });
         let found = matches!(self.quality, SourceQuality::Found(_));
         self.quality_for = index.map(|index| match self.quality_for {
@@ -437,6 +437,7 @@ impl FilmGrid {
             && let Some(index) = wanted
             && self.handed != Some(index)
             && let (Some(services), Some(film)) = (services, self.films.get(index))
+            && (self.capture_trailer || services.performance.decision().trailers)
         {
             let full = grid.width * (1.0 + LIFT);
             self.trailer = Some((

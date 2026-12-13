@@ -27,8 +27,10 @@ pub enum MpvError {
     Demuxer,
     /// No usable audio or video was found.
     NothingToPlay,
-    /// An audio or video output failed.
+    /// An audio output failed.
     Output,
+    /// The video output could not be opened, so no picture can be drawn.
+    VideoOutput,
     /// Initialization or another runtime operation failed.
     Runtime,
     /// The player is closing or its command receiver has gone away.
@@ -51,7 +53,8 @@ impl MpvError {
             -11..=-8 => Self::Property,
             -12 => Self::Command,
             -13 => Self::Loading,
-            -15..=-14 => Self::Output,
+            -14 => Self::Output,
+            -15 => Self::VideoOutput,
             -16 => Self::NothingToPlay,
             -17 => Self::Demuxer,
             _ => Self::Runtime,
@@ -75,6 +78,7 @@ impl fmt::Display for MpvError {
             Self::Demuxer => "Unable to read media.",
             Self::NothingToPlay => "No playable media was found.",
             Self::Output => "Playback output failed.",
+            Self::VideoOutput => "Video output failed.",
             Self::Runtime => "Playback runtime failed.",
             Self::Closed => "The player is closed.",
             Self::EventsTaken => "The player event receiver was already taken.",
@@ -109,7 +113,8 @@ mod tests {
             assert!(!text.contains("127.0.0.1"));
         }
         assert_eq!(MpvError::from_code(-13), MpvError::Loading);
-        assert_eq!(MpvError::from_code(-15), MpvError::Output);
+        assert_eq!(MpvError::from_code(-14), MpvError::Output);
+        assert_eq!(MpvError::from_code(-15), MpvError::VideoOutput);
         assert_eq!(MpvError::from_code(-17), MpvError::Demuxer);
         assert!(check(0).is_ok());
     }

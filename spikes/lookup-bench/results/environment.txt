@@ -1,0 +1,25 @@
+2026-12-12 14:38 UTC
+Apple M2
+rustc 1.99.0 (b940084d7 2026-09-28)
+d90dc496bd126151d580c4156cb38ccbfad64dc8047c2f404ca458322b098901  crates/panorama-core/src/stremio/dns.rs
+55a2a9f5e1de0530ec53a34feed33f70ec4339abe9d0baffd620fe5514848093  crates/panorama-core/src/stremio/dns/tests.rs
+afd4c6c8e04a403a44e2fb00545bcda3542037f9a83a839234d930fd3cd8fcd5  crates/panorama-app/src/source_lookup.rs
+b099c0ff63eb3eec03bfd0e8e7ae00909ab3a880505c2d9f7c8110899057e4cd  crates/panorama-app/src/source_lookup/tests.rs
+85ab85789e555328ba0127b11629a1efb2b11f9eecd7be69d8e41a6dad77d151  crates/panorama-core/src/addons/types.rs
+stripped binary, none added: 4008760 B
+stripped binary, hickory added: 6009600 B
+stripped binary, moka added: 4446024 B
+new crates for hickory-resolver: array-const-fn-init crossbeam-channel hickory-net hickory-proto hickory-resolver moka prefix-trie tagptr
+new crates for moka: crossbeam-channel moka tagptr
+dns run 1: load before { 4.49 4.99 4.97 }
+dns run 1: load after { 2.86 3.11 3.91 }, other build at the end: no, peak memory 30.9 MiB
+dns run 2: load before { 2.86 3.11 3.91 }
+dns run 2: load after { 7.86 6.09 4.76 }, other build at the end: no, peak memory 30.4 MiB
+dns run 3: load before { 7.86 6.09 4.76 }
+dns run 3: load after { 2.98 3.28 3.77 }, other build at the end: no, peak memory 31.0 MiB
+cache run 1: load before { 3.40 3.37 3.76 }
+cache run 1: load after { 3.18 3.32 3.73 }, other build at the end: no, peak memory 29.4 MiB
+cache run 2: load before { 3.18 3.32 3.73 }
+cache run 2: load after { 3.18 3.31 3.72 }, other build at the end: no, peak memory 28.9 MiB
+cache run 3: load before { 3.18 3.31 3.72 }
+cache run 3: load after { 3.11 3.28 3.70 }, other build at the end: no, peak memory 31.5 MiB

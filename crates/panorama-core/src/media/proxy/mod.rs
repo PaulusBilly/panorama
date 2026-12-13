@@ -1,7 +1,9 @@
 //! Loopback proxy and lifecycle.
 
+mod adaptive;
 mod download;
 mod events;
+mod pace;
 mod probe;
 mod scheduler;
 mod server;
@@ -12,7 +14,7 @@ use super::{
     cache::{CacheStats, MediaCache, MediaCacheOptions},
     fetch::{HttpMediaFetch, MediaFetch, MediaResolver, MediaSource},
     lock,
-    policy::BufferingSample,
+    policy::{BufferingSample, MAX_PARALLEL},
     token,
 };
 pub use events::{EventSink, MediaProxyEvent, ProbeResult};
@@ -27,6 +29,32 @@ use tokio::{sync::watch, task::JoinHandle};
 /// Range size: 2 MiB.
 pub const CHUNK_BYTES: u64 = 2 * 1_048_576;
 
+/// How the proxy requests a ranged source upstream.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HttpTransfer {
+    /// One request per 2 MiB chunk, several in parallel, with a long read-ahead window.
+    #[default]
+    Chunked,
+    /// Long sequential requests that each fill many chunks: a short parallel burst after
+    /// an open or seek, one connection while the buffer is healthy, none once it is
+    /// full. Selected with `PANORAMA_HTTP_TRANSPORT=adaptive`.
+    Adaptive,
+}
+
+impl HttpTransfer {
+    /// `adaptive` or `chunked`, for diagnostics.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Chunked => "chunked",
+            Self::Adaptive => "adaptive",
+        }
+    }
+}
+
+/// Memory budget of the adaptive transfer. It reads just behind its single stream, so
+/// completed chunks are read back from the disk cache rather than held in memory.
+pub const ADAPTIVE_MEMORY_BYTES: u64 = 32 * 1_048_576;
+
 /// Proxy cache, policy and timeout configuration.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProxyOptions {
@@ -38,6 +66,24 @@ pub struct ProxyOptions {
     pub adaptive: bool,
     /// Deadline for draining accepted connections before aborting them.
     pub shutdown_timeout: Duration,
+    /// Upstream request pattern; the measured-buffering switch above applies to `Chunked`.
+    pub transfer: HttpTransfer,
+    /// Slow downloads toward the playback rate while the player has plenty buffered. Off unless
+    /// `PANORAMA_PACE_MEDIA=1`: measured, it did not lower a game's latency, see
+    /// `NETWORK_SCHEDULING.md`.
+    pub paced: bool,
+    /// Most requests to one source at once, one to four, beside the one that opens it.
+    pub connections: usize,
+}
+impl ProxyOptions {
+    /// Selects the upstream request pattern with the memory budget it is tuned for.
+    pub fn with_transfer(mut self, transfer: HttpTransfer) -> Self {
+        self.transfer = transfer;
+        if transfer == HttpTransfer::Adaptive {
+            self.cache.max_memory_bytes = self.cache.max_memory_bytes.min(ADAPTIVE_MEMORY_BYTES);
+        }
+        self
+    }
 }
 impl Default for ProxyOptions {
     fn default() -> Self {
@@ -51,6 +97,9 @@ impl Default for ProxyOptions {
             stall_timeout: Duration::from_secs(8),
             adaptive: std::env::var("PANORAMA_ADAPTIVE_BUFFERING").as_deref() != Ok("0"),
             shutdown_timeout: Duration::from_millis(250),
+            transfer: HttpTransfer::Chunked,
+            paced: std::env::var("PANORAMA_PACE_MEDIA").as_deref() == Ok("1"),
+            connections: MAX_PARALLEL,
         }
     }
 }
@@ -78,6 +127,8 @@ pub struct MediaProxyStats {
     pub cache: CacheStats,
     /// Terminal sanitized session failure.
     pub error: Option<MediaError>,
+    /// Upstream request pattern in use.
+    pub transfer: HttpTransfer,
 }
 
 /// Warm-up status for one source.

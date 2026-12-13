@@ -11,7 +11,7 @@ use std::{
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 type Context = *mut c_void;
@@ -35,6 +35,9 @@ const PARAM_SW_POINTER: c_int = 20;
 const UPDATE_FRAME: u64 = 1;
 /// Longest wait between checks for mpv events while no frame is due.
 const POLL: Duration = Duration::from_millis(40);
+/// How long drawn frames may go untaken before the clip pauses. The interface takes each one as
+/// it draws, so this only passes while the window is minimized or out of sight.
+const UNSEEN: Duration = Duration::from_secs(1);
 /// Largest frame drawn; previews are small, and memory and CPU scale with the area.
 pub const MAX_CLIP_WIDTH: u32 = 1920;
 pub const MAX_CLIP_HEIGHT: u32 = 1080;
@@ -90,6 +93,8 @@ struct Shared {
     stop: AtomicBool,
     /// Asks a clip started paused to play.
     resume: AtomicBool,
+    /// Paused because no one takes its frames.
+    asleep: AtomicBool,
     state: AtomicU8,
     latest: Mutex<Option<ClipFrame>>,
     /// The drawn size, width in the high half; changeable while playing.
@@ -126,9 +131,14 @@ pub struct Clip {
 }
 
 impl Clip {
-    /// The newest frame since the last call, if one was drawn.
+    /// The newest frame since the last call, if one was drawn. A clip whose frames nobody takes
+    /// pauses until the next call.
     pub fn take_frame(&self) -> Option<ClipFrame> {
-        self.shared.latest.lock().ok()?.take()
+        let frame = self.shared.latest.lock().ok()?.take();
+        if self.shared.asleep.load(Ordering::Acquire) {
+            self.shared.signal();
+        }
+        frame
     }
 
     /// Plays a clip that was started paused.
@@ -226,6 +236,7 @@ pub(crate) fn start(
     let shared = Arc::new(Shared {
         stop: AtomicBool::new(false),
         resume: AtomicBool::new(false),
+        asleep: AtomicBool::new(false),
         state: AtomicU8::new(ClipState::Loading as u8),
         latest: Mutex::new(None),
         size: AtomicU64::new(pack((width, height))),
@@ -342,7 +353,7 @@ fn run(
     // SAFETY: `shared` outlives the context: it is freed below, before this frame returns.
     unsafe { (render.set_update)(context, Some(on_update), callback_data) };
 
-    let result = play(&client, render, context, url, from, shared);
+    let result = play(&client, render, context, url, from, paused, shared);
 
     // SAFETY: The render context must be freed before the handle is destroyed; nothing calls
     // the update callback after this returns.
@@ -357,6 +368,7 @@ fn play(
     context: Context,
     url: &str,
     from: Option<f64>,
+    mut held: bool,
     shared: &Shared,
 ) -> Result<(), MpvError> {
     let mut load = vec!["loadfile".to_owned(), url.to_owned(), "replace".to_owned()];
@@ -367,6 +379,7 @@ fn play(
     client.command(&load)?;
     let format = cstring("bgr0")?;
     let mut block: c_int = 0;
+    let mut taken = Instant::now();
     while !shared.stop.load(Ordering::Acquire) {
         if let Ok(due) = shared.due.lock() {
             let (mut due, _) = shared
@@ -378,7 +391,12 @@ fn play(
         if shared.stop.load(Ordering::Acquire) {
             break;
         }
-        if shared.resume.swap(false, Ordering::AcqRel) {
+        let untaken = shared.latest.lock().is_ok_and(|latest| latest.is_some());
+        let resume = shared.resume.swap(false, Ordering::AcqRel);
+        let woken = (resume || !untaken) && shared.asleep.swap(false, Ordering::AcqRel);
+        if resume || woken {
+            held = false;
+            taken = Instant::now();
             client.set("pause", &mut crate::PropertyValue::Bool(false))?;
         }
         if drain_events(client, shared) {
@@ -389,6 +407,11 @@ fn play(
         let flags = unsafe { (render.update)(context) };
         if flags & UPDATE_FRAME == 0 {
             continue;
+        }
+        if held || !untaken {
+            taken = Instant::now();
+        } else if taken.elapsed() >= UNSEEN && !shared.asleep.swap(true, Ordering::AcqRel) {
+            client.set("pause", &mut crate::PropertyValue::Bool(true))?;
         }
         let (width, height) = unpack(shared.size.load(Ordering::Acquire));
         let mut size = [width as c_int, height as c_int];

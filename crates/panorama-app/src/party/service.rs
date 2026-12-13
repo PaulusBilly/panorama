@@ -2,7 +2,10 @@
 //! session; each connection has a reader task and a writer task. The GPUI side talks to it
 //! through [`Input`] and hears back through [`Event`]. Dropping the inputs leaves the party.
 use super::{EndReason, InviteLink, Link, PartySync, PartyView, Role, RosterRow, trace};
-use crate::playback::host::Command;
+use crate::playback::{
+    host::Command,
+    report::{self, Reports},
+};
 use futures::channel::mpsc as gpui_mpsc;
 use panorama_core::{
     party::{
@@ -117,8 +120,9 @@ pub(super) fn host(
     name: String,
     settings: HostSettings,
     sync: PartySync,
+    reports: Reports,
 ) -> Spawned {
-    spawn(runtime, move |inputs, events| async move {
+    spawn(runtime, reports, move |inputs, events| async move {
         Host::run(store, name, settings, sync, inputs, events).await
     })
 }
@@ -129,13 +133,14 @@ pub(super) fn member(
     name: String,
     invite: Invite,
     sync: PartySync,
+    reports: Reports,
 ) -> Spawned {
-    spawn(runtime, move |inputs, events| async move {
+    spawn(runtime, reports, move |inputs, events| async move {
         run_member(store, name, invite, sync, inputs, events).await
     })
 }
 
-fn spawn<F, Fut>(runtime: &Handle, run: F) -> Spawned
+fn spawn<F, Fut>(runtime: &Handle, reports: Reports, run: F) -> Spawned
 where
     F: FnOnce(UnboundedReceiver<Input>, Events) -> Fut,
     Fut: Future<Output = ()> + Send + 'static,
@@ -144,7 +149,7 @@ where
     let (sender, events) = gpui_mpsc::unbounded();
     // Not a `Job`: leaving must not cut the goodbye short, and the task ends by itself once
     // the inputs close.
-    let task = runtime.spawn(run(receiver, Events::new(sender)));
+    let task = runtime.spawn(run(receiver, Events::new(sender, reports)));
     Spawned {
         inputs,
         events,
@@ -156,12 +161,14 @@ where
 struct Events {
     sender: gpui_mpsc::UnboundedSender<Event>,
     shown: Option<PartyView>,
+    reports: Reports,
 }
 
 impl Events {
-    fn new(sender: gpui_mpsc::UnboundedSender<Event>) -> Self {
+    fn new(sender: gpui_mpsc::UnboundedSender<Event>, reports: Reports) -> Self {
         Self {
             sender,
+            reports,
             shown: None,
         }
     }
@@ -463,6 +470,7 @@ impl Host {
                 _ = tick.tick() => {
                     host.handle(HostInput::Tick);
                     host.refresh_paths();
+                    host.report();
                     host.closing.retain(|writer| !writer.is_finished());
                 }
             }
@@ -581,6 +589,7 @@ impl Host {
         }
         self.view.gate = Some(self.session.gate());
         self.view.wants_sound = self.session.wants_sound();
+        self.view.resumes = self.session.resumes_by_itself();
         for conn in stalled_peers {
             if self.peers.contains_key(&conn) {
                 self.drop_peer(conn);
@@ -611,6 +620,13 @@ impl Host {
             .map(|member| RosterRow { member, path: None })
             .collect();
         self.refresh_paths();
+    }
+
+    fn report(&self) {
+        let guests = self.view.roster.iter().filter(|row| !row.member.is_host);
+        self.events
+            .reports
+            .party(report::Party::new(true, guests.map(|row| row.path)));
     }
 
     fn refresh_paths(&mut self) {
@@ -701,6 +717,10 @@ async fn run_member(
                 for row in &mut member.view.roster {
                     row.path = if row.member.is_host { kind } else { None };
                 }
+                member.events.reports.party(report::Party {
+                    drift: member.session.drift(),
+                    ..report::Party::new(false, [kind])
+                });
             }
         }
         member.events.view(&member.view);

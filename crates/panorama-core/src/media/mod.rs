@@ -1,6 +1,7 @@
 //! Loopback media transport.
 
 pub mod cache;
+pub mod direct;
 pub mod fetch;
 pub mod policy;
 pub mod proxy;

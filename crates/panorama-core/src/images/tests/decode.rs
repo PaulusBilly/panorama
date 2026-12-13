@@ -110,3 +110,62 @@ fn jpeg_checks_sof_headers_after_entropy_coded_scans() {
         ImageError::TooLarge
     );
 }
+
+fn resized(image: &DynamicImage, width: u32, height: u32) -> DecodedImage {
+    let target = ImageTarget {
+        max_width: width,
+        max_height: height,
+    };
+    super::super::decode::resize(image, target).unwrap()
+}
+
+#[test]
+fn every_pixel_layout_shrinks_to_rgba_inside_its_bounds() {
+    let source = RgbaImage::from_pixel(300, 200, Rgba([90, 90, 90, 255]));
+    let source = DynamicImage::ImageRgba8(source);
+    for image in [
+        source.clone(),
+        source.to_rgb8().into(),
+        source.to_luma8().into(),
+        source.to_luma_alpha8().into(),
+        source.to_rgb16().into(),
+        source.to_rgba16().into(),
+    ] {
+        let small = resized(&image, 64, 64);
+        assert_eq!((small.width, small.height), (64, 43));
+        assert_eq!(small.rgba, [90, 90, 90, 255].repeat(64 * 43));
+        // Never enlarged.
+        assert_eq!(resized(&image, 4096, 4096).width, 300);
+    }
+    let sliver = DynamicImage::new_rgb8(4096, 1);
+    assert_eq!(
+        (
+            resized(&sliver, 64, 64).width,
+            resized(&sliver, 64, 64).height
+        ),
+        (64, 1)
+    );
+}
+
+#[test]
+fn shrinking_keeps_fine_detail() {
+    // Stripes three pixels wide, shown at 70% as a card's artwork is. The old triangle filter
+    // left them 78% of their contrast.
+    let stripes = image::RgbImage::from_fn(600, 60, |x, _| {
+        image::Rgb([if x / 3 % 2 == 0 { 220 } else { 40 }; 3])
+    });
+    let small = resized(&stripes.into(), 420, 60);
+    let row = &small.rgba[(small.width * 4 * 10) as usize..][..small.width as usize * 4];
+    let levels: Vec<_> = row
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| f64::from(p[0]))
+        .collect();
+    let mean = levels.iter().sum::<f64>() / levels.len() as f64;
+    let spread = |values: &[f64]| {
+        (values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64).sqrt()
+    };
+    let kept = spread(&levels) / 90.0;
+    assert!(kept > 0.85, "kept {kept:.2} of the contrast");
+}
