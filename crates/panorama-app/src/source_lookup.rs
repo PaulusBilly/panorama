@@ -1,4 +1,4 @@
-//! One lookup per video, shared by the hover prefetch, the film page and a play started from
+//! One lookup per video, shared by the film page and a play started from
 //! Home or Search, so each joins the request already running instead of asking the addons
 //! again. Lookups belong to the account and addons they were asked with: any change to either
 //! forgets them all, and a late answer from a forgotten lookup is dropped.
@@ -46,11 +46,9 @@ pub struct SourceLookup {
     failure: Option<FailureKind>,
     /// No installed addon answers for this video, as before the account's addons arrive.
     unanswerable: bool,
-    /// Opened as a film page, so it finishes on its own; one only a hover started or a play is
-    /// waiting on stops once that moves on.
+    /// Opened as a film page, so it finishes on its own; one only a play is waiting on stops
+    /// once that moves on.
     kept: bool,
-    /// Started by a hover that nothing chosen has joined yet.
-    hovered: bool,
     token: u64,
     started: Instant,
     first_answer: Option<Duration>,
@@ -156,11 +154,6 @@ impl SourceLookups {
         })
     }
 
-    /// Background lookups run one at a time: AIOStreams takes seconds and a pause costs a request.
-    fn busy(&self) -> bool {
-        self.films.values().any(|lookup| !lookup.finished)
-    }
-
     /// Starts a lookup under `key` with `start` unless a reusable one exists, or `again` asks
     /// afresh. Consumers following a replaced lookup follow the new one. Returns whether it
     /// started one.
@@ -211,7 +204,6 @@ impl SourceLookups {
                 failure: None,
                 unanswerable: false,
                 kept,
-                hovered: false,
                 token,
                 started: now,
                 first_answer: None,
@@ -316,43 +308,6 @@ impl SourceLookups {
         });
     }
 
-    /// Starts a hovered film's lookup under `key` with `start`, unless it can be reused or
-    /// something chosen is being looked up. At most one hover's runs: another film's is stopped
-    /// for it only if `replace`. False when that is what stands in the way.
-    fn hover(
-        &mut self,
-        key: LookupKey,
-        replace: bool,
-        now: Instant,
-        start: impl FnOnce(u64) -> Task<()>,
-    ) -> bool {
-        if self.fresh(&key, now, FRESH) {
-            return true;
-        }
-        if !replace && self.films.values().any(|l| l.hovered && !l.finished) {
-            return false;
-        }
-        self.films.retain(|_, l| !l.hovered || l.finished);
-        if !self.busy() {
-            self.ensure(key.clone(), false, FRESH, false, now, start);
-            if let Some(lookup) = self.films.get_mut(&key) {
-                lookup.hovered = true;
-            }
-        }
-        true
-    }
-
-    /// The user chose `key`: a hover's lookup for it is theirs now, and one for anything else
-    /// stops. Returns whether a hover's was taken over.
-    fn choose(&mut self, key: &LookupKey) -> bool {
-        let taken = self
-            .films
-            .get_mut(key)
-            .is_some_and(|lookup| std::mem::take(&mut lookup.hovered));
-        self.films.retain(|_, l| !l.hovered || l.finished);
-        taken
-    }
-
     /// Forgets every lookup, stopping those still running: the account or its addons changed.
     /// Returns the consumers still waiting, told to discard what they had, to follow a fresh
     /// lookup under the same key.
@@ -416,38 +371,6 @@ impl AppState {
         self.start_sources(key, false, FRESH, true, FixtureSources::default(), cx);
     }
 
-    /// A hovered film's, at the lowest priority and only while nothing chosen is being looked
-    /// up. At most one runs: another film's is given up for it only if `replace`. False when
-    /// that is what stands in the way.
-    pub fn hover_sources(
-        &mut self,
-        kind: Kind,
-        id: &str,
-        replace: bool,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(services) = self.services.clone() else {
-            return true;
-        };
-        let key = (kind, sources_id(kind, id));
-        let class = (services.network).class(panorama_core::net::Priority::Speculative);
-        let addons = self.installed.clone();
-        let (task_key, task_class) = (key.clone(), class.clone());
-        let mut started = false;
-        let settled = self
-            .source_lookups
-            .hover(key, replace, Instant::now(), |token| {
-                started = true;
-                let fixture = FixtureSources::default();
-                lookup_task(services, addons, task_key, token, fixture, task_class, cx)
-            });
-        if started {
-            self.hover_class = Some(class);
-            cx.notify();
-        }
-        settled
-    }
-
     /// Joins or starts the lookup a play waits on, and follows it. `None` without services.
     pub(crate) fn follow_sources(
         &mut self,
@@ -497,11 +420,6 @@ impl AppState {
         let Some(services) = self.services.clone() else {
             return;
         };
-        if self.source_lookups.choose(&key)
-            && let Some(class) = self.hover_class.take()
-        {
-            class.raise(panorama_core::net::Priority::Selected);
-        }
         let class = services
             .network
             .class(panorama_core::net::Priority::Selected);

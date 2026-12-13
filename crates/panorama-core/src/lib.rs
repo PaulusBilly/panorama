@@ -1,6 +1,7 @@
 pub mod addons;
 pub mod credits;
 pub mod discord;
+pub mod http;
 pub mod images;
 pub mod media;
 pub mod mubi;

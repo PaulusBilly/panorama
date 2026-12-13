@@ -78,8 +78,7 @@ pub struct CreditsClient {
 
 impl CreditsClient {
     pub fn new() -> Result<Self, CreditsError> {
-        let http = reqwest::Client::builder()
-            .use_rustls_tls()
+        let http = crate::http::builder()
             .https_only(true)
             .referer(false)
             .user_agent(USER_AGENT)

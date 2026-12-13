@@ -84,8 +84,7 @@ pub(super) struct Relay {
 
 impl Relay {
     pub(super) async fn start(class: Class) -> Option<Arc<Self>> {
-        let http = reqwest::Client::builder()
-            .use_rustls_tls()
+        let http = crate::http::builder()
             .https_only(true)
             .referer(false)
             .timeout(SEGMENT_TIMEOUT)

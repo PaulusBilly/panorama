@@ -198,7 +198,7 @@ async fn deliver(
 }
 
 fn client() -> Option<reqwest::Client> {
-    reqwest::Client::builder()
+    panorama_core::http::builder()
         .timeout(TIMEOUT)
         // A report goes to the address this build was given or nowhere.
         .redirect(reqwest::redirect::Policy::none())

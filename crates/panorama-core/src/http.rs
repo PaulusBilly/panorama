@@ -1,0 +1,61 @@
+//! What every HTTPS client Panorama builds shares with a browser: certificates are checked by
+//! the operating system, so a root the machine trusts (an antivirus that inspects HTTPS, a
+//! company or school network) is trusted here too, and the system's proxy settings are
+//! followed unless a client opts out.
+
+use std::sync::{Arc, OnceLock};
+
+use rustls_platform_verifier::BuilderVerifierExt;
+
+/// Sent to addons and the Stremio API, which see one from every other client.
+pub const USER_AGENT: &str = concat!("Panorama/", env!("CARGO_PKG_VERSION"));
+
+/// The TLS setup trusting what the operating system trusts, built once. `None` when the
+/// system's verifier can't start; the bundled roots are used then.
+fn system_tls() -> Option<rustls::ClientConfig> {
+    static CONFIG: OnceLock<Option<rustls::ClientConfig>> = OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let mut config = rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .ok()?
+                .with_platform_verifier()
+                .ok()?
+                .with_no_client_auth();
+            // reqwest offers this itself only for a setup it builds; HTTP/2 isn't compiled in.
+            config.alpn_protocols = vec![b"http/1.1".to_vec()];
+            Some(config)
+        })
+        .clone()
+}
+
+/// `builder` checking certificates with the operating system. Applied where a production
+/// client is built, after any test has had its chance to add its own root instead.
+pub fn with_system_tls(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    match system_tls() {
+        Some(config) => builder.use_preconfigured_tls(config),
+        None => builder.use_rustls_tls(),
+    }
+}
+
+/// A client builder with the operating system's certificate checks.
+pub fn builder() -> reqwest::ClientBuilder {
+    with_system_tls(reqwest::Client::builder())
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    #[ignore = "reaches the internet"]
+    async fn a_public_site_verifies_against_the_system_store() {
+        let client = super::builder().build().unwrap();
+        let response = client.get("https://www.cloudflare.com/").send().await;
+        assert!(response.is_ok(), "{response:?}");
+    }
+
+    #[test]
+    fn the_system_verifier_starts() {
+        assert!(super::system_tls().is_some());
+    }
+}

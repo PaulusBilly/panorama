@@ -81,10 +81,8 @@ pub struct AppState {
     /// The card a film page just shrank onto.
     pub quiet: Option<crate::zoom::Quiet>,
     pub capacity: Option<crate::playback::health::Capacity>,
-    /// Source lookups by film, reused between the hover prefetch and the film page.
+    /// Source lookups by film, reused between a click, the film page and a play.
     pub source_lookups: crate::source_lookup::SourceLookups,
-    /// The priority of the latest lookup a hover started, raised if its film is chosen.
-    pub hover_class: Option<panorama_core::net::Class>,
     /// The film whose lookup feeds `streams`; a prefetch must not overwrite an open Player's.
     pub streams_for: Option<crate::source_lookup::LookupKey>,
     /// Films warmed ahead of a click.
@@ -126,11 +124,21 @@ pub struct AppState {
     device: Option<Task<()>>,
 }
 
-/// How long after the addons arrive their servers are checked, so the check never competes
-/// with Home's first catalog and artwork.
-const HEALTH_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
-
 impl AppState {
+    /// The account or its addons changed, so an earlier check no longer describes them. It
+    /// is run again only if one already ran: servers are otherwise asked only from the Addons
+    /// screen, since the stream addon is shared by everyone on the account and nothing should
+    /// ping it in passing.
+    fn refresh_health(&mut self, cx: &mut Context<Self>) {
+        let checked = self.health.is_some() || !self.addon_health.is_empty();
+        self.health = None;
+        self.addon_health.clear();
+        self.stream_trouble = false;
+        if checked {
+            self.check_addons(std::time::Duration::ZERO, cx);
+        }
+    }
+
     pub(crate) fn checking_addons(&self) -> bool {
         self.health.is_some()
     }
@@ -208,7 +216,6 @@ impl AppState {
             quiet: None,
             capacity: None,
             source_lookups: Default::default(),
-            hover_class: None,
             streams_for: None,
             prefetch: Default::default(),
             streams: None,
@@ -399,7 +406,7 @@ impl AppState {
                             && !matches!(state.account, Account::Authenticating | Account::Error(_))
                         {
                             state.load(false, cx);
-                            state.check_addons(HEALTH_AFTER, cx);
+                            state.refresh_health(cx);
                         }
                         cx.notify();
                     })
@@ -604,7 +611,7 @@ impl AppState {
                             state.installed = addons;
                             state.forget_sources(cx);
                             state.load(false, cx);
-                            state.check_addons(HEALTH_AFTER, cx);
+                            state.refresh_health(cx);
                         }
                         Err(kind) => state.account = Account::Error(account_error(kind).into()),
                     }

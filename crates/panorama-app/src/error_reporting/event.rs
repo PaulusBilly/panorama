@@ -68,6 +68,7 @@ impl Failure {
             cause: match kind {
                 FailureKind::Offline => "connection",
                 FailureKind::Network => "server error",
+                FailureKind::RateLimited => "rate limited",
                 FailureKind::Timeout => "timeout",
                 FailureKind::InvalidResponse => "invalid response",
                 FailureKind::TooLarge => "response too large",

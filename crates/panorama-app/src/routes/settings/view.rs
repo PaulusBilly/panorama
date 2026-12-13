@@ -277,6 +277,41 @@ fn dropped_text(dropped: panorama_mpv::DroppedFrames) -> String {
     }
 }
 
+/// Diagnostics rows for what went wrong reaching addons and the Stremio API, newest first:
+/// the cause the network gave, the host and when, so a friend can read out exactly that.
+fn connection_problems(
+    problems: &[panorama_core::stremio::ConnectionProblem],
+) -> Vec<(&'static str, String, String)> {
+    if problems.is_empty() {
+        return vec![(
+            "Addon connections",
+            "Problems reaching your addons show here, with the reason the network gave.".to_owned(),
+            "No problems".to_owned(),
+        )];
+    }
+    problems
+        .iter()
+        .enumerate()
+        .map(|(index, problem)| {
+            let time = chrono::DateTime::<chrono::Local>::from(problem.at).format("%H:%M:%S");
+            let repeats = if problem.count > 1 {
+                format!(", {} times", problem.count)
+            } else {
+                String::new()
+            };
+            (
+                if index == 0 {
+                    "Last connection problem"
+                } else {
+                    "Earlier problem"
+                },
+                format!("{}{repeats}. {}", problem.cause.text(), problem.host),
+                time.to_string(),
+            )
+        })
+        .collect()
+}
+
 /// Diagnostics rows about the computer: title, detail and value.
 fn facts(view: &performance::View) -> [(&'static str, String, String); 6] {
     let unknown = || "Not reported".to_owned();
@@ -793,9 +828,13 @@ impl Controls<'_, '_> {
             )
             .aria_expanded(report.is_some());
         let report = report.map(|report| self.report(report, copied));
+        let problems = connection_problems(&panorama_core::stremio::recent_problems());
         let mut page = div()
             .child(section("Connection", theme))
             .child(row(view, "Download speed", detail, test))
+            .children(problems.into_iter().map(|(title, detail, value)| {
+                row(view, title, detail, div().body().child(value))
+            }))
             .child(section("Playback", theme))
             .child(row(
                 view,
@@ -1062,6 +1101,27 @@ fn preview_footer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_problems_name_the_cause_and_host_newest_first() {
+        use panorama_core::stremio::{Cause, ConnectionProblem};
+        assert_eq!(connection_problems(&[])[0].2, "No problems");
+        let problem = |cause, count| ConnectionProblem {
+            host: "aiostreams.elfhosted.com".into(),
+            cause,
+            at: std::time::SystemTime::now(),
+            count,
+        };
+        let rows = connection_problems(&[problem(Cause::Reset, 3), problem(Cause::RateLimited, 1)]);
+        assert_eq!(rows[0].0, "Last connection problem");
+        assert_eq!(
+            rows[0].1,
+            "Connection cut off midway, 3 times. aiostreams.elfhosted.com"
+        );
+        assert_eq!(rows[1].0, "Earlier problem");
+        assert!(rows[1].1.starts_with("Too many requests"));
+    }
+
     #[test]
     fn automatic_explains_a_temporary_buffer_reduction() {
         let current = performance::Current::default();

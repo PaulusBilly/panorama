@@ -9,6 +9,8 @@ rust-version.workspace = true
 panorama-resize = { path = "../panorama-resize" }
 stremio-core.workspace = true
 reqwest.workspace = true
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
 tokio.workspace = true
 futures.workspace = true
 serde.workspace = true

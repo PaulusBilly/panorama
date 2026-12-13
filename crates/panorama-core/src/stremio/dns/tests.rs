@@ -116,7 +116,8 @@ pub(super) fn quick() -> Timing {
         budget: Duration::from_millis(800),
         down: Duration::from_secs(30),
         prefer: Duration::from_secs(30),
-        distrust: Duration::from_secs(30),
+        escalate: Duration::from_secs(30),
+        settle: Duration::ZERO,
     }
 }
 
@@ -124,12 +125,32 @@ fn dns(resolvers: Vec<String>, timing: Timing, calls: Arc<AtomicUsize>) -> Secur
     SecureDns::build(resolvers, timing, false, system(calls)).unwrap()
 }
 
+/// The secure lookup with the system behind it, as a host gets once escalated. Most tests
+/// here are about the secure lookup itself.
 async fn resolve(dns: &SecureDns, host: &str) -> Vec<IpAddr> {
-    dns.resolve(host.parse().unwrap())
+    ips(dns.secure_first(host.to_owned()).await.unwrap())
+}
+
+/// What a connection to `host` is given: the system's answer first.
+async fn lookup(dns: &SecureDns, host: &str) -> io::Result<Vec<IpAddr>> {
+    Ok(dns
+        .resolve(host.parse().unwrap())
         .await
-        .unwrap()
+        .map_err(|error| io::Error::other(error.to_string()))?
         .map(|address| address.ip())
-        .collect()
+        .collect())
+}
+
+fn ips(addresses: Vec<SocketAddr>) -> Vec<IpAddr> {
+    addresses.into_iter().map(|address| address.ip()).collect()
+}
+
+/// A system resolver that fails every lookup, as one that hides a host does.
+fn hidden(calls: Arc<AtomicUsize>) -> SystemLookup {
+    Arc::new(move |_| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        async { Err(io::Error::new(io::ErrorKind::NotFound, "hidden")) }.boxed()
+    })
 }
 
 fn ip(text: &str) -> IpAddr {
@@ -308,7 +329,7 @@ async fn a_host_without_secure_records_uses_the_system_resolver() {
 }
 
 #[tokio::test]
-async fn a_failed_connection_switches_the_host_to_the_system_resolver_and_back() {
+async fn hosts_are_looked_up_by_the_system_first_and_never_ask_the_resolvers() {
     let fixture = Fixture::start(
         Reply::After(Duration::ZERO, V4),
         Reply::After(Duration::ZERO, NONE),
@@ -320,22 +341,107 @@ async fn a_failed_connection_switches_the_host_to_the_system_resolver_and_back()
         Timing::default(),
         Arc::clone(&calls),
     );
-    assert_eq!(resolve(&dns, "addon.test").await, [ip("203.0.113.7")]);
+    assert_eq!(lookup(&dns, "addon.test").await.unwrap(), [ip(SYSTEM)]);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.requests(), 0);
+}
+
+#[tokio::test]
+async fn a_host_the_system_hides_is_looked_up_securely() {
+    let fixture = Fixture::start(
+        Reply::After(Duration::ZERO, V4),
+        Reply::After(Duration::ZERO, NONE),
+    )
+    .await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let dns = SecureDns::build(
+        vec![fixture.url.clone()],
+        Timing::default(),
+        false,
+        hidden(Arc::clone(&calls)),
+    )
+    .unwrap();
+    assert_eq!(
+        lookup(&dns, "addon.test").await.unwrap(),
+        [ip("203.0.113.7")]
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    // Nobody finds it: the system's own failure is what the connection reports.
+    fixture.now(
+        Reply::After(Duration::ZERO, NONE),
+        Reply::After(Duration::ZERO, NONE),
+    );
+    let error = lookup(&dns, "other.test").await.unwrap_err();
+    assert!(error.to_string().contains("hidden"), "{error}");
+}
+
+#[tokio::test]
+async fn a_failed_connection_switches_the_host_to_the_secure_lookup_and_back() {
+    let fixture = Fixture::start(
+        Reply::After(Duration::ZERO, V4),
+        Reply::After(Duration::ZERO, NONE),
+    )
+    .await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let timing = Timing {
+        settle: Duration::ZERO,
+        ..Timing::default()
+    };
+    let dns = dns(vec![fixture.url.clone()], timing, Arc::clone(&calls));
+    assert_eq!(lookup(&dns, "addon.test").await.unwrap(), [ip(SYSTEM)]);
+    // The system's address failed: the next connection gets the secure one.
     dns.connect_failed("addon.test");
-    assert_eq!(resolve(&dns, "addon.test").await, [ip(SYSTEM)]);
+    assert_eq!(
+        lookup(&dns, "addon.test").await.unwrap(),
+        [ip("203.0.113.7")]
+    );
+    assert_eq!(
+        lookup(&dns, "addon.test").await.unwrap(),
+        [ip("203.0.113.7")]
+    );
+    assert_eq!(fixture.requests(), 2, "the second is served from the cache");
+    // That failed too: back to the system, and the secure answer is forgotten.
     dns.connect_failed("addon.test");
-    assert_eq!(resolve(&dns, "addon.test").await, [ip("203.0.113.7")]);
+    assert_eq!(lookup(&dns, "addon.test").await.unwrap(), [ip(SYSTEM)]);
+    assert!(dns.cached("addon.test").is_none());
+    // An escalation runs out on its own.
     dns.connect_failed("addon.test");
     dns.lock()
-        .distrusted
+        .escalated
         .insert("addon.test".into(), Instant::now());
-    assert_eq!(resolve(&dns, "addon.test").await, [ip("203.0.113.7")]);
+    assert_eq!(lookup(&dns, "addon.test").await.unwrap(), [ip(SYSTEM)]);
+    // Other hosts are unaffected.
+    assert_eq!(lookup(&dns, "other.test").await.unwrap(), [ip(SYSTEM)]);
+}
+
+#[tokio::test]
+async fn failures_from_connections_opened_before_a_switch_do_not_undo_it() {
+    let fixture = Fixture::start(
+        Reply::After(Duration::ZERO, V4),
+        Reply::After(Duration::ZERO, NONE),
+    )
+    .await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let dns = dns(
+        vec![fixture.url.clone()],
+        Timing::default(),
+        Arc::clone(&calls),
+    );
+    // Three catalogs from one addon fail together on the system's address.
+    for _ in 0..3 {
+        dns.connect_failed("addon.test");
+    }
+    assert_eq!(
+        lookup(&dns, "addon.test").await.unwrap(),
+        [ip("203.0.113.7")]
+    );
+    // Once they have settled, a new failure switches it back.
+    dns.lock().switched.insert(
+        "addon.test".into(),
+        Instant::now() - Timing::default().settle,
+    );
     dns.connect_failed("addon.test");
-    assert_eq!(resolve(&dns, "addon.test").await, [ip(SYSTEM)]);
-    dns.connect_failed("addon.test");
-    // A host never resolved securely isn't affected.
-    dns.connect_failed("unknown.test");
-    assert!(dns.lock().distrusted.is_empty());
+    assert_eq!(lookup(&dns, "addon.test").await.unwrap(), [ip(SYSTEM)]);
 }
 
 const GARBAGE: &str = "not dns";

@@ -124,6 +124,9 @@ impl AddonTransport for CoreAddonTransport {
                                 EnvError::Fetch(message) if message == "request failed" => {
                                     FailureKind::Offline
                                 }
+                                EnvError::Fetch(message) if message == "HTTP status 429" => {
+                                    FailureKind::RateLimited
+                                }
                                 _ => FailureKind::Network,
                             })
                     },

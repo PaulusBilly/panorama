@@ -100,8 +100,7 @@ impl InviteService {
             _ => return Err(ServiceError::Unavailable),
         };
         let base = base.trim_end_matches('/').to_owned();
-        let http = reqwest::Client::builder()
-            .use_rustls_tls()
+        let http = crate::http::builder()
             .https_only(!local)
             .referer(false)
             .user_agent(USER_AGENT)

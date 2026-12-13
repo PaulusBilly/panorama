@@ -22,7 +22,7 @@ pub fn memory() -> Memory {
 const DOWNLOAD_BYTES: u64 = 10_000_000;
 
 pub(crate) async fn speed() -> Result<f64, ()> {
-    let client = reqwest::Client::builder()
+    let client = panorama_core::http::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(15))
         .build()

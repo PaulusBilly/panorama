@@ -38,7 +38,7 @@ fn drain(receiver: &mut (impl Stream<Item = StreamsEvent> + Unpin)) -> (Vec<Stre
 }
 
 #[test]
-fn hover_film_and_play_share_one_lookup_while_it_runs() {
+fn a_film_page_and_a_play_share_one_lookup_while_it_runs() {
     let now = Instant::now();
     let mut lookups = SourceLookups::default();
     let mut started = vec![];
@@ -52,7 +52,6 @@ fn hover_film_and_play_share_one_lookup_while_it_runs() {
         now,
         &mut started
     ));
-    assert!(lookups.busy());
     assert!(!ensure(
         &mut lookups,
         &film,
@@ -219,7 +218,7 @@ fn a_lookup_with_no_addon_to_ask_is_retried_soon_not_kept_for_ten_minutes() {
 }
 
 #[test]
-fn a_failed_hover_can_recover_on_the_next_visit() {
+fn a_failed_lookup_can_recover_on_the_next_visit() {
     let now = Instant::now();
     let mut lookups = SourceLookups::default();
     let film = key("a");
@@ -251,24 +250,15 @@ fn a_finished_lookup_serves_the_page_for_ten_minutes_but_a_play_for_two() {
     assert!(lookups.fresh(&film, later, FRESH));
     assert!(!lookups.fresh(&film, later, LAUNCH_FRESH));
     assert!(!lookups.fresh(&film, now + Duration::from_secs(600), FRESH));
-    assert!(!lookups.busy());
 }
 
 #[test]
 fn a_lookup_only_a_play_waited_on_stops_when_the_play_goes() {
     let now = Instant::now();
     let mut lookups = SourceLookups::default();
-    let (hovered, played, shared) = (key("a"), key("b"), key("c"));
+    let (opened, played, shared) = (key("a"), key("b"), key("c"));
     let mut started = vec![];
-    ensure(
-        &mut lookups,
-        &hovered,
-        false,
-        FRESH,
-        true,
-        now,
-        &mut started,
-    );
+    ensure(&mut lookups, &opened, false, FRESH, true, now, &mut started);
     ensure(
         &mut lookups,
         &played,
@@ -299,64 +289,6 @@ fn a_lookup_only_a_play_waited_on_stops_when_the_play_goes() {
     drop(third);
     lookups.release();
     assert!(lookups.get(Kind::Movie, "c").is_none());
-}
-
-/// Hovers on `id`, true when its lookup started.
-fn hover(lookups: &mut SourceLookups, id: &str, replace: bool, now: Instant) -> (bool, bool) {
-    let mut started = false;
-    let settled = lookups.hover(key(id), replace, now, |_| {
-        started = true;
-        Task::ready(())
-    });
-    (settled, started)
-}
-
-#[test]
-fn a_hover_on_another_film_replaces_the_stale_one_only_once_it_lasts() {
-    let now = Instant::now();
-    let mut lookups = SourceLookups::default();
-    assert_eq!(hover(&mut lookups, "a", false, now), (true, true));
-    assert_eq!(hover(&mut lookups, "a", false, now), (true, false));
-    assert_eq!(hover(&mut lookups, "b", false, now), (false, false));
-    assert!(lookups.get(Kind::Movie, "a").is_some());
-    assert_eq!(hover(&mut lookups, "b", true, now), (true, true));
-    assert!(lookups.get(Kind::Movie, "a").is_none());
-    // A finished one is an answer worth keeping.
-    let token = lookups.films[&key("b")].token;
-    lookups.finish(&key("b"), token);
-    assert_eq!(hover(&mut lookups, "c", false, now), (true, true));
-    assert!(lookups.get(Kind::Movie, "b").is_some());
-}
-
-#[test]
-fn choosing_a_film_takes_its_hover_over_and_stops_any_other() {
-    let now = Instant::now();
-    let mut started = vec![];
-    // Played from its card: the same lookup runs on, and later hovers leave it alone.
-    let mut lookups = SourceLookups::default();
-    hover(&mut lookups, "a", false, now);
-    assert!(lookups.choose(&key("a")));
-    assert!(!ensure(
-        &mut lookups,
-        &key("a"),
-        false,
-        LAUNCH_FRESH,
-        false,
-        now,
-        &mut started
-    ));
-    let playing = lookups.subscribe(&key("a")).unwrap();
-    assert_eq!(hover(&mut lookups, "b", true, now), (true, false));
-    lookups.release();
-    assert!(lookups.get(Kind::Movie, "a").is_some());
-    drop(playing);
-    lookups.release();
-    assert!(lookups.get(Kind::Movie, "a").is_none());
-
-    // Another film chosen: the hover's was for nothing.
-    hover(&mut lookups, "a", false, now);
-    assert!(!lookups.choose(&key("b")));
-    assert!(lookups.get(Kind::Movie, "a").is_none());
 }
 
 #[test]

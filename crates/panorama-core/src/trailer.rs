@@ -66,8 +66,7 @@ pub struct TrailerClient {
 
 impl TrailerClient {
     pub fn new() -> Result<Self, TrailerError> {
-        let http = reqwest::Client::builder()
-            .use_rustls_tls()
+        let http = crate::http::builder()
             .https_only(true)
             .referer(false)
             .timeout(TIMEOUT)

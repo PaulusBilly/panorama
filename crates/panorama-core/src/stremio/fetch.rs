@@ -8,7 +8,12 @@ use stremio_core::{
 };
 use url::{Host, Origin, Url};
 
-use super::{CoreError, CoreErrorKind, dns::SecureDns, env::State};
+use super::{
+    CoreError, CoreErrorKind,
+    dns::SecureDns,
+    env::State,
+    problem::{self, Cause},
+};
 
 pub(super) const BODY_LIMIT: usize = 8 * 1024 * 1024;
 pub(super) const TIMEOUT: Duration = Duration::from_secs(30);
@@ -50,8 +55,14 @@ pub(super) fn client(
     api_base: Option<&Url>,
 ) -> Result<(reqwest::Client, Option<SecureDns>), CoreError> {
     let mut builder = client_builder(api_base)?;
-    // Tests point the client at a local server; only the real one looks hosts up securely.
-    let dns = api_base.is_none().then(SecureDns::new).flatten();
+    // Tests point the client at a server on this computer that they trust by hand; every
+    // other client checks certificates with the operating system and can fall back to a
+    // secure lookup. The app itself names the real API, so this can't key on `None`.
+    let real = !local(api_base);
+    if real {
+        builder = crate::http::with_system_tls(builder);
+    }
+    let dns = real.then(SecureDns::new).flatten();
     if let Some(dns) = &dns {
         builder = builder.dns_resolver(Arc::new(dns.clone()));
     }
@@ -64,6 +75,7 @@ pub(super) fn client(
 /// Lets the resolver know a connection failed, so a bad secure answer isn't reused. The
 /// error's own URL names the host that failed, a redirect target included.
 fn connect_failed(state: &State, url: &Url, error: &reqwest::Error) {
+    problem::record(error.url().unwrap_or(url).host_str(), Cause::of(error));
     if error.is_connect()
         && let (Some(dns), Some(host)) = (&state.dns, error.url().unwrap_or(url).host_str())
     {
@@ -71,13 +83,18 @@ fn connect_failed(state: &State, url: &Url, error: &reqwest::Error) {
     }
 }
 
+/// Whether the API is overridden with a server on this computer, as tests do.
+fn local(api_base: Option<&Url>) -> bool {
+    api_base.is_some_and(|base| match base.host() {
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        _ => false,
+    })
+}
+
 pub(super) fn client_builder(api_base: Option<&Url>) -> Result<reqwest::ClientBuilder, CoreError> {
     if let Some(base) = api_base {
-        let loopback = match base.host() {
-            Some(Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(Host::Ipv6(ip)) => ip.is_loopback(),
-            _ => false,
-        };
+        let loopback = local(api_base);
         if (base.scheme() != "https" && !(base.scheme() == "http" && loopback))
             || !base.username().is_empty()
             || base.password().is_some()
@@ -91,8 +108,9 @@ pub(super) fn client_builder(api_base: Option<&Url>) -> Result<reqwest::ClientBu
     let override_origin = api_base.map(Url::origin);
     Ok(reqwest::Client::builder()
         .use_rustls_tls()
+        .user_agent(crate::http::USER_AGENT)
         .referer(false)
-        .https_only(api_base.is_none())
+        .https_only(!local(api_base))
         .redirect(reqwest::redirect::Policy::custom(
             move |attempt| match redirect_error(
                 attempt.url(),
@@ -147,10 +165,9 @@ pub(super) async fn fetch<
         network_error(error)
     })?;
     if !response.status().is_success() {
-        return Err(EnvError::Fetch(format!(
-            "HTTP status {}",
-            response.status().as_u16()
-        )));
+        let status = response.status().as_u16();
+        problem::record(response.url().host_str(), Cause::status(status));
+        return Err(EnvError::Fetch(format!("HTTP status {status}")));
     }
     if response
         .content_length()
@@ -159,7 +176,12 @@ pub(super) async fn fetch<
         return Err(EnvError::Fetch("response exceeds 8 MiB".into()));
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(network_error)? {
+    let host = response.url().host_str().map(str::to_owned);
+    let failed = |error: reqwest::Error| {
+        problem::record(host.as_deref(), Cause::of(&error));
+        network_error(error)
+    };
+    while let Some(chunk) = response.chunk().await.map_err(failed)? {
         if chunk.len() > BODY_LIMIT - bytes.len() {
             return Err(EnvError::Fetch("response exceeds 8 MiB".into()));
         }
@@ -198,6 +220,10 @@ pub(super) async fn manifest(
         }
     })?;
     if !response.status().is_success() {
+        problem::record(
+            response.url().host_str(),
+            Cause::status(response.status().as_u16()),
+        );
         return Err(InstallError::Network);
     }
     if response
@@ -225,7 +251,13 @@ pub(super) async fn reach(
     use crate::addons::Health;
     match state.client.get(url.clone()).timeout(deadline).send().await {
         Ok(response) if response.status().is_success() => Health::Reachable,
-        Ok(_) => Health::Failing,
+        Ok(response) => {
+            problem::record(
+                response.url().host_str(),
+                Cause::status(response.status().as_u16()),
+            );
+            Health::Failing
+        }
         Err(error) => {
             connect_failed(&state, &url, &error);
             failure(error.is_connect(), error.is_timeout())

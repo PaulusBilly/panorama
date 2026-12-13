@@ -10,7 +10,11 @@ rust-version = "1.99"
 
 [workspace.dependencies]
 stremio-core = { git = "https://github.com/Stremio/stremio-core", rev = "474ffaa42e0b7b9bcba0dd99368c41e828579dec", features = ["derive", "env-future-send"] }
-reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls", "json", "stream"] }
+# `system-proxy` follows the Windows and macOS proxy settings, as browsers do.
+reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls", "json", "stream", "system-proxy"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+# Certificates are checked by the operating system, which trusts what the user's machine trusts.
+rustls-platform-verifier = "=0.7.1"
 tokio = { version = "=1.53.2", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
 futures = "=0.3.34"
 serde = { version = "=1.0.229", features = ["derive"] }

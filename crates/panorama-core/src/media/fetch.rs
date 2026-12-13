@@ -85,7 +85,7 @@ pub struct HttpMediaFetch {
 impl HttpMediaFetch {
     /// Constructs a transport with no decompression or cookies.
     pub fn new() -> Result<Self, MediaError> {
-        Self::build(Self::builder())
+        Self::build(crate::http::with_system_tls(Self::builder()))
     }
     fn builder() -> reqwest::ClientBuilder {
         reqwest::Client::builder()

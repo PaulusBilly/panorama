@@ -1,16 +1,18 @@
-//! Addon and account hosts are looked up over DNS-over-HTTPS first, so a network whose
-//! resolver hides or redirects a host (as some ISPs do for streaming addons) still reaches it.
-//! The system resolver answers whenever the secure lookup can't, and within a budget that
-//! leaves most of the connection deadline for it.
+//! Addon and account hosts are looked up by the system first, as browsers and the other
+//! Stremio clients do. DNS-over-HTTPS stands in for a host when the system can't find it, or
+//! when a connection to the addresses it gave failed, so a network whose resolver hides or
+//! redirects a host (as some ISPs do for streaming addons) still reaches it.
 //!
 //! The resolvers are asked in order, one at a time while they answer. When the first one stalls
 //! or fails and the next one answers, new hosts start with that one for [`Timing::prefer`], so
 //! only the first host waits out the stall (see [`Cache::route`] and [`Cache::learn`]).
 //!
-//! When the system resolver is used: both public resolvers are unreachable or slower than
-//! [`Timing::budget`], neither returns an address for the host, or a connection to the
-//! addresses they returned failed (see [`SecureDns::connect_failed`]). Certificate checks are
-//! unchanged either way: reqwest still verifies the server against the host name.
+//! When the secure lookup is used: the system lookup failed or found nothing, or a connection
+//! to the addresses it gave failed (see [`SecureDns::connect_failed`]). The system answers
+//! again whenever the secure lookup can't: both public resolvers are unreachable or slower
+//! than [`Timing::budget`], neither returns an address, or a connection to the addresses they
+//! gave failed too. Certificate checks are unchanged either way: reqwest still verifies the
+//! server against the host name.
 
 use std::{
     collections::HashMap,
@@ -54,9 +56,12 @@ pub(super) struct Timing {
     /// After a fallback resolver stood in for a stalled or failed first one, new lookups start
     /// with it for this long before one of them tries the first resolver again.
     pub prefer: Duration,
-    /// After a connection to securely resolved addresses fails, the host uses the system
-    /// resolver for this long.
-    pub distrust: Duration,
+    /// After a connection to the system's addresses fails, the host is looked up securely
+    /// for this long.
+    pub escalate: Duration,
+    /// Connection failures this soon after a host switched lookups came from connections
+    /// opened before the switch, so they don't switch it again.
+    pub settle: Duration,
 }
 
 impl Default for Timing {
@@ -68,7 +73,8 @@ impl Default for Timing {
             budget: Duration::from_secs(4),
             down: Duration::from_secs(30),
             prefer: Duration::from_secs(2 * 60),
-            distrust: Duration::from_secs(2 * 60),
+            escalate: Duration::from_secs(10 * 60),
+            settle: super::fetch::CONNECT,
         }
     }
 }
@@ -110,8 +116,10 @@ struct Cache {
     hosts: HashMap<String, (Vec<IpAddr>, Instant)>,
     /// One running secure lookup per host, joined by every caller.
     running: HashMap<String, InFlight>,
-    /// Hosts whose secure addresses failed to connect, until this instant.
-    distrusted: HashMap<String, Instant>,
+    /// Hosts whose system addresses failed to connect, looked up securely until this instant.
+    escalated: HashMap<String, Instant>,
+    /// When each host last switched lookups.
+    switched: HashMap<String, Instant>,
     /// Every resolver failed to answer; skip them until this instant.
     down_until: Option<Instant>,
     /// The resolver that last stood in for the first one.
@@ -185,7 +193,6 @@ impl Cache {
                 self.hosts.remove(&oldest);
             }
         }
-        self.distrusted.remove(host);
         self.hosts.insert(host.to_owned(), (addresses, until));
     }
 }
@@ -236,8 +243,7 @@ impl SecureDns {
         https_only: bool,
         system: SystemLookup,
     ) -> Option<Self> {
-        let client = reqwest::Client::builder()
-            .use_rustls_tls()
+        let client = crate::http::builder()
             .https_only(https_only)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(timing.query)
@@ -265,23 +271,48 @@ impl SecureDns {
         (Instant::now() < *until).then(|| addresses.clone())
     }
 
-    /// A connection to `host` failed. If it went to securely resolved addresses, the host uses
-    /// the system resolver for a while; if it already did, the secure lookup gets the next
-    /// turn. Either way one bad answer can't strand a host until its records expire.
+    /// A connection to `host` failed. If it went to the system's addresses, the host is looked
+    /// up securely for a while; if it went to secure ones, the system gets the next turn.
+    /// Either way one bad answer can't strand a host.
     pub(super) fn connect_failed(&self, host: &str) {
         let mut cache = self.lock();
-        if cache.distrusted.remove(host).is_some() {
+        let now = Instant::now();
+        let settle = self.timing.settle;
+        if cache
+            .switched
+            .get(host)
+            .is_some_and(|at| now.duration_since(*at) < settle)
+        {
             return;
         }
-        if cache.hosts.remove(host).is_some() {
-            let now = Instant::now();
-            cache.distrusted.retain(|_, until| *until > now);
-            if cache.distrusted.len() < MAX_HOSTS {
-                cache
-                    .distrusted
-                    .insert(host.to_owned(), now + self.timing.distrust);
-            }
+        cache
+            .switched
+            .retain(|_, at| now.duration_since(*at) < settle);
+        if cache.switched.len() < MAX_HOSTS {
+            cache.switched.insert(host.to_owned(), now);
         }
+        if cache
+            .escalated
+            .remove(host)
+            .is_some_and(|until| now < until)
+        {
+            cache.hosts.remove(host);
+            return;
+        }
+        cache.escalated.retain(|_, until| *until > now);
+        if cache.escalated.len() < MAX_HOSTS {
+            cache
+                .escalated
+                .insert(host.to_owned(), now + self.timing.escalate);
+        }
+    }
+
+    /// Whether `host` is looked up securely first, after its system addresses failed.
+    fn escalated(&self, host: &str) -> bool {
+        self.lock()
+            .escalated
+            .get(host)
+            .is_some_and(|until| Instant::now() < *until)
     }
 
     /// Securely resolved addresses, or `None` when the system resolver should answer.
@@ -294,9 +325,7 @@ impl SecureDns {
             {
                 return Some(addresses.clone());
             }
-            if cache.down_until.is_some_and(|until| now < until)
-                || cache.distrusted.get(host).is_some_and(|until| now < *until)
-            {
+            if cache.down_until.is_some_and(|until| now < until) {
                 return None;
             }
             match cache.running.get(host) {
@@ -458,17 +487,45 @@ impl SecureDns {
     }
 }
 
+impl SecureDns {
+    /// The system's addresses, or secure ones when it finds none.
+    async fn system_first(&self, host: String) -> io::Result<Vec<SocketAddr>> {
+        let failure = match (self.system)(host.clone()).await {
+            Ok(addresses) if !addresses.is_empty() => return Ok(addresses),
+            Ok(_) => io::Error::new(io::ErrorKind::NotFound, "no addresses"),
+            Err(error) => error,
+        };
+        match self.secure(&host).await {
+            Some(addresses) => Ok(sockets(addresses)),
+            None => Err(failure),
+        }
+    }
+
+    /// Secure addresses, or the system's when the secure lookup can't answer.
+    async fn secure_first(&self, host: String) -> io::Result<Vec<SocketAddr>> {
+        match self.secure(&host).await {
+            Some(addresses) => Ok(sockets(addresses)),
+            None => (self.system)(host).await,
+        }
+    }
+}
+
+fn sockets(addresses: Vec<IpAddr>) -> Vec<SocketAddr> {
+    addresses
+        .into_iter()
+        .map(|address| SocketAddr::new(address, 0))
+        .collect()
+}
+
 impl Resolve for SecureDns {
     fn resolve(&self, name: Name) -> Resolving {
         let dns = self.clone();
         Box::pin(async move {
             let host = name.as_str().to_owned();
-            let addresses = match dns.secure(&host).await {
-                Some(addresses) => addresses
-                    .into_iter()
-                    .map(|address| SocketAddr::new(address, 0))
-                    .collect(),
-                None => (dns.system)(host).await?,
+            let addresses = if dns.escalated(&host) {
+                dns.secure_first(host).await?
+            } else {
+                dns.system_first(host).await?
             };
             let addresses: Addrs = Box::new(addresses.into_iter());
             Ok(addresses)

@@ -6,6 +6,7 @@ mod manage;
 mod management_identity;
 mod management_preferences;
 mod mock;
+mod problem;
 mod progress;
 mod session;
 mod storage;

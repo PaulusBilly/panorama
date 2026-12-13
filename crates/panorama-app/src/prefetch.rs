@@ -10,10 +10,6 @@ use std::{collections::HashSet, time::Duration};
 
 /// Long enough that sweeping across a row asks the addons for nothing.
 const INTENT: Duration = Duration::from_millis(120);
-/// Sources cost a slow request to every stream addon, so they wait for a real pause.
-const SOURCE_INTENT: Duration = Duration::from_millis(300);
-/// Added to it before giving up another film's lookup for this one, whose requests are spent.
-const REPLACE_INTENT: Duration = Duration::from_millis(700);
 
 /// Which films are warm this session, and the one being warmed. Moving to another card drops
 /// the task, cancelling its requests, so at most one film is ever being fetched.
@@ -21,7 +17,6 @@ const REPLACE_INTENT: Duration = Duration::from_millis(700);
 pub struct Prefetch {
     warmed: HashSet<String>,
     current: Option<(String, Task<()>)>,
-    pause: Option<Task<()>>,
 }
 
 impl Prefetch {
@@ -36,7 +31,6 @@ impl Prefetch {
     /// The user chose: drops what is being fetched ahead for any film but the one `video`
     /// belongs to.
     pub fn settle(&mut self, video: Option<&str>) {
-        self.pause = None;
         let chosen = |film: &str| {
             video.is_some_and(|video| {
                 video
@@ -51,8 +45,9 @@ impl Prefetch {
 }
 
 /// Details and the foreign title land in the store and artwork on disk, where the film page
-/// finds them. A longer pause also starts the source lookup, which the page then joins. How far
-/// this goes depends on the performance profile; a click fetches all of it regardless.
+/// finds them. Sources are never asked for on a hover: the stream addon is shared by everyone
+/// on the account, and only opening a film asks it, as Stremio does. How far this goes depends
+/// on the performance profile.
 pub fn hovered(
     state: &Entity<AppState>,
     films: &[FilmDetails],
@@ -77,16 +72,6 @@ pub fn hovered(
         if hover(state) == Hover::Off {
             return;
         }
-        let film = id.to_owned();
-        state.prefetch.pause = Some(cx.spawn(async move |state, cx| {
-            cx.background_executor().timer(SOURCE_INTENT).await;
-            let waiting =
-                state.update(cx, |state, cx| !state.hover_sources(kind, &film, false, cx));
-            if waiting.unwrap_or(false) {
-                cx.background_executor().timer(REPLACE_INTENT).await;
-                let _ = state.update(cx, |state, cx| state.hover_sources(kind, &film, true, cx));
-            }
-        }));
         if !state.prefetch.wants(id) {
             return;
         }
@@ -158,10 +143,8 @@ mod tests {
             (None, false),
         ] {
             prefetch.current = Some(("tt1".into(), Task::ready(())));
-            prefetch.pause = Some(Task::ready(()));
             prefetch.settle(chosen);
             assert_eq!(prefetch.current.is_some(), kept, "{chosen:?}");
-            assert!(prefetch.pause.is_none());
         }
     }
 }

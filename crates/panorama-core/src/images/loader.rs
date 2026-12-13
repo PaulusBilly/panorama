@@ -50,7 +50,9 @@ impl ImageLoader {
     /// Opens/rebuilds the cache and constructs an HTTPS-only, rustls HTTP client.
     /// Call off the UI thread; subsequent `load` and `clear` operations are async.
     pub fn new(options: ImageLoaderOptions) -> Result<Self, ImageError> {
-        let client = client_builder().build().map_err(|_| ImageError::Network)?;
+        let client = crate::http::with_system_tls(client_builder())
+            .build()
+            .map_err(|_| ImageError::Network)?;
         Self::from_client(options, client)
     }
 

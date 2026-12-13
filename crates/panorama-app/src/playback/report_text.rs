@@ -154,6 +154,7 @@ fn trouble(kind: FailureKind) -> &'static str {
     match kind {
         FailureKind::Offline => "Couldn’t connect. Check the connection.",
         FailureKind::Network => "Server error. Try again later or check the addon.",
+        FailureKind::RateLimited => "Too many requests. Wait a few minutes, then try again.",
         FailureKind::Timeout => "No answer in time. Try again.",
         FailureKind::InvalidResponse => "Unreadable answer. Update or reinstall the addon.",
         FailureKind::TooLarge => "Answer too large. Narrow the addon’s filters.",

@@ -214,6 +214,8 @@ pub enum FailureKind {
     Offline,
     /// A reachable source failed.
     Network,
+    /// The source asked for fewer requests (HTTP 429). Not retried at once.
+    RateLimited,
     /// A source exceeded its deadline.
     Timeout,
     /// Invalid JSON, wrong resource shape or no usable catalog items.
