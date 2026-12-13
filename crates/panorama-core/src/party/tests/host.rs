@@ -1542,3 +1542,76 @@ fn rejoining_earns_no_fresh_waits() {
     }
     assert_eq!(held, 3);
 }
+
+fn local_in(
+    host: &mut HostSession,
+    now: i64,
+    state: MemberState,
+    position: f64,
+) -> Vec<HostOutput> {
+    host.handle(
+        now,
+        HostInput::LocalReport {
+            state,
+            position,
+            duration: Some(LENGTH),
+        },
+    )
+}
+
+#[test]
+fn a_host_whose_source_fails_or_reloads_holds_the_party_instead_of_pulling_it_back() {
+    let mut host = party();
+    local_at(&mut host, 10_000, 10.0);
+    local_in(&mut host, 10_100, MemberState::Failed, 10.0);
+    assert_eq!(playing(&tick(&mut host, 11_700), SAM), Some(false));
+    let held = host.position(11_700);
+    // Trying again, for as long as it takes, replays nothing to anyone.
+    local_in(&mut host, 20_000, MemberState::Loading, 0.0);
+    tick(&mut host, 40_000);
+    assert_eq!(host.position(40_000), held);
+    let out = local_in(&mut host, 41_000, MemberState::Paused, held);
+    assert_eq!(playing(&out, SAM), Some(true));
+    assert_eq!(host.position(41_000), held);
+}
+
+#[test]
+fn the_party_never_starts_on_a_host_whose_source_failed() {
+    let mut host = party();
+    host.handle(10_000, HostInput::Local(Action::Seek { to: 500.0 }));
+    report_at(&mut host, 10_500, SAM, MemberState::Paused, 500.0);
+    local_in(&mut host, 10_600, MemberState::Failed, 500.0);
+    for now in (11_000..=60_000).step_by(1_000) {
+        assert_ne!(playing(&tick(&mut host, now), SAM), Some(true), "at {now}");
+    }
+}
+
+/// How often a friend is told to play over `for_ms` while the host stalls at once every time
+/// the party resumes, yet looks ready whenever it is paused.
+fn resumes_on_a_starved_host(for_ms: i64) -> usize {
+    let mut host = party();
+    let (mut resumes, mut plays) = (0, true);
+    for now in (10_000..10_000 + for_ms).step_by(250) {
+        let state = if plays {
+            MemberState::Buffering
+        } else {
+            MemberState::Paused
+        };
+        let mut out = local_in(&mut host, now, state, 10.0);
+        out.extend(tick(&mut host, now));
+        for (_, playback, _) in states(&out, SAM) {
+            resumes += usize::from(playback.playing && !plays);
+            plays = playback.playing;
+        }
+    }
+    resumes
+}
+
+#[test]
+fn a_host_that_keeps_stalling_does_not_loop_the_scene_for_everyone() {
+    let resumes = resumes_on_a_starved_host(120_000);
+    assert!(
+        (1..=7).contains(&resumes),
+        "{resumes} replays in two minutes"
+    );
+}

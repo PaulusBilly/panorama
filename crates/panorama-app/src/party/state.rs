@@ -74,10 +74,15 @@ pub struct Party {
 }
 
 /// How long a friend waits before each automatic rejoin. After the last, Rejoin is theirs.
-const REJOIN_AFTER: [Duration; 3] = [
+/// Together they outlast a router restart or a minute without internet.
+const REJOIN_AFTER: [Duration; 7] = [
     Duration::from_secs(2),
     Duration::from_secs(5),
     Duration::from_secs(10),
+    Duration::from_secs(15),
+    Duration::from_secs(15),
+    Duration::from_secs(15),
+    Duration::from_secs(15),
 ];
 
 /// Why a friend can't play the party's film, each with its own way out.
@@ -151,6 +156,8 @@ impl Party {
                 torrent: None,
                 label: String::new(),
                 binge_group: None,
+                file_name: None,
+                file_size: None,
             },
         });
     }
@@ -317,7 +324,7 @@ impl Party {
             .is_some_and(|media| match mine.against(&(&media.release).into()) {
                 Compatibility::Exact => true,
                 found if found.blocked() => false,
-                _ => self.copy().is_some_and(|copy| copy.mine == *mine),
+                _ => self.copy().is_some_and(|copy| mine.is_copy(&copy.mine)),
             })
     }
 
@@ -340,7 +347,9 @@ impl Party {
         let Some(media) = self.hosts_media().cloned() else {
             return;
         };
-        if self.copy().map(|copy| &copy.mine) != mine.as_ref() {
+        let same =
+            (self.copy().zip(mine.as_ref())).is_some_and(|(copy, mine)| mine.is_copy(&copy.mine));
+        if !same && (self.copy().is_some() || mine.is_some()) {
             let copy = mine
                 .filter(|mine| self.may_play(mine))
                 .map(|mine| GuestCopy::new(media, mine));
@@ -1189,6 +1198,8 @@ mod tests {
                 torrent: None,
                 label: "Film 1080p".into(),
                 binge_group: None,
+                file_name: None,
+                file_size: None,
             },
         }
     }
@@ -1328,20 +1339,20 @@ mod tests {
     }
 
     #[test]
-    fn a_dropped_friend_rejoins_on_their_own_three_times_then_by_hand() {
+    fn a_dropped_friend_rejoins_on_their_own_for_a_while_then_by_hand() {
         let mut party = member_watching("tt1");
         party.invite = Some("panorama://party/x".into());
         party.view.link = Link::Ended(EndReason::Failed(TransportError::Timeout));
         assert_eq!(party.rejoin_after(), None, "a first join that never got in");
         party.view.me = Some(1);
         party.view.link = Link::Ended(EndReason::Lost);
-        let delays: Vec<u64> = (0..4)
+        let delays: Vec<u64> = (0..9)
             .map_while(|tries| {
                 party.rejoins = tries;
                 party.rejoin_after().map(|delay| delay.as_secs())
             })
             .collect();
-        assert_eq!(delays, [2, 5, 10]);
+        assert_eq!(delays, [2, 5, 10, 15, 15, 15, 15]);
         assert_eq!(party.rejoin_invite(), Some("panorama://party/x"));
         party.view.link = Link::Ended(EndReason::Reconnecting);
         assert_eq!(party.rejoin_invite(), None);
@@ -1397,6 +1408,8 @@ mod tests {
             torrent: None,
             label: label.into(),
             binge_group: None,
+            file_name: None,
+            file_size: None,
         })
             .into()
     }
@@ -1442,6 +1455,30 @@ mod tests {
         let extended = copy_of("Film Extended Cut");
         party.accept(extended.clone());
         assert!(!party.may_play(&extended), "another cut never may");
+    }
+
+    #[test]
+    fn an_agreed_copy_stays_agreed_when_its_label_changes() {
+        let file = |label: &str, size| -> ReleaseMetadata {
+            (&PartyRelease {
+                addon: "com.guest.addon".into(),
+                torrent: None,
+                label: label.into(),
+                binge_group: None,
+                file_name: Some("Film.2026.720p.WEB-DL.mkv".into()),
+                file_size: Some(size),
+            })
+                .into()
+        };
+        let (mut party, mut received) = guest();
+        party.accept(file("Film 4d", 9));
+        party.plays(Some(file("Film 4d", 9)));
+        set_offset(&mut party, 1_300);
+        let relabelled = file("Film 5d", 9);
+        assert!(party.may_play(&relabelled));
+        party.plays(Some(relabelled));
+        assert_eq!(told(&mut received).0, Some(1_300));
+        assert!(!party.may_play(&file("Film 4d", 8)), "another file");
     }
 
     #[test]

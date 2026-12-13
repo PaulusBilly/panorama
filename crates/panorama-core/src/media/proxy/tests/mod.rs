@@ -113,6 +113,38 @@ async fn refreshes_an_expired_redirect_target_once_instead_of_per_range() {
     assert_eq!(fixture.0.resolver_hits.load(Ordering::SeqCst), 2);
     drive(proxy.close()).await;
 }
+/// The player opens a film by reading its start, jumping to the index at the end, and
+/// coming back. Each jump used to reset a request in flight, so a real host saw a new
+/// connection per jump (9 to 14 per film in the 13 December 2026 log).
+#[tokio::test(start_paused = true)]
+async fn opening_jumps_let_requests_in_flight_finish_on_one_connection() {
+    let fixture = Fixture::sized(16 * 1_048_576);
+    lock(&fixture.0.faults).part_time = Duration::from_millis(5);
+    let (_dir, mut proxy, handle) = drive(setup(&fixture, true)).await;
+    let size = fixture.0.bytes.len() as u64;
+    let bytes = &fixture.0.bytes;
+    assert_eq!(
+        drive(read(&handle, 0, 65_535)).await.unwrap(),
+        bytes.slice(0..65_536)
+    );
+    assert_eq!(
+        drive(read(&handle, size - 65_536, size - 1)).await.unwrap(),
+        bytes.slice(size as usize - 65_536..)
+    );
+    assert_eq!(
+        drive(read(&handle, 0, 4 * CHUNK_BYTES - 1)).await.unwrap(),
+        bytes.slice(0..4 * CHUNK_BYTES as usize)
+    );
+    assert_eq!(
+        fixture.0.abandoned.load(Ordering::SeqCst),
+        0,
+        "{:?}",
+        fixture.ranges()
+    );
+    // One connection, and one more for the chunk a jump lands on.
+    assert!(fixture.0.peak.load(Ordering::SeqCst) <= 2);
+    drive(proxy.close()).await;
+}
 #[tokio::test(start_paused = true)]
 async fn uses_one_connection_when_the_player_has_plenty_buffered_and_several_when_it_is_short() {
     let fixture = Fixture::new();
@@ -250,7 +282,9 @@ async fn cancels_a_queued_tail_warm_up_within_the_connection_cap() {
     lock(&fixture.0.faults).pending_all = true;
     let (_dir, mut proxy, _) = drive(setup(&fixture, true)).await;
     assert!(drive(proxy.warm(Fixture::source())).await.unwrap().ready);
-    until(|| fixture.ranges().len() == 3).await;
+    // One connection: the probe's unfinished response holds it, and chunks 1 and 2 and
+    // the tail wait their turn.
+    until(|| fixture.ranges().len() == 1).await;
     assert!(
         !fixture
             .ranges()
@@ -259,7 +293,7 @@ async fn cancels_a_queued_tail_warm_up_within_the_connection_cap() {
     );
     drive(proxy.close()).await;
     tokio::time::advance(Duration::from_millis(50)).await;
-    assert_eq!(fixture.ranges().len(), 3);
+    assert_eq!(fixture.ranges().len(), 1, "{:?}", fixture.ranges());
 }
 #[tokio::test(start_paused = true)]
 async fn reuses_an_in_progress_range_across_a_brief_gap_between_player_reads() {
@@ -377,8 +411,9 @@ async fn adaptive_read_ahead_limits_speculation_and_samples_only_current_burst()
     let mut input = sample(10.0, false);
     input.source_mbps = Some(8.0);
     handle.set_read_ahead(input);
+    // A short buffer reads far ahead, still on one connection until measurement asks for more.
     assert_eq!(lock(&handle.session.state).window, 29);
-    assert_eq!(handle.stats().parallel, 3);
+    assert_eq!(handle.stats().parallel, 1);
     for bytes in [1_000_000, 2_000_000] {
         lock(&handle.session.state).start_transfer();
         assert_eq!(handle.stats().download_mbps, None);

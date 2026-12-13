@@ -31,6 +31,8 @@ fn media() -> PartyMedia {
             }),
             label: "Sourcebox\nThe.Film.1080p.WEB-DL".into(),
             binge_group: Some("sourcebox|1080p".into()),
+            file_name: None,
+            file_size: None,
         },
     }
 }

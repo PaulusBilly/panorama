@@ -30,37 +30,8 @@ impl Session {
         if let Some(chunk) = state.chunks.get(&index) {
             return chunk.clone();
         }
-        // The adaptive transfer only loads cached chunks here; it never preempts its runs.
-        if self.transfer == HttpTransfer::Chunked
-            && state
-                .chunks
-                .values()
-                .filter(|chunk| chunk.running.load(Ordering::SeqCst))
-                .count()
-                >= state.parallel()
-            && state
-                .readers
-                .values()
-                .any(|reader| reader.position / CHUNK_BYTES == index)
-        {
-            for other_index in &state.chunk_order {
-                let Some(other) = state.chunks.get(other_index) else {
-                    continue;
-                };
-                if state
-                    .readers
-                    .values()
-                    .any(|reader| reader.position / CHUNK_BYTES == *other_index)
-                    || !other.running.load(Ordering::SeqCst)
-                    || lock(&other.data).complete.is_some()
-                {
-                    continue;
-                }
-                other.stop.send_replace(true);
-                other.notify.notify_waiters();
-                break;
-            }
-        }
+        // A reader's chunk never stops another to make room: it may use one connection
+        // beyond the cap instead (see `Session::download`), so no open request is reset.
         let (stop, _) = watch::channel(false);
         let chunk = Arc::new(Chunk {
             data: std::sync::Mutex::new(ChunkState {
@@ -74,6 +45,7 @@ impl Session {
             cache: self.cache.clone(),
             lease: std::sync::Mutex::new(None),
             running: AtomicBool::new(true),
+            connected: AtomicBool::new(false),
         });
         state.chunks.insert(index, chunk.clone());
         state.chunk_order.push_back(index);
@@ -224,7 +196,11 @@ impl Session {
                 });
                 let needed = readers.iter().any(|(_, first, _)| first == index);
                 let complete = lock(&chunk.data).complete.is_some();
-                (!wanted
+                // A seek leaves requests behind. One still queued is dropped; one already
+                // downloading finishes its 2 MiB, so its connection is reused rather than
+                // reset. Resetting one per jump is what opened a dozen connections per film.
+                let downloading = !complete && chunk.connected.load(Ordering::SeqCst);
+                ((!wanted && !downloading)
                     || (complete && !needed && (self.cache.has(&chunk.key) || !state.prefetch)))
                     .then_some(*index)
             })

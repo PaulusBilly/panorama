@@ -632,6 +632,8 @@ fn hosts_release(torrent: Option<TorrentRef>) -> PartyRelease {
         torrent,
         label: "Host addon\nFilm 1080p".into(),
         binge_group: None,
+        file_name: None,
+        file_size: None,
     }
 }
 

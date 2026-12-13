@@ -114,11 +114,13 @@ async fn exhausted_chunk_retries_stop_instead_of_scheduler_restarting_the_failur
         }
     })
     .await;
-    assert_eq!(calls.load(Ordering::SeqCst), 7);
+    // Seven tries at least, then more only while the waits still fit the outage allowance.
+    let exhausted = calls.load(Ordering::SeqCst);
+    assert!((7..=10).contains(&exhausted), "{exhausted}");
     assert_eq!(handle.stats().error, Some(MediaError::Status(503)));
     tokio::time::advance(Duration::from_secs(600)).await;
     handle.set_read_ahead(sample(300.0, false));
-    assert_eq!(calls.load(Ordering::SeqCst), 7);
+    assert_eq!(calls.load(Ordering::SeqCst), exhausted);
     assert!(drive(reader.read(CHUNK_BYTES - 1)).await.is_err());
     drop(reader);
     drive(proxy.close()).await;

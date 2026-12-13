@@ -410,8 +410,29 @@ fn a_guest_without_the_hosts_file_is_told_so_first() {
             .note
             .as_ref()
             .map(|note| note.text.as_str()),
-        Some("The host has a 1080p copy that none of your addons list.")
+        Some("Couldn\u{2019}t confirm any of your copies as the host\u{2019}s 1080p file.")
     );
+}
+
+#[test]
+fn a_copy_that_is_likely_the_hosts_file_is_not_contradicted() {
+    let (groups, mut guest) = guest_page(None);
+    let StreamState::Ready(streams) = &groups[0].state else {
+        panic!("the fixture lists sources");
+    };
+    let mut release = panorama_core::party::PartyRelease::of(&groups[0], &streams[0]);
+    release.torrent = None;
+    guest.host = (&release).into();
+    let page = guest_sources(&groups, NOTHING_PLAYS, &guest);
+    assert_ne!(
+        page.sections[0].label.as_deref(),
+        Some("Host\u{2019}s copy")
+    );
+    assert!(page.sections[0].rows.iter().any(|row| {
+        row.reason
+            .as_deref()
+            .is_some_and(|text| text.starts_with("Same"))
+    }));
 }
 
 #[test]

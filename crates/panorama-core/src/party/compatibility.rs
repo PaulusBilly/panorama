@@ -141,8 +141,8 @@ impl From<&PartyRelease> for ReleaseMetadata {
             release.addon.clone(),
             release.torrent.clone(),
             release.label.clone(),
-            None,
-            None,
+            release.file_name.as_deref(),
+            release.file_size,
         )
     }
 }
@@ -200,9 +200,20 @@ impl ReleaseMetadata {
         self.resolution
     }
 
-    /// Whether the torrent proves which file this is, whatever its label says.
+    /// Whether the torrent, or a file name with its size, proves which file this is, whatever
+    /// its label says.
     pub fn names_a_file(&self) -> bool {
-        self.torrent.is_some()
+        self.torrent.is_some() || self.named_size().is_some()
+    }
+
+    /// Whether this is the copy `other` describes. Labels carry a cache mark and an age that
+    /// change between lookups, so the same file under a new label still counts.
+    pub fn is_copy(&self, other: &Self) -> bool {
+        self == other || self.against(other) == Compatibility::Exact
+    }
+
+    fn named_size(&self) -> Option<(&str, u64)> {
+        Some((self.file.as_deref()?, self.size.filter(|size| *size > 0)?))
     }
 
     /// How this copy lines up with `host`, for copies of the same film or episode.
@@ -228,6 +239,9 @@ impl ReleaseMetadata {
                 };
             }
             same_torrent = true;
+        }
+        if self.named_size().is_some() && self.named_size() == host.named_size() {
+            return Exact;
         }
         if let Some((host, yours)) = conflict(&host.cuts, &self.cuts) {
             return Conflict { host, yours };

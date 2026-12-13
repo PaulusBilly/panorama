@@ -20,42 +20,42 @@ fn does_not_probe_capacity_during_paused_or_intentionally_idle_downloads() {
     for now in (0..=60000).step_by(1000) {
         let mut value = sample(now);
         value.transfer_demanded = false;
-        assert_eq!(policy.update(&value).parallel, 3);
+        assert_eq!(policy.update(&value).parallel, 1);
     }
     let mut value = sample(61000);
     value.paused = true;
-    assert_eq!(policy.update(&value).parallel, 3);
+    assert_eq!(policy.update(&value).parallel, 1);
 }
 #[test]
 fn reverts_an_extra_connection_when_useful_throughput_does_not_improve() {
     let mut policy = BufferingPolicy::new();
-    for now in (0..10000).step_by(1000) {
+    for now in (0..5000).step_by(1000) {
+        assert_eq!(policy.update(&sample(now)).parallel, 1);
+    }
+    assert_eq!(policy.update(&sample(5000)).parallel, 2);
+    for now in (6000..10000).step_by(1000) {
         policy.update(&sample(now));
     }
-    assert_eq!(policy.update(&sample(10000)).parallel, 4);
-    for now in (11000..15000).step_by(1000) {
-        policy.update(&sample(now));
-    }
-    assert_eq!(policy.update(&sample(15000)).parallel, 3);
+    assert_eq!(policy.update(&sample(10000)).parallel, 1);
 }
 #[test]
 fn retains_a_useful_increase_then_respects_throttling_and_buffer_limits() {
     let mut policy = BufferingPolicy::new();
-    for now in (0..=10000).step_by(1000) {
+    for now in (0..=5000).step_by(1000) {
         policy.update(&sample(now));
     }
-    for now in (11000..15000).step_by(1000) {
+    for now in (6000..10000).step_by(1000) {
         let mut value = sample(now);
         value.download_mbps = Some(16.0);
         policy.update(&value);
     }
-    let mut value = sample(15000);
+    let mut value = sample(10000);
     value.download_mbps = Some(16.0);
-    assert_eq!(policy.update(&value).parallel, 4);
-    value.now_ms = 15001;
+    assert_eq!(policy.update(&value).parallel, 2);
+    value.now_ms = 10001;
     value.throttled = true;
-    assert_eq!(policy.update(&value).parallel, 3);
-    assert_eq!(policy.update(&value).parallel, 3);
+    assert_eq!(policy.update(&value).parallel, 1);
+    assert_eq!(policy.update(&value).parallel, 1);
     for now in (16000..100000).step_by(1000) {
         let mut value = sample(now);
         value.buffering = now % 2000 == 0;
@@ -75,12 +75,16 @@ fn comfortable_buffer_uses_one_connection_and_idle_cancels_probe() {
         assert_eq!(policy.update(&value).parallel, 1);
     }
     let mut policy = BufferingPolicy::new();
-    for now in (0..=10000).step_by(1000) {
+    for now in (0..=5000).step_by(1000) {
         policy.update(&sample(now));
     }
-    let mut value = sample(10001);
+    let mut value = sample(5001);
     value.paused = true;
-    assert_eq!(policy.update(&value).parallel, 3);
+    assert_eq!(
+        policy.update(&value).parallel,
+        1,
+        "pausing cancels the probe"
+    );
     value.throttled = true;
     for _ in 0..10 {
         assert!(policy.update(&value).parallel >= 1);
@@ -102,33 +106,66 @@ fn probes_only_with_short_buffer_and_measured_shortfall() {
             input.source_mbps = source;
             input.download_mbps = download;
             input.buffered_seconds = ahead;
-            assert_eq!(policy.update(&input).parallel, 3);
+            assert_eq!(policy.update(&input).parallel, 1);
         }
     }
+}
+
+/// The session that was blocked: one connection delivered 47 Mbps for a 21.7 Mbps film.
+#[test]
+fn a_single_connection_faster_than_the_film_is_never_joined_by_another() {
+    let mut policy = BufferingPolicy::new();
+    for now in (0..=600_000).step_by(1000) {
+        let mut input = sample(now);
+        input.source_mbps = Some(21.7);
+        input.download_mbps = Some(47.0);
+        input.buffered_seconds = Some(5.0 + (now % 20_000) as f64 / 1000.0);
+        assert_eq!(policy.update(&input).parallel, 1, "{now}");
+    }
+}
+
+/// A host that caps each connection below the film's rate: every added connection adds
+/// throughput, so the policy climbs one at a time, and stops at the limit.
+#[test]
+fn climbs_one_connection_at_a_time_while_each_one_helps() {
+    let per_connection = 6.0;
+    let mut policy = BufferingPolicy::new();
+    let mut parallel = 1;
+    let mut seen = vec![1];
+    for now in (0..=120_000).step_by(1000) {
+        let mut input = sample(now);
+        input.source_mbps = Some(20.0);
+        input.download_mbps = Some(per_connection * parallel as f64);
+        parallel = policy.update(&input).parallel;
+        if seen.last() != Some(&parallel) {
+            seen.push(parallel);
+        }
+    }
+    assert_eq!(seen, [1, 2, 3, 4], "{seen:?}");
 }
 
 #[test]
 fn failed_probe_waits_a_minute_before_retrying() {
     let mut policy = BufferingPolicy::new();
     for now in (0..=75_000).step_by(1000) {
-        let expected = if (10_000..15_000).contains(&now) || now == 75_000 {
-            4
+        let expected = if (5_000..10_000).contains(&now) || (70_000..75_000).contains(&now) {
+            2
         } else {
-            3
+            1
         };
-        assert_eq!(policy.update(&sample(now)).parallel, expected);
+        assert_eq!(policy.update(&sample(now)).parallel, expected, "{now}");
     }
 }
 
 #[test]
 fn comfortable_buffer_has_hysteresis_and_accounts_for_playback_speed() {
     let mut policy = BufferingPolicy::new();
-    for (seconds, expected) in [(50., 3), (60., 1), (50., 1), (39., 3)] {
+    for (seconds, expected) in [(50., false), (60., true), (50., true), (39., false)] {
         let mut input = sample(0);
         input.buffered_seconds = Some(seconds);
         input.playback_speed = 2.;
         input.download_mbps = Some(24.);
-        assert_eq!(policy.update(&input).parallel, expected);
+        assert_eq!(policy.update(&input).comfortable, expected);
     }
 }
 
@@ -154,32 +191,52 @@ fn transfer(buffered: Option<f64>) -> TransferInput {
 }
 
 #[test]
-fn transfer_bursts_with_staggered_requests_after_an_open_and_while_the_player_waits() {
+fn transfer_opens_on_one_connection_and_adds_a_second_only_for_a_stall() {
+    // The opening burst: one longer request, whatever the player reports.
     for input in [
         TransferInput {
             bursting: true,
             ..transfer(Some(30.0))
         },
         TransferInput {
+            bursting: true,
+            buffering: true,
+            ..transfer(None)
+        },
+        TransferInput {
+            bursting: true,
+            background: true,
+            ..transfer(None)
+        },
+    ] {
+        let plan = plan_transfer(&input, 2_097_152);
+        assert_eq!(
+            (plan.parallel, plan.idle, plan.run_chunks, plan.stagger),
+            (1, false, 6, false),
+            "{input:?}"
+        );
+    }
+    // After the burst, a waiting player gets a second, staggered connection.
+    for input in [
+        TransferInput {
             buffering: true,
             ..transfer(Some(30.0))
         },
         transfer(Some(1.0)),
-        // No sample yet: just opened or just sought.
         transfer(None),
     ] {
         let plan = plan_transfer(&input, 2_097_152);
         assert_eq!(
             (plan.parallel, plan.idle, plan.run_chunks, plan.stagger),
-            (3, false, 3, true)
+            (2, false, 3, true),
+            "{input:?}"
         );
     }
     let background = TransferInput {
-        bursting: true,
         background: true,
         ..transfer(None)
     };
-    assert_eq!(plan_transfer(&background, 2_097_152).parallel, 2);
+    assert_eq!(plan_transfer(&background, 2_097_152).parallel, 1);
 }
 
 #[test]

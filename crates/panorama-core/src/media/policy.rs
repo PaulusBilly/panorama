@@ -30,6 +30,8 @@ pub struct BufferingSample {
 pub struct BufferingDecision {
     /// Requested parallelism, between one and four.
     pub parallel: usize,
+    /// The player has plenty buffered, so the proxy need only keep a little ahead of it.
+    pub comfortable: bool,
     /// Forward buffer target, between 60 and 120 seconds.
     pub target_ahead_seconds: u32,
     /// Initial playback threshold.
@@ -41,10 +43,18 @@ pub struct BufferingDecision {
 struct Probe {
     rate: f64,
     until: u64,
+    /// Connections before the probe, restored if it did not help.
+    from: usize,
 }
 
 /// Stateful, synchronous throughput probing policy.
+///
+/// One connection is the default, as in other players: a host sees one viewer, and hosts
+/// that cap connections per account (TorBox was measured at 20 per server) stay clear of the
+/// cap when several people share it. A connection is added only after measurement shows the
+/// download falling short of the film and the extra connection raising it.
 pub struct BufferingPolicy {
+    /// Connections that measurement has shown the source needs.
     parallel: usize,
     target: u32,
     next_probe: u64,
@@ -58,9 +68,9 @@ pub struct BufferingPolicy {
 impl Default for BufferingPolicy {
     fn default() -> Self {
         Self {
-            parallel: 3,
+            parallel: 1,
             target: 60,
-            next_probe: 10_000,
+            next_probe: 5_000,
             active_since: None,
             comfortable: false,
             refill: false,
@@ -71,7 +81,7 @@ impl Default for BufferingPolicy {
 }
 
 impl BufferingPolicy {
-    /// Creates the initial three-connection, 60-second policy.
+    /// Creates the initial one-connection, 60-second policy.
     pub fn new() -> Self {
         Self::default()
     }
@@ -121,11 +131,14 @@ impl BufferingPolicy {
             }
             if let Some(probe) = &self.probe {
                 if now >= probe.until {
-                    if rate < probe.rate * 1.1 {
-                        self.parallel = 3;
+                    // A connection that helped may be followed by another soon; one that
+                    // didn't is not tried again for a minute.
+                    let helped = rate >= probe.rate * 1.1;
+                    if !helped {
+                        self.parallel = probe.from;
                     }
                     self.probe = None;
-                    self.next_probe = now.saturating_add(60_000);
+                    self.next_probe = now.saturating_add(if helped { 10_000 } else { 60_000 });
                 }
             } else if self.parallel < MAX_PARALLEL
                 && now >= self.next_probe
@@ -136,25 +149,32 @@ impl BufferingPolicy {
                 self.probe = Some(Probe {
                     rate,
                     until: now.saturating_add(5000),
+                    from: self.parallel,
                 });
-                self.parallel = MAX_PARALLEL;
+                self.parallel += 1;
             }
         } else {
             self.active_since = None;
-            if self.probe.take().is_some() || sample.throttled {
+            if let Some(probe) = self.probe.take() {
+                self.parallel = probe.from;
                 self.next_probe = now.saturating_add(60_000);
             }
-            self.parallel = 3;
+            // A host that pushes back gets one connection until measurement asks again.
+            if sample.throttled {
+                self.parallel = 1;
+                self.next_probe = now.saturating_add(60_000);
+            }
         }
         self.was_buffering = sample.buffering;
         BufferingDecision {
             parallel: if self.refill {
-                2
+                self.parallel.max(2)
             } else if self.comfortable {
                 1
             } else {
                 self.parallel
             },
+            comfortable: self.comfortable,
             target_ahead_seconds: self.target,
             initial_buffer_seconds: 5,
             resume_buffer_seconds: 5,
@@ -209,9 +229,13 @@ pub struct TransferPlan {
     pub goal_seconds: u32,
 }
 
-/// Plans the adaptive transfer: a short parallel burst after an open or seek, one
-/// sequential request while the buffer is healthy, two when it runs low, and none once it
-/// reaches the goal, until it falls back below the low mark.
+/// Plans the adaptive transfer: one longer request after an open or seek, one sequential
+/// request while the buffer is healthy, two when the player stalls or the buffer runs low,
+/// and none once it reaches the goal, until it falls back below the low mark.
+///
+/// The opening burst stays on one connection: measured on a clean 50 Mbps link it started
+/// faster than three (`NETWORK_SCHEDULING.md`), and a host that limits connections per
+/// account sees one viewer, not a burst, each time a party reloads or seeks.
 pub fn plan_transfer(input: &TransferInput, chunk_bytes: u64) -> TransferPlan {
     let scale = if input.unsteady { 2.0 } else { 1.0 };
     let (low, goal) = if input.background {
@@ -241,11 +265,18 @@ pub fn plan_transfer(input: &TransferInput, chunk_bytes: u64) -> TransferPlan {
     };
     // Without a player sample (just opened, or just sought) assume the player waits.
     if input.bursting || input.buffering || ahead.is_none_or(|s| s < TRANSFER_URGENT_SECONDS) {
+        // A stall outside the opening burst gets a second connection; the burst itself
+        // and the background keep to one.
+        let parallel = if input.bursting || input.background {
+            1
+        } else {
+            2
+        };
         return TransferPlan {
-            parallel: if input.background { 2 } else { 3 },
+            parallel,
             idle: false,
-            run_chunks: 3,
-            stagger: true,
+            run_chunks: if parallel == 1 { 6 } else { 3 },
+            stagger: parallel > 1,
             goal_seconds: goal as u32,
         };
     }

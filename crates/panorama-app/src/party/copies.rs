@@ -49,11 +49,16 @@ fn stream_at(groups: &[StreamGroup], at: SourceRef) -> Option<(&StreamGroup, &St
 /// The copy described by `wanted`, unless two copies answer to it and no torrent tells them
 /// apart.
 pub fn find(wanted: &ReleaseMetadata, groups: &[StreamGroup]) -> Option<SourceRef> {
-    let mut found = crate::playback::selection::ranked(groups)
+    let ranked = crate::playback::selection::ranked(groups);
+    let mut found = ranked
+        .iter()
+        .filter(|at| describe(groups, **at).as_ref() == Some(wanted));
+    if let Some(first) = found.next() {
+        return (wanted.names_a_file() || found.next().is_none()).then_some(*first);
+    }
+    ranked
         .into_iter()
-        .filter(|at| describe(groups, *at).as_ref() == Some(wanted));
-    let first = found.next()?;
-    (wanted.names_a_file() || found.next().is_none()).then_some(first)
+        .find(|at| describe(groups, *at).is_some_and(|copy| copy.is_copy(wanted)))
 }
 
 /// Whether playback may move to this copy without asking: only to the host's own file.

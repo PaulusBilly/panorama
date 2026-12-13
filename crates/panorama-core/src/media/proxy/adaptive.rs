@@ -8,7 +8,7 @@
 
 use super::{
     CHUNK_BYTES, MediaProxyEvent,
-    download::Active,
+    download::{Active, backs_off},
     scheduler::ReadGuard,
     session::{Chunk, ChunkState, Session, State, cancelled},
 };
@@ -410,6 +410,7 @@ impl Session {
                     cache: self.cache.clone(),
                     lease: std::sync::Mutex::new(None),
                     running: AtomicBool::new(false),
+                    connected: AtomicBool::new(false),
                 });
                 state.chunks.insert(index, chunk.clone());
                 state.chunk_order.push_back(index);
@@ -526,7 +527,7 @@ impl Session {
 
     /// Streams one range into the run's chunks, resuming from the first missing byte
     /// with the same validator after a failure. Every chunk gets the chunked transfer's
-    /// seven attempts; progress resets the count.
+    /// seven attempts, or longer while the server backs it off; progress resets the count.
     async fn fill_run(
         self: &Arc<Self>,
         run: &Run,
@@ -540,6 +541,7 @@ impl Session {
         let last = chunks.last().map_or(0, |(index, _)| *index);
         let end = last * CHUNK_BYTES + self.chunk_length(size, last) - 1;
         let mut attempt = 0_u32;
+        let mut trouble_since: Option<Instant> = None;
         loop {
             self.cooldown().await?;
             let active = {
@@ -647,7 +649,11 @@ impl Session {
                 return Err(failure);
             }
             self.lift_for_trouble();
-            let throttled = matches!(error, MediaError::Timeout | MediaError::Status(429 | 503));
+            let throttled = backs_off(&error, progressed);
+            if progressed {
+                trouble_since = None;
+            }
+            let trouble_since = *trouble_since.get_or_insert_with(Instant::now);
             if throttled {
                 self.throttle(retry_after.as_deref());
             }
@@ -662,7 +668,7 @@ impl Session {
                 stalled: error == MediaError::Timeout,
                 parallel,
             });
-            if attempt == 6 {
+            if self.gives_up(attempt, throttled, trouble_since) {
                 return Err(error);
             }
             drop(active);

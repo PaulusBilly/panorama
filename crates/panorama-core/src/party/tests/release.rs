@@ -112,6 +112,8 @@ fn named(host: &str, yours: &str) -> Compatibility {
         torrent: None,
         label: host.into(),
         binge_group: Some("same".into()),
+        file_name: None,
+        file_size: None,
     };
     against(
         &release,
@@ -132,6 +134,8 @@ fn only_the_same_file_of_the_same_torrent_is_exact() {
         }),
         label: "Film".into(),
         binge_group: None,
+        file_name: None,
+        file_size: None,
     };
     let second = group("org.member#1", vec![torrent(HASH, 2, "Film")]);
     assert_eq!(against(&release(Some(2)), &second), Compatibility::Exact);
@@ -337,4 +341,43 @@ fn debug_hides_label() {
         text.contains("tt0111161") && text.contains("torrent: true"),
         "{text}"
     );
+}
+
+fn debrid(label: &str, name: Option<&str>, size: Option<u64>) -> StreamGroup {
+    group(
+        "org.debrid#1",
+        vec![source(
+            json!({
+                "url": "https://d.test/x",
+                "behaviorHints": { "filename": name, "videoSize": size },
+            }),
+            label,
+        )],
+    )
+}
+
+#[test]
+fn a_debrid_file_of_the_same_name_and_size_is_exact_however_its_label_reads() {
+    const NAME: &str = "The.Film.2026.1080p.BluRay.x264-GRP.mkv";
+    let hosts = |name, size| {
+        let group = debrid("\u{26A1} Bluray \u{2605} 4d", name, size);
+        let StreamState::Ready(streams) = &group.state else {
+            unreachable!()
+        };
+        PartyRelease::of(&group, &streams[0])
+    };
+    let mine = [debrid("Bluray 5d", Some(NAME), Some(16_428_000_000))];
+    let same = hosts(Some(NAME), Some(16_428_000_000));
+    assert_eq!(against(&same, &mine[0]), Compatibility::Exact);
+    assert_eq!(find_exact(&same, &mine), Some((0, 0)));
+    for doubtful in [
+        hosts(Some(NAME), None),
+        hosts(Some(NAME), Some(0)),
+        hosts(Some(NAME), Some(16_000_000_000)),
+    ] {
+        assert_eq!(
+            against(&doubtful, &mine[0]),
+            Compatibility::Likely(Evidence::FileName)
+        );
+    }
 }

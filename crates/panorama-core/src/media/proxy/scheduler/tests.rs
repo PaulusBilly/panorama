@@ -34,6 +34,7 @@ async fn opening_chunk_larger_than_budget_fails_without_retrying() {
         cache: cache.clone(),
         lease: Mutex::new(None),
         running: AtomicBool::new(false),
+        connected: std::sync::atomic::AtomicBool::new(false),
     };
     let before = cache.stats();
     let admission = session.admit(0, &chunk, CHUNK_BYTES + 1, true);

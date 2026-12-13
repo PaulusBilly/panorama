@@ -375,6 +375,8 @@ pub fn party_release(listed: bool) -> panorama_core::party::PartyRelease {
         }),
         label: "Aftersun 2022 Theatrical 1080p BluRay x265".into(),
         binge_group: None,
+        file_name: None,
+        file_size: None,
     }
 }
 

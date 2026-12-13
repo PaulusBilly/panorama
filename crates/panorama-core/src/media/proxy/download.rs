@@ -9,11 +9,50 @@ use crate::media::{
     MediaError,
     fetch::FetchResponse,
     lock,
+    policy::MAX_PARALLEL,
     range::{header, media_validator, validate_media_range},
 };
 use futures::StreamExt;
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 use tokio::time::Instant;
+
+/// Whether a failed transfer should leave the server alone for a while, with one connection
+/// fewer, rather than retry at once. A server that stalls, says it is busy, or won't take a
+/// connection at all may be limiting this client, and asking again at full width keeps it
+/// blocked: some hosts stop answering for a minute or more after a burst of connections.
+pub(super) fn backs_off(error: &MediaError, progressed: bool) -> bool {
+    match error {
+        MediaError::Timeout | MediaError::Status(429 | 503) => true,
+        MediaError::Transport => !progressed,
+        _ => false,
+    }
+}
+
+impl Session {
+    /// Whether the seventh failed try in a row ends the transfer. A server that is backing it
+    /// off gets four of the longest waits from when the trouble began (two minutes with the
+    /// 8 s stall timeout), so a host that stops answering for a minute is waited out.
+    pub(super) fn gives_up(&self, attempt: u32, throttled: bool, trouble_since: Instant) -> bool {
+        attempt >= 6 && !(throttled && trouble_since.elapsed() < self.max_cooldown * 4)
+    }
+}
+
+/// Marks a chunk's request open while it holds a connection.
+struct Connected<'a>(&'a Chunk);
+impl<'a> Connected<'a> {
+    fn new(chunk: &'a Chunk) -> Self {
+        chunk.connected.store(true, Ordering::SeqCst);
+        Self(chunk)
+    }
+}
+impl Drop for Connected<'_> {
+    fn drop(&mut self) {
+        self.0.connected.store(false, Ordering::SeqCst);
+    }
+}
 
 pub(super) struct Active(pub(super) Arc<Session>);
 impl Drop for Active {
@@ -33,15 +72,30 @@ impl Session {
     ) -> Result<(), MediaError> {
         let start = index * CHUNK_BYTES;
         let end = start + length - 1;
-        for attempt in 0_u32..=6 {
+        let mut attempt = 0_u32;
+        let mut trouble_since: Option<Instant> = None;
+        loop {
             let active = loop {
                 self.cooldown().await?;
                 let capacity = self.capacity.notified();
+                // A stop and freed capacity can wake this together: check the stop first,
+                // so a closing session or a dropped chunk never starts a request.
+                if self.stopped() || *chunk.stop.borrow() {
+                    return Err(MediaError::Closed);
+                }
                 {
                     let mut state = lock(&self.state);
-                    if state.active < state.parallel() {
+                    // The chunk a reader is waiting on may take one connection beyond the
+                    // cap, rather than stopping a request in flight, unless the host is
+                    // pushing back.
+                    let waited_on = state.stall_cap == MAX_PARALLEL
+                        && state
+                            .readers
+                            .values()
+                            .any(|reader| reader.position / CHUNK_BYTES == index);
+                    if state.active < state.parallel() + usize::from(waited_on) {
                         state.start_transfer();
-                        break Active(self.clone());
+                        break (Active(self.clone()), Connected::new(chunk));
                     }
                 }
                 capacity.await;
@@ -144,7 +198,12 @@ impl Session {
                 return Err(failure);
             }
             self.lift_for_trouble();
-            let throttled = matches!(error, MediaError::Timeout | MediaError::Status(429 | 503));
+            let progressed = lock(&chunk.data).data.len() as u64 > received;
+            let throttled = backs_off(&error, progressed);
+            if progressed {
+                trouble_since = None;
+            }
+            let trouble_since = *trouble_since.get_or_insert_with(Instant::now);
             if throttled {
                 self.throttle(retry_after.as_deref());
                 let state = lock(&self.state);
@@ -198,15 +257,15 @@ impl Session {
             if surplus_prefetch {
                 return Err(MediaError::Closed);
             }
-            if attempt == 6 {
+            if self.gives_up(attempt, throttled, trouble_since) {
                 return Err(error);
             }
             drop(active);
             if !throttled {
                 tokio::time::sleep(Duration::from_millis(500 * 2_u64.pow(attempt.min(3)))).await;
             }
+            attempt += 1;
         }
-        Err(MediaError::Transport)
     }
     pub(super) async fn reresolve(&self, generation: u64) -> Result<(), MediaError> {
         let _guard = tokio::select! { _ = cancelled(self.stop_signal.subscribe()) => return Err(MediaError::Closed), guard = self.resolve_lock.lock() => guard };

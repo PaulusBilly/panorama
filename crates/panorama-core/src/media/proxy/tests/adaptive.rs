@@ -113,7 +113,8 @@ async fn a_seek_cancels_requests_no_reader_will_reach() {
     drive(handle.session.prepare()).await.unwrap();
     let opening = handle.session.add_reader(0).unwrap();
     handle.session.schedule();
-    until(|| fixture.0.open.load(Ordering::SeqCst) >= 3).await;
+    // The probe and the opening burst's single request.
+    until(|| fixture.0.open.load(Ordering::SeqCst) >= 2).await;
     let before = ranges(&fixture);
     assert!(
         before.iter().any(|(start, _)| *start == CHUNK_BYTES),

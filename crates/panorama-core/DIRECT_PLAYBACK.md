@@ -3,7 +3,12 @@
 An HTTP source reaches libmpv one of three ways:
 
 - `proxy` (default): the loopback range proxy with its chunked transfer, one upstream
-  request per 2 MiB chunk, several in parallel, reading far ahead.
+  request per 2 MiB chunk, reading far ahead on one connection. A second connection, then
+  more, is added only when the download measurably falls short of the film and the extra
+  connection raises it; a host that refuses or stalls resets it to one. When the player
+  jumps (reading a file's index at open, or a seek), a chunk already downloading finishes
+  so its connection is reused, and the chunk the player now needs may take one connection
+  beyond the cap; nothing in flight is reset to make room.
 - `adaptive`: the same proxy with the adaptive transfer: long sequential requests,
   short parallel bursts, idle at a buffer goal. See [Adaptive transfer](#adaptive-transfer).
 - `direct`: FFmpeg inside libmpv fetches the source itself.
@@ -87,13 +92,15 @@ transfer; only the requests differ (`media/proxy/adaptive.rs`, `media::policy::p
   request per refill instead of one per chunk. Every request starts and ends on chunk
   boundaries and is checked against the exact `Content-Range` and the original validator.
 - After an open or a seek into data the proxy does not hold, a burst of about three
-  seconds of media (at least six chunks) runs on three connections. Request lengths are
-  staggered (one chunk, two, three) so each connection's next chunk lands while the
-  reader is on the previous one, and the reader moves at the combined rate. The burst ends
-  early once the player reports it is playing with at least four seconds ahead.
+  seconds of media (at least six chunks) runs on one connection, as six-chunk requests.
+  It used three until 13 December 2026: one opened faster on the 50 Mbps benchmark, and a
+  host that limits connections per account sees one viewer, not a burst, each time a
+  party reloads or seeks. The burst ends early once the player reports it is playing with
+  at least four seconds ahead.
 - Afterwards one connection fills the buffer to the 12 s goal, counting both the player's
-  buffer and what the proxy holds ahead of the reader. Two connections are used below 5 s,
-  three while the player waits for data. At the goal nothing is requested and the reader
+  buffer and what the proxy holds ahead of the reader. Two connections, staggered (one
+  chunk, two, three) so the reader moves at their combined rate, are used below 5 s and
+  while the player waits for data outside the burst. At the goal nothing is requested and the reader
   is held until the buffer falls below 10 s, which outlasts the stall watchdog plus a
   reconnect. A rate limit or stall in the last minute doubles both marks. In the
   background the marks are 6 s and 10 s on at most two connections.

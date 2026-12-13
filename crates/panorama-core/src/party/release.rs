@@ -8,6 +8,8 @@ use crate::{
     torrent::TorrentSource,
 };
 
+pub(super) const MAX_FILE_NAME: usize = 500;
+
 /// A stream's identity across installs that share one account: debrid links change on every
 /// lookup while their labels hold, and a torrent is the same file from any addon.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -19,6 +21,12 @@ pub struct PartyRelease {
     /// `name\ntitle\ndescription`, as the addon printed them.
     pub label: String,
     pub binge_group: Option<String>,
+    /// The video's file name and size in bytes, where the addon gives them. Debrid addons name
+    /// no torrent, and their labels carry a cache mark and an age that change between lookups.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_size: Option<u64>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -40,11 +48,15 @@ impl fmt::Debug for PartyRelease {
 
 impl PartyRelease {
     pub fn of(group: &StreamGroup, source: &StreamSource) -> Self {
+        let hints = &source.stream.behavior_hints;
         Self {
             addon: manifest_id(group).to_owned(),
             torrent: torrent_of(source),
             label: label(source),
-            binge_group: source.stream.behavior_hints.binge_group.clone(),
+            binge_group: hints.binge_group.clone(),
+            file_name: (hints.filename.clone())
+                .filter(|name| name.chars().count() <= MAX_FILE_NAME),
+            file_size: hints.video_size,
         }
     }
 }

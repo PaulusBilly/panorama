@@ -521,6 +521,8 @@ async fn a_guests_failing_source_moves_only_to_the_hosts_own_file() {
         }),
         label: "Film".into(),
         binge_group: None,
+        file_name: None,
+        file_size: None,
     };
     let hash = "0123456789abcdef0123456789abcdef01234567";
     for (host, source) in [(torrent(hash), 2), (torrent(&hash.replace('0', "f")), 0)] {

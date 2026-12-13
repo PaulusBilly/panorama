@@ -248,7 +248,7 @@ async fn http_date_retry_deadlines_follow_virtual_time_without_real_sleep() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn urgent_seek_preempts_unneeded_prefetch_within_connection_cap() {
+async fn a_seek_gets_its_own_connection_without_resetting_the_one_in_flight() {
     let fixture = Fixture::new();
     lock(&fixture.0.faults).pending_all = true;
     let (_dir, mut proxy, handle) = drive(setup(&fixture, true)).await;
@@ -262,7 +262,7 @@ async fn urgent_seek_preempts_unneeded_prefetch_within_connection_cap() {
             .len(),
         1
     );
-    until(|| fixture.ranges().len() == 3).await;
+    until(|| fixture.ranges().len() == 1).await;
     let mut seek = handle.session.add_reader(3 * CHUNK_BYTES).unwrap();
     assert_eq!(
         drive(seek.read(3 * CHUNK_BYTES)).await.unwrap().unwrap(),
@@ -271,8 +271,10 @@ async fn urgent_seek_preempts_unneeded_prefetch_within_connection_cap() {
             .bytes
             .slice(3 * CHUNK_BYTES as usize..3 * CHUNK_BYTES as usize + 1)
     );
-    assert!(fixture.0.peak.load(Ordering::SeqCst) <= 3);
-    assert_eq!(handle.stats().parallel, 3);
+    // The seek's chunk took one connection beyond the cap; nothing in flight was reset.
+    assert_eq!(fixture.0.peak.load(Ordering::SeqCst), 2);
+    assert_eq!(fixture.0.abandoned.load(Ordering::SeqCst), 0);
+    assert_eq!(handle.stats().parallel, 1);
     drop(seek);
     drop(opening);
     drive(proxy.close()).await;

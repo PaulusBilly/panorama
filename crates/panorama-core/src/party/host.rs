@@ -31,6 +31,11 @@ const LENGTH_TOLERANCE: f64 = 2.0;
 /// A wait pauses the party where the buffering player stopped when it is at most this far
 /// behind the timeline, so it resumes without skipping what it missed.
 const CATCH_UP: f64 = 5.0;
+/// A host that stalls again within this much film of its last stall can't keep up, so each wait
+/// lasts longer than the one before. Resuming at once would play everyone the same few seconds
+/// over and over.
+const STALLED_AGAIN: f64 = 30.0;
+const HOST_HOLDS_MS: [i64; 5] = [0, 5_000, 10_000, 20_000, 30_000];
 /// The host's picture is the party's: once it strays this far from the timeline, the timeline
 /// moves to it.
 const HOST_DRIFT: f64 = 0.5;
@@ -168,10 +173,31 @@ pub struct HostSession {
     roster: Vec<MemberView>,
     roster_ms: Option<i64>,
     sound: Printer,
+    host_stalls: HostStalls,
     /// Waits already spent on this media by people who dropped, by name, so a connection that
     /// keeps breaking can't earn fresh ones by rejoining.
     spent_waits: BTreeMap<String, u8>,
     ended: bool,
+}
+
+/// The host's latest run of stalls close together.
+#[derive(Debug, Default)]
+struct HostStalls {
+    count: usize,
+    at: f64,
+}
+
+impl HostStalls {
+    fn stalled(&mut self, at: f64) {
+        let again = self.count > 0 && (at - self.at).abs() <= STALLED_AGAIN;
+        self.count = if again { self.count + 1 } else { 1 };
+        self.at = at;
+    }
+
+    /// The least the party waits this time, for the host to fetch more than it last had.
+    fn hold_ms(&self) -> i64 {
+        HOST_HOLDS_MS[self.count.clamp(1, HOST_HOLDS_MS.len()) - 1]
+    }
 }
 
 #[derive(Debug)]
@@ -285,9 +311,9 @@ impl Participant {
     }
 
     fn report(&mut self, now: i64, state: MemberState, position: f64, duration: Option<f64>) {
-        if state != MemberState::Buffering {
+        if !self.stalls_in(state) {
             self.buffering_since = None;
-        } else if self.state != MemberState::Buffering {
+        } else if self.state != state && self.buffering_since.is_none() {
             self.buffering_since = Some(now);
         }
         if matches!(
@@ -302,12 +328,20 @@ impl Participant {
         self.reported_ms = now;
     }
 
+    /// Whether `state` stops this one's picture while the party plays. A friend whose source
+    /// fails or reloads is left to it. The host's picture is the party's: played on without it,
+    /// the timeline snaps back to wherever the host returns.
+    fn stalls_in(&self, state: MemberState) -> bool {
+        state == MemberState::Buffering
+            || (self.id == HOST_ID && matches!(state, MemberState::Loading | MemberState::Failed))
+    }
+
     /// A player told to wait paused still reporting `Playing` has not heard yet.
     fn holds_start(&self) -> bool {
         matches!(
             self.state,
             MemberState::Loading | MemberState::Buffering | MemberState::Playing
-        )
+        ) || self.stalls_in(self.state)
     }
 
     /// Paused away from where the party waits: a report from before the party moved.
@@ -389,6 +423,7 @@ impl HostSession {
             roster: Vec::new(),
             roster_ms: None,
             sound: Printer::default(),
+            host_stalls: HostStalls::default(),
             spent_waits: BTreeMap::new(),
             ended: false,
         }
@@ -826,6 +861,7 @@ impl HostSession {
         self.sound.clear();
         self.switched_ms = None;
         self.spent_waits.clear();
+        self.host_stalls = HostStalls::default();
         self.revision += 1;
         self.published = None;
         self.broadcast(
@@ -863,6 +899,7 @@ impl HostSession {
         self.sound.clear();
         self.switched_ms = None;
         self.spent_waits.clear();
+        self.host_stalls = HostStalls::default();
         self.revision += 1;
         self.published = None;
         self.broadcast(
@@ -957,6 +994,7 @@ impl HostSession {
         let wait = self.settings.wait_for_everyone;
         let mut notices = Vec::new();
         let mut stopped_at = None;
+        let mut host_stalled = false;
         let next = match phase {
             Phase::WaitingForReady { since, hold } => {
                 let skips = match hold {
@@ -1010,6 +1048,7 @@ impl HostSession {
                     holder.waits = holder.waits.saturating_add(1);
                     stopped_at = Some(holder.position);
                     notices.push((NoticeKind::WaitingFor, holder.name.clone()));
+                    host_stalled = holder.id == HOST_ID;
                     Phase::WaitingFor {
                         member: holder.id,
                         since: now,
@@ -1017,12 +1056,12 @@ impl HostSession {
                 }),
             Phase::WaitingFor { member, since } => {
                 let timed_out = member != HOST_ID && now - since > WAIT_LIMIT_MS;
-                let mut held = false;
+                let mut held = member == HOST_ID && now - since < self.host_stalls.hold_ms();
                 for p in self.participants_mut() {
                     if p.id == member && timed_out {
                         p.waits = WAITS_PER_MEDIA;
                     }
-                    held |= p.state == MemberState::Buffering && (p.can_hold() || p.id == member);
+                    held |= p.stalls_in(p.state) && (p.can_hold() || p.id == member);
                 }
                 (!wait || timed_out || !held).then_some(Phase::Playing)
             }
@@ -1052,6 +1091,9 @@ impl HostSession {
                 .filter(|at| (expected - CATCH_UP..=expected).contains(at))
                 .unwrap_or(expected);
             showing.set(now, next, position, host_duration);
+            if host_stalled {
+                self.host_stalls.stalled(position);
+            }
         }
         if let Some(showing) = &mut self.showing
             && showing.phase == Phase::Playing

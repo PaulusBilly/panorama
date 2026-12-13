@@ -115,6 +115,8 @@ fn matched(
                     torrent: None,
                     label: "Film 1080p".into(),
                     binge_group: None,
+                    file_name: None,
+                    file_size: None,
                 },
             },
             at: start,

@@ -3,7 +3,10 @@ use std::{fmt, ops::RangeInclusive};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    MAX_LINE, MAX_MEMBERS, code::RoomCode, release::PartyRelease, sound::SoundPrint,
+    MAX_LINE, MAX_MEMBERS,
+    code::RoomCode,
+    release::{MAX_FILE_NAME, PartyRelease},
+    sound::SoundPrint,
     transport::PartySecret,
 };
 use crate::addons::{Kind, valid_id};
@@ -419,6 +422,13 @@ impl PartyMedia {
                 .as_ref()
                 .is_none_or(|group| group.chars().count() <= MAX_BINGE_GROUP),
             "binge_group",
+        )?;
+        check(
+            release
+                .file_name
+                .as_ref()
+                .is_none_or(|name| name.chars().count() <= MAX_FILE_NAME),
+            "file_name",
         )
     }
 }

@@ -31,7 +31,7 @@ pub use protocol::{
 pub use release::{PartyRelease, TorrentRef, find_exact};
 pub use sound::{SOUND_BANDS, SoundBatch, SoundFrame, SoundPrint};
 
-pub const PROTOCOL_VERSION: u16 = 7;
+pub const PROTOCOL_VERSION: u16 = 8;
 /// Including the host.
 pub const MAX_MEMBERS: usize = 8;
 /// Bytes per line on the wire.

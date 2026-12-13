@@ -46,6 +46,9 @@ pub(super) struct Chunk {
     pub cache: MediaCache,
     pub lease: Mutex<Option<u64>>,
     pub running: std::sync::atomic::AtomicBool,
+    /// A request is open for this chunk. Stopping it then resets that connection, so a
+    /// chunked transfer lets it finish and return the connection for reuse instead.
+    pub connected: std::sync::atomic::AtomicBool,
 }
 impl Drop for Chunk {
     fn drop(&mut self) {
@@ -216,7 +219,9 @@ impl Session {
                 readers: Default::default(),
                 next_reader: 0,
                 ever_served: false,
-                demand: 3,
+                // Measured buffering opens on one connection, before the player's first
+                // sample: the opening is where one viewer used to look like a burst.
+                demand: if options.adaptive { 1 } else { 3 },
                 background: false,
                 stall_cap: MAX_PARALLEL,
                 target: 60,
@@ -364,7 +369,7 @@ impl Session {
             let decision = state.policy.update(&sample);
             state.demand = decision.parallel;
             state.target = decision.target_ahead_seconds;
-            state.window = if decision.parallel == 1 {
+            state.window = if decision.comfortable {
                 3
             } else {
                 sample

@@ -30,6 +30,8 @@ pub struct Data {
     pub dropped: AtomicUsize,
     pub open: AtomicUsize,
     pub peak: AtomicUsize,
+    /// Responses dropped before their last byte: a connection reset on a real host.
+    pub abandoned: AtomicUsize,
 }
 #[derive(Clone)]
 pub struct Fixture(pub Arc<Data>);
@@ -55,6 +57,7 @@ impl Fixture {
             dropped: AtomicUsize::new(0),
             open: AtomicUsize::new(0),
             peak: AtomicUsize::new(0),
+            abandoned: AtomicUsize::new(0),
         }))
     }
     pub fn source() -> MediaSource {
@@ -64,10 +67,14 @@ impl Fixture {
         lock(&self.0.ranges).clone()
     }
 }
-struct Open(Arc<Data>);
+/// One open response; `1` is set once its body was read to the end.
+struct Open(Arc<Data>, bool);
 impl Drop for Open {
     fn drop(&mut self) {
         self.0.open.fetch_sub(1, Ordering::SeqCst);
+        if !self.1 {
+            self.0.abandoned.fetch_add(1, Ordering::SeqCst);
+        }
     }
 }
 impl MediaFetch for Fixture {
@@ -149,7 +156,7 @@ impl MediaFetch for Fixture {
             }
             let count = fixture.0.open.fetch_add(1, Ordering::SeqCst) + 1;
             fixture.0.peak.fetch_max(count, Ordering::SeqCst);
-            let guard = Open(fixture.0.clone());
+            let mut guard = Open(fixture.0.clone(), false);
             if stalls > 0
                 && start > 0
                 && fixture
@@ -188,12 +195,17 @@ impl MediaFetch for Fixture {
                 && fixture.0.dropped.fetch_add(1, Ordering::SeqCst) == 0;
             let pending = pending_all || (pending_tail && start == 8 * 1_048_576);
             let body = if status != 206 && status != 200 {
+                guard.1 = true;
+                drop(guard);
                 Box::pin(futures::stream::empty()) as crate::media::fetch::MediaBody
             } else {
                 Box::pin(futures::stream::unfold(
                     (bytes, 0_usize, Some(guard)),
-                    move |(bytes, position, guard)| async move {
+                    move |(bytes, position, mut guard)| async move {
                         if position >= bytes.len() {
+                            if let Some(guard) = guard.as_mut() {
+                                guard.1 = true;
+                            }
                             return None;
                         }
                         if pending && position > 0 {

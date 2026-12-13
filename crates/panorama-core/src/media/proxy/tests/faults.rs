@@ -160,10 +160,30 @@ async fn playback_survives_a_reset_and_outages_of_5_and_15_seconds() {
     }
 }
 
+/// A host that stops taking connections from a client that opened too many at once: seen for
+/// about 75 s mid-film. Waiting it out with one connection keeps the film going.
+#[tokio::test(start_paused = true)]
+async fn a_host_refusing_connections_for_75_seconds_is_waited_out_with_one_connection() {
+    for transfer in [HttpTransfer::Chunked, HttpTransfer::Adaptive] {
+        let (_dir, mut proxy, handle, origin) = drive(faulty(transfer, Fault::Reset, 75)).await;
+        let bytes = drive(whole(&handle, &origin)).await;
+        assert!(
+            bytes.as_ref().is_ok_and(|b| b == &origin.fixture.0.bytes),
+            "{transfer:?}: {:?}",
+            bytes.err()
+        );
+        assert_eq!(handle.stats().error, None, "{transfer:?}");
+        // Backing off, not hammering: a handful of tries across the whole outage.
+        let asked = origin.asked_while_down();
+        assert!(asked.len() <= 12, "{transfer:?}: {asked:?}");
+        drive(proxy.close()).await;
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_outage_longer_than_the_retries_ends_with_the_connection_as_the_reason() {
     for transfer in [HttpTransfer::Chunked, HttpTransfer::Adaptive] {
-        let (_dir, mut proxy, handle, origin) = drive(faulty(transfer, Fault::Reset, 120)).await;
+        let (_dir, mut proxy, handle, origin) = drive(faulty(transfer, Fault::Reset, 180)).await;
         assert_eq!(
             drive(whole(&handle, &origin)).await,
             Err(MediaError::Transport),
@@ -171,8 +191,9 @@ async fn an_outage_longer_than_the_retries_ends_with_the_connection_as_the_reaso
         );
         let asked = origin.asked_while_down();
         assert!(asked.len() <= 7 * 4, "{}", asked.len());
+        assert!(asked.len() <= 12, "{}", asked.len());
         assert!(
-            *asked.last().unwrap() < Duration::from_secs(60),
+            *asked.last().unwrap() < Duration::from_secs(160),
             "{asked:?}"
         );
         drive(proxy.close()).await;
@@ -190,9 +211,14 @@ async fn a_busy_server_is_left_alone_for_as_long_as_it_asks() {
             assert_eq!(bytes.as_ref(), Ok(&origin.fixture.0.bytes), "{case}");
             let refused = origin.refused.load(Ordering::SeqCst);
             assert!((1..=4).contains(&refused), "{case}: {refused} refused");
-            // Nobody asks again until the server said to.
+            // One request finds out the server is busy (on one connection, the cut
+            // transfer's retry); nobody asks again until the server said to.
             let asked = origin.asked_while_down();
-            assert!(asked.is_empty(), "{case}: {asked:?}");
+            assert!(asked.len() <= 1, "{case}: {asked:?}");
+            assert!(
+                asked.iter().all(|at| *at < Duration::from_secs(2)),
+                "{case}: {asked:?}"
+            );
             let (sent, size) = (
                 origin.sent.load(Ordering::SeqCst),
                 origin.fixture.0.bytes.len() as u64,

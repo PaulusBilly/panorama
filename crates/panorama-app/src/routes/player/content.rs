@@ -10,7 +10,7 @@ use crate::{
 };
 use panorama_core::{
     addons::{StreamGroup, StreamSource, StreamState},
-    party::{Compatibility, ReleaseMetadata},
+    party::{Compatibility, Evidence, ReleaseMetadata},
 };
 
 /// Every panel shares one width, so switching panels never resizes the surface.
@@ -405,6 +405,7 @@ pub struct Guest {
 /// share its timeline. Another cut is listed but can't be picked.
 pub fn guest_sources(groups: &[StreamGroup], current: SourceRef, guest: &Guest) -> Content {
     let mut tiers: [Vec<Row>; 5] = Default::default();
+    let mut likely_same_file = false;
     for (group, item) in groups.iter().enumerate() {
         let StreamState::Ready(streams) = &item.state else {
             continue;
@@ -427,6 +428,10 @@ pub fn guest_sources(groups: &[StreamGroup], current: SourceRef, guest: &Guest) 
                 .confirm
                 .is_some_and(|at| row.key == RowKey::Source(at));
             row.disabled |= !row.selected && found.blocked();
+            likely_same_file |= matches!(
+                found,
+                Compatibility::Likely(Evidence::Torrent | Evidence::FileName | Evidence::Label)
+            );
             let tier = match found {
                 Compatibility::Exact => 0,
                 Compatibility::Likely(_) => 1,
@@ -445,14 +450,20 @@ pub fn guest_sources(groups: &[StreamGroup], current: SourceRef, guest: &Guest) 
         "Different episode",
     ];
     let missing = match guest.host.resolution() {
-        Some(lines) => format!("The host has a {lines}p copy that none of your addons list."),
-        None => "None of your addons list the host\u{2019}s copy.".into(),
+        Some(lines) => {
+            format!(
+                "Couldn\u{2019}t confirm any of your copies as the host\u{2019}s {lines}p file."
+            )
+        }
+        None => "Couldn\u{2019}t confirm any of your copies as the host\u{2019}s file.".into(),
     };
     let mut sections: Vec<Section> = labels
         .into_iter()
         .zip(tiers)
         .enumerate()
-        .filter(|(tier, (_, rows))| !groups.is_empty() && (*tier == 0 || !rows.is_empty()))
+        .filter(|(tier, (_, rows))| {
+            !groups.is_empty() && ((*tier == 0 && !likely_same_file) || !rows.is_empty())
+        })
         .map(|(_, (label, rows))| Section {
             label: Some(label.into()),
             note: rows.is_empty().then(|| Note {

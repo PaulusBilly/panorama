@@ -22,6 +22,7 @@ async fn old_chunk_drop_preserves_replacement_reservation_and_cache_stats() {
         cache: cache.clone(),
         lease: Mutex::new(Some(lease)),
         running: AtomicBool::new(false),
+        connected: std::sync::atomic::AtomicBool::new(false),
     };
     let old_lease = cache.reserve(&key, CHUNK_BYTES).unwrap().unwrap();
     let old = chunk(old_lease);

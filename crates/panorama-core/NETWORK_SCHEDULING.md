@@ -10,7 +10,7 @@ Measured on 13 December 2026 on an 8 GB Mac, with other software running.
 |---|---|---|
 | Hold back artwork and guesses while a film starts? | Startup about halves at 50 Mbps. Artwork takes 1 to 1.8 s longer. | On |
 | Slow the HTTP proxy's reads once the buffer is healthy? | No dependable effect on the game. Less buffer in hand when the link drops. | Off, `PANORAMA_PACE_MEDIA=1` |
-| One HTTP connection instead of up to four? | Mixed: better while opening, worse in steady play. | No, measurement option only |
+| One HTTP connection instead of up to four? | Mixed: better while opening, worse in steady play. | Yes since 13 December 2026, for provider limits: see below |
 | Limit torrents once the buffer is healthy? | Game p95 falls from 139 to 47 ms, with the limit lifted on a seek. | On, `PANORAMA_PACE_TORRENTS=0` turns it off |
 | Use Tower? | No. Its layers end at the response headers and have no priorities. | No |
 
@@ -110,6 +110,8 @@ With nothing on the link, game and party both measure 44 ms p50 and 46 ms p95. N
 A 2 MiB range appears to fit in the system's receive buffer, so it still crosses the link at full speed however slowly the proxy reads it. That explanation fits the numbers but was not measured directly. Limiting it would need a smaller receive buffer, which reqwest 0.12 does not expose, or many small ranges.
 
 One connection did well here, but the link has no packet loss beyond the queue and no per-connection limit, which are what several connections are for. That is not enough to change the default.
+
+The default changed for a different reason. On 13 December 2026 a TorBox host stopped answering one viewer for about 75 s, after Standard opened 100 connections in a minute around two reloads. A third-party measurement puts TorBox at 20 concurrent connections per CDN host, shared by every file on it ([zurg notes](https://notes.debridmediamanager.com/zurg/providers/torbox-limits/), August 2026), so a party on one account can exhaust it at four connections each. Standard now starts on one connection and adds one at a time only while each addition measurably raises a download that falls short of the film. A connection failure with no bytes received now backs off like a 429, for up to four of the longest waits.
 
 Link falls from 50 to 2 Mbps for 25 s, no browsing:
 
