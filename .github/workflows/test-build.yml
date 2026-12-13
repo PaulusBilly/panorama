@@ -1,0 +1,35 @@
+name: Windows test build
+
+# Run by hand to try a build on a Windows PC before tagging a release. Uploads the portable
+# zip as a workflow artifact and publishes nothing: no GitHub Release, no update feed.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Build the portable zip
+        shell: pwsh
+        env:
+          # Built into the app so episodes come from TMDB without a key of the user's own.
+          PANORAMA_TMDB_KEY: ${{ secrets.PANORAMA_TMDB_KEY }}
+        run: |
+          pwsh scripts/package-windows.ps1
+          if ($LASTEXITCODE) { throw "package-windows.ps1 failed ($LASTEXITCODE)" }
+          pwsh scripts/verify-windows-package.ps1
+          if ($LASTEXITCODE) { throw "verify-windows-package.ps1 failed ($LASTEXITCODE)" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: panorama-windows-test
+          path: target/package/panorama-*-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 14
