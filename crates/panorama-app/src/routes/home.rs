@@ -42,6 +42,8 @@ pub struct Home {
     scroll: ScrollHandle,
     pub(crate) grid: FilmGrid,
     trailer_pacer: crate::trailer_preview::TrailerPacer,
+    /// The hero's trailer, playing behind its words.
+    hero_trailer: crate::trailer_preview::BannerTrailer,
     hero: HeroFocus,
     pub(crate) row: ContinueRow,
     fold: f32,
@@ -121,6 +123,7 @@ impl Home {
             scroll: ScrollHandle::new(),
             grid,
             trailer_pacer: Default::default(),
+            hero_trailer: Default::default(),
             hero: HeroFocus::new(cx),
             row: ContinueRow::default(),
             fold: 0.0,

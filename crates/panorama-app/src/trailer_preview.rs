@@ -2,8 +2,8 @@
 //! it is under way by the time the preview lifts, and plays muted inside the lifted artwork,
 //! fading in over it at the first frame and back out after `PREVIEW_FOR`. Opening the film hands
 //! the playing clip on (see [`Handoff`]): it keeps playing as the card grows, then as the film
-//! page's banner, drawn at the banner's size. Every trailer streams at 720p from the start, so the
-//! banner never has to swap streams. The artwork always stays underneath, so a
+//! page's banner, drawn at the banner's size. Every trailer streams at up to 1080p from the start, so
+//! the banner never has to swap streams. The artwork always stays underneath, so a
 //! film without a trailer, or one YouTube refuses, looks exactly as it did.
 use crate::{
     services::{Job, Services},
@@ -335,7 +335,8 @@ impl TrailerPacer {
 #[derive(Default)]
 pub struct BannerTrailer {
     trailer: Option<TrailerPreview>,
-    started: bool,
+    /// The film whose trailer was started; another film starts afresh.
+    started: Option<String>,
 }
 
 impl BannerTrailer {
@@ -355,15 +356,17 @@ impl BannerTrailer {
         cx: &mut Context<V>,
         banner: fn(&mut V) -> &mut BannerTrailer,
     ) {
-        if !active || reduced {
+        if !active || reduced || self.started.as_deref().is_some_and(|film| film != id) {
             if let Some(trailer) = self.trailer.take() {
                 trailer.release(window);
             }
-            self.started = false;
-            return;
+            self.started = None;
+            if !active || reduced {
+                return;
+            }
         }
-        if !self.started {
-            self.started = true;
+        if self.started.is_none() {
+            self.started = Some(id.to_owned());
             self.trailer = Handoff::take(id, cx).or_else(|| {
                 let services = services.filter(|s| s.performance.decision().trailers);
                 services.map(|services| {
@@ -382,7 +385,7 @@ impl BannerTrailer {
     /// Takes the playing trailer, so the zoom back onto its card can keep it running. The next
     /// visit plays it again.
     pub fn take(&mut self) -> Option<TrailerPreview> {
-        self.started = false;
+        self.started = None;
         self.trailer.take()
     }
 

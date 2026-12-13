@@ -38,6 +38,26 @@ impl Home {
             image.map(|image| (image, poster))
         });
         let services = self.state.read(cx).services.clone();
+        // Plays once each time Home shows the hero, as the film page's banner does, and stops
+        // once the hero scrolls out of sight or the film changes.
+        let trailer = match &film {
+            Some(film) => {
+                self.hero_trailer.sync(
+                    film.kind,
+                    &film.id,
+                    (view.width, art_height),
+                    visible,
+                    view.reduced,
+                    services.as_ref(),
+                    window,
+                    cx,
+                    |home: &mut Self| &mut home.hero_trailer,
+                );
+                self.hero_trailer
+                    .layer((view.width, art_height), 1.0, view.reduced)
+            }
+            None => None,
+        };
         let logo_url = film
             .as_ref()
             .and_then(|film| film.logo.clone())
@@ -105,6 +125,8 @@ impl Home {
                     .w_full()
                     .h(px(art_height))
                     .child(hero::backdrop(art, (view.width, art_height), view.reduced))
+                    // Under the scrims like the still.
+                    .children(trailer)
                     .child(hero::scrims(view.theme, view.column(), view.width)),
             )
             // The lagging art reaches past the hero's clipped bottom edge; this fades it out
@@ -231,6 +253,7 @@ impl Render for Home {
             ("images", !view.reduced && self.images.read(cx).moving()),
             ("grid", self.grid.moving(view.reduced)),
             ("row", self.row.moving(view.reduced)),
+            ("trailer", self.hero_trailer.moving(view.reduced)),
             ("loading", self.state.read(cx).loading),
             (
                 "debug",
@@ -247,7 +270,7 @@ impl Render for Home {
                 cx.notify();
             });
             window.request_animation_frame();
-        } else if self.grid.trailer_playing() {
+        } else if self.grid.trailer_playing() || self.hero_trailer.playing() {
             self.trailer_pacer
                 .wake(window, cx, |home: &mut Self| &mut home.trailer_pacer);
         }

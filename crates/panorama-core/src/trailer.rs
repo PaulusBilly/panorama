@@ -37,10 +37,10 @@ const MAX_BODY: usize = 2 * 1024 * 1024;
 /// Where a clip starts, as a share of the trailer: past the rating card and studio logos that
 /// trailers open on.
 const START_SHARE: f64 = 0.08;
-/// Widest stream taken, matching the 720p clips are drawn at. Trailers decode in software
-/// behind the interface; a 1440p stream cost about a full core on an M1 for the 30 seconds
-/// a trailer plays, and a 720p one about half that.
-const MAX_STREAM_WIDTH: u32 = 1280;
+/// Widest stream taken, matching the 1080p clips are drawn at. A 1440p stream drawn down cost
+/// about a full core on an M1 for the 30 seconds a trailer plays; 1080p, decoded in hardware,
+/// about half.
+const MAX_STREAM_WIDTH: u32 = 1920;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TrailerError {
@@ -56,7 +56,7 @@ pub struct TrailerClient {
     http: reqwest::Client,
     visitor: Mutex<Option<(String, Instant)>>,
     /// Film ID to YouTube video ID, `None` for a film without one.
-    videos: Mutex<HashMap<String, Option<String>>>,
+    videos: Mutex<HashMap<String, Vec<String>>>,
     playlists: Mutex<HashMap<String, (Variant, Instant)>>,
     /// A stream's own playlist, by its link.
     segments: Mutex<HashMap<Url, (String, Instant)>>,
@@ -71,7 +71,13 @@ impl TrailerClient {
             .https_only(true)
             .referer(false)
             .timeout(TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() < 3 && cinemeta_host(attempt.url()) {
+                    attempt.follow()
+                } else {
+                    attempt.stop()
+                }
+            }))
             .build()
             .map_err(|_| TrailerError::Network)?;
         Ok(Self {
@@ -127,50 +133,65 @@ impl TrailerClient {
         })
     }
 
-    /// The video-only playlist of the film's trailer at its best quality.
+    /// The video-only playlist of the film's first trailer YouTube will play. Cinemeta often
+    /// lists several, and an early one may since have been removed, made private or blocked
+    /// in this region.
     async fn playlist(&self, kind: &str, film_id: &str) -> Result<Variant, TrailerError> {
-        let video = self.video(kind, film_id).await?;
+        let mut failure = TrailerError::Unavailable;
+        for video in self.videos(kind, film_id).await? {
+            match self.video_playlist(&video).await {
+                Ok(variant) => return Ok(variant),
+                // Another video won't get past a refusal or a dead network.
+                Err(error @ (TrailerError::Refused | TrailerError::Network)) => return Err(error),
+                Err(error) => failure = error,
+            }
+        }
+        Err(failure)
+    }
+
+    /// The video-only playlist of YouTube video `video` at its best quality.
+    async fn video_playlist(&self, video: &str) -> Result<Variant, TrailerError> {
         if let Some((variant, at)) = self
             .playlists
             .lock()
             .ok()
-            .and_then(|cache| cache.get(&video).cloned())
+            .and_then(|cache| cache.get(video).cloned())
             && at.elapsed() < PLAYLIST_FOR
         {
             return Ok(variant);
         }
-        let master = self.master(&video).await?;
+        let master = self.master(video).await?;
         let text = self.text(self.http.get(master.as_str())).await?;
         let variant = best_variant(&text).ok_or(TrailerError::Unavailable)?;
         if let Ok(mut cache) = self.playlists.lock() {
-            cache.insert(video, (variant.clone(), Instant::now()));
+            cache.insert(video.to_owned(), (variant.clone(), Instant::now()));
         }
         Ok(variant)
     }
 
-    /// The film's YouTube trailer ID from Cinemeta, remembered for the session.
-    async fn video(&self, kind: &str, film_id: &str) -> Result<String, TrailerError> {
+    /// The film's YouTube trailer IDs from Cinemeta, in its order, remembered for the session.
+    async fn videos(&self, kind: &str, film_id: &str) -> Result<Vec<String>, TrailerError> {
         if let Some(known) = self
             .videos
             .lock()
             .ok()
             .and_then(|cache| cache.get(film_id).cloned())
         {
-            return known.ok_or(TrailerError::Unavailable);
+            return Ok(known);
         }
         if !is_imdb_id(film_id) || !matches!(kind, "movie" | "series") {
             return Err(TrailerError::Unavailable);
         }
         let url = format!("{CINEMETA}/{kind}/{film_id}.json");
         let found = match self.json(self.http.get(url)).await {
-            Ok(meta) => trailer_id(&meta),
-            Err(TrailerError::Unavailable) => None,
+            Ok(meta) => trailer_ids(&meta),
+            Err(TrailerError::Unavailable) => Vec::new(),
             Err(error) => return Err(error),
         };
         if let Ok(mut cache) = self.videos.lock() {
             cache.insert(film_id.to_owned(), found.clone());
         }
-        found.ok_or(TrailerError::Unavailable)
+        Ok(found)
     }
 
     /// The trailer's master HLS playlist.
@@ -275,8 +296,19 @@ fn is_video_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// A Cinemeta meta's first trailer: `trailerStreams[].ytId`, or the older `trailers[].source`.
-fn trailer_id(meta: &Value) -> Option<String> {
+/// Where Cinemeta may send a lookup. Newer films, not yet in its cache, answer with a
+/// redirect to `cinemeta-live.strem.io`; every other redirect is refused.
+fn cinemeta_host(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.port().is_none()
+        && url
+            .host_str()
+            .is_some_and(|host| host == "strem.io" || host.ends_with(".strem.io"))
+}
+
+/// A Cinemeta meta's trailers, `trailerStreams[].ytId` then the older `trailers[].source`,
+/// without repeats.
+fn trailer_ids(meta: &Value) -> Vec<String> {
     let meta = meta.get("meta").unwrap_or(meta);
     let streams = meta
         .get("trailerStreams")
@@ -290,10 +322,13 @@ fn trailer_id(meta: &Value) -> Option<String> {
         .into_iter()
         .flatten()
         .filter_map(|trailer| trailer.get("source").and_then(Value::as_str));
-    streams
-        .chain(legacy)
-        .find(|id| is_video_id(id))
-        .map(str::to_owned)
+    let mut ids: Vec<String> = Vec::new();
+    for id in streams.chain(legacy).filter(|id| is_video_id(id)) {
+        if !ids.iter().any(|known| known == id) {
+            ids.push(id.to_owned());
+        }
+    }
+    ids
 }
 
 /// The visitor ID in `sw.js_data`: a JSON array after a `)]}'` guard, holding a string that
@@ -522,14 +557,14 @@ https://evil.example/v360.m3u8
     }
 
     #[test]
-    fn the_best_stream_is_the_richest_up_to_720p() {
-        // Not 1080p or wider (more decoding than a 720p clip shows), AV1 (not decoded) or
-        // another host, however rich.
+    fn the_best_stream_is_the_richest_up_to_1080p() {
+        // Not 1440p or 4K (more decoding than a 1080p clip shows), AV1 (not decoded) or
+        // another host, however rich. Here H.264 1080p outbids VP9 1080p.
         assert_eq!(
             tail(best_variant(MASTER)).as_deref(),
-            Some("v720.m3u8@1280")
+            Some("v1080.m3u8@1920")
         );
-        // Without VP9, still H.264 720p.
+        // Without VP9, the same.
         let mut h264 = String::new();
         let mut lines = MASTER.lines();
         while let Some(line) = lines.next() {
@@ -539,7 +574,10 @@ https://evil.example/v360.m3u8
                 h264.push_str(&format!("{line}\n"));
             }
         }
-        assert_eq!(tail(best_variant(&h264)).as_deref(), Some("v720.m3u8@1280"));
+        assert_eq!(
+            tail(best_variant(&h264)).as_deref(),
+            Some("v1080.m3u8@1920")
+        );
         assert_eq!(best_variant("#EXTM3U\n"), None);
     }
 
@@ -701,14 +739,42 @@ https://rr1---sn-a.googlevideo.com/videoplayback/sq/3/x.ts
     }
 
     #[test]
+    fn lookups_follow_only_cinemeta_redirects() {
+        let url = |text: &str| Url::parse(text).unwrap();
+        assert!(cinemeta_host(&url(
+            "https://cinemeta-live.strem.io/meta/movie/tt25399154.json"
+        )));
+        assert!(cinemeta_host(&url(
+            "https://v3-cinemeta.strem.io/meta/movie/tt1.json"
+        )));
+        assert!(!cinemeta_host(&url(
+            "http://cinemeta-live.strem.io/meta/movie/tt1.json"
+        )));
+        assert!(!cinemeta_host(&url(
+            "https://cinemeta-live.strem.io:8443/meta"
+        )));
+        assert!(!cinemeta_host(&url("https://evilstrem.io/meta")));
+        assert!(!cinemeta_host(&url("https://strem.io.evil.example/meta")));
+        assert!(!cinemeta_host(&url("https://www.youtube.com/watch")));
+    }
+
+    #[test]
     fn trailers_come_from_streams_then_the_legacy_list() {
         let meta = json!({"meta": {"trailerStreams": [{"ytId": "cdx31ak4KbQ"}], "trailers": [{"source": "YoHD9XEInc0"}]}});
-        assert_eq!(trailer_id(&meta).as_deref(), Some("cdx31ak4KbQ"));
-        let legacy = json!({"meta": {"trailers": [{"source": "YoHD9XEInc0", "type": "Trailer"}]}});
-        assert_eq!(trailer_id(&legacy).as_deref(), Some("YoHD9XEInc0"));
+        assert_eq!(trailer_ids(&meta), ["cdx31ak4KbQ", "YoHD9XEInc0"]);
+        let legacy = json!({"meta": {"trailers": [
+            {"source": "YoHD9XEInc0", "type": "Trailer"},
+            {"source": "KrmkNoxS6t4", "type": "Trailer"},
+            {"source": "YoHD9XEInc0", "type": "Trailer"}
+        ]}});
+        assert_eq!(
+            trailer_ids(&legacy),
+            ["YoHD9XEInc0", "KrmkNoxS6t4"],
+            "every listed trailer, once, so a dead first one isn't the end"
+        );
         let bad = json!({"meta": {"trailerStreams": [{"ytId": "../../etc"}]}});
-        assert_eq!(trailer_id(&bad), None);
-        assert_eq!(trailer_id(&json!({"meta": {}})), None);
+        assert!(trailer_ids(&bad).is_empty());
+        assert!(trailer_ids(&json!({"meta": {}})).is_empty());
     }
 
     #[test]
@@ -748,7 +814,7 @@ https://rr1---sn-a.googlevideo.com/videoplayback/sq/3/x.ts
         let started = Instant::now();
         let clip = client.clip("movie", "tt1375666").await.unwrap();
         eprintln!("{:?} {}", started.elapsed(), clip.width);
-        assert!(clip.width >= 854 && clip.width <= MAX_STREAM_WIDTH);
+        assert!(clip.width >= 1280 && clip.width <= MAX_STREAM_WIDTH);
         // The first segment comes through the relay, fetched from YouTube.
         let base = Url::parse(&clip.playlist).unwrap();
         let playlist = reqwest::get(base.clone())

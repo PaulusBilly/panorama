@@ -38,10 +38,10 @@ const POLL: Duration = Duration::from_millis(40);
 /// How long drawn frames may go untaken before the clip pauses. The interface takes each one as
 /// it draws, so this only passes while the window is minimized or out of sight.
 const UNSEEN: Duration = Duration::from_secs(1);
-/// Largest frame drawn. Memory and CPU scale with the area, and a decorative clip behind the
-/// interface doesn't need more than 720p.
-pub const MAX_CLIP_WIDTH: u32 = 1280;
-pub const MAX_CLIP_HEIGHT: u32 = 720;
+/// Largest frame drawn. Memory and CPU scale with the area; 1080p keeps a full-width banner
+/// sharp.
+pub const MAX_CLIP_WIDTH: u32 = 1920;
+pub const MAX_CLIP_HEIGHT: u32 = 1080;
 
 /// mpv options for a clip. Fixed here: callers pass only a URL and a size.
 const CLIP_OPTIONS: &[(&str, &str, bool)] = &[
@@ -56,10 +56,9 @@ const CLIP_OPTIONS: &[(&str, &str, bool)] = &[
     // A start time lands on that exact frame, not the keyframe before it, so a sharper stream
     // held there lines up with the one playing.
     ("hr-seek", "yes", false),
-    // Software decoding: a 720p trailer is cheap, and copying hardware frames back for the
-    // software renderer saved only a tenth of a core on an M1, not worth a driver's risk for a
-    // decorative clip.
-    ("hwdec", "no", false),
+    // Hardware decoding, copied back for the software renderer, falling back to software when
+    // the GPU can't. At 1080p it saves about a third of a core on an M1.
+    ("hwdec", "auto-copy", false),
     ("cache", "yes", false),
     ("demuxer-max-bytes", "16MiB", false),
     ("demuxer-max-back-bytes", "0", false),
@@ -528,8 +527,8 @@ mod tests {
     #[test]
     fn sizes_keep_their_shape_inside_the_maximum() {
         assert_eq!(clip_size(480, 270), Some((480, 270)));
-        assert_eq!(clip_size(3840, 2160), Some((1280, 720)));
-        assert_eq!(clip_size(1080, 1920), Some((405, 720)));
+        assert_eq!(clip_size(3840, 2160), Some((1920, 1080)));
+        assert_eq!(clip_size(1080, 1920), Some((608, 1080)));
         assert_eq!(clip_size(0, 270), None);
     }
 
@@ -581,11 +580,11 @@ mod tests {
         }
         eprintln!("first frame after {first:?}, {frames} frames");
         assert!(frames >= 30, "only {frames} frames");
-        clip.resize(1280, 720);
+        clip.resize(1920, 1080);
         let started = std::time::Instant::now();
         let resized = loop {
             if let Some(frame) = clip.take_frame()
-                && frame.width == 1280
+                && frame.width == 1920
             {
                 break Some(frame);
             }
@@ -595,7 +594,7 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         };
         let resized = resized.expect("a frame at the new size");
-        assert_eq!(resized.bgra.len(), 1280 * 720 * 4);
+        assert_eq!(resized.bgra.len(), 1920 * 1080 * 4);
         let lit = resized
             .bgra
             .as_chunks::<4>()
@@ -603,8 +602,8 @@ mod tests {
             .iter()
             .filter(|p| p[1] > 40)
             .count();
-        eprintln!("lit pixels at 1280x720: {lit}");
-        assert!(lit > 1280 * 10, "a full-size frame has picture");
+        eprintln!("lit pixels at 1920x1080: {lit}");
+        assert!(lit > 1920 * 10, "a full-size frame has picture");
         let at = clip.position().expect("a position");
         assert!((20.0..40.0).contains(&at), "started at {at}");
     }
