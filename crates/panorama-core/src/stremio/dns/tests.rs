@@ -261,7 +261,10 @@ async fn unreachable_resolvers_fall_back_to_the_system_at_once_and_stay_skipped(
     );
     let started = Instant::now();
     assert_eq!(resolve(&dns, "addon.test").await, [ip(SYSTEM)]);
-    assert!(started.elapsed() < Duration::from_secs(1));
+    // Windows retries a refused connection for about two seconds before giving up, even on
+    // loopback; elsewhere the refusal is immediate.
+    let refusal = if cfg!(windows) { 4 } else { 1 };
+    assert!(started.elapsed() < Duration::from_secs(refusal));
     assert!(dns.lock().down_until.is_some());
     assert_eq!(resolve(&dns, "other.test").await, [ip(SYSTEM)]);
     assert_eq!(calls.load(Ordering::SeqCst), 2);

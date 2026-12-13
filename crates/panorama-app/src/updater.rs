@@ -64,7 +64,7 @@ pub fn check(state: Entity<AppState>, cx: &mut App) {
         loop {
             let manager = manager.clone();
             if let Some(ready) = executor.spawn(async { find_and_download(manager) }).await {
-                let _ = state.update(cx, |state, cx| {
+                state.update(cx, |state, cx| {
                     state.update = Some(ready);
                     cx.notify();
                 });
