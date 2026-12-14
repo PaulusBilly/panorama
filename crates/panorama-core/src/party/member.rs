@@ -6,9 +6,10 @@ use super::{
     drift::{Correction, SEEK_COOLDOWN_MS, SEEK_LEAD, correct},
     offset::TimelineOffset,
     protocol::{
-        Action, ByeReason, Down, Gate, MAX_POSITION, MemberState, MemberView, Notice, PartyMedia,
-        PlaybackState, Problem, TrackChoice, Up,
+        Action, Aside, ByeReason, Down, Gate, MAX_POSITION, MemberState, MemberView, Notice,
+        PartyMedia, PlaybackState, Problem, TrackChoice, Up,
     },
+    share::{self, Hidden, SharedLink},
     sound::{RATE, SoundBatch},
     transport::PartySecret,
 };
@@ -49,6 +50,11 @@ pub enum MemberInput {
         position: f64,
         duration: Option<f64>,
     },
+    /// The links of this member's installed addons, to answer the host's offer with. They
+    /// never leave this machine.
+    Addons(Vec<url::Url>),
+    /// Whether this member's window is behind another one. Its loading then holds nobody.
+    Background(bool),
     /// Whether this member found the host's release among its own streams.
     Release {
         matched: bool,
@@ -87,6 +93,10 @@ pub enum MemberOutput {
     Pass(PartySecret),
     /// Open this media paused; the party's state follows.
     Load(PartyMedia),
+    /// This member holds the host's addon and asked for its link: a `Link` should follow.
+    Claimed,
+    /// The host's link to what plays.
+    Link(SharedLink),
     SetPaused(bool),
     Seek(f64),
     SetSpeed(f64),
@@ -143,8 +153,20 @@ pub struct MemberSession {
     /// When a changed offset is due to move the player.
     offset_due_ms: Option<i64>,
     listens: bool,
-    host_shares: bool,
     aligner: Aligner,
+    /// The party secret, once known: from the invite, or from the host after a knock.
+    secret: Option<PartySecret>,
+    addons: Hidden<Vec<url::Url>>,
+    /// The host's offer for what plays, while it stands.
+    offer: Option<String>,
+    /// The revision what plays loaded with. Claims name it; links name it or a later one.
+    loaded: Option<u64>,
+    /// The addon that answered the offer.
+    claimed: Option<Hidden<url::Url>>,
+    /// The host's offer waits for an answer, sent once the load it is about has gone out, so
+    /// the app never takes the answer for the media before.
+    claim_due: bool,
+    background: bool,
     sound: SoundMatch,
     /// When the prints taken so far will have been earned.
     prints_until_ms: i64,
@@ -219,6 +241,7 @@ impl Opener {
 #[derive(Clone, Copy, Debug)]
 struct Reported {
     state: MemberState,
+    aside: Option<Aside>,
     position: f64,
     release_matched: bool,
     problem: Option<Problem>,
@@ -248,7 +271,6 @@ impl MemberSession {
     fn entering(name: String, entry: Entry) -> Self {
         Self {
             name,
-            entry,
             link: Link::Idle,
             clock: ClockSync::new(),
             pings: Pings::default(),
@@ -271,8 +293,17 @@ impl MemberSession {
             offset: TimelineOffset::default(),
             offset_due_ms: None,
             listens: false,
-            host_shares: false,
             aligner: Aligner::default(),
+            secret: match &entry {
+                Entry::Secret(secret) => Some(secret.clone()),
+                Entry::Code(_) => None,
+            },
+            addons: Hidden::default(),
+            offer: None,
+            loaded: None,
+            claimed: None,
+            claim_due: false,
+            background: false,
             sound: SoundMatch::default(),
             prints_until_ms: 0,
             early: false,
@@ -281,6 +312,7 @@ impl MemberSession {
             release_matched: true,
             problem: None,
             reported: None,
+            entry,
         }
     }
 
@@ -323,7 +355,9 @@ impl MemberSession {
                 // The copy before can still play, pause or end here; only its failing or the
                 // person leaving says anything about the host's media.
                 let (state, position, duration) = match state {
-                    MemberState::Failed | MemberState::Away => (state, position, duration),
+                    MemberState::Failed | MemberState::Away | MemberState::Joining => {
+                        (state, position, duration)
+                    }
                     _ if self.opening => (MemberState::Loading, 0.0, None),
                     _ => (state, position, duration),
                 };
@@ -348,6 +382,11 @@ impl MemberSession {
                 };
                 moved = true;
             }
+            MemberInput::Addons(addons) => {
+                self.addons = Hidden(addons);
+                self.claim_due = true;
+            }
+            MemberInput::Background(background) => self.background = background,
             MemberInput::Release { matched } => self.release_matched = matched,
             MemberInput::Problem(problem) => self.problem = problem,
             MemberInput::Offset(offset) => {
@@ -370,7 +409,7 @@ impl MemberSession {
                 }
             }
             MemberInput::Heard(batch) => {
-                if self.listens && self.host_shares && !self.opening {
+                if self.listens && !self.opening {
                     self.aligner.hear(&batch);
                 }
             }
@@ -415,18 +454,20 @@ impl MemberSession {
             self.forget_offset();
             out.push(MemberOutput::Load(media));
         }
+        if self.claim_due && self.opener.pending.is_none() {
+            self.claim_due = false;
+            self.claim(&mut out);
+        }
         self.follow(now_ms, &mut out);
         self.tell_again(now_ms, &mut out);
         if moved {
             self.correct(now_ms, &mut out);
         }
         self.keep_alive(now_ms, &mut out);
-        let sound = match (self.listens, self.host_shares) {
-            (false, _) => SoundMatch::Off,
-            // The host says whether it shares with its first word about what plays.
-            (true, false) if self.gate.is_some() => SoundMatch::NotShared,
-            (true, false) => SoundMatch::Listening,
-            (true, true) => self.aligner.state(),
+        let sound = if self.listens {
+            self.aligner.state()
+        } else {
+            SoundMatch::Off
         };
         if self.sound != sound {
             self.sound = sound;
@@ -450,7 +491,9 @@ impl MemberSession {
             }
             Down::Pass { secret } => {
                 if self.link == Link::Joined && matches!(self.entry, Entry::Code(_)) {
+                    self.secret = Some(secret.clone());
                     out.push(MemberOutput::Pass(secret));
+                    self.claim_due = true;
                 }
             }
             Down::Knocked => {
@@ -461,13 +504,20 @@ impl MemberSession {
             Down::Pong {
                 sent_ms, host_ms, ..
             } => self.clock.record(sent_ms, host_ms, now),
-            Down::Load { media, revision } => {
+            Down::Load {
+                media,
+                revision,
+                offer,
+            } => {
                 let repeat = self.revision == Some(revision) && self.media.as_ref() == Some(&media);
                 if self.stale(revision) || repeat {
                     return;
                 }
                 self.revision = Some(revision);
                 self.media = Some(media.clone());
+                self.offer = offer;
+                self.loaded = Some(revision);
+                self.claimed = None;
                 self.playback = None;
                 // The host forgot every member's state, so the next report goes out even if unchanged.
                 self.reported = None;
@@ -481,13 +531,34 @@ impl MemberSession {
                 self.detour = false;
                 self.await_file();
                 self.opener.offer(media);
+                self.claim_due = true;
+            }
+            Down::Link {
+                revision,
+                url,
+                borrowed,
+            } => {
+                // Newer than what loaded here: about it, as any older one is about the media before.
+                if self.loaded.is_none_or(|loaded| revision < loaded) {
+                    return;
+                }
+                let Some(link) = url.shared(borrowed) else {
+                    return;
+                };
+                // A friend's own link comes from the addon it answered for, and nowhere else.
+                let own = self
+                    .claimed
+                    .as_ref()
+                    .is_some_and(|addon| share::same_site(&link.url, &addon.0));
+                if borrowed || own {
+                    out.push(MemberOutput::Link(link));
+                }
             }
             Down::State {
                 revision,
                 playback,
                 anyone_controls,
                 gate,
-                shares_sound,
                 tracks,
             } => {
                 if self.stale(revision) {
@@ -495,10 +566,6 @@ impl MemberSession {
                 }
                 self.revision = Some(revision);
                 self.playback = Some(playback);
-                if self.host_shares != shares_sound {
-                    self.host_shares = shares_sound;
-                    self.aligner.forget();
-                }
                 if self.anyone_controls != Some(anyone_controls) {
                     self.anyone_controls = Some(anyone_controls);
                     out.push(MemberOutput::Controls { anyone_controls });
@@ -520,6 +587,7 @@ impl MemberSession {
                 }
                 self.revision = Some(revision);
                 self.media = None;
+                (self.offer, self.loaded, self.claimed) = (None, None, None);
                 self.opener = Opener::default();
                 self.playback = None;
                 self.applied = None;
@@ -539,7 +607,7 @@ impl MemberSession {
             }
             Down::Sound(print) => {
                 let until = self.prints_until_ms.max(now) + print.prints.len() as i64 * PRINT_MS;
-                if self.listens && self.host_shares && until - now <= PRINTS_AHEAD_MS {
+                if self.listens && until - now <= PRINTS_AHEAD_MS {
                     self.prints_until_ms = until;
                     self.aligner.host(&print);
                 }
@@ -553,6 +621,25 @@ impl MemberSession {
         }
     }
 
+    /// Answers the host's offer when one of this member's addons is the one offered.
+    fn claim(&mut self, out: &mut Vec<MemberOutput>) {
+        if self.claimed.is_some() || self.link != Link::Joined {
+            return;
+        }
+        let (Some(secret), Some(offer), Some(revision)) = (&self.secret, &self.offer, self.loaded)
+        else {
+            return;
+        };
+        let answer = self.addons.0.iter().find_map(|addon| {
+            share::claim(secret, offer, addon).map(|proof| (addon.clone(), proof))
+        });
+        if let Some((addon, proof)) = answer {
+            self.claimed = Some(Hidden(addon));
+            out.push(MemberOutput::Claimed);
+            out.push(MemberOutput::Send(Up::Claim { revision, proof }));
+        }
+    }
+
     fn stale(&self, revision: u64) -> bool {
         self.revision.is_some_and(|held| revision < held)
     }
@@ -563,7 +650,10 @@ impl MemberSession {
         self.opening = self.has_file;
         if let Some(player) = &mut self.player {
             player.duration = None;
-            if !matches!(player.state, MemberState::Away | MemberState::Failed) {
+            if !matches!(
+                player.state,
+                MemberState::Away | MemberState::Joining | MemberState::Failed
+            ) {
                 (player.state, player.position) = (MemberState::Loading, 0.0);
             }
         }
@@ -775,19 +865,23 @@ impl MemberSession {
         let (Link::Joined, Some(player)) = (self.link, self.player) else {
             return;
         };
-        let state = match player.state {
-            MemberState::Loading | MemberState::Buffering
-                if self.detour && self.gate.is_some_and(|gate| gate != Gate::Lobby) =>
-            {
-                MemberState::Away
+        let state = player.state;
+        let started = self.gate.is_some_and(|gate| gate != Gate::Lobby);
+        let aside = match state {
+            MemberState::Loading | MemberState::Buffering if started && self.detour => {
+                Some(Aside::Choosing)
             }
-            state => state,
+            MemberState::Loading | MemberState::Buffering if started && self.background => {
+                Some(Aside::Background)
+            }
+            _ => None,
         };
         let position = self.in_party(now, player.position);
         let due = match self.reported {
             None => true,
             Some(last) => {
                 last.state != state
+                    || last.aside != aside
                     || last.release_matched != self.release_matched
                     || last.problem != self.problem
                     || (state == MemberState::Playing && now - last.at_ms >= REPORT_EVERY_MS)
@@ -803,9 +897,11 @@ impl MemberSession {
                 duration: player.duration,
                 release_matched: self.release_matched,
                 problem: self.problem,
+                aside,
             }));
             self.reported = Some(Reported {
                 state,
+                aside,
                 position,
                 release_matched: self.release_matched,
                 problem: self.problem,

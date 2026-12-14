@@ -13,6 +13,8 @@ mod member;
 mod offset;
 mod protocol;
 mod release;
+mod lending;
+mod share;
 mod sound;
 pub mod transport;
 
@@ -24,14 +26,16 @@ pub use host::{ConnId, HostInput, HostOutput, HostSession, HostSettings, Knock};
 pub use member::{MemberInput, MemberOutput, MemberSession};
 pub use offset::TimelineOffset;
 pub use protocol::{
-    Action, ByeReason, Down, Gate, MemberState, MemberView, Notice, NoticeKind, PartyMedia,
-    PlaybackState, Problem, ProtocolError, TrackChoice, TrackKey, Up, decode_down, decode_up,
-    encode, is_hidden_char,
+    Action, Aside, ByeReason, Down, Gate, MemberState, MemberView, Notice, NoticeKind, PartyMedia,
+    PlaybackState, Problem, ProtocolError, TrackChoice, TrackKey, Up, WireLink, decode_down,
+    decode_up, encode, is_hidden_char, link_of,
 };
 pub use release::{PartyRelease, TorrentRef, find_exact};
+pub use lending::lendable;
+pub use share::{Hidden, HostLink, MAX_LINK, SharedLink, sendable};
 pub use sound::{SOUND_BANDS, SoundBatch, SoundFrame, SoundPrint};
 
-pub const PROTOCOL_VERSION: u16 = 8;
+pub const PROTOCOL_VERSION: u16 = 9;
 /// Including the host.
 pub const MAX_MEMBERS: usize = 8;
 /// Bytes per line on the wire.

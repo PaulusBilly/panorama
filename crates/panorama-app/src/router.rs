@@ -177,6 +177,10 @@ impl History {
     pub fn current_id(&self) -> u64 {
         self.entries[self.cursor].0
     }
+    /// The route Back returns to.
+    pub fn previous(&self) -> Option<&Route> {
+        self.cursor.checked_sub(1).map(|at| &self.entries[at].1)
+    }
     /// Whether backward navigation is possible.
     pub fn can_back(&self) -> bool {
         self.cursor > 0

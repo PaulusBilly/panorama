@@ -108,6 +108,7 @@ fn against(release: &PartyRelease, group: &StreamGroup) -> Compatibility {
 /// different addons so the label alone says nothing.
 fn named(host: &str, yours: &str) -> Compatibility {
     let release = PartyRelease {
+        cached: None,
         addon: "org.host".into(),
         torrent: None,
         label: host.into(),
@@ -127,6 +128,7 @@ fn named(host: &str, yours: &str) -> Compatibility {
 #[test]
 fn only_the_same_file_of_the_same_torrent_is_exact() {
     let release = |file_idx| PartyRelease {
+        cached: None,
         addon: "org.host".into(),
         torrent: Some(TorrentRef {
             info_hash: HASH.into(),
@@ -327,6 +329,7 @@ fn debug_hides_label() {
         format!(
             "{:?}",
             Down::Load {
+                offer: None,
                 media: leaky,
                 revision: 1
             }

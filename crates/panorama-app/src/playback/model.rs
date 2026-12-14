@@ -37,7 +37,9 @@ impl PlaybackError {
         match self {
             Self::Runtime(problem) => problem.message(),
             Self::NoSource => "None of your addons has a playable source for this film.",
-            Self::ChooseCopy => "Choose a copy to watch with the party.",
+            Self::ChooseCopy => {
+                "Couldn't get the host's copy on your account. Choose another to watch with the party."
+            }
             Self::SourceUnavailable => "This source could not be played. Try another source.",
             Self::RateLimited => {
                 "The video provider is limiting requests. Wait a moment or choose another source."
@@ -126,6 +128,10 @@ pub struct PlaybackModel {
     pub status: Status,
     /// The host moved on from a failed or stuck source by itself; cleared by any source change.
     pub falling_back: bool,
+    /// The source stopped delivering mid-film (an outage or an expired link) and the proxy is
+    /// asking again. Playback waits and carries on by itself; it is not a failure. Whatever
+    /// mpv has buffered still plays, then it stalls as `Status::Buffering`.
+    pub reconnecting: bool,
     pub has_reached_playable: bool,
     pub title: String,
     pub time: Option<f64>,
@@ -189,6 +195,8 @@ pub enum HostEvent {
     SourceChanged(SourceRef),
     /// The host is trying the next ranked source after the previous one failed or stuck.
     FallingBack,
+    /// The proxy started or stopped waiting out an outage of the source.
+    Reconnecting(bool),
     Closed,
     Volume(u8),
     Muted(bool),
@@ -209,6 +217,7 @@ impl std::fmt::Debug for HostEvent {
             Self::Resolving => f.write_str("Resolving"),
             Self::Loading => f.write_str("Loading"),
             Self::FallingBack => f.write_str("FallingBack"),
+            Self::Reconnecting(on) => f.debug_tuple("Reconnecting").field(on).finish(),
             Self::Closed => f.write_str("Closed"),
             Self::Volume(volume) => f.debug_tuple("Volume").field(volume).finish(),
             Self::Muted(muted) => f.debug_tuple("Muted").field(muted).finish(),
@@ -261,6 +270,7 @@ impl PlaybackModel {
         Self {
             status: Status::Idle,
             falling_back: false,
+            reconnecting: false,
             has_reached_playable: false,
             title,
             time: None,
@@ -312,6 +322,7 @@ impl PlaybackModel {
         match event {
             HostEvent::Resolving => {
                 self.status = Status::Preparing(Stage::ResolvingSource);
+                self.reconnecting = false;
                 self.known_file = false;
                 self.eof_reached = false;
                 self.paused = false;
@@ -341,8 +352,15 @@ impl PlaybackModel {
                 self.known_file = true;
                 self.status = Status::Preparing(Stage::LoadingVideo);
             }
-            HostEvent::Failed(PlaybackError::NoPeers) => self.status = Status::NoPeers,
-            HostEvent::Failed(error) => self.status = Status::Error(error),
+            HostEvent::Failed(PlaybackError::NoPeers) => {
+                self.reconnecting = false;
+                self.status = Status::NoPeers;
+            }
+            HostEvent::Failed(error) => {
+                self.reconnecting = false;
+                self.status = Status::Error(error);
+            }
+            HostEvent::Reconnecting(on) => self.reconnecting = on,
             HostEvent::SourceChanged(source) => {
                 self.source = source;
                 self.falling_back = false;

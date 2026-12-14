@@ -1,0 +1,196 @@
+//! Waiting out an outage: a session that has played keeps asking instead of failing.
+
+use super::{
+    MediaProxyEvent,
+    session::{Session, cancelled},
+};
+use crate::media::{MediaError, lock};
+use std::{sync::Arc, time::Duration};
+use tokio::time::Instant;
+
+/// Longest wait between tries once a transfer is past its usual give-up point.
+const MAX_PAUSE: Duration = Duration::from_secs(30);
+/// Least time between link refreshes while the connection is down.
+const REFRESH_EVERY: Duration = Duration::from_secs(60);
+/// How long a refresh counts toward the limit on link refreshes, as in `reresolve`.
+const REFRESH_KEPT: Duration = Duration::from_secs(600);
+/// Failed tries in a row before the player is told the connection is being re-established.
+const RECONNECT_AFTER: u32 = 2;
+
+/// A transfer the player waits on that keeps failing, counted in `State::troubled` until it
+/// delivers, ends or is dropped.
+pub(super) struct Troubled<'a> {
+    session: &'a Session,
+    marked: bool,
+}
+
+impl<'a> Troubled<'a> {
+    pub(super) fn new(session: &'a Session) -> Self {
+        Self {
+            session,
+            marked: false,
+        }
+    }
+    fn mark(&mut self) {
+        if self.marked {
+            return;
+        }
+        self.marked = true;
+        let first = {
+            let mut state = lock(&self.session.state);
+            state.troubled += 1;
+            let first = state.troubled == 1;
+            if first {
+                state.troubled_since = Some(Instant::now());
+            }
+            first
+        };
+        if first {
+            self.session.emit(MediaProxyEvent::Reconnecting);
+        }
+    }
+    /// Bytes arrived, or the transfer ended.
+    pub(super) fn clear(&mut self) {
+        if !self.marked {
+            return;
+        }
+        self.marked = false;
+        let recovered = {
+            let mut state = lock(&self.session.state);
+            state.troubled = state.troubled.saturating_sub(1);
+            if state.troubled == 0 {
+                state.troubled_since.take()
+            } else {
+                None
+            }
+        };
+        if let Some(since) = recovered {
+            self.session.emit(MediaProxyEvent::Reconnected {
+                ms: since.elapsed().as_millis().min(u64::MAX as u128) as u64,
+            });
+        }
+    }
+}
+impl Drop for Troubled<'_> {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+impl Session {
+    /// Accounts for `bytes` just read from upstream.
+    pub(super) fn received(&self, bytes: usize) {
+        let mut state = lock(&self.state);
+        state.samples.push_back((Instant::now(), bytes));
+    }
+
+    /// Whether `error` only pauses this session rather than ending it. Once the film has
+    /// played, a dropped connection, a stalled or busy host, or a link that expired is
+    /// waited out: the film stays open while the proxy asks again, with a fresh link now
+    /// and then. A source that never played fails as before, so another can be tried, even
+    /// one that answered the player's first reads and then stopped.
+    pub(super) fn outlasts(&self, error: &MediaError) -> bool {
+        lock(&self.state).played
+            && matches!(
+                error,
+                MediaError::Transport
+                    | MediaError::Timeout
+                    | MediaError::ResolverFailed
+                    | MediaError::ResolveLimit
+                    | MediaError::Status(401 | 403 | 404 | 410 | 429 | 500..=599)
+            )
+    }
+
+    /// A try on chunk `index` failed. Returns whether the transfer goes on past its usual
+    /// limit, and tells the player once a chunk it waits on has failed a few times.
+    pub(super) fn troubled(
+        &self,
+        trouble: &mut Troubled<'_>,
+        index: u64,
+        attempt: u32,
+        error: &MediaError,
+    ) -> bool {
+        let outlasts = self.outlasts(error);
+        if outlasts && attempt >= RECONNECT_AFTER && self.needed(index) {
+            trouble.mark();
+        }
+        outlasts
+    }
+
+    /// The wait between tries once a transfer is past its usual give-up point: a fresh link
+    /// is asked for in the background, then 4, 8, 16 and 30 seconds, and 30 from there on.
+    /// Time a host that is backing the transfer off already waits in `cooldown` counts. A
+    /// transfer whose chunk is no longer wanted, after a seek, stops waiting with it.
+    pub(super) async fn wait_out(
+        self: &Arc<Self>,
+        attempt: u32,
+        generation: u64,
+        dropped: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<(), MediaError> {
+        self.refresh_link(generation);
+        let cooling = lock(&self.state)
+            .paused_until
+            .saturating_duration_since(Instant::now());
+        let pause = (Duration::from_secs(4) * 2_u32.pow(attempt.saturating_sub(6).min(3)))
+            .min(MAX_PAUSE)
+            .saturating_sub(cooling);
+        let dropped = async move {
+            match dropped {
+                Some(signal) => cancelled(signal).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            _ = cancelled(self.stop_signal.subscribe()) => Err(MediaError::Closed),
+            _ = dropped => Err(MediaError::Closed),
+            _ = tokio::time::sleep(pause) => Ok(()),
+        }
+    }
+
+    /// Asks for a fresh link without holding the transfer up: at most one a minute however
+    /// many transfers are waiting. Transfers pick it up on their next try. A refresh that
+    /// fails for a reason on the network's side is simply tried again later; one that finds
+    /// another file ends the session.
+    fn refresh_link(self: &Arc<Self>, generation: u64) {
+        {
+            let mut state = lock(&self.state);
+            if state.refreshing
+                || state.generation != generation
+                || state
+                    .resolves
+                    .back()
+                    .is_some_and(|last| last.elapsed() < REFRESH_EVERY)
+            {
+                return;
+            }
+            while state
+                .resolves
+                .front()
+                .is_some_and(|time| time.elapsed() >= REFRESH_KEPT)
+            {
+                state.resolves.pop_front();
+            }
+            state.refreshing = true;
+            state.resolves.push_back(Instant::now());
+        }
+        let session = self.clone();
+        self.spawn(async move {
+            let result = session.refresh(generation).await;
+            lock(&session.state).refreshing = false;
+            if let Err(error @ MediaError::Representation(_)) = result {
+                session.fail(error);
+            }
+        });
+    }
+
+    async fn refresh(&self, generation: u64) -> Result<(), MediaError> {
+        let _guard = tokio::select! { _ = cancelled(self.stop_signal.subscribe()) => return Err(MediaError::Closed), guard = self.resolve_lock.lock() => guard };
+        if self.stopped() {
+            return Err(MediaError::Closed);
+        }
+        if lock(&self.state).generation != generation {
+            return Ok(());
+        }
+        self.renew().await
+    }
+}

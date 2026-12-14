@@ -4,6 +4,7 @@ mod failures;
 mod faults;
 mod fixture;
 mod integrity;
+mod outage;
 mod pace;
 mod regression;
 mod upstream;

@@ -96,33 +96,27 @@ async fn failing(
     (dir, proxy, handle, calls)
 }
 #[tokio::test(start_paused = true)]
-async fn exhausted_chunk_retries_stop_instead_of_scheduler_restarting_the_failure() {
+async fn a_playing_session_keeps_retrying_a_refusing_host_at_a_capped_pace() {
     let (_dir, mut proxy, handle, calls) = drive(failing(Fault::Permanent503)).await;
     drive(handle.session.prepare()).await.unwrap();
     let mut reader = handle.session.add_reader(0).unwrap();
-    assert_eq!(
-        drive(reader.read(CHUNK_BYTES - 1))
-            .await
-            .unwrap()
-            .unwrap()
-            .len(),
-        65536
-    );
-    drive(async {
-        while !handle.session.stopped() {
+    while drive(reader.read(CHUNK_BYTES - 1)).await.unwrap().is_some() {}
+    handle.played();
+    let next = reader.read(2 * CHUNK_BYTES - 1);
+    tokio::pin!(next);
+    for _ in 0..600 {
+        assert!(futures::poll!(&mut next).is_pending());
+        for _ in 0..50 {
             tokio::task::yield_now().await;
         }
-    })
-    .await;
-    // Seven tries at least, then more only while the waits still fit the outage allowance.
-    let exhausted = calls.load(Ordering::SeqCst);
-    assert!((7..=10).contains(&exhausted), "{exhausted}");
-    assert_eq!(handle.stats().error, Some(MediaError::Status(503)));
-    tokio::time::advance(Duration::from_secs(600)).await;
-    handle.set_read_ahead(sample(300.0, false));
-    assert_eq!(calls.load(Ordering::SeqCst), exhausted);
-    assert!(drive(reader.read(CHUNK_BYTES - 1)).await.is_err());
-    drop(reader);
+        tokio::time::advance(Duration::from_secs(1)).await;
+    }
+    assert!(!handle.session.stopped());
+    assert_eq!(handle.stats().error, None);
+    assert!(handle.stats().reconnecting);
+    // Seven tries, then one every 30 seconds or so.
+    let asked = calls.load(Ordering::SeqCst);
+    assert!((7..=40).contains(&asked), "{asked}");
     drive(proxy.close()).await;
 }
 #[tokio::test(start_paused = true)]

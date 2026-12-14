@@ -98,6 +98,10 @@ impl PartySecret {
         Ok(Self(bytes))
     }
 
+    pub(super) fn bytes(&self) -> &[u8; 16] {
+        &self.0
+    }
+
     pub fn to_hex(&self) -> String {
         self.0.iter().map(|b| format!("{b:02x}")).collect()
     }

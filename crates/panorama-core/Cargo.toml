@@ -21,6 +21,7 @@ chrono.workspace = true
 tracing.workspace = true
 rusqlite.workspace = true
 sha2.workspace = true
+hmac.workspace = true
 getrandom.workspace = true
 image.workspace = true
 hyper.workspace = true

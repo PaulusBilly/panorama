@@ -5,6 +5,9 @@ use crate::{
 };
 use gpui::{Div, FocusHandle, Stateful, Transformation, div, prelude::*, px, svg};
 
+/// How long the connection stays down before another source is offered.
+pub(super) const OFFER_ANOTHER_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+
 const NO_PEERS_HEADING: &str = "No one is sharing this torrent right now.";
 const NO_PEERS_BODY: &str =
     "It may start if a peer comes online. You can keep waiting or choose another source.";
@@ -114,6 +117,9 @@ impl Player {
             .items_center()
             .justify_center();
         match self.model.status {
+            Status::Buffering if self.model.reconnecting => {
+                center.child(self.reconnecting(theme, reduced, keyboard, window, cx))
+            }
             Status::Preparing(_) | Status::Buffering => {
                 let caption = self.loading_caption();
                 let label = if self.model.status == Status::Buffering {
@@ -183,6 +189,41 @@ impl Player {
             ),
             _ => div(),
         }
+    }
+
+    /// The connection to the source dropped mid-film. The film waits where it stopped while
+    /// the link is asked for again; once that has gone on a while, another source is offered.
+    fn reconnecting(
+        &self,
+        theme: Theme,
+        reduced: bool,
+        keyboard: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let pill = self.buffering_pill(
+            "Reconnecting".into(),
+            Some("Lost the connection to the source. Playback resumes on its own.".into()),
+            theme,
+            reduced,
+        );
+        let long = (self.reconnect.as_ref())
+            .is_some_and(|(since, _)| since.elapsed() >= OFFER_ANOTHER_AFTER);
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(pill)
+            .when(long, |column| {
+                column.child(div().mt(px(16.0)).child(self.text_button(
+                    ("Choose another source", false, &self.focus.retry),
+                    theme,
+                    keyboard,
+                    window,
+                    |player, window, cx| player.show_panel(PanelId::Sources, window, cx),
+                    cx,
+                )))
+            })
     }
 
     /// What a guest with no copy to play can do about it.

@@ -583,10 +583,10 @@ impl Player {
                     cx,
                 ))
                 .child(self.checkbox(
-                    "party-share-sound",
+                    "party-lend",
                     slot::PARTY_SOUND,
-                    "Share sound matching",
-                    settings.share_sound,
+                    "Let friends play on my debrid",
+                    settings.lend,
                     false,
                     theme,
                     keyboard,
@@ -594,7 +594,7 @@ impl Player {
                     move |player, cx| {
                         player.set_party_settings(
                             HostSettings {
-                                share_sound: !settings.share_sound,
+                                lend: !settings.lend,
                                 ..settings
                             },
                             cx,
@@ -602,7 +602,14 @@ impl Player {
                     },
                     cx,
                 ))
-                .child(helper(host_sound_text(&view, self.deaf()).into()));
+                .child(helper(
+                    "For friends whose own accounts can't play your source. They stream on \
+                     your account, so they count toward its limits."
+                        .into(),
+                ))
+                .when_some(host_sound_text(&view, self.deaf()), |section, text| {
+                    section.child(helper(text.into()))
+                });
         }
         div()
             .flex()
@@ -1058,9 +1065,6 @@ fn sound_line(
             ..say(&text)
         };
     }
-    if sound == SoundMatch::NotShared {
-        return say("The host isn't sharing sound matching. Ask them to turn it on.");
-    }
     if let Some(problem) = deaf {
         return say(match problem {
             SoundProblem::Passthrough => {
@@ -1087,16 +1091,17 @@ fn sound_line(
 }
 
 /// A host's line under "Share sound matching".
-fn host_sound_text(view: &PartyView, deaf: Option<SoundProblem>) -> &'static str {
+/// Why friends with another copy can't be matched by this player's sound, while one wants it.
+fn host_sound_text(view: &PartyView, deaf: Option<SoundProblem>) -> Option<&'static str> {
     match deaf {
-        Some(SoundProblem::Passthrough) if view.wants_sound => {
-            "Unavailable during audio passthrough. Turn it off in Settings."
+        Some(SoundProblem::Passthrough) if view.wants_sound => Some(
+            "Friends with another copy can't be matched by sound during audio passthrough. \
+             Turn it off in Settings.",
+        ),
+        Some(SoundProblem::Unsupported) if view.wants_sound => {
+            Some("Friends with another copy can't be matched by this audio's sound.")
         }
-        Some(SoundProblem::Unsupported) if view.wants_sound => "Unavailable for this audio.",
-        _ => {
-            "Helps friends line up a different copy. Sends them a rough outline of the \
-             film's sound, never the audio."
-        }
+        _ => None,
     }
 }
 
@@ -1223,13 +1228,11 @@ pub(super) fn preview_copy(party: &mut Party, selection: &PlaybackSelection, cho
 
 /// Puts matching by sound in the state `--party-sound` names.
 pub(super) fn preview_sound(view: &mut PartyView, kind: &str) {
-    if let Role::Host { settings, .. } = &mut view.role {
-        settings.share_sound = kind != "unshared";
-        view.wants_sound = settings.share_sound;
+    if matches!(view.role, Role::Host { .. }) {
+        view.wants_sound = kind != "unshared";
     } else {
         let found = TimelineOffset::from_millis(1_300);
         view.sound = match kind {
-            "unshared" => SoundMatch::NotShared,
             "matched" | "by-hand" => SoundMatch::Matched(found),
             "checking" => SoundMatch::Checking(found),
             "no-match" => SoundMatch::NoMatch,
@@ -1246,6 +1249,7 @@ pub(super) fn preview(kind: &str) -> PartyView {
     use panorama_core::party::MemberView;
     let person = |member_id, name: &str, state, release_matched, is_host, path| RosterRow {
         member: MemberView {
+            aside: None,
             member_id,
             name: name.into(),
             state,

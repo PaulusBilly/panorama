@@ -5,7 +5,7 @@ use crate::theme::{
     typography::{LABEL, TypeStyle},
 };
 use gpui::{Animation, AnimationExt, AnyElement, Div, Transformation, div, prelude::*, px, svg};
-use panorama_core::party::{MemberState, Problem};
+use panorama_core::party::{Aside, MemberState, Problem};
 use std::time::Duration;
 
 const ROW: f32 = 44.0;
@@ -39,7 +39,8 @@ pub struct Status {
 pub fn status(state: MemberState, late: bool, playing: bool) -> Status {
     let (label, marker, alert) = match state {
         MemberState::Failed => ("Can't play", Marker::None, true),
-        MemberState::Away => ("Away", Marker::Ring, false),
+        MemberState::Away => ("Left the film", Marker::Ring, false),
+        MemberState::Joining => ("Hasn't joined", Marker::Ring, false),
         MemberState::Loading if late => ("Catching up", Marker::Spinner, false),
         MemberState::Loading => ("Loading", Marker::Spinner, false),
         MemberState::Buffering => ("Buffering", Marker::Spinner, false),
@@ -71,6 +72,14 @@ pub fn problem_note(problem: Problem, mine: bool) -> &'static str {
         (Problem::NoSources, _) => "No sources for this film",
         (Problem::WontPlay, false) => "Their copy won't play",
         (Problem::WontPlay, true) => "Your copy won't play",
+    }
+}
+
+/// Why someone's loading holds nobody up.
+pub fn aside_note(aside: Aside) -> &'static str {
+    match aside {
+        Aside::Background => "Panorama is in the background",
+        Aside::Choosing => "Choosing their own copy",
     }
 }
 
@@ -140,6 +149,7 @@ pub fn row(row: &RosterRow, view: &PartyView, playing: bool, theme: Theme, reduc
             member
                 .problem
                 .map(|problem| problem_note(problem, view.me == Some(member.member_id)))
+                .or(member.aside.map(aside_note))
                 .or((!member.release_matched).then_some("Different release")),
             |name, note| {
                 name.child(
@@ -265,6 +275,8 @@ mod tests {
     #[test]
     fn away_has_a_marker_and_only_a_failure_needs_attention() {
         assert_eq!(status(MemberState::Away, false, true).marker, Marker::Ring);
+        assert_eq!(status(MemberState::Away, false, true).label, "Left the film");
+        assert_eq!(status(MemberState::Joining, false, true).label, "Hasn't joined");
         assert!(status(MemberState::Failed, false, true).alert);
         assert!(!status(MemberState::Buffering, false, true).alert);
         assert_eq!(

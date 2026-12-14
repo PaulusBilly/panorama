@@ -57,19 +57,30 @@ async fn link_expires_mid_stream_playback_bytes_continue_and_are_byte_identical(
     drive(proxy.close()).await;
 }
 #[tokio::test(start_paused = true)]
-async fn resolver_fails_session_reports_error_and_stops_retrying() {
+async fn a_refusing_resolver_does_not_end_a_session_that_has_played() {
     let fixture = Fixture::new();
     let (_dir, mut proxy, handle, hits) = drive(with_resolver(&fixture, true, false)).await;
-    assert!(
-        drive(read(&handle, 0, fixture.0.bytes.len() as u64 - 1))
-            .await
-            .is_err()
-    );
-    assert_eq!(hits.load(Ordering::SeqCst), 1);
-    assert_eq!(handle.stats().error, Some(MediaError::ResolverFailed));
-    let count = fixture.ranges().len();
-    tokio::time::advance(Duration::from_secs(600)).await;
-    assert_eq!(fixture.ranges().len(), count);
+    drive(handle.session.prepare()).await.unwrap();
+    let mut reader = handle.session.add_reader(0).unwrap();
+    let end = fixture.0.bytes.len() as u64 - 1;
+    // The first chunk plays; the link then expires and cannot be refreshed.
+    while drive(reader.read(CHUNK_BYTES - 1)).await.unwrap().is_some() {}
+    handle.played();
+    let next = reader.read(end);
+    tokio::pin!(next);
+    for _ in 0..600 {
+        assert!(futures::poll!(&mut next).is_pending());
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(Duration::from_secs(1)).await;
+    }
+    assert!(!handle.session.stopped());
+    assert_eq!(handle.stats().error, None);
+    assert!(handle.stats().reconnecting);
+    // Refreshed again about once a minute, not once per retry.
+    let asked = hits.load(Ordering::SeqCst);
+    assert!((5..=14).contains(&asked), "{asked}");
     drive(proxy.close()).await;
 }
 #[tokio::test(start_paused = true)]

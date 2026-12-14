@@ -4,9 +4,10 @@ use super::{
     MAX_MEMBERS, PROTOCOL_VERSION,
     code::RoomCode,
     protocol::{
-        Action, ByeReason, Down, Gate, MAX_NAME, MAX_POSITION, MemberState, MemberView, Notice,
-        NoticeKind, PartyMedia, PlaybackState, Problem, TrackChoice, Up,
+        Action, Aside, ByeReason, Down, Gate, MAX_NAME, MAX_POSITION, MemberState, MemberView,
+        Notice, NoticeKind, PartyMedia, PlaybackState, Problem, TrackChoice, Up, WireLink,
     },
+    share::{self, Hidden, HostLink},
     sound::{Printer, SoundBatch},
     transport::PartySecret,
 };
@@ -59,8 +60,9 @@ pub struct HostSettings {
     pub wait_for_everyone: bool,
     /// Members' play, pause and seek requests apply; otherwise only the host controls.
     pub anyone_controls: bool,
-    /// Members who ask may match their copies by the sound of the host's.
-    pub share_sound: bool,
+    /// Friends who can't play the host's source on their own accounts play the host's link,
+    /// on the host's account.
+    pub lend: bool,
 }
 
 impl Default for HostSettings {
@@ -68,11 +70,13 @@ impl Default for HostSettings {
         Self {
             wait_for_everyone: true,
             anyone_controls: false,
-            share_sound: false,
+            lend: false,
         }
     }
 }
 
+// Like `MemberInput`: each lives for one message and goes at once; boxing buys nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostInput {
     Connected {
@@ -93,10 +97,18 @@ pub enum HostInput {
         position: f64,
         duration: Option<f64>,
     },
-    /// The host opened `media` at `at` seconds; everyone opens it paused there.
+    /// The host opened `media` at `at` seconds; everyone opens it paused there. `link` is the
+    /// host's own link to it, for the friends who may have it.
     SetMedia {
         media: PartyMedia,
         at: f64,
+        link: Option<HostLink>,
+    },
+    /// The file link `link` redirects to, found by [`super::lendable`]: what the host lends
+    /// in place of `link` itself, while `link` is still what plays.
+    Lendable {
+        link: HostLink,
+        lent: Hidden<url::Url>,
     },
     /// Leave the lobby: the party plays once everyone is ready. Nothing to start before media.
     Start,
@@ -127,6 +139,8 @@ pub enum HostInput {
     Tick,
 }
 
+// Like `MemberInput`: each lives for one message and goes at once; boxing buys nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostOutput {
     Send {
@@ -216,6 +230,11 @@ enum Conn {
 #[derive(Debug)]
 struct Showing {
     media: PartyMedia,
+    link: Option<HostLink>,
+    /// What `link` redirects to, once found: the only link the host lends.
+    lent: Option<Hidden<url::Url>>,
+    /// The revision `media` loaded with. A claim naming it or any later one is about `media`.
+    loaded: u64,
     /// When the media before this gave way to it.
     replaced_ms: Option<i64>,
     phase: Phase,
@@ -228,7 +247,6 @@ struct Published {
     playback: PlaybackState,
     anyone_controls: bool,
     gate: Gate,
-    shares_sound: bool,
     tracks: Option<TrackChoice>,
 }
 
@@ -280,6 +298,8 @@ struct Participant {
     listens: bool,
     /// Joined while the party played and has yet to reach it, so its stalls are its own.
     joining: bool,
+    /// Loading that holds nobody, as the member last said.
+    aside: Option<Aside>,
 }
 
 impl Participant {
@@ -300,6 +320,7 @@ impl Participant {
             told_length: false,
             listens: false,
             joining: false,
+            aside: None,
         }
     }
 
@@ -332,16 +353,23 @@ impl Participant {
     /// fails or reloads is left to it. The host's picture is the party's: played on without it,
     /// the timeline snaps back to wherever the host returns.
     fn stalls_in(&self, state: MemberState) -> bool {
-        state == MemberState::Buffering
-            || (self.id == HOST_ID && matches!(state, MemberState::Loading | MemberState::Failed))
+        if self.id == HOST_ID {
+            return matches!(
+                state,
+                MemberState::Buffering | MemberState::Loading | MemberState::Failed
+            );
+        }
+        state == MemberState::Buffering && self.aside.is_none()
     }
 
     /// A player told to wait paused still reporting `Playing` has not heard yet.
     fn holds_start(&self) -> bool {
-        matches!(
-            self.state,
-            MemberState::Loading | MemberState::Buffering | MemberState::Playing
-        ) || self.stalls_in(self.state)
+        (self.aside.is_none()
+            && matches!(
+                self.state,
+                MemberState::Loading | MemberState::Buffering | MemberState::Playing
+            ))
+            || self.stalls_in(self.state)
     }
 
     /// Paused away from where the party waits: a report from before the party moved.
@@ -364,6 +392,7 @@ impl Participant {
             release_matched: self.release_matched,
             is_host,
             problem: self.problem,
+            aside: self.aside,
         }
     }
 }
@@ -375,7 +404,6 @@ impl Published {
             playback: self.playback,
             anyone_controls: self.anyone_controls,
             gate: self.gate,
-            shares_sound: self.shares_sound,
             tracks: self.tracks,
         }
     }
@@ -461,7 +489,20 @@ impl HostSession {
                     out.push(HostOutput::Apply(published.playback));
                 }
             }
-            HostInput::SetMedia { media, at } => self.load(now_ms, media, at, &mut out),
+            HostInput::SetMedia { media, at, link } => {
+                self.load(now_ms, media, at, link, &mut out);
+            }
+            HostInput::Lendable { link, lent } => {
+                if let Some(showing) = self.showing.as_mut().filter(|s| s.link.as_ref() == Some(&link))
+                    && share::sendable(&lent.0)
+                {
+                    showing.lent = Some(lent);
+                    let conns = self.joined_conns().collect::<Vec<_>>();
+                    for conn in conns {
+                        self.lend(conn, &mut out);
+                    }
+                }
+            }
             HostInput::Start | HostInput::StartAnyway => {
                 if let Some(showing) = &mut self.showing
                     && showing.phase == Phase::Lobby
@@ -486,7 +527,16 @@ impl HostSession {
                 }
                 self.tracks = Some(tracks);
             }
-            HostInput::Settings(settings) => self.settings = settings,
+            HostInput::Settings(settings) => {
+                let lends = settings.lend && !self.settings.lend;
+                self.settings = settings;
+                if lends {
+                    let conns = self.joined_conns().collect::<Vec<_>>();
+                    for conn in conns {
+                        self.lend(conn, &mut out);
+                    }
+                }
+            }
             HostInput::Code(code) => {
                 if code != self.code {
                     self.code = code;
@@ -569,7 +619,10 @@ impl HostSession {
                         out.push(HostOutput::Drop { conn });
                         out.push(HostOutput::Knocks(self.knocking().collect()));
                     }
-                    Up::Report { .. } | Up::Request { .. } | Up::Listen { .. } => {}
+                    Up::Report { .. }
+                    | Up::Request { .. }
+                    | Up::Listen { .. }
+                    | Up::Claim { .. } => {}
                 }
                 return;
             }
@@ -594,7 +647,9 @@ impl HostSession {
                 duration,
                 release_matched,
                 problem,
+                aside,
             } => {
+                joined.aside = aside;
                 joined.report(now, state, position, duration);
                 joined.joining &= !(state == MemberState::Playing
                     && self.showing.as_ref().is_some_and(|showing| {
@@ -612,14 +667,57 @@ impl HostSession {
             }
             Up::Request { .. } => self.deny(conn, out),
             Up::Listen { on } => joined.listens = on,
+            Up::Claim { revision, proof } => {
+                let link = self
+                    .showing
+                    .as_ref()
+                    .filter(|showing| (showing.loaded..=self.revision).contains(&revision))
+                    .and_then(|showing| showing.link.as_ref());
+                if let Some(link) = link
+                    && share::claims(&self.secret, &proof, link.addon())
+                {
+                    let msg = Down::Link {
+                        revision,
+                        url: WireLink(link.url().as_str().to_owned()),
+                        borrowed: false,
+                    };
+                    out.push(HostOutput::Send { conn, msg });
+                }
+            }
         }
     }
 
-    /// Whether the host's player should listen: it shares its sound, and someone wants it.
+    /// Lends `conn` the host's link, when the host lends it and has one.
+    fn lend(&self, conn: ConnId, out: &mut Vec<HostOutput>) {
+        let Some(showing) = self.showing.as_ref().filter(|_| self.settings.lend) else {
+            return;
+        };
+        // Never the addon link itself: it can carry the host's debrid key.
+        if let Some(lent) = &showing.lent {
+            let msg = Down::Link {
+                revision: self.revision,
+                url: WireLink(lent.0.as_str().to_owned()),
+                borrowed: true,
+            };
+            out.push(HostOutput::Send { conn, msg });
+        }
+    }
+
+    /// The offer for the host's link, which only a friend holding its addon can answer.
+    fn offer(&self, link: Option<&HostLink>) -> Option<String> {
+        link.map(|link| share::offer(&self.secret, link.addon()))
+    }
+
+    fn joined_conns(&self) -> impl Iterator<Item = ConnId> + '_ {
+        self.conns
+            .iter()
+            .filter(|(_, state)| matches!(state, Conn::Joined(_)))
+            .map(|(&conn, _)| conn)
+    }
+
+    /// Whether the host's player should listen: someone matches their copy by its sound.
     pub fn wants_sound(&self) -> bool {
-        self.settings.share_sound
-            && self.showing.is_some()
-            && self.joined().any(|member| member.listens)
+        self.showing.is_some() && self.joined().any(|member| member.listens)
     }
 
     fn heard(&mut self, batch: &SoundBatch, out: &mut Vec<HostOutput>) {
@@ -782,11 +880,13 @@ impl HostSession {
                 Down::Load {
                     media: showing.media.clone(),
                     revision: self.revision,
+                    offer: self.offer(showing.link.as_ref()),
                 },
                 self.published_of(showing).state(self.revision),
             ] {
                 out.push(HostOutput::Send { conn, msg });
             }
+            self.lend(conn, out);
         } else if self.revision > 0 {
             out.push(HostOutput::Send {
                 conn,
@@ -842,7 +942,14 @@ impl HostSession {
         }
     }
 
-    fn load(&mut self, now: i64, media: PartyMedia, at: f64, out: &mut Vec<HostOutput>) {
+    fn load(
+        &mut self,
+        now: i64,
+        media: PartyMedia,
+        at: f64,
+        link: Option<HostLink>,
+        out: &mut Vec<HostOutput>,
+    ) {
         self.host.reset();
         for conn in self.conns.values_mut() {
             if let Conn::Joined(member) = conn {
@@ -868,11 +975,15 @@ impl HostSession {
             Down::Load {
                 media: media.clone(),
                 revision: self.revision,
+                offer: self.offer(link.as_ref()),
             },
             out,
         );
         self.showing = Some(Showing {
             media,
+            link,
+            lent: None,
+            loaded: self.revision,
             replaced_ms: if phase == Phase::Lobby {
                 self.stopped_ms
             } else {
@@ -882,6 +993,10 @@ impl HostSession {
             anchor_position: within(at, None),
             anchor_host_ms: now,
         });
+        let conns = self.joined_conns().collect::<Vec<_>>();
+        for conn in conns {
+            self.lend(conn, out);
+        }
     }
 
     fn stop(&mut self, now: i64, out: &mut Vec<HostOutput>) {
@@ -912,9 +1027,9 @@ impl HostSession {
 
     fn apply(&mut self, now: i64, action: Action, by: String, out: &mut Vec<HostOutput>) {
         // Still opening or filling its cache: resuming now would only stop again for them.
-        let unready = std::iter::once(&self.host)
-            .chain(self.joined())
-            .any(|p| matches!(p.state, MemberState::Loading | MemberState::Buffering));
+        let unready = std::iter::once(&self.host).chain(self.joined()).any(|p| {
+            p.aside.is_none() && matches!(p.state, MemberState::Loading | MemberState::Buffering)
+        });
         let Some(showing) = &mut self.showing else {
             return;
         };
@@ -954,7 +1069,10 @@ impl HostSession {
             for p in self.participants_mut().filter(|p| {
                 p.id != HOST_ID || p.state != MemberState::Paused || p.paused_elsewhere(at)
             }) {
-                if !matches!(p.state, MemberState::Failed | MemberState::Away) {
+                if !matches!(
+                    p.state,
+                    MemberState::Failed | MemberState::Away | MemberState::Joining
+                ) {
                     p.state = MemberState::Loading;
                 }
             }
@@ -1174,7 +1292,6 @@ impl HostSession {
             playback: showing.playback(),
             anyone_controls: self.settings.anyone_controls,
             gate: self.gate(),
-            shares_sound: self.settings.share_sound,
             tracks: self.tracks.clone(),
         }
     }

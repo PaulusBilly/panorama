@@ -49,6 +49,8 @@ impl Diagnostics {
                 parallel,
                 ..
             } => format!("retry={attempt} status={status:?} stalled={stalled} parallel={parallel}"),
+            MediaProxyEvent::Reconnecting => "reconnecting".to_owned(),
+            MediaProxyEvent::Reconnected { ms } => format!("reconnected ms={ms}"),
             MediaProxyEvent::Warm { .. } => return,
         };
         let _ = self.0.try_send(line);

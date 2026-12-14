@@ -30,7 +30,6 @@ fn state(revision: u64, playing: bool, at: f64, host_ms: i64) -> MemberInput {
         },
         anyone_controls: false,
         gate: Gate::Ready,
-        shares_sound: false,
         tracks: None,
     })
 }
@@ -128,6 +127,7 @@ fn load_opens_paused_at_anchor() {
     let out = member.handle(
         100,
         MemberInput::Down(Down::Load {
+            offer: None,
             media: media(),
             revision: 1,
         }),
@@ -196,6 +196,7 @@ fn stale_revision_is_ignored() {
     let out = member.handle(
         2_600,
         MemberInput::Down(Down::Load {
+            offer: None,
             media: media(),
             revision: 0,
         }),
@@ -223,7 +224,6 @@ fn members_see_anyone_controls() {
             },
             anyone_controls,
             gate: Gate::Ready,
-            shares_sound: false,
             tracks: None,
         })
     };
@@ -257,6 +257,7 @@ fn reports_every_second_while_playing() {
     assert_eq!(
         reports(&first),
         vec![Up::Report {
+            aside: None,
             state: MemberState::Playing,
             position: 10.0,
             duration: Some(7_200.0),
@@ -355,7 +356,11 @@ fn a_reopened_player_gets_the_timeline_again() {
 fn load(revision: u64, title: &str) -> MemberInput {
     let mut media = media();
     media.title = title.into();
-    MemberInput::Down(Down::Load { media, revision })
+    MemberInput::Down(Down::Load {
+        offer: None,
+        media,
+        revision,
+    })
 }
 
 fn loads(out: &[MemberOutput]) -> Vec<String> {
@@ -391,6 +396,7 @@ fn a_member_loads_in_the_lobby_and_reports_ready_without_playing() {
     let out = member.handle(
         100,
         MemberInput::Down(Down::Load {
+            offer: None,
             media: media(),
             revision: 1,
         }),
@@ -424,7 +430,6 @@ fn a_member_hears_the_hosts_tracks_and_who_holds_the_party() {
             },
             anyone_controls: false,
             gate,
-            shares_sound: false,
             tracks,
         })
     };
@@ -701,26 +706,34 @@ fn another_release_or_a_closed_film_drops_the_offset() {
 #[test]
 fn a_members_own_switch_or_offset_never_holds_the_party() {
     let held = |out: &[MemberOutput]| match reports(out).last() {
-        Some(Up::Report { state, .. }) => *state,
+        Some(Up::Report { state, aside, .. }) => (*state, *aside),
         _ => panic!("a report"),
     };
     let mut member = watching();
     member.handle(3_000, MemberInput::Detour);
     let out = member.handle(3_100, player(MemberState::Loading, 0.0));
-    assert_eq!(held(&out), MemberState::Away);
+    assert_eq!(held(&out), (MemberState::Loading, Some(Aside::Choosing)));
     member.handle(5_000, player(MemberState::Paused, 103.0));
     let out = member.handle(5_100, player(MemberState::Buffering, 103.0));
-    assert_eq!(held(&out), MemberState::Away, "still catching up");
+    assert_eq!(
+        held(&out),
+        (MemberState::Buffering, Some(Aside::Choosing)),
+        "still catching up"
+    );
     member.handle(8_000, player(MemberState::Playing, 108.0));
     let out = member.handle(9_000, player(MemberState::Buffering, 109.0));
-    assert_eq!(held(&out), MemberState::Buffering, "a stall of its own");
+    assert_eq!(
+        held(&out),
+        (MemberState::Buffering, None),
+        "a stall of its own"
+    );
 
     let mut member = watching();
     member.handle(3_000, offset(1_000));
     member.handle(3_100, player(MemberState::Playing, 103.1));
     member.handle(3_400, MemberInput::Tick);
     let out = member.handle(3_500, player(MemberState::Buffering, 104.5));
-    assert_eq!(held(&out), MemberState::Away);
+    assert_eq!(held(&out), (MemberState::Buffering, Some(Aside::Choosing)));
 }
 
 fn reported_state(out: &[MemberOutput]) -> Option<MemberState> {

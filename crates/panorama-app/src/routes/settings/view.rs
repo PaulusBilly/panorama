@@ -490,10 +490,13 @@ impl Render for Page {
             .as_ref()
             .map(|services| services.performance.view());
         let capture_end = self.shell.upgrade().is_some_and(|shell| {
-            let state = shell.read(cx).state.read(cx);
+            let shell = shell.read(cx);
+            let state = shell.state.read(cx);
             (self.report.is_some() && state.report_preview)
                 || state.error_reporting_preview.is_some()
+                || shell.capture_scrolls()
         });
+        self.torbox_input(window, cx);
         let mut c = Controls {
             view,
             window,
@@ -517,7 +520,7 @@ impl Render for Page {
                 Tab::Controls => {
                     c.controls(self.player.controls, settings.device, self.discord.as_ref())
                 }
-                Tab::Storage => c.storage(settings, self.services.as_deref()),
+                Tab::Storage => c.storage(settings, self.services.as_deref(), &self.torbox),
                 Tab::Diagnostics => {
                     let page = c.diagnostics(
                         &self.speed,

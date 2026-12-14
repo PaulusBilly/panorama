@@ -514,6 +514,7 @@ async fn a_failing_source_falls_back_to_the_next_before_the_first_frame() {
 #[tokio::test]
 async fn a_guests_failing_source_moves_only_to_the_hosts_own_file() {
     let torrent = |hash: &str| PartyRelease {
+            cached: None,
         addon: "com.host".into(),
         torrent: Some(panorama_core::party::TorrentRef {
             info_hash: hash.into(),
@@ -830,4 +831,63 @@ async fn a_hanging_decoder_gives_way_to_software_and_the_renderer_stays() {
             "load"
         ]
     );
+}
+
+#[tokio::test]
+async fn waiting_out_an_outage_shows_as_reconnecting_until_data_flows_and_never_as_a_failure() {
+    let (mut runner, backend, _) = setup();
+    let outage = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    lock(&backend.scripts).push_back(Script {
+        events: vec![
+            PlayerEvent::Duration(Some(600.0)),
+            PlayerEvent::TimePos(Some(41.0)),
+            PlayerEvent::TimePos(Some(42.0)),
+            PlayerEvent::PlaybackRestart,
+        ],
+        reconnecting: outage.clone(),
+        ..Default::default()
+    });
+    runner
+        .control(Command::Headless(Box::new(selection())))
+        .await;
+    resolve(&mut runner).await;
+    runner.poll_stats();
+    assert!(!runner.model.reconnecting);
+    outage.store(true, std::sync::atomic::Ordering::SeqCst);
+    runner.poll_stats();
+    assert!(runner.model.reconnecting);
+    assert_eq!(runner.model.status, Status::Ready);
+    outage.store(false, std::sync::atomic::Ordering::SeqCst);
+    runner.poll_stats();
+    assert!(!runner.model.reconnecting);
+    outage.store(true, std::sync::atomic::Ordering::SeqCst);
+    runner.poll_stats();
+    runner.control(Command::Stop).await;
+    assert!(!runner.model.reconnecting);
+}
+#[tokio::test]
+async fn try_another_source_moves_on_from_where_playback_is() {
+    let (mut runner, backend, _) = setup();
+    lock(&backend.scripts).extend([
+        Script {
+            events: vec![
+                PlayerEvent::Duration(Some(600.0)),
+                PlayerEvent::TimePos(Some(41.0)),
+                PlayerEvent::TimePos(Some(42.0)),
+                PlayerEvent::PlaybackRestart,
+            ],
+            ..Default::default()
+        },
+        Script::default(),
+    ]);
+    runner
+        .control(Command::Headless(Box::new(selection())))
+        .await;
+    resolve(&mut runner).await;
+    let first = runner.model.source;
+    runner.control(Command::NextSource).await;
+    resolve(&mut runner).await;
+    assert_ne!(runner.model.source, first);
+    assert!(lock(&backend.log).contains(&"load@42".to_string()));
+    assert_eq!(runner.model.status, Status::Ready);
 }

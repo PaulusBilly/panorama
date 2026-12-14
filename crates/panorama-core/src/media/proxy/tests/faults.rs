@@ -180,21 +180,24 @@ async fn a_host_refusing_connections_for_75_seconds_is_waited_out_with_one_conne
     }
 }
 
+/// Past the point where a transfer used to give up (about two minutes) the film stays open,
+/// asks at a capped pace, and goes on when the host returns.
 #[tokio::test(start_paused = true)]
-async fn an_outage_longer_than_the_retries_ends_with_the_connection_as_the_reason() {
+async fn an_outage_longer_than_the_old_retry_limit_is_waited_out() {
     for transfer in [HttpTransfer::Chunked, HttpTransfer::Adaptive] {
-        let (_dir, mut proxy, handle, origin) = drive(faulty(transfer, Fault::Reset, 180)).await;
-        assert_eq!(
-            drive(whole(&handle, &origin)).await,
-            Err(MediaError::Transport),
-            "{transfer:?}"
-        );
+        let (_dir, mut proxy, handle, origin) = drive(faulty(transfer, Fault::Reset, 170)).await;
+        // The film is playing when the outage starts.
+        handle.played();
+        let (bytes, _) = finish(whole(&handle, &origin), Duration::from_secs(400)).await;
+        assert_eq!(bytes.as_ref(), Ok(&origin.fixture.0.bytes), "{transfer:?}");
+        assert_eq!(handle.stats().error, None, "{transfer:?}");
+        assert!(!handle.stats().reconnecting, "{transfer:?}");
         let asked = origin.asked_while_down();
-        assert!(asked.len() <= 7 * 4, "{}", asked.len());
-        assert!(asked.len() <= 12, "{}", asked.len());
+        assert!(asked.len() <= 16, "{transfer:?}: {asked:?}");
+        // Still asking after the old limit, though never in a tight loop.
         assert!(
-            *asked.last().unwrap() < Duration::from_secs(160),
-            "{asked:?}"
+            *asked.last().unwrap() > Duration::from_secs(120),
+            "{transfer:?}: {asked:?}"
         );
         drive(proxy.close()).await;
     }

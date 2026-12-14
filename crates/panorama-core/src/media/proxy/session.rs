@@ -90,6 +90,14 @@ pub(super) struct State {
     pub samples: VecDeque<(Instant, usize)>,
     pub policy: BufferingPolicy,
     pub resolves: VecDeque<Instant>,
+    /// The player showed this source's first frame, as [`super::SessionHandle::played`] says.
+    /// Until then a failure ends the session, so the player can move on to another source.
+    pub played: bool,
+    /// A link refresh started by an outage is running.
+    pub refreshing: bool,
+    /// Transfers a reader waits on that keep failing, and since when the first has.
+    pub troubled: usize,
+    pub troubled_since: Option<Instant>,
     pub idle_generation: u64,
     pub idle_armed: bool,
     pub schedule_armed: bool,
@@ -235,6 +243,10 @@ impl Session {
                 samples: Default::default(),
                 policy: BufferingPolicy::new(),
                 resolves: Default::default(),
+                played: false,
+                refreshing: false,
+                troubled: 0,
+                troubled_since: None,
                 idle_generation: 0,
                 idle_armed: false,
                 schedule_armed: false,
@@ -340,6 +352,7 @@ impl Session {
             cache: self.cache.stats(),
             error: state.error.clone(),
             transfer: self.transfer,
+            reconnecting: state.troubled > 0,
         }
     }
     pub fn set_read_ahead(self: &Arc<Self>, mut sample: BufferingSample) {

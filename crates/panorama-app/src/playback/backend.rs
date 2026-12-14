@@ -80,6 +80,13 @@ pub trait Playback: Send {
     fn events(&mut self) -> Vec<PlayerEvent>;
     fn cache(&self, cache: &CacheState, now_ms: u64, duration: Option<f64>) -> Option<LinkHealth>;
     fn error(&self) -> Option<PlaybackError>;
+    /// The source stopped delivering and the proxy is asking again; the film waits.
+    fn reconnecting(&self) -> bool {
+        false
+    }
+    /// The first frame showed: from now on the source is waited for through an outage
+    /// instead of given up on.
+    fn played(&self) {}
     /// The torrent's stats, for a torrent source.
     fn torrent(&self) -> Option<TorrentStats> {
         None

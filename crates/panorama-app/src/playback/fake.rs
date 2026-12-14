@@ -11,7 +11,7 @@ use panorama_core::torrent::{CancellationToken, TorrentState, TorrentStats};
 use panorama_mpv::{CacheState, PlayerEvent, RawWindow, Track, TrackKind};
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::AtomicBool},
     time::Duration,
 };
 
@@ -37,6 +37,8 @@ pub enum FixtureState {
     LoadingStats,
     /// A torrent nobody is sharing.
     NoPeers,
+    /// Buffering mid-film while the proxy waits out an outage of the source.
+    Reconnecting,
 }
 
 impl FixtureState {
@@ -51,6 +53,7 @@ impl FixtureState {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "waiting" => Some(Self::Waiting),
+            "reconnecting" => Some(Self::Reconnecting),
             "heavy" => Some(Self::Heavy),
             "preparing" => Some(Self::Preparing),
             "loading" => Some(Self::Loading),
@@ -76,6 +79,8 @@ pub struct Script {
     pub torrent: Option<TorrentStats>,
     /// Why loading into the player fails.
     pub refused: Option<PlaybackError>,
+    /// Whether the proxy is waiting out an outage of the source; set while the play runs.
+    pub reconnecting: Arc<AtomicBool>,
 }
 
 impl Default for Script {
@@ -91,6 +96,7 @@ impl Default for Script {
             ],
             torrent: None,
             refused: None,
+            reconnecting: Arc::default(),
         }
     }
 }
@@ -180,7 +186,9 @@ impl Backend for FakeBackend {
                     ],
                 };
                 match state {
-                    FixtureState::Buffering | FixtureState::Waiting => {
+                    FixtureState::Buffering
+                    | FixtureState::Waiting
+                    | FixtureState::Reconnecting => {
                         events.push(PlayerEvent::PausedForCache(true));
                     }
                     FixtureState::Ended => events.push(PlayerEvent::EofReached(true)),
@@ -232,6 +240,13 @@ impl Backend for FakeBackend {
                 link,
                 torrent,
                 refused: script.refused,
+                reconnecting: {
+                    let reconnecting = script.reconnecting;
+                    if self.state == Some(FixtureState::Reconnecting) {
+                        reconnecting.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    reconnecting
+                },
                 log: self.log.clone(),
             });
             Ok(playback)
@@ -331,6 +346,7 @@ struct FakePlayback {
     link: Option<LinkHealth>,
     torrent: Option<TorrentStats>,
     refused: Option<PlaybackError>,
+    reconnecting: Arc<AtomicBool>,
     log: Arc<Mutex<Vec<String>>>,
 }
 
@@ -415,6 +431,9 @@ impl Playback for FakePlayback {
             .as_ref()
             .and_then(|stats| stats.error)
             .map(super::backend::torrent_error)
+    }
+    fn reconnecting(&self) -> bool {
+        self.reconnecting.load(std::sync::atomic::Ordering::SeqCst)
     }
     fn torrent(&self) -> Option<TorrentStats> {
         self.torrent.clone()

@@ -12,6 +12,7 @@ fn ups() -> Vec<Up> {
             sent_ms: 1_234,
         },
         Up::Report {
+            aside: None,
             state: MemberState::Buffering,
             position: 61.5,
             duration: Some(7_200.0),
@@ -39,6 +40,7 @@ fn downs() -> Vec<Down> {
             host_ms: 99_000,
         },
         Down::Load {
+            offer: None,
             media: media(),
             revision: 4,
         },
@@ -51,11 +53,11 @@ fn downs() -> Vec<Down> {
             },
             anyone_controls: true,
             gate: Gate::Waiting(2),
-            shares_sound: false,
             tracks: Some(english_subtitles()),
         },
         Down::Roster {
             members: vec![MemberView {
+                aside: None,
                 member_id: 0,
                 name: "Alex".into(),
                 state: MemberState::Playing,
@@ -153,7 +155,11 @@ fn load_rejects_bad_release_fields() {
     let load = |edit: fn(&mut PartyMedia)| {
         let mut media = media();
         edit(&mut media);
-        decode_down(&encode(&Down::Load { media, revision: 1 }))
+        decode_down(&encode(&Down::Load {
+            offer: None,
+            media,
+            revision: 1,
+        }))
     };
     let invalid = |field| Err(ProtocolError::Invalid(field));
     assert_eq!(
@@ -181,6 +187,7 @@ fn load_rejects_bad_release_fields() {
 #[test]
 fn roster_is_capped_at_party_size() {
     let member = MemberView {
+        aside: None,
         member_id: 1,
         name: "Sam".into(),
         state: MemberState::Ready,
@@ -222,7 +229,6 @@ fn rejects_times_outside_a_safe_range() {
             },
             anyone_controls: false,
             gate: Gate::Ready,
-            shares_sound: false,
             tracks: None,
         }))
     };
@@ -260,7 +266,6 @@ fn state_with(tracks: TrackChoice) -> Result<Down, ProtocolError> {
         },
         anyone_controls: false,
         gate: Gate::Ready,
-        shares_sound: false,
         tracks: Some(tracks),
     }))
 }
@@ -323,6 +328,7 @@ fn a_track_title_never_prints() {
 #[test]
 fn a_problem_crosses_and_a_report_without_one_still_reads() {
     let report = Up::Report {
+        aside: None,
         state: MemberState::Failed,
         position: 0.0,
         duration: None,
@@ -338,6 +344,7 @@ fn a_problem_crosses_and_a_report_without_one_still_reads() {
     ));
     assert!(
         !encode(&Up::Report {
+            aside: None,
             state: MemberState::Ready,
             position: 1.0,
             duration: None,

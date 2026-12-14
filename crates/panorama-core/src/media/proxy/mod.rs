@@ -3,6 +3,7 @@
 mod adaptive;
 mod download;
 mod events;
+mod outage;
 mod pace;
 mod probe;
 mod scheduler;
@@ -129,6 +130,9 @@ pub struct MediaProxyStats {
     pub error: Option<MediaError>,
     /// Upstream request pattern in use.
     pub transfer: HttpTransfer,
+    /// The player is waiting for data that the source is not delivering, and the proxy keeps
+    /// asking: an outage or an expired link. It clears once bytes flow again.
+    pub reconnecting: bool,
 }
 
 /// Warm-up status for one source.
@@ -165,6 +169,10 @@ impl SessionHandle {
         lock(&self.session.state).background = background;
         self.session.capacity.notify_waiters();
         self.session.schedule();
+    }
+    /// The player showed the first frame: from now on an outage is waited out, never failed.
+    pub fn played(&self) {
+        lock(&self.session.state).played = true;
     }
     /// Returns diagnostics for this session.
     pub fn stats(&self) -> MediaProxyStats {

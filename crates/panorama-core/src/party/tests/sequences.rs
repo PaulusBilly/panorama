@@ -370,6 +370,7 @@ impl Sim {
         self.host_reports = Reports::default();
         self.playback.playing = false;
         self.host(HostInput::SetMedia {
+            link: None,
             media: numbered(self.media),
             at,
         });

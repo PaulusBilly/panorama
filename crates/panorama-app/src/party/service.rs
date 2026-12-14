@@ -9,10 +9,10 @@ use crate::playback::{
 use futures::channel::mpsc as gpui_mpsc;
 use panorama_core::{
     party::{
-        Action, ByeReason, ConnId, Down, HostInput, HostOutput, HostSession, HostSettings,
-        MAX_MEMBERS, MemberInput, MemberOutput, MemberSession, MemberState, MemberView, Notice,
-        NoticeKind, PartyMedia, PlaybackState, Problem, SoundBatch, TimelineOffset, TrackChoice,
-        decode_down, decode_up, encode,
+        Action, ByeReason, ConnId, Down, Hidden, HostInput, HostLink, HostOutput, HostSession,
+        HostSettings, MAX_MEMBERS, MemberInput, MemberOutput, MemberSession, MemberState,
+        MemberView, Notice, NoticeKind, PartyMedia, PlaybackState, Problem, SharedLink, SoundBatch,
+        TimelineOffset, TrackChoice, decode_down, decode_up, encode,
         invites::{InviteService, Issued, ServiceError},
         transport::{
             Join, PartyConn, PartyEndpoint, PartyPath, PartyReceiver, PartySecret, PartySender,
@@ -58,6 +58,8 @@ const KNOCK_COOLDOWN: Duration = Duration::from_secs(120);
 const REVOKE_WAIT: Duration = Duration::from_secs(3);
 
 /// From the GPUI side.
+// Each lives for one message and goes at once; boxing the media buys nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub(super) enum Input {
     /// The user's own play, pause or seek.
@@ -68,11 +70,21 @@ pub(super) enum Input {
         position: f64,
         duration: Option<f64>,
     },
-    /// Host: the local player opened this media at `at` seconds.
+    /// Host: the local player opened this media at `at` seconds, from `link`.
     Media {
         media: PartyMedia,
         at: f64,
+        link: Option<HostLink>,
     },
+    /// Host: the file link the host's own link redirects to, which is all it ever lends.
+    Lendable {
+        link: HostLink,
+        lent: Hidden<url::Url>,
+    },
+    /// Member: this install's addon links, to answer the host's offer with.
+    Addons(Hidden<Vec<url::Url>>),
+    /// Member: whether the window is behind another one.
+    Background(bool),
     /// Member: whether the playing source is the host's release.
     Release {
         matched: bool,
@@ -116,6 +128,10 @@ pub(super) enum Event {
     Player(Command),
     /// Member: open this media.
     Load(PartyMedia),
+    /// Member: this install holds the host's addon, so the host's own link should follow.
+    Claimed,
+    /// Member: the host's link to what plays.
+    Link(SharedLink),
     /// Member: the host's track choice.
     Tracks(TrackChoice),
     /// Member: the host closed the film.
@@ -549,14 +565,14 @@ impl Host {
                     duration,
                 });
             }
-            Input::Media { media, at } => {
+            Input::Media { media, at, link } => {
                 trace(|| {
                     format!(
                         "host media film={} video={} at={at:.3}",
                         media.film_id, media.video_id
                     )
                 });
-                self.handle(HostInput::SetMedia { media, at });
+                self.handle(HostInput::SetMedia { media, at, link });
             }
             Input::StartAnyway => self.handle(HostInput::StartAnyway),
             Input::Start => {
@@ -591,6 +607,10 @@ impl Host {
                 trace(|| format!("host turns away conn={}", conn.0));
                 self.handle(HostInput::TurnAway { conn });
             }
+            Input::Lendable { link, lent } => {
+                trace(|| "host found the file link to lend".into());
+                self.handle(HostInput::Lendable { link, lent });
+            }
             Input::NewCode => {
                 trace(|| "host new code".into());
                 self.codes.retire();
@@ -601,6 +621,8 @@ impl Host {
             | Input::Offset(_)
             | Input::Listen { .. }
             | Input::Detour
+            | Input::Addons(_)
+            | Input::Background(_)
             | Input::Problem(_)
             | Input::Reopened => {}
         }
@@ -989,6 +1011,8 @@ impl Member {
             }
             Input::Heard(batch) => self.handle(MemberInput::Heard(batch)),
             Input::Detour => self.handle(MemberInput::Detour),
+            Input::Addons(addons) => self.handle(MemberInput::Addons(addons.0)),
+            Input::Background(background) => self.handle(MemberInput::Background(background)),
             Input::Problem(problem) => {
                 trace(|| format!("member problem {problem:?}"));
                 self.handle(MemberInput::Problem(problem));
@@ -999,6 +1023,7 @@ impl Member {
             }
             Input::Sync(sync) => self.view.sync = sync,
             Input::Media { .. }
+            | Input::Lendable { .. }
             | Input::Settings(_)
             | Input::Tracks(_)
             | Input::Start
@@ -1045,6 +1070,14 @@ impl Member {
                     });
                     self.view.different_length = false;
                     self.events.send(Event::Load(media));
+                }
+                MemberOutput::Claimed => {
+                    trace(|| "member holds the host's addon".into());
+                    self.events.send(Event::Claimed);
+                }
+                MemberOutput::Link(link) => {
+                    trace(|| format!("member link borrowed={}", link.borrowed));
+                    self.events.send(Event::Link(link));
                 }
                 MemberOutput::SetPaused(paused) => self.events.player(Command::SetPaused(paused)),
                 MemberOutput::Seek(to) => self.events.player(Command::Seek(to)),

@@ -1,4 +1,6 @@
+mod torbox;
 mod view;
+use torbox::{TorBoxAction, TorBoxRow};
 use crate::{
     device::{Audio, Device},
     performance::{self, Choice},
@@ -111,6 +113,7 @@ enum Action {
     AllowErrorReports,
     CloseSample,
     PerformanceSamples,
+    TorBox(TorBoxAction),
 }
 
 #[derive(Default)]
@@ -148,6 +151,7 @@ pub(super) struct Page {
     copied: bool,
     /// What an error report holds, shown before any is allowed.
     error_sample: Option<Vec<(&'static str, String)>>,
+    torbox: TorBoxRow,
 }
 
 impl Page {
@@ -194,6 +198,7 @@ impl Page {
             report: None,
             copied: false,
             error_sample: None,
+            torbox: TorBoxRow::default(),
         };
         page.load(state_ref.services.clone(), cx);
         page
@@ -206,6 +211,7 @@ impl Page {
         }
         self.error = None;
         self.services = Some(services.clone());
+        self.load_torbox();
         let job = services.runtime.clone().spawn_blocking(move || {
             (
                 services.settings(),
@@ -387,6 +393,7 @@ impl Page {
         let expanded = self.expanded.take();
         match action {
             Action::Expand(id) => self.expanded = (expanded != Some(id)).then_some(id),
+            Action::TorBox(action) => self.torbox(action, cx),
             Action::Discord => {
                 let Some(view) = self.discord.as_mut() else {
                     return;

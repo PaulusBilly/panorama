@@ -103,3 +103,9 @@ pub const DIRECT_HTTP_OPTIONS: &[(&str, &str)] = &[
          http_proxy=",
     ),
 ];
+
+/// Options for a player reading the loopback proxy. While the source is down the proxy
+/// keeps a read open and silent, asking again until it answers, and that can take many
+/// minutes. mpv's 60 second `network-timeout` would end the file there. 0 leaves FFmpeg's
+/// own default, which has no timeout; the proxy has timeouts of its own against the source.
+pub const LOOPBACK_HTTP_OPTIONS: &[(&str, &str)] = &[("network-timeout", "0")];

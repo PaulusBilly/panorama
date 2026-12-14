@@ -54,10 +54,7 @@ struct Pair<H, G> {
 
 impl<H: Fn(f64) -> Bands, G: Fn(f64) -> Bands> Pair<H, G> {
     fn new(host_film: H, guest_film: G) -> Self {
-        let settings = HostSettings {
-            share_sound: true,
-            ..HostSettings::default()
-        };
+        let settings = HostSettings::default();
         let mut pair = Self {
             host: HostSession::new("Alex".into(), secret(), settings),
             guest: MemberSession::new("Sam".into(), secret()),
@@ -73,6 +70,7 @@ impl<H: Fn(f64) -> Bands, G: Fn(f64) -> Bands> Pair<H, G> {
         pair.host(HostInput::Connected { conn: SAM });
         pair.guest(MemberInput::Start);
         pair.host(HostInput::SetMedia {
+            link: None,
             media: media(),
             at: 600.0,
         });
@@ -267,6 +265,7 @@ fn evidence_starts_over_with_another_film_file_or_track() {
     let mut next = media();
     next.video_id = "tt2".into();
     pair.host(HostInput::SetMedia {
+        link: None,
         media: next,
         at: 0.0,
     });
@@ -286,7 +285,7 @@ fn evidence_starts_over_with_another_film_file_or_track() {
 }
 
 #[test]
-fn nothing_is_sent_unless_both_sides_agreed() {
+fn prints_go_only_to_those_who_listen() {
     let sounds = |out: &[HostOutput]| {
         out.iter()
             .filter(|o| {
@@ -310,12 +309,8 @@ fn nothing_is_sent_unless_both_sides_agreed() {
             })
             .collect(),
     };
-    for (share, listens) in [(false, false), (false, true), (true, false), (true, true)] {
-        let settings = HostSettings {
-            share_sound: share,
-            ..HostSettings::default()
-        };
-        let mut host = HostSession::new("Alex".into(), secret(), settings);
+    for listens in [false, true] {
+        let mut host = HostSession::new("Alex".into(), secret(), HostSettings::default());
         for conn in [SAM, ConnId(2)] {
             host.handle(0, HostInput::Connected { conn });
             host.handle(
@@ -333,6 +328,7 @@ fn nothing_is_sent_unless_both_sides_agreed() {
         host.handle(
             0,
             HostInput::SetMedia {
+                link: None,
                 media: media(),
                 at: 0.0,
             },
@@ -344,11 +340,10 @@ fn nothing_is_sent_unless_both_sides_agreed() {
                 msg: Up::Listen { on: listens },
             },
         );
-        let both = share && listens;
-        assert_eq!(host.wants_sound(), both);
+        assert_eq!(host.wants_sound(), listens);
         let sent = sounds(&host.handle(0, HostInput::Heard(batch())));
-        assert_eq!(sent, usize::from(both), "only the one who listens");
-        // Either side changing its mind ends it at once.
+        assert_eq!(sent, usize::from(listens), "only the one who listens");
+        // Changing its mind ends it at once.
         host.handle(
             0,
             HostInput::Message {
@@ -367,11 +362,6 @@ fn nothing_is_sent_unless_both_sides_agreed() {
     );
     assert!(sent <= 30, "{sent} messages in a minute");
     assert!(text.len() < 120, "{text}");
-    pair.host(HostInput::Settings(HostSettings::default()));
-    pair.host(HostInput::Tick);
-    assert_eq!(pair.found, SoundMatch::NotShared);
-    pair.play(10.0);
-    assert_eq!(pair.prints.len(), sent);
 }
 
 #[test]

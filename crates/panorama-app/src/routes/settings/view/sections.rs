@@ -72,7 +72,12 @@ impl Controls<'_, '_> {
             values.iter().map(|&n| (label(n), action(n))),
         )
     }
-    pub(super) fn storage(&mut self, s: &Settings, services: Option<&Services>) -> Div {
+    pub(super) fn storage(
+        &mut self,
+        s: &Settings,
+        services: Option<&Services>,
+        torbox: &super::super::TorBoxRow,
+    ) -> Div {
         let view = self.view;
         let t = view.theme;
         let path = match services {
@@ -166,6 +171,51 @@ impl Controls<'_, '_> {
             .child(streams)
             .child(torrents)
             .child(note)
+            .child(section("Watch party", t))
+            .child(self.torbox(torbox))
+    }
+
+    /// A friend's own TorBox, for a party film none of their addons lists.
+    fn torbox(&mut self, state: &super::super::TorBoxRow) -> Div {
+        use super::super::TorBoxAction;
+        let view = self.view;
+        let detail = state.note.unwrap_or(
+            "When none of your addons has the host’s copy, Panorama looks for it on your own \
+             TorBox. Your key stays on this computer.",
+        );
+        let control = if let Some(input) = state.input.as_ref().filter(|_| state.editing) {
+            let save = self.pill(
+                "torbox-save",
+                if state.checking { "Checking…" } else { "Save" },
+                TorBoxAction::Save.into(),
+                state.checking,
+            );
+            let cancel = self.pill("torbox-cancel", "Cancel", TorBoxAction::Cancel.into(), false);
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div().w(px(240.)).child(
+                        gpui_component::input::Input::new(input)
+                            .content_type(gpui_component::input::InputContentType::Password)
+                            .mask_toggle(),
+                    ),
+                )
+                .child(save)
+                .child(cancel)
+        } else if state.saved {
+            let remove = self.pill("torbox-remove", "Remove", TorBoxAction::Remove.into(), false);
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(div().body().text_color(view.theme.ink_muted).child("Key saved"))
+                .child(remove)
+        } else {
+            div().child(self.pill("torbox-add", "Add key", TorBoxAction::Add.into(), false))
+        };
+        row(view, "Your TorBox", detail, control)
     }
     pub(super) fn controls(
         &mut self,

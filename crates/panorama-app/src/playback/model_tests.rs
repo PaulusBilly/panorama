@@ -393,3 +393,25 @@ fn decoder_tracks_the_displayed_source_and_runtime_fallback() {
     ))));
     assert_eq!(model.decoder_label().as_deref(), Some("NVDEC"));
 }
+
+#[test]
+fn reconnecting_is_not_a_failure_and_ends_with_the_source_or_a_real_error() {
+    let mut model = playing_model();
+    model.apply(HostEvent::Reconnecting(true));
+    assert!(model.reconnecting);
+    assert_eq!(model.status, Status::Ready);
+    model.apply(HostEvent::Mpv(PlayerEvent::PausedForCache(true)));
+    assert_eq!(model.status, Status::Buffering);
+    assert!(model.reconnecting);
+    model.apply(HostEvent::Reconnecting(false));
+    assert!(!model.reconnecting);
+    for end in [
+        HostEvent::Failed(PlaybackError::SourceExpired),
+        HostEvent::Resolving,
+        HostEvent::Closed,
+    ] {
+        model.apply(HostEvent::Reconnecting(true));
+        model.apply(end);
+        assert!(!model.reconnecting);
+    }
+}

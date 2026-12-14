@@ -55,10 +55,7 @@ fn matched(
     let mut host = HostSession::new(
         "Alex".into(),
         secret.clone(),
-        HostSettings {
-            share_sound: true,
-            ..HostSettings::default()
-        },
+        HostSettings::default(),
     );
     let mut guest = MemberSession::new("Sam".into(), secret);
     let mut found = Vec::new();
@@ -111,6 +108,7 @@ fn matched(
                 video_id: "tt1".into(),
                 title: "Film".into(),
                 release: PartyRelease {
+            cached: None,
                     addon: "addon".into(),
                     torrent: None,
                     label: "Film 1080p".into(),
@@ -120,6 +118,7 @@ fn matched(
                 },
             },
             at: start,
+            link: None,
         }),
     );
     pump(0, To::Guest(MemberInput::Listen(true)));

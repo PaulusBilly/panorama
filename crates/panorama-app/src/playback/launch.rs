@@ -9,15 +9,25 @@ use crate::{
     services::{Job, Services},
 };
 use futures::{FutureExt, StreamExt};
-use gpui::{Context, Task};
+use gpui::{AsyncApp, Context, Task, WeakEntity};
 use panorama_core::{
     addons::{AddonKey, FilmDetails, Kind, StreamGroup, StreamSource, StreamState, StreamsEvent},
+    debrid::{ApiKey, FileHint, TorBox},
     net::Priority,
     party::{PartyRelease, ReleaseMetadata},
     stremio::{Descriptor, ResumePoint},
     torrent::TorrentSource,
 };
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// How long a friend who holds the host's addon waits for the host's own link before asking
+/// their addons instead.
+const LINK_WAIT: Duration = Duration::from_secs(3);
+/// How long a friend's own TorBox gets to find the host's torrent.
+const TORBOX_WAIT: Duration = Duration::from_secs(25);
 
 /// Which source a launch starts with.
 #[derive(Clone, Debug, Default)]
@@ -127,6 +137,101 @@ fn host_copy(release: &PartyRelease) -> Option<StreamGroup> {
     })
 }
 
+/// A link to the host's file as a source of its own, read as the host's release so it counts
+/// as the host's copy.
+fn link_group(host: &PartyRelease, name: &str, url: &url::Url) -> Option<StreamGroup> {
+    let stream = serde_json::json!({
+        "url": url.as_str(),
+        "behaviorHints": {
+            "filename": host.file_name,
+            "videoSize": host.file_size,
+            "bingeGroup": host.binge_group,
+        },
+    });
+    let mut label = host.label.splitn(3, '\n').map(str::to_owned);
+    Some(StreamGroup {
+        addon: serde_json::from_value::<AddonKey>(format!("{}#party-link", host.addon).into())
+            .ok()?,
+        name: name.into(),
+        state: StreamState::Ready(vec![StreamSource {
+            stream: serde_json::from_value(stream).ok()?,
+            name: label.next(),
+            title: label.next(),
+            description: label.next(),
+        }]),
+    })
+}
+
+/// The host's file found on a friend's own TorBox, named as TorBox names it.
+fn torbox_group(file_name: &str, size: u64, url: &url::Url) -> Option<StreamGroup> {
+    let stream = serde_json::json!({
+        "url": url.as_str(),
+        "behaviorHints": { "filename": file_name, "videoSize": size },
+    });
+    Some(StreamGroup {
+        addon: serde_json::from_value::<AddonKey>("party.torbox#own".into()).ok()?,
+        name: "Your TorBox".into(),
+        state: StreamState::Ready(vec![StreamSource {
+            stream: serde_json::from_value(stream).ok()?,
+            name: Some("Your TorBox".into()),
+            title: Some(file_name.to_owned()),
+            description: None,
+        }]),
+    })
+}
+
+/// A party friend's first tries, before their own addons are asked: the host's own link, when
+/// they hold the addon it came from, then the host's torrent on their own TorBox.
+async fn host_source(
+    state: &WeakEntity<AppState>,
+    cx: &mut AsyncApp,
+    host: &PartyRelease,
+    services: &Arc<Services>,
+) -> Option<StreamGroup> {
+    let deadline = Instant::now() + LINK_WAIT;
+    loop {
+        let shared = state
+            .read_with(cx, |state, _| {
+                state.party.as_ref().map(|party| party.host_source.clone())
+            })
+            .ok()
+            .flatten()?;
+        if let Some(own) = shared.own {
+            return link_group(host, "Host's link", &own.url);
+        }
+        if !shared.expected || Instant::now() >= deadline {
+            break;
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(100))
+            .await;
+    }
+    let key = services.store.as_deref().and_then(crate::torbox_key::load)?;
+    let cached = host.cached.clone()?;
+    let hint = FileHint {
+        index: cached.file_idx,
+        name: host.file_name.clone(),
+        size: host.file_size,
+    };
+    let mut job = Job(services.runtime.spawn(own_torbox(key, cached.info_hash, hint)));
+    let (name, size, url) = (&mut job.0).await.ok().flatten()?;
+    torbox_group(&name, size, &url)
+}
+
+async fn own_torbox(
+    key: ApiKey,
+    hash: String,
+    hint: FileHint,
+) -> Option<(String, u64, url::Url)> {
+    let client = TorBox::new(key).ok()?;
+    let file = tokio::time::timeout(TORBOX_WAIT, client.cached_file(&hash, &hint))
+        .await
+        .ok()?
+        .ok()?;
+    let url = client.permalink(file.torrent_id, file.file_id).ok()?;
+    Some((file.file_name, file.size, url))
+}
+
 /// A play started outside the film page, until the player closes.
 pub struct Launch {
     /// The film's id, matching the player route.
@@ -220,9 +325,21 @@ impl AppState {
             let (services, id) = (services.clone(), id.clone());
             async move { services.metadata_base(kind, &id).await }
         }));
-        // Joins the lookup a hover or the film page already started for this video.
-        let Some(mut receiver) = self.follow_sources(kind, &video_id, cx) else {
-            return;
+        // A party friend tries the host's own link and their own TorBox before asking every
+        // addon, so a whole party never asks the same addon at once.
+        let host = match &pick {
+            Pick::Party { host, .. } => Some(host.clone()),
+            _ => None,
+        };
+        // Joins the lookup the film page already started for this video.
+        let mut receiver = match host {
+            Some(_) => None,
+            None => {
+                let Some(receiver) = self.follow_sources(kind, &video_id, cx) else {
+                    return;
+                };
+                Some(receiver)
+            }
         };
         let start = resume.as_ref().map_or(StartMode::Restart, |point| {
             StartMode::Resume(point.offset_secs)
@@ -230,9 +347,40 @@ impl AppState {
         let task = cx.spawn({
             let id = id.clone();
             let video_id = video_id.clone();
+            let services = services.clone();
             async move |state, cx| {
                 let mut meta_base = meta_base;
                 let meta_base = (&mut meta_base.0).await.ok().flatten();
+                if let Some(host) = &host
+                    && let Some(group) = host_source(&state, cx, host, &services).await
+                {
+                    let groups = Arc::new(vec![group]);
+                    let _ = state.update(cx, |state, cx| {
+                        state.streams = Some((id.clone(), groups.clone()));
+                        state.playback = Some(PlaybackSelection {
+                            film,
+                            video_id: video_id.clone(),
+                            groups,
+                            source: SourceRef::default(),
+                            start,
+                            meta_base,
+                            subtitles: vec![],
+                            late_subtitles: Some(subtitles),
+                        });
+                        cx.notify();
+                    });
+                    return;
+                }
+                let receiver = match receiver.take() {
+                    Some(receiver) => Some(receiver),
+                    None => state
+                        .update(cx, |state, cx| state.follow_sources(kind, &video_id, cx))
+                        .ok()
+                        .flatten(),
+                };
+                let Some(mut receiver) = receiver else {
+                    return;
+                };
                 let mut film = Some(film);
                 let mut latest = Arc::default();
                 let mut gave_up = false;
@@ -273,7 +421,22 @@ impl AppState {
                 }
                 let _ = state.update(cx, |state, cx| {
                     let answered = latest.len();
-                    let fallback = pick.settle(&mut latest, last.as_ref(), &state.advice());
+                    let mut fallback = pick.settle(&mut latest, last.as_ref(), &state.advice());
+                    // None of their own addons has the host's file: the host may lend its link.
+                    if fallback.is_none()
+                        && let Some(host) = &host
+                        && let Some(lent) = state
+                            .party
+                            .as_ref()
+                            .and_then(|party| party.host_source.lent.clone())
+                        && let Some(group) = link_group(host, "Host's link (lent)", &lent.url)
+                    {
+                        Arc::make_mut(&mut latest).push(group);
+                        fallback = Some(SourceRef {
+                            group: latest.len() - 1,
+                            stream: 0,
+                        });
+                    }
                     if latest.len() != answered {
                         state.streams = Some((id.clone(), latest.clone()));
                     }
@@ -323,5 +486,52 @@ impl AppState {
         self.prefetch.settle(None);
         self.source_lookups.release();
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host() -> PartyRelease {
+        PartyRelease {
+            addon: "com.aiostreams.viren070".into(),
+            torrent: None,
+            label: "[TB+] 4K\nThe.Film.2160p.mkv\n12.4 GB".into(),
+            binge_group: Some("aio|2160p".into()),
+            file_name: Some("The.Film.2160p.mkv".into()),
+            file_size: Some(13_314_398_618),
+            cached: None,
+        }
+    }
+
+    fn source(group: &StreamGroup) -> &StreamSource {
+        match &group.state {
+            StreamState::Ready(streams) => &streams[0],
+            _ => panic!("a source"),
+        }
+    }
+
+    #[test]
+    fn the_hosts_link_counts_as_the_hosts_own_file() {
+        let url = url::Url::parse("https://aio.example/api/v1/debrid/playback/a/-/f/tt1/x").unwrap();
+        let group = link_group(&host(), "Host's link", &url).expect("a group");
+        let mine = ReleaseMetadata::of(&group, source(&group));
+        let theirs = ReleaseMetadata::from(&host());
+        assert!(mine.against(&theirs).is_same_release());
+        assert_eq!(
+            panorama_core::party::find_exact(&host(), std::slice::from_ref(&group)),
+            Some((0, 0))
+        );
+    }
+
+    #[test]
+    fn a_file_on_your_own_torbox_matches_by_name_and_size() {
+        let url = url::Url::parse("https://api.torbox.app/v1/api/torrents/requestdl").unwrap();
+        let group =
+            torbox_group("The.Film.2160p.mkv", 13_314_398_618, &url).expect("a group");
+        let mine = ReleaseMetadata::of(&group, source(&group));
+        assert!(mine.against(&ReleaseMetadata::from(&host())).is_same_release());
+        assert_eq!(group.name, "Your TorBox");
     }
 }

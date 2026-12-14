@@ -76,6 +76,14 @@ impl Player {
         self.party.opening = matches!(self.model.status, Status::Preparing(_))
             || (self.party.opening && !opened && !matches!(self.model.status, Status::Error(_)));
         if host {
+            if changed.is_some() {
+                // Under the lobby, the copy waits paused for Start.
+                if self.preloading(cx) {
+                    self.send_direct(Command::SetPaused(true), cx);
+                }
+                // A new copy is reported afresh: the party forgets everyone's state on a load.
+                self.party.reported = None;
+            }
             if changed.is_some() || (media.is_none() && self.model.has_reached_playable) {
                 self.announce(cx);
             }
@@ -192,7 +200,10 @@ impl Player {
             return;
         };
         let state = self.hold_for_subtitles(state, cx);
-        let state = reported_state(state, host, self.background, self.model.advancing());
+        // Behind another window, a friend's loading holds nobody; the party says why.
+        if !host {
+            self.state.read(cx).party_background(self.background);
+        }
         let now = Instant::now();
         let due = self.party.reported.is_none_or(|(last, at_position, at)| {
             last != state
@@ -260,11 +271,12 @@ impl Player {
                 let StreamState::Ready(streams) = &group.state else {
                     return None;
                 };
-                Some(PartyRelease::of(group, streams.get(source.stream)?))
+                Some((PartyRelease::of(group, streams.get(source.stream)?), groups))
             });
-        let Some(release) = release else {
+        let Some((release, groups)) = release else {
             return;
         };
+        let link = self.state.read(cx).host_link(groups, source);
         let media = PartyMedia {
             film_id: selection.film.id.clone(),
             kind: selection.film.kind,
@@ -276,11 +288,34 @@ impl Player {
             return;
         }
         let at = self.model.time.unwrap_or(selection.start.seconds());
-        self.state
-            .update(cx, |state, _| state.party_media_playing(media, at));
+        // Under the lobby only what loads changes; the host's Start still starts the party.
+        let preloading = self.preloading(cx);
+        self.state.update(cx, |state, _| {
+            if preloading {
+                state.party_media(media, at, link);
+            } else {
+                state.party_media_playing(media, at, link);
+            }
+        });
         self.party.announced = None;
         // The party forgets everyone's state on a load, so the next report must go out.
         self.party.reported = None;
+    }
+
+    /// Host: this player loads the party's pick under the open lobby, before Start.
+    fn preloading(&self, cx: &gpui::App) -> bool {
+        self.holds_lobby_pick(cx)
+            && (self.state.read(cx).party.as_ref()).is_some_and(|p| p.lobby_selection.is_none())
+    }
+
+    /// Host: this player is on the party's pick while the party waits in the lobby, the
+    /// lobby shown or hidden.
+    pub(super) fn holds_lobby_pick(&self, cx: &gpui::App) -> bool {
+        let state = self.state.read(cx);
+        let playing = state.playback.as_ref().filter(|playing| playing.film.id == self.id);
+        playing
+            .zip(state.party.as_ref())
+            .is_some_and(|(playing, party)| party.in_lobby_with(&self.id, &playing.video_id))
     }
 
     /// Member: what the host plays, when this player is on the same film or episode.
@@ -496,21 +531,3 @@ pub(super) fn sound_of(event: &HostEvent) -> Option<SoundBatch> {
     })
 }
 
-fn reported_state(state: MemberState, host: bool, background: bool, started: bool) -> MemberState {
-    if !host && background && started && state == MemberState::Buffering {
-        MemberState::Away
-    } else {
-        state
-    }
-}
-
-#[test]
-fn only_a_background_guest_can_buffer_without_holding_the_party() {
-    use MemberState::*;
-    assert_eq!(reported_state(Buffering, false, true, true), Away);
-    assert_eq!(reported_state(Buffering, true, true, true), Buffering);
-    assert_eq!(reported_state(Buffering, false, false, true), Buffering);
-    assert_eq!(reported_state(Buffering, false, true, false), Buffering);
-    assert_eq!(reported_state(Playing, false, true, true), Playing);
-    assert_eq!(reported_state(Failed, false, true, true), Failed);
-}

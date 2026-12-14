@@ -75,7 +75,8 @@ impl Readiness {
             friends: friends.clone().count(),
             waiting: friends
                 .clone()
-                .filter(|row| !is_ready(row.member.state) && row.member.state != MemberState::Away)
+                .filter(|row| !is_ready(row.member.state)
+                        && !matches!(row.member.state, MemberState::Away | MemberState::Joining))
                 .map(|row| row.member.name.clone())
                 .collect(),
             failed: friends
@@ -224,6 +225,7 @@ impl PartyLobby {
             _images: images,
         };
         lobby.announce(cx);
+        lobby.preload(window, cx);
         lobby
     }
 
@@ -268,7 +270,8 @@ impl PartyLobby {
     }
 
     /// Host: tell the party what it will watch, so friends load it while the lobby is open.
-    /// The host counts as ready: it picked the source.
+    /// The host's own player, loading under the lobby, reports how far it got; a capture's
+    /// made-up party has no player, so its host counts as ready.
     fn announce(&self, cx: &mut Context<Self>) {
         let Side::Host(selection) = &self.side else {
             return;
@@ -278,9 +281,42 @@ impl PartyLobby {
         };
         let at = selection.start.seconds();
         self.state.update(cx, |state, _| {
-            state.party_media(media, at);
-            state.party_report(MemberState::Ready, at, None);
+            let link = state.host_link(&selection.groups, selection.source);
+            let preview = state.party.as_ref().is_some_and(crate::party::Party::is_preview);
+            state.party_media(media, at, link);
+            if preview {
+                state.party_report(MemberState::Ready, at, None);
+            }
         });
+    }
+
+    /// Host: open the pick, paused, in the player under the lobby, so Start plays at once.
+    fn preload(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Side::Host(selection) = &self.side else {
+            return;
+        };
+        let live = (self.state.read(cx).party.as_ref()).is_some_and(|party| !party.is_preview());
+        if !live || media_of(selection).is_none() {
+            return;
+        }
+        let selection = (**selection).clone();
+        let id = selection.film.id.clone();
+        self.state
+            .update(cx, |state, _| state.playback = Some(selection));
+        let shell = self.shell.clone();
+        window.defer(cx, move |window, cx| {
+            let _ = shell.update(cx, |shell, cx| shell.preload_party_film(id, window, cx));
+        });
+    }
+
+    /// Host: the lobby closes without starting, so the copy loading under it closes too.
+    fn close_preload(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.side, Side::Host(_)) {
+            let shell = self.shell.clone();
+            window.defer(cx, move |window, cx| {
+                let _ = shell.update(cx, |shell, cx| shell.close_party_preload(window, cx));
+            });
+        }
     }
 
     pub(crate) fn set_changing(
@@ -322,6 +358,7 @@ impl PartyLobby {
         }
         self.set_changing(false, window, cx);
         self.announce(cx);
+        self.preload(window, cx);
     }
 
     fn follow_party(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -410,6 +447,7 @@ impl PartyLobby {
                         }
                     });
                 }
+                self.close_preload(window, cx);
             }
             Exit::Start => self.start(command == Command::StartAnyway, window, cx),
             Exit::Leave => {
@@ -417,7 +455,10 @@ impl PartyLobby {
                 let shell = self.shell.clone();
                 let _ = shell.update(cx, |shell, cx| shell.leave_party_route(window, cx));
             }
-            Exit::Browse => self.state.update(cx, |state, _| state.party_stop()),
+            Exit::Browse => {
+                self.state.update(cx, |state, _| state.party_stop());
+                self.close_preload(window, cx);
+            }
             Exit::Started | Exit::Choose => {}
         }
         self.dismiss(cx);
@@ -425,13 +466,21 @@ impl PartyLobby {
     }
 
     /// Host: the party leaves the lobby, held on the host's own player loading, and the
-    /// player opens on the chosen source.
+    /// player under the lobby shows. It opens here when it was not already loading.
     fn start(&mut self, anyway: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Side::Host(selection) = &self.side else {
             return;
         };
-        let selection = (**selection).clone();
         let id = selection.film.id.clone();
+        let preloaded = self
+            .shell
+            .upgrade()
+            .is_some_and(|shell| shell.read(cx).playing_film(&id));
+        if preloaded {
+            self.state.update(cx, |state, _| state.party_start(anyway));
+            return;
+        }
+        let selection = (**selection).clone();
         let at = selection.start.seconds();
         self.state.update(cx, |state, _| {
             state.party_report(MemberState::Loading, at, None);
@@ -650,6 +699,7 @@ pub fn preview(host: bool) -> PartyView {
     use panorama_core::party::{HostSettings, MemberView};
     let person = |member_id, name: &str, state, is_host| RosterRow {
         member: MemberView {
+            aside: None,
             member_id,
             name: name.into(),
             state,

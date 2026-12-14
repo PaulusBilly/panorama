@@ -398,6 +398,7 @@ impl AppState {
                             state.account = account;
                         }
                         state.installed = addons;
+                        state.tell_party_addons();
                         state.account_known = true;
                         if changed {
                             state.forget_sources(cx);
@@ -609,6 +610,7 @@ impl AppState {
                         Ok((email, addons)) => {
                             state.account = Account::SignedIn(email);
                             state.installed = addons;
+                            state.tell_party_addons();
                             state.forget_sources(cx);
                             state.load(false, cx);
                             state.refresh_health(cx);

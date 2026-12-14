@@ -9,6 +9,7 @@
 use super::{
     CHUNK_BYTES, MediaProxyEvent,
     download::{Active, backs_off},
+    outage::Troubled,
     scheduler::ReadGuard,
     session::{Chunk, ChunkState, Session, State, cancelled},
 };
@@ -542,6 +543,7 @@ impl Session {
         let end = last * CHUNK_BYTES + self.chunk_length(size, last) - 1;
         let mut attempt = 0_u32;
         let mut trouble_since: Option<Instant> = None;
+        let mut trouble = Troubled::new(self);
         loop {
             self.cooldown().await?;
             let active = {
@@ -589,9 +591,8 @@ impl Session {
                     };
                     let mut part: Bytes = part?;
                     let read = part.len();
-                    lock(&self.state)
-                        .samples
-                        .push_back((Instant::now(), part.len()));
+                    self.received(read);
+                    trouble.clear();
                     progressed |= !part.is_empty();
                     while !part.is_empty() {
                         let length = self.chunk_length(size, chunks[position].0);
@@ -644,7 +645,10 @@ impl Session {
             if matches!(error, MediaError::Representation(_)) && !refresh {
                 return Err(error);
             }
-            if refresh && let Err(failure) = self.reresolve(generation).await {
+            if refresh
+                && let Err(failure) = self.reresolve(generation).await
+                && !self.outlasts(&failure)
+            {
                 self.fail(failure.clone());
                 return Err(failure);
             }
@@ -668,18 +672,22 @@ impl Session {
                 stalled: error == MediaError::Timeout,
                 parallel,
             });
-            if self.gives_up(attempt, throttled, trouble_since) {
+            let ended = self.gives_up(attempt, throttled, trouble_since);
+            let outlasts = self.troubled(&mut trouble, chunks[position].0, attempt, &error);
+            if ended && !outlasts {
                 return Err(error);
             }
             drop(active);
-            if throttled {
+            if ended {
+                self.wait_out(attempt, generation, None).await?;
+            } else if throttled {
                 // Fewer connections now; the scheduler may stop this run.
                 self.schedule();
             } else if !(progressed && attempt == 0) {
                 // A transfer that was moving resumes at once; otherwise back off.
                 tokio::time::sleep(Duration::from_millis(500 * 2_u64.pow(attempt.min(3)))).await;
             }
-            attempt += 1;
+            attempt = attempt.saturating_add(1);
         }
     }
 

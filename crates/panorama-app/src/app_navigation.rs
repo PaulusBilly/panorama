@@ -155,6 +155,21 @@ impl AppShell {
         }
     }
 
+    /// Host: the lobby closed without starting, so the copy loading under it closes and the
+    /// page the lobby opened over shows again.
+    pub(crate) fn close_party_preload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.history.current(), Route::Player { .. }) {
+            return;
+        }
+        let left = match self.history.previous().cloned() {
+            Some(previous) => self.history.leave_for(previous),
+            None => self.history.replace(Route::Home),
+        };
+        if left {
+            self.changed(window, cx);
+        }
+    }
+
     pub fn back_to_film(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
         let kind = (state.playback.as_ref().map(|playing| &playing.film))

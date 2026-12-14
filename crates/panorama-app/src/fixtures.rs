@@ -368,6 +368,7 @@ pub fn player_groups() -> Vec<StreamGroup> {
 /// addons have too; otherwise it is a file none of them do.
 pub fn party_release(listed: bool) -> panorama_core::party::PartyRelease {
     panorama_core::party::PartyRelease {
+            cached: None,
         addon: "host".into(),
         torrent: listed.then(|| panorama_core::party::TorrentRef {
             info_hash: "0123456789abcdef0123456789abcdef01234567".into(),

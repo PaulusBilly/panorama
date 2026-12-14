@@ -278,6 +278,26 @@ pub async fn drive<T>(future: impl std::future::Future<Output = T>) -> T {
         assert!(ticks < 5_000_000, "operation failed to make progress");
     }
 }
+
+/// Polls `future` as simulated time passes in small steps, so a download paced by the
+/// fixture moves; panics after `limit`.
+pub async fn finish<T>(
+    future: impl std::future::Future<Output = T>,
+    limit: Duration,
+) -> (T, Duration) {
+    tokio::pin!(future);
+    let start = tokio::time::Instant::now();
+    loop {
+        for _ in 0..20 {
+            if let std::task::Poll::Ready(value) = futures::poll!(&mut future) {
+                return (value, start.elapsed());
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(start.elapsed() < limit, "still waiting after {limit:?}");
+        tokio::time::advance(Duration::from_millis(20)).await;
+    }
+}
 pub async fn until(condition: impl Fn() -> bool) {
     for _ in 0..100_000 {
         if condition() {

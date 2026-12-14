@@ -141,6 +141,8 @@ pub struct Player {
     debug_ui_applied: bool,
     ui_settled: bool,
     launched: Instant,
+    /// When the connection to the source dropped mid-film, while it stays down.
+    reconnect: Option<(Instant, Task<()>)>,
     rect: Option<SurfaceRect>,
     #[cfg(any(windows, target_os = "macos"))]
     surface: Option<panorama_mpv::VideoSurface>,
@@ -278,6 +280,7 @@ impl Player {
             debug_ui_applied: false,
             ui_settled: false,
             launched: now,
+            reconnect: None,
             rect: None,
             #[cfg(any(windows, target_os = "macos"))]
             surface: None,
@@ -449,6 +452,7 @@ impl Player {
         );
         let sound = party::sound_of(&event);
         self.model.apply(event);
+        self.sync_reconnect(cx);
         if decoder_changed && let Some(label) = self.model.decoder_label() {
             self.state
                 .update(cx, |state, _| state.last_decoder = Some(label));
@@ -832,10 +836,30 @@ impl Player {
         });
     }
 
-    /// Leaving the player closes the film for the whole party.
+    /// Marks when the connection dropped, and wakes the player once it has stayed down long
+    /// enough to offer another source.
+    fn sync_reconnect(&mut self, cx: &mut Context<Self>) {
+        match (self.model.reconnecting, &self.reconnect) {
+            (true, None) => {
+                let wake = cx.spawn(async move |player, cx| {
+                    cx.background_executor()
+                        .timer(overlays::OFFER_ANOTHER_AFTER)
+                        .await;
+                    let _ = player.update(cx, |_, cx| cx.notify());
+                });
+                self.reconnect = Some((Instant::now(), wake));
+            }
+            (false, Some(_)) => self.reconnect = None,
+            _ => {}
+        }
+    }
+
+    /// Leaving the player closes the film for the whole party, unless it was only loading
+    /// under the host's lobby: friends keep the pick loaded for when the lobby opens again.
     fn unmount(&mut self, cx: &mut gpui::App) {
+        let preloading = self.holds_lobby_pick(cx);
         self.release(cx);
-        let opened = std::mem::take(&mut self.opened);
+        let opened = std::mem::take(&mut self.opened) && !preloading;
         let (position, duration) = (self.model.time.unwrap_or(0.0), self.model.duration);
         let id = self.id.clone();
         self.state.update(cx, |state, _| {

@@ -198,6 +198,9 @@ impl Runner {
                     ))
                     .await;
                 self.begun = true;
+                if let Some(active) = &self.active {
+                    active.played();
+                }
             }
             if time || pause {
                 self.sample(false).await;
@@ -238,7 +241,7 @@ impl Runner {
             && self.next_source().is_some()
     }
 
-    fn next_source(&self) -> Option<SourceRef> {
+    pub(super) fn next_source(&self) -> Option<SourceRef> {
         let selection = self.selection.as_ref()?;
         crate::playback::selection::recommended(&selection.groups, &self.backend.taste())
             .into_iter()
@@ -381,7 +384,12 @@ impl Runner {
         let Some(active) = self.active.as_ref() else {
             return;
         };
+        let reconnecting = active.reconnecting()
+            && !matches!(self.model.status, Status::Error(_) | Status::NoPeers);
         let (error, stats) = (active.error(), active.torrent());
+        if reconnecting != self.model.reconnecting {
+            self.emit(HostEvent::Reconnecting(reconnecting));
+        }
         if let Some(error) = error {
             if error == PlaybackError::NoPeers || !matches!(self.model.status, Status::Error(_)) {
                 self.emit(HostEvent::Failed(error));

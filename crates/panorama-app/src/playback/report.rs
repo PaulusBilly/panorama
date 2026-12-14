@@ -607,7 +607,9 @@ impl Recorder {
                 attempt.retries.stalled += u32::from(*stalled);
                 attempt.retries.last_status = *status;
             }
-            MediaProxyEvent::Warm { .. } => {}
+            MediaProxyEvent::Reconnecting
+            | MediaProxyEvent::Reconnected { .. }
+            | MediaProxyEvent::Warm { .. } => {}
         });
     }
 

@@ -628,6 +628,7 @@ fn the_hosts_very_file_is_followed_whatever_language_it_names() {
 
 fn hosts_release(torrent: Option<TorrentRef>) -> PartyRelease {
     PartyRelease {
+            cached: None,
         addon: "com.host.addon".into(),
         torrent,
         label: "Host addon\nFilm 1080p".into(),
@@ -673,6 +674,7 @@ fn a_new_release_of_the_same_video_is_a_source_switch() {
         video_id: video.into(),
         title: "Film".into(),
         release: PartyRelease {
+            cached: None,
             label: label.into(),
             ..hosts_release(None)
         },

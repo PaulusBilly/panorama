@@ -25,6 +25,9 @@ pub enum Command {
         selection: Box<PlaybackSelection>,
     },
     SwitchSource(SourceRef),
+    /// "Try another source": the best ranked source not yet tried in this play (a party guest
+    /// only moves to the host's own file), from where playback is.
+    NextSource,
     /// Replace the addon groups while Film still delivers sources.
     Groups(Arc<Vec<panorama_core::addons::StreamGroup>>),
     /// A party guest's player may move on by itself only to the host's own file; `None` lets
@@ -482,6 +485,15 @@ impl Runner {
                     if selection.selected().is_none() {
                         return;
                     }
+                    selection.start = StartMode::Resume(self.position);
+                    self.start(selection, self.window.clone(), true).await;
+                }
+            }
+            Command::NextSource => {
+                if let (Some(mut selection), Some(source)) =
+                    (self.selection.clone(), self.next_source())
+                {
+                    selection.source = source;
                     selection.start = StartMode::Resume(self.position);
                     self.start(selection, self.window.clone(), true).await;
                 }

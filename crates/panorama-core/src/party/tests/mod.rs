@@ -9,6 +9,7 @@ mod member;
 mod protocol;
 mod release;
 mod sequences;
+mod share;
 mod sound;
 
 const SECRET: &str = "0123456789abcdef0123456789abcdef";
@@ -24,6 +25,7 @@ fn media() -> PartyMedia {
         video_id: "tt0111161".into(),
         title: "The Film".into(),
         release: PartyRelease {
+            cached: None,
             addon: "com.stremio.sourcebox.addon".into(),
             torrent: Some(TorrentRef {
                 info_hash: "a".repeat(40),

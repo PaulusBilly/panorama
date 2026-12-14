@@ -1,5 +1,6 @@
 pub mod addons;
 pub mod credits;
+pub mod debrid;
 pub mod discord;
 pub mod http;
 pub mod images;

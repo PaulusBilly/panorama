@@ -50,6 +50,7 @@ pub mod theme;
 pub mod ticket;
 pub mod tint;
 pub mod titlebar;
+pub mod torbox_key;
 pub mod trailer_preview;
 pub mod transition;
 pub mod updater;

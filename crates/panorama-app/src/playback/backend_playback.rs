@@ -117,10 +117,8 @@ impl Playback for NativePlayback {
                     .chain(draw_options(self.setup, self.light, self.video_buffer))
                     .chain(self.device.mpv())
                     .chain(
-                        matches!(self.transport, Transport::Direct { .. })
-                            .then_some(panorama_mpv::DIRECT_HTTP_OPTIONS)
-                            .into_iter()
-                            .flatten()
+                        http_options(&self.transport)
+                            .iter()
                             .map(|&(name, value)| (name.into(), value.into())),
                     )
                     .collect(),
@@ -343,6 +341,16 @@ impl Playback for NativePlayback {
         }
     }
 
+    fn reconnecting(&self) -> bool {
+        matches!(&self.transport, Transport::Http(session) if session.stats().reconnecting)
+    }
+
+    fn played(&self) {
+        if let Transport::Http(session) = &self.transport {
+            session.played();
+        }
+    }
+
     fn torrent(&self) -> Option<TorrentStats> {
         match &self.transport {
             Transport::Torrent(stream) => Some(stream.stats()),
@@ -433,6 +441,16 @@ fn direct_health(cache: &CacheState, size: u64, duration: Option<f64>) -> LinkHe
             .input_bytes_per_second
             .map(|rate| rate * 8.0 / 1_000_000.0),
         transfer_demanded: None,
+    }
+}
+
+/// How mpv reads an HTTP source: the provider's own server, or the loopback proxy that
+/// waits out an outage with the read held open.
+fn http_options(transport: &Transport) -> &'static [(&'static str, &'static str)] {
+    match transport {
+        Transport::Direct { .. } => panorama_mpv::DIRECT_HTTP_OPTIONS,
+        Transport::Http(_) => panorama_mpv::LOOPBACK_HTTP_OPTIONS,
+        Transport::File | Transport::Torrent(_) => &[],
     }
 }
 
@@ -632,6 +650,23 @@ mod tests {
             assert!(panorama_mpv::EXTRA_OPTIONS.contains(name), "{name}");
             assert!(!value.contains('\0'));
         }
+    }
+
+    #[test]
+    fn the_loopback_proxy_is_read_without_a_network_timeout() {
+        assert_eq!(
+            panorama_mpv::LOOPBACK_HTTP_OPTIONS,
+            [("network-timeout", "0")]
+        );
+        for (name, value) in panorama_mpv::LOOPBACK_HTTP_OPTIONS {
+            assert!(panorama_mpv::EXTRA_OPTIONS.contains(name), "{name}");
+            assert!(!value.contains('\0'));
+        }
+        assert!(http_options(&Transport::File).is_empty());
+        assert_eq!(
+            http_options(&Transport::Direct { size: 1 }),
+            panorama_mpv::DIRECT_HTTP_OPTIONS
+        );
     }
 
     #[test]

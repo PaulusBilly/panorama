@@ -56,6 +56,7 @@ fn report_with(
         HostInput::Message {
             conn,
             msg: Up::Report {
+                aside: None,
                 state,
                 position: 0.0,
                 duration: Some(duration),
@@ -144,7 +145,14 @@ fn dropped(out: &[HostOutput], conn: ConnId) -> bool {
 
 /// Sets the media and leaves the lobby, if the party is still in it.
 fn set_media(host: &mut HostSession, now: i64, at: f64) -> Vec<HostOutput> {
-    let mut out = host.handle(now, HostInput::SetMedia { media: media(), at });
+    let mut out = host.handle(
+        now,
+        HostInput::SetMedia {
+            link: None,
+            media: media(),
+            at,
+        },
+    );
     out.extend(host.handle(now, HostInput::Start));
     out
 }
@@ -368,6 +376,7 @@ fn a_wait_pauses_where_the_buffering_player_stopped() {
         HostInput::Message {
             conn: SAM,
             msg: Up::Report {
+                aside: None,
                 state: MemberState::Buffering,
                 position: 100.4,
                 duration: Some(LENGTH),
@@ -407,6 +416,36 @@ fn failed_member_does_not_block_buffer_wait() {
     tick(&mut host, 2_001);
     let out = report(&mut host, 3_000, SAM, MemberState::Playing);
     assert_eq!(playing(&out, SAM), Some(true));
+}
+
+#[test]
+fn a_member_loading_aside_holds_nobody_and_is_shown_so() {
+    let mut host = party();
+    let aside = |host: &mut HostSession, now| {
+        host.handle(
+            now,
+            HostInput::Message {
+                conn: SAM,
+                msg: Up::Report {
+                    state: MemberState::Buffering,
+                    position: 0.0,
+                    duration: Some(LENGTH),
+                    release_matched: true,
+                    problem: None,
+                    aside: Some(Aside::Background),
+                },
+            },
+        )
+    };
+    let mut out = aside(&mut host, 500);
+    let later = tick(&mut host, 2_001);
+    assert_ne!(playing(&later, SAM), Some(false), "the party plays on");
+    out.extend(later);
+    let shown = out.iter().rev().find_map(|output| match output {
+        HostOutput::Roster(members) => members.iter().find(|m| m.name == "Sam").cloned(),
+        _ => None,
+    });
+    assert_eq!(shown.and_then(|sam| sam.aside), Some(Aside::Background));
 }
 
 #[test]
@@ -727,7 +766,6 @@ fn every_state_decodes(out: &[HostOutput]) {
             playback,
             anyone_controls,
             gate: Gate::Ready,
-            shares_sound: false,
             tracks: None,
         });
         assert!(decode_down(&line).is_ok(), "members refuse {playback:?}");
@@ -813,6 +851,7 @@ fn lobby() -> (HostSession, Vec<HostOutput>) {
     let out = host.handle(
         1_000,
         HostInput::SetMedia {
+            link: None,
             media: media(),
             at: 42.0,
         },
@@ -891,6 +930,7 @@ fn set_media_in_the_lobby_does_not_start_playback() {
     let out = host.handle(
         3_000,
         HostInput::SetMedia {
+            link: None,
             media: media(),
             at: 0.0,
         },
@@ -1011,6 +1051,7 @@ fn start_before_media_does_nothing() {
     let out = host.handle(
         1_000,
         HostInput::SetMedia {
+            link: None,
             media: media(),
             at: 0.0,
         },
@@ -1039,6 +1080,7 @@ fn the_host_leaving_the_film_sends_everyone_back_to_the_lobby() {
     let out = host.handle(
         21_000,
         HostInput::SetMedia {
+            link: None,
             media: media(),
             at: 0.0,
         },
@@ -1139,6 +1181,7 @@ fn a_source_picked_mid_film_reloads_everyone_where_the_host_is() {
     let out = host.handle(
         30_000,
         HostInput::SetMedia {
+            link: None,
             media: media(),
             at: 130.0,
         },
@@ -1159,6 +1202,7 @@ fn a_source_picked_while_paused_stays_paused() {
     host.handle(
         30_000,
         HostInput::SetMedia {
+            link: None,
             media: media(),
             at: 110.0,
         },
@@ -1177,6 +1221,7 @@ fn resuming_before_everyone_loaded_the_new_source_waits_for_them() {
     host.handle(
         30_000,
         HostInput::SetMedia {
+            link: None,
             media: media(),
             at: 110.0,
         },
@@ -1194,6 +1239,7 @@ fn new_media_ends_the_track_switch_grace() {
     host.handle(
         1_500,
         HostInput::SetMedia {
+            link: None,
             media: media(),
             at: 0.0,
         },
@@ -1228,6 +1274,7 @@ fn report_at(
         HostInput::Message {
             conn,
             msg: Up::Report {
+                aside: None,
                 state,
                 position,
                 duration: Some(LENGTH),
@@ -1268,6 +1315,7 @@ fn the_roster_reaches_friends_before_the_party_starts() {
     host.handle(
         0,
         HostInput::SetMedia {
+            link: None,
             media: media(),
             at: 0.0,
         },
@@ -1403,6 +1451,7 @@ fn the_roster_says_why_a_friend_cant_play() {
         HostInput::Message {
             conn: SAM,
             msg: Up::Report {
+                aside: None,
                 state: MemberState::Failed,
                 position: 0.0,
                 duration: None,
@@ -1428,6 +1477,7 @@ fn a_newly_opened_copy_of_another_length_is_told_again() {
         HostInput::Message {
             conn: SAM,
             msg: Up::Report {
+                aside: None,
                 state: MemberState::Loading,
                 position: 0.0,
                 duration: None,

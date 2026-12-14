@@ -27,6 +27,10 @@ pub struct PartyRelease {
     pub file_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_size: Option<u64>,
+    /// The torrent behind a debrid link, where the link names it, so a friend with a debrid
+    /// account of their own can find it there. Never played peer to peer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached: Option<TorrentRef>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -57,6 +61,7 @@ impl PartyRelease {
             file_name: (hints.filename.clone())
                 .filter(|name| name.chars().count() <= MAX_FILE_NAME),
             file_size: hints.video_size,
+            cached: cached_of(source),
         }
     }
 }
@@ -114,4 +119,118 @@ fn torrent_of(source: &StreamSource) -> Option<TorrentRef> {
         info_hash: source.info_hash().to_owned(),
         file_idx,
     })
+}
+
+/// The torrent a debrid link resolves, read from the two link shapes that name it:
+/// AIOStreams' `/api/v1/debrid/playback/{auth}/{fallback}/{file}/{meta}/{name}`, whose `file`
+/// is URL-safe base64 JSON, and Torrentio's `/resolve/{service}/{key}/{hash}/{entry}/{index}`.
+fn cached_of(source: &StreamSource) -> Option<TorrentRef> {
+    let value = serde_json::to_value(&source.stream).ok()?;
+    let url = url::Url::parse(value.get("url")?.as_str()?).ok()?;
+    let parts = url.path_segments()?.collect::<Vec<_>>();
+    let (hash, file_idx) = if let Some(at) = parts
+        .windows(4)
+        .position(|w| w == ["api", "v1", "debrid", "playback"])
+    {
+        let file = parts.get(at + 6)?;
+        let info = serde_json::from_slice::<serde_json::Value>(&base64url(file)?).ok()?;
+        let index = info.get("fileIndex").and_then(serde_json::Value::as_u64);
+        (info.get("hash")?.as_str()?.to_owned(), index)
+    } else {
+        let at = parts.iter().position(|part| *part == "resolve")?;
+        let index = parts.get(at + 5).and_then(|index| index.parse().ok());
+        ((*parts.get(at + 3)?).to_owned(), index)
+    };
+    let source = TorrentSource::from_stream(&hash, None, &[]).ok()?;
+    Some(TorrentRef {
+        info_hash: source.info_hash().to_owned(),
+        file_idx: file_idx.and_then(|index| u16::try_from(index).ok()),
+    })
+}
+
+/// URL-safe base64, padded or not.
+fn base64url(text: &str) -> Option<Vec<u8>> {
+    let text = text.trim_end_matches('=');
+    if text.len() > 4096 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut bits, mut held) = (0u32, 0u32);
+    for c in text.bytes() {
+        let value = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'-' | b'+' => 62,
+            b'_' | b'/' => 63,
+            _ => return None,
+        };
+        bits = (bits << 6) | u32::from(value);
+        held += 6;
+        if held >= 8 {
+            held -= 8;
+            out.push((bits >> held) as u8);
+            bits &= (1 << held) - 1;
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source(url: &str) -> StreamSource {
+        StreamSource {
+            stream: serde_json::from_value(serde_json::json!({ "url": url })).unwrap(),
+            name: Some("TB".into()),
+            title: None,
+            description: None,
+        }
+    }
+
+    const HASH: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
+    fn an_aiostreams_link_names_its_torrent_and_file() {
+        let info = serde_json::json!({ "type": "torrent", "hash": HASH, "fileIndex": 3 });
+        let file = encode(&serde_json::to_vec(&info).unwrap());
+        let url = format!(
+            "https://aio.example/api/v1/debrid/playback/AUTH/-/{file}/tt0111161/Film.2160p.mkv"
+        );
+        let cached = cached_of(&source(&url)).unwrap();
+        assert_eq!(cached.info_hash, HASH);
+        assert_eq!(cached.file_idx, Some(3));
+    }
+
+    #[test]
+    fn a_torrentio_link_names_its_torrent_and_file() {
+        let url = format!("https://torrentio.example/resolve/torbox/KEY/{HASH}/null/2/Film.mkv");
+        let cached = cached_of(&source(&url)).unwrap();
+        assert_eq!(
+            (cached.info_hash.as_str(), cached.file_idx),
+            (HASH, Some(2))
+        );
+    }
+
+    #[test]
+    fn other_links_name_nothing() {
+        assert!(cached_of(&source("https://cdn.example/film.mkv")).is_none());
+        // AIOStreams swaps a long description for a server-side key, which names nothing.
+        let url = "https://aio.example/api/v1/debrid/playback/AUTH/-/k3y/tt1/Film.mkv";
+        assert!(cached_of(&source(url)).is_none());
+    }
+
+    fn encode(bytes: &[u8]) -> String {
+        const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let n =
+                chunk.iter().fold(0u32, |n, b| (n << 8) | u32::from(*b)) << (8 * (3 - chunk.len()));
+            for i in 0..=chunk.len() {
+                out.push(ABC[(n >> (18 - 6 * i) & 63) as usize] as char);
+            }
+        }
+        out
+    }
 }

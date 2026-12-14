@@ -3,6 +3,7 @@
 use super::MediaProxyEvent;
 use super::{
     CHUNK_BYTES,
+    outage::Troubled,
     session::{Chunk, Session, cancelled},
 };
 use crate::media::{
@@ -32,7 +33,8 @@ pub(super) fn backs_off(error: &MediaError, progressed: bool) -> bool {
 }
 
 impl Session {
-    /// Whether the seventh failed try in a row ends the transfer. A server that is backing it
+    /// Whether the seventh failed try in a row ends the transfer, unless the session has
+    /// played and waits out the outage instead (see `outlasts`). A server that is backing it
     /// off gets four of the longest waits from when the trouble began (two minutes with the
     /// 8 s stall timeout), so a host that stops answering for a minute is waited out.
     pub(super) fn gives_up(&self, attempt: u32, throttled: bool, trouble_since: Instant) -> bool {
@@ -74,6 +76,7 @@ impl Session {
         let end = start + length - 1;
         let mut attempt = 0_u32;
         let mut trouble_since: Option<Instant> = None;
+        let mut trouble = Troubled::new(self);
         loop {
             let active = loop {
                 self.cooldown().await?;
@@ -161,9 +164,8 @@ impl Session {
                         }
                         data.data.extend_from_slice(&part);
                     }
-                    lock(&self.state)
-                        .samples
-                        .push_back((Instant::now(), part.len()));
+                    self.received(read);
+                    trouble.clear();
                     chunk.notify.notify_waiters();
                     self.paced(read).await;
                 }
@@ -193,7 +195,10 @@ impl Session {
             if matches!(error, MediaError::Representation(_)) && !refresh {
                 return Err(error);
             }
-            if refresh && let Err(failure) = self.reresolve(generation).await {
+            if refresh
+                && let Err(failure) = self.reresolve(generation).await
+                && !self.outlasts(&failure)
+            {
                 self.fail(failure.clone());
                 return Err(failure);
             }
@@ -257,14 +262,19 @@ impl Session {
             if surplus_prefetch {
                 return Err(MediaError::Closed);
             }
-            if self.gives_up(attempt, throttled, trouble_since) {
+            let ended = self.gives_up(attempt, throttled, trouble_since);
+            let outlasts = self.troubled(&mut trouble, index, attempt, &error);
+            if ended && !outlasts {
                 return Err(error);
             }
             drop(active);
-            if !throttled {
+            if ended {
+                self.wait_out(attempt, generation, Some(chunk.stop.subscribe()))
+                    .await?;
+            } else if !throttled {
                 tokio::time::sleep(Duration::from_millis(500 * 2_u64.pow(attempt.min(3)))).await;
             }
-            attempt += 1;
+            attempt = attempt.saturating_add(1);
         }
     }
     pub(super) async fn reresolve(&self, generation: u64) -> Result<(), MediaError> {
@@ -296,6 +306,12 @@ impl Session {
             tokio::select! { _ = cancelled(self.stop_signal.subscribe()) => return Err(MediaError::Closed), _ = tokio::time::sleep_until(last + Duration::from_secs(30)) => {} }
         }
         lock(&self.state).resolves.push_back(Instant::now());
+        self.renew().await
+    }
+
+    /// Replaces the source with a fresh link to the same media, which must match what the
+    /// session has served so far.
+    pub(super) async fn renew(&self) -> Result<(), MediaError> {
         let fresh = if let Some(resolver) = &self.resolver {
             tokio::select! { _ = cancelled(self.stop_signal.subscribe()) => return Err(MediaError::Closed), result = tokio::time::timeout(Duration::from_secs(90), resolver.resolve(self.original.clone())) => result.map_err(|_| MediaError::ResolverFailed)?.map_err(|_| MediaError::ResolverFailed)? }
         } else {

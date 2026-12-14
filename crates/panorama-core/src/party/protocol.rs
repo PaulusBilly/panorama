@@ -6,6 +6,7 @@ use super::{
     MAX_LINE, MAX_MEMBERS,
     code::RoomCode,
     release::{MAX_FILE_NAME, PartyRelease},
+    share::{self, SharedLink},
     sound::SoundPrint,
     transport::PartySecret,
 };
@@ -51,9 +52,18 @@ pub enum Up {
         /// Why this member can't play, while it can't.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         problem: Option<Problem>,
+        /// Loading that holds nobody, and why.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        aside: Option<Aside>,
     },
     Request {
         action: Action,
+    },
+    /// This member holds the addon the host offered for `revision`: the answer to the offer,
+    /// which the host checks before it sends its link.
+    Claim {
+        revision: u64,
+        proof: String,
     },
     /// Whether this member matches its copy by sound. The host sends prints only to those
     /// who do.
@@ -84,14 +94,22 @@ pub enum Down {
     Load {
         media: PartyMedia,
         revision: u64,
+        /// Proves the host's addon to those who hold it too, without naming it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offer: Option<String>,
+    },
+    /// The host's own link for `revision`: to someone whose claim checked, or lent to all.
+    Link {
+        revision: u64,
+        url: WireLink,
+        /// Lent: it plays on the host's account.
+        borrowed: bool,
     },
     State {
         revision: u64,
         playback: PlaybackState,
         anyone_controls: bool,
         gate: Gate,
-        /// The host lets members match their copies by its sound.
-        shares_sound: bool,
         /// `None` until the host's player names its tracks for this media.
         tracks: Option<TrackChoice>,
     },
@@ -127,8 +145,20 @@ pub enum MemberState {
     Paused,
     Buffering,
     Failed,
-    /// The player is closed: this person is browsing, so the party never waits on them.
+    /// The player is closed: this person left the film, so the party never waits on them.
     Away,
+    /// Asked to join the film and yet to say yes: they were elsewhere in the app.
+    Joining,
+}
+
+/// Why a member's loading holds nobody.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Aside {
+    /// Their window is behind another one, so the party plays on while they load.
+    Background,
+    /// They are opening a copy of their own choosing.
+    Choosing,
 }
 
 /// The party's timeline. At host time `T` the expected position is
@@ -233,6 +263,9 @@ pub struct MemberView {
     /// Why this member can't play, while it can't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<Problem>,
+    /// Loading that holds nobody, and why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aside: Option<Aside>,
 }
 
 /// Why a member can't play the party's film, for the host's roster. A closed set, so no
@@ -359,6 +392,10 @@ impl Up {
                 version,
                 code,
             },
+            Self::Claim { ref proof, .. } => {
+                check(share::is_proof(proof), "proof")?;
+                self
+            }
             Self::Request { .. } | Self::Listen { .. } => self,
         })
     }
@@ -367,7 +404,11 @@ impl Up {
 impl Down {
     fn validated(self) -> Result<Self, ProtocolError> {
         match &self {
-            Self::Load { media, .. } => media.check()?,
+            Self::Load { media, offer, .. } => {
+                media.check()?;
+                check(offer.as_deref().is_none_or(share::is_proof), "offer")?;
+            }
+            Self::Link { url, .. } => check(link_of(&url.0).is_some(), "link")?,
             Self::State {
                 playback, tracks, ..
             } => {
@@ -409,10 +450,10 @@ impl PartyMedia {
         let release = &self.release;
         check(is_manifest_id(&release.addon), "addon")?;
         check(
-            release
-                .torrent
-                .as_ref()
-                .is_none_or(|torrent| is_hex(&torrent.info_hash, 40)),
+            [&release.torrent, &release.cached]
+                .into_iter()
+                .flatten()
+                .all(|torrent| is_hex(&torrent.info_hash, 40)),
             "info_hash",
         )?;
         check(release.label.chars().count() <= MAX_LABEL, "label")?;
@@ -477,6 +518,30 @@ impl TrackKey {
         check(fits(&self.language, MAX_LANGUAGE), "language")?;
         check(fits(&self.title, MAX_TITLE), "track_title")?;
         check(fits(&self.codec, MAX_CODEC), "codec")
+    }
+}
+
+/// A link from the host, when it is one a friend may open.
+pub fn link_of(url: &str) -> Option<url::Url> {
+    let url = url::Url::parse(url).ok()?;
+    share::sendable(&url).then_some(url)
+}
+
+/// A link as it crosses the wire. It may play on someone's account, so it never prints.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct WireLink(pub String);
+
+impl fmt::Debug for WireLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("WireLink(..)")
+    }
+}
+
+impl WireLink {
+    /// The link as a friend holds it, when it is one a friend may open.
+    pub fn shared(&self, borrowed: bool) -> Option<SharedLink> {
+        link_of(&self.0).map(|url| SharedLink { url, borrowed })
     }
 }
 

@@ -43,8 +43,6 @@ pub enum SoundMatch {
     /// This member isn't listening.
     #[default]
     Off,
-    /// The host doesn't share its sound.
-    NotShared,
     Listening,
     Matched(TimelineOffset),
     /// It matched before a jump; what plays now has yet to agree.

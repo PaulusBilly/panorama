@@ -396,8 +396,24 @@ impl AppShell {
         Ok(())
     }
 
+    /// `--scroll` asked a capture to show more of the page.
+    pub(crate) fn capture_scrolls(&self) -> bool {
+        !self.args.scroll.is_empty()
+    }
+
     pub(crate) fn playing_film(&self, film_id: &str) -> bool {
         matches!(self.history.current(), Route::Player { id } if id == film_id)
+    }
+
+    /// Host: the lobby's pick opens, paused, in the player under the lobby, so Start plays
+    /// at once. Another pick of the same film reopens that player on it.
+    pub(crate) fn preload_party_film(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.playing_film(&id)
+            && let Some(player) = self.open_player()
+        {
+            player.update(cx, |player, cx| player.restart(cx));
+        }
+        self.navigate(Route::Player { id }, window, cx);
     }
 
     pub(crate) fn open_party_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -564,7 +580,7 @@ impl AppShell {
             // Until they say yes, the party starts without them.
             self.state
                 .read(cx)
-                .party_report(panorama_core::party::MemberState::Away, 0.0, None);
+                .party_report(panorama_core::party::MemberState::Joining, 0.0, None);
             let ask = crate::party_prompt::Ask::JoinFilm(Box::new((film, video_id, pick)));
             match self.prompt.clone() {
                 None => self.ask_party(ask, window, cx),

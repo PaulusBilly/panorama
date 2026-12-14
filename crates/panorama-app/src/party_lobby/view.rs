@@ -426,7 +426,13 @@ impl PartyLobby {
                     let present = view
                         .roster
                         .iter()
-                        .filter(|row| row.member.state != panorama_core::party::MemberState::Away)
+                        .filter(|row| {
+                            !matches!(
+                                row.member.state,
+                                panorama_core::party::MemberState::Away
+                                    | panorama_core::party::MemberState::Joining
+                            )
+                        })
                         .count();
                     let ready = view
                         .roster

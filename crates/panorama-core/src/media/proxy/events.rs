@@ -40,6 +40,14 @@ pub enum MediaProxyEvent {
         /// Current parallelism cap.
         parallel: usize,
     },
+    /// A session that has played stopped getting data the player waits on. It keeps trying
+    /// until data flows or the session closes.
+    Reconnecting,
+    /// Data flows again after `Reconnecting`.
+    Reconnected {
+        /// How long it took, in milliseconds.
+        ms: u64,
+    },
     /// Warm-up completed probing.
     Warm {
         /// True when source is ready.
