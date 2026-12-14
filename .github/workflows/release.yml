@@ -33,8 +33,6 @@ jobs:
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Built into the app so episodes come from TMDB without a key of the user's own.
-          PANORAMA_TMDB_KEY: ${{ secrets.PANORAMA_TMDB_KEY }}
           # Where error reports go once a user allows them. Without it the switch is unavailable.
           PANORAMA_SENTRY_DSN: ${{ secrets.PANORAMA_SENTRY_DSN }}
           # Function names and lines go to panorama.pdb, which the package leaves out.

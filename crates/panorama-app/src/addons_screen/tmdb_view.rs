@@ -1,4 +1,5 @@
-//! "TMDB titles": the user's own TMDB key, which puts English and original titles on film pages.
+//! "TMDB titles": an optional TMDB key of the user's own, used in place of Panorama's for the
+//! English and original titles on film pages.
 use super::{
     Addons, Slot,
     widgets::{View, field, section},
@@ -105,7 +106,7 @@ impl Addons {
                 .body()
                 .text_color(theme.ink_muted)
                 .child(
-                    "Show the original or romanized title below the English title. Your TMDB key stays on this device.",
+                    "Film pages show the original or romanized title below the English one, from TMDB. To use your own TMDB key instead of Panorama's, add it here. It stays on this device.",
                 ),
         );
         let section = match self.tmdb.saved.clone() {
@@ -182,7 +183,7 @@ impl Addons {
                 .mt(px(8.0))
                 .label()
                 .text_color(theme.ink_muted)
-                .child("Get a free key at themoviedb.org → Settings → API."),
+                .child("Optional. Get a free key at themoviedb.org → Settings → API."),
         );
         section.when_some(self.tmdb.error, |section, error| {
             section.child(

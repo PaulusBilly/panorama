@@ -1,6 +1,7 @@
 import { networkOf } from "./network";
 import { normaliseCode } from "./code";
 import { homePage, invitePage, notFoundPage, PAGE_CSP } from "./pages";
+import { tmdbLookup, tmdbRequest } from "./tmdb";
 
 export { InviteRegistry } from "./registry";
 
@@ -8,8 +9,11 @@ const MAX_BODY_BYTES = 2048;
 const TICKET = /^[a-z0-9]{16,1024}$/;
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname.startsWith("/v1/tmdb/")) {
+      return handleTmdb(request, env, ctx, url);
+    }
     if (url.pathname === "/v1" || url.pathname.startsWith("/v1/")) {
       return handleApi(request, env, url.pathname);
     }
@@ -81,6 +85,29 @@ async function handleApi(request: Request, env: Env, pathname: string): Promise<
   );
   if (!result.ok) return failure(result);
   return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+}
+
+async function handleTmdb(request: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response> {
+  if (request.method !== "GET") return methodNotAllowed("GET");
+  const lookup = tmdbRequest(url.pathname.slice("/v1/tmdb/".length), url.searchParams);
+  if (lookup === null) return error(400, "bad_request");
+  const { success } = await env.TMDB_LIMIT.limit({ key: await clientKey(request) });
+  if (!success) return error(429, "rate_limited", { "Retry-After": "60" });
+
+  const result = await tmdbLookup(lookup, env.TMDB_KEY, ctx);
+  if (result.ok) {
+    return new Response(result.body, {
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" },
+    });
+  }
+  switch (result.error) {
+    case "rate_limited":
+      return error(429, "rate_limited", { "Retry-After": String(result.retry_after ?? 10) });
+    case "not_found":
+      return error(404, "not_found");
+    case "unavailable":
+      return error(503, "unavailable");
+  }
 }
 
 type Failure =

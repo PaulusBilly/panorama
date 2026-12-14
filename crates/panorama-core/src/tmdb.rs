@@ -1,15 +1,19 @@
-//! A film's English and foreign titles straight from TMDB, with the user's own API key. Addons
-//! send one localized name and rarely the original, so the film page asks TMDB for both.
+//! A film's English and foreign titles from TMDB. Addons send one localized name and rarely the
+//! original, so the film page asks TMDB for both: through the invite service, which adds
+//! Panorama's key, or straight to TMDB with a key the user saved.
 use crate::{
     addons::{Episode, Kind},
     credits::text,
     net::Class,
+    party::code::SHORT_HOST,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::time::Duration;
+use std::{fmt, time::Duration};
 
 const API: &str = "https://api.themoviedb.org/3";
+/// The invite service's TMDB lookups, which carry Panorama's key on its side.
+const SHARED: &str = "/v1/tmdb";
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// TMDB's types for a romanized title, best first.
 const TRANSLITERATED: [&str; 3] = [
@@ -45,9 +49,27 @@ pub struct TmdbEpisode {
     pub runtime: Option<u32>,
 }
 
+/// Which key a TMDB lookup uses.
+#[derive(Clone, PartialEq, Eq)]
+pub enum TmdbAccess {
+    /// The user's own key, sent straight to TMDB.
+    Own(String),
+    /// Panorama's key, which the invite service adds; the app holds none.
+    Shared,
+}
+
+impl fmt::Debug for TmdbAccess {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Own(_) => "Own(..)",
+            Self::Shared => "Shared",
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TmdbError {
-    /// TMDB refused the key.
+    /// TMDB refused the user's key.
     Rejected,
     Network,
     Invalid,
@@ -84,13 +106,15 @@ impl TmdbClient {
 
     /// Whether TMDB accepts the key.
     pub async fn check(&self, key: &str) -> Result<(), TmdbError> {
-        self.get(key, "/configuration", &[]).await.map(|_| ())
+        self.get(&TmdbAccess::Own(key.to_owned()), "/configuration", &[])
+            .await
+            .map(|_| ())
     }
 
     /// TMDB's own id for an IMDb or `tmdb:` film id; `None` when TMDB does not know it.
     async fn tmdb_id(
         &self,
-        key: &str,
+        access: &TmdbAccess,
         kind: Kind,
         film_id: &str,
     ) -> Result<Option<u64>, TmdbError> {
@@ -102,7 +126,7 @@ impl TmdbClient {
         }
         let found = self
             .get(
-                key,
+                access,
                 &format!("/find/{film_id}"),
                 &[("external_source", "imdb_id")],
             )
@@ -118,11 +142,11 @@ impl TmdbClient {
     /// A series' episodes in `seasons`, as TMDB lists them; `None` when TMDB does not know it.
     pub async fn episodes(
         &self,
-        key: &str,
+        access: &TmdbAccess,
         film_id: &str,
         seasons: &[u32],
     ) -> Result<Option<Vec<TmdbEpisode>>, TmdbError> {
-        let Some(id) = self.tmdb_id(key, Kind::Series, film_id).await? else {
+        let Some(id) = self.tmdb_id(access, Kind::Series, film_id).await? else {
             return Ok(None);
         };
         let mut episodes = vec![];
@@ -135,7 +159,7 @@ impl TmdbClient {
                 .join(",");
             let details = self
                 .get(
-                    key,
+                    access,
                     &format!("/tv/{id}"),
                     &[("language", "en-US"), ("append_to_response", &append)],
                 )
@@ -148,17 +172,17 @@ impl TmdbClient {
     /// A film's titles; `None` when TMDB does not know it.
     pub async fn titles(
         &self,
-        key: &str,
+        access: &TmdbAccess,
         kind: Kind,
         film_id: &str,
     ) -> Result<Option<Titles>, TmdbError> {
         let path = if kind == Kind::Movie { "movie" } else { "tv" };
-        let Some(id) = self.tmdb_id(key, kind, film_id).await? else {
+        let Some(id) = self.tmdb_id(access, kind, film_id).await? else {
             return Ok(None);
         };
         let details = self
             .get(
-                key,
+                access,
                 &format!("/{path}/{id}"),
                 &[
                     ("language", "en-US"),
@@ -176,15 +200,38 @@ impl TmdbClient {
         Ok(titles_from_details(&details))
     }
 
+    /// A lookup at `path`, through the invite service or straight to TMDB with the user's key.
     /// A v3 key (32 hex characters) goes in the query; anything else is a v4 read token.
-    async fn get(&self, key: &str, path: &str, query: &[(&str, &str)]) -> Result<Value, TmdbError> {
-        let key = key.trim();
-        let mut request = self.http.get(format!("{API}{path}")).query(query);
-        request = if key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
+    fn request(
+        &self,
+        access: &TmdbAccess,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> reqwest::RequestBuilder {
+        let key = match access {
+            TmdbAccess::Shared => {
+                return self
+                    .http
+                    .get(format!("https://{SHORT_HOST}{SHARED}{path}"))
+                    .query(query);
+            }
+            TmdbAccess::Own(key) => key.trim(),
+        };
+        let request = self.http.get(format!("{API}{path}")).query(query);
+        if key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
             request.query(&[("api_key", key)])
         } else {
             request.bearer_auth(key)
-        };
+        }
+    }
+
+    async fn get(
+        &self,
+        access: &TmdbAccess,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<Value, TmdbError> {
+        let request = self.request(access, path, query);
         let _permit = self.class.admit().await;
         let response = request.send().await.map_err(|_| TmdbError::Network)?;
         match response.status().as_u16() {
@@ -372,6 +419,45 @@ fn transliteration(details: &Value) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn shared_lookups_go_to_the_invite_service_without_a_key() {
+        let client = TmdbClient::new().unwrap();
+        let query = [("language", "en-US"), ("append_to_response", "season/1")];
+        let shared = client
+            .request(&TmdbAccess::Shared, "/tv/1396", &query)
+            .build()
+            .unwrap();
+        assert_eq!(
+            shared.url().as_str(),
+            "https://panorama.pbilly.dev/v1/tmdb/tv/1396?language=en-US&append_to_response=season%2F1"
+        );
+        assert!(shared.headers().get("authorization").is_none());
+
+        let key = "0123456789abcdef0123456789abcdef";
+        let own = client
+            .request(&TmdbAccess::Own(key.into()), "/tv/1396", &query)
+            .build()
+            .unwrap();
+        assert_eq!(own.url().host_str(), Some("api.themoviedb.org"));
+        assert!(
+            own.url()
+                .query()
+                .unwrap()
+                .ends_with(&format!("api_key={key}"))
+        );
+
+        let token = client
+            .request(
+                &TmdbAccess::Own("eyJ.read.token".into()),
+                "/configuration",
+                &[],
+            )
+            .build()
+            .unwrap();
+        assert_eq!(token.headers()["authorization"], "Bearer eyJ.read.token");
+        assert_eq!(format!("{:?}", TmdbAccess::Own(key.into())), "Own(..)");
+    }
 
     #[test]
     fn tmdb_episodes_dress_the_addons_and_keep_their_ids() {

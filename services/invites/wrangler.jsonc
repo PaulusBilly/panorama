@@ -9,6 +9,10 @@
     "bindings": [{ "name": "INVITES", "class_name": "InviteRegistry" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["InviteRegistry"] }],
+  // TMDB lookups per client network, before the edge cache: a grid of shows asks a few dozen.
+  "ratelimits": [{ "name": "TMDB_LIMIT", "namespace_id": "1001", "simple": { "limit": 300, "period": 60 } }],
+  // Set with `npx wrangler secret put TMDB_KEY`: a TMDB v3 key or v4 read token.
+  "secrets": { "required": ["TMDB_KEY"] },
   // No request logging: the Worker must never record IPs, tickets or codes.
   "observability": { "enabled": false }
 }

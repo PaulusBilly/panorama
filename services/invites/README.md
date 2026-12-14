@@ -31,6 +31,22 @@ Other paths under `/v1/` return `404 not_found`. A wrong method returns `405 met
 
 Rate limits per client, in fixed windows: create 20 per hour, resolve 60 per 10 minutes, revoke 60 per 10 minutes. An IPv6 client counts by its /64 network. All clients together may create 600 per hour; past that, creates answer `503 busy`.
 
+## TMDB lookups
+
+`GET /v1/tmdb/{path}` answers the app's TMDB lookups with Panorama's key, so users need no key of their own. The key is the `TMDB_KEY` secret (a v3 key or v4 read token) and never leaves the Worker.
+
+Only these pass, rebuilt from validated parts; anything else is `400 bad_request` before TMDB is asked:
+
+| Path | Query |
+| --- | --- |
+| `find/tt{digits}` | `external_source=imdb_id` |
+| `movie/{id}` | `language=en-US`, `append_to_response=alternative_titles` (both optional) |
+| `tv/{id}` | `language=en-US`, `append_to_response` of up to 20 of `alternative_titles`, `aggregate_credits`, `credits`, `season/{n}` |
+
+TMDB's body passes through as `200`. A film TMDB doesn't know is `404 not_found`. TMDB's own limit is `429 rate_limited` with `Retry-After`; a refused key, an error or a timeout is `503 unavailable`.
+
+Answers are kept in the edge cache by lookup, never by client: a week, a day for a show's seasons (so new episodes appear) and for a film TMDB doesn't know. Failures aren't cached. Each client network may make 300 lookups a minute (the `TMDB_LIMIT` rate-limit binding, counted by the same hashed client key as invites).
+
 ## Pages
 
 - `GET /{code}`: the invite page, with an **Open Panorama** button (`panorama://join/{code}`) and a download link. It never touches storage, so a chat app fetching a link preview has no effect, and it shows any well-formed code whether or not it exists.
@@ -52,6 +68,7 @@ npm run dev        # wrangler dev on http://localhost:8787
 
 ```sh
 npx wrangler login
+npx wrangler secret put TMDB_KEY   # once, and again to rotate the key
 npm run deploy
 ```
 

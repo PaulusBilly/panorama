@@ -552,15 +552,13 @@ impl Services {
         String::from_utf8(bytes).ok().filter(|key| !key.is_empty())
     }
 
-    /// The key TMDB calls use: the user's own when saved, else the one the release was built
-    /// with from `PANORAMA_TMDB_KEY`. A local build without it asks TMDB only with a saved key.
-    pub fn tmdb_api_key(&self) -> Option<String> {
-        self.tmdb_key().or_else(|| {
-            option_env!("PANORAMA_TMDB_KEY")
-                .map(str::trim)
-                .filter(|key| !key.is_empty())
-                .map(str::to_owned)
-        })
+    /// The key TMDB calls use: the user's own when saved, else Panorama's, which the invite
+    /// service adds.
+    pub fn tmdb_access(&self) -> panorama_core::tmdb::TmdbAccess {
+        self.tmdb_key().map_or(
+            panorama_core::tmdb::TmdbAccess::Shared,
+            panorama_core::tmdb::TmdbAccess::Own,
+        )
     }
 
     /// A series' episodes from TMDB, for [`panorama_core::tmdb::enrich`]. A cached answer comes
@@ -573,7 +571,7 @@ impl Services {
     ) -> Job<Option<Vec<panorama_core::tmdb::TmdbEpisode>>> {
         let services = self.clone();
         Job(self.runtime.spawn(async move {
-            let (tmdb, api_key) = (services.tmdb.clone()?, services.tmdb_api_key()?);
+            let (tmdb, access) = (services.tmdb.clone()?, services.tmdb_access());
             let key = panorama_core::store::Key::tmdb_episodes(&id).ok();
             let store = services.store.clone();
             let cached = store
@@ -582,7 +580,7 @@ impl Services {
                 .and_then(|(store, key)| store.get(key).ok().flatten())
                 .and_then(|bytes| serde_json::from_slice::<Option<Vec<_>>>(&bytes).ok());
             let fetch = async move {
-                let episodes = tmdb.episodes(&api_key, &id, &seasons).await.ok()?;
+                let episodes = tmdb.episodes(&access, &id, &seasons).await.ok()?;
                 if let (Some(store), Some(key), Ok(bytes)) =
                     (&store, &key, serde_json::to_vec(&episodes))
                 {
@@ -621,9 +619,9 @@ impl Services {
         }))
     }
 
-    /// A film's titles. With a TMDB key, TMDB's English title and the original (romanized when
-    /// it can be); without one, only a foreign title from Wikidata, skipped when the addon
-    /// already `knows` it. Answers, even none, are kept; network failures retry next visit.
+    /// A film's titles: TMDB's English title and the original (romanized when it can be), or
+    /// when TMDB doesn't know the film, only a foreign title from Wikidata, skipped when the
+    /// addon already `knows` it. Answers, even none, are kept; network failures retry next visit.
     pub fn titles(
         self: &Arc<Self>,
         kind: Kind,
@@ -656,14 +654,17 @@ impl Services {
                     let _ = store.set(key, &bytes);
                 }
             };
-            if let (Some(tmdb), Some(api_key)) = (&services.tmdb, services.tmdb_api_key()) {
+            if let Some(tmdb) = &services.tmdb {
                 let key = panorama_core::store::Key::tmdb_titles(&id).ok();
                 let titles = match cached(key.as_ref())
                     .and_then(|bytes| serde_json::from_slice::<Option<_>>(&bytes).ok())
                 {
                     Some(titles) => titles,
                     None => {
-                        let titles = tmdb.at(class.clone()).titles(&api_key, kind, &id).await;
+                        let titles = tmdb
+                            .at(class.clone())
+                            .titles(&services.tmdb_access(), kind, &id)
+                            .await;
                         if let Ok(titles) = &titles
                             && let Ok(bytes) = serde_json::to_vec(titles)
                         {
