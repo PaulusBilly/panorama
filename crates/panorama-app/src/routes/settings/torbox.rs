@@ -68,10 +68,12 @@ impl Page {
                 row.editing = true;
                 row.note = None;
             }
-            TorBoxAction::Cancel => *row = TorBoxRow {
-                saved: row.saved,
-                ..TorBoxRow::default()
-            },
+            TorBoxAction::Cancel => {
+                *row = TorBoxRow {
+                    saved: row.saved,
+                    ..TorBoxRow::default()
+                }
+            }
             TorBoxAction::Remove => {
                 if let Some(store) = services.store.as_deref()
                     && crate::torbox_key::save(store, None)

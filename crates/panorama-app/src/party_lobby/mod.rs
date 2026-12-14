@@ -75,8 +75,10 @@ impl Readiness {
             friends: friends.clone().count(),
             waiting: friends
                 .clone()
-                .filter(|row| !is_ready(row.member.state)
-                        && !matches!(row.member.state, MemberState::Away | MemberState::Joining))
+                .filter(|row| {
+                    !is_ready(row.member.state)
+                        && !matches!(row.member.state, MemberState::Away | MemberState::Joining)
+                })
                 .map(|row| row.member.name.clone())
                 .collect(),
             failed: friends
@@ -282,7 +284,10 @@ impl PartyLobby {
         let at = selection.start.seconds();
         self.state.update(cx, |state, _| {
             let link = state.host_link(&selection.groups, selection.source);
-            let preview = state.party.as_ref().is_some_and(crate::party::Party::is_preview);
+            let preview = state
+                .party
+                .as_ref()
+                .is_some_and(crate::party::Party::is_preview);
             state.party_media(media, at, link);
             if preview {
                 state.party_report(MemberState::Ready, at, None);

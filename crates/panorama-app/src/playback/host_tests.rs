@@ -514,7 +514,7 @@ async fn a_failing_source_falls_back_to_the_next_before_the_first_frame() {
 #[tokio::test]
 async fn a_guests_failing_source_moves_only_to_the_hosts_own_file() {
     let torrent = |hash: &str| PartyRelease {
-            cached: None,
+        cached: None,
         addon: "com.host".into(),
         torrent: Some(panorama_core::party::TorrentRef {
             info_hash: hash.into(),

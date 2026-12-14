@@ -1,6 +1,5 @@
 mod torbox;
 mod view;
-use torbox::{TorBoxAction, TorBoxRow};
 use crate::{
     device::{Audio, Device},
     performance::{self, Choice},
@@ -9,6 +8,7 @@ use crate::{
     settings_prefs::TorrentProfile,
 };
 use subtitle_prefs::{FontWeight, Rgb, SubtitlePreferences};
+use torbox::{TorBoxAction, TorBoxRow};
 
 #[derive(Clone, Copy)]
 enum Sub {

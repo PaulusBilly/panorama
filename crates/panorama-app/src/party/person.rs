@@ -275,8 +275,14 @@ mod tests {
     #[test]
     fn away_has_a_marker_and_only_a_failure_needs_attention() {
         assert_eq!(status(MemberState::Away, false, true).marker, Marker::Ring);
-        assert_eq!(status(MemberState::Away, false, true).label, "Left the film");
-        assert_eq!(status(MemberState::Joining, false, true).label, "Hasn't joined");
+        assert_eq!(
+            status(MemberState::Away, false, true).label,
+            "Left the film"
+        );
+        assert_eq!(
+            status(MemberState::Joining, false, true).label,
+            "Hasn't joined"
+        );
         assert!(status(MemberState::Failed, false, true).alert);
         assert!(!status(MemberState::Buffering, false, true).alert);
         assert_eq!(

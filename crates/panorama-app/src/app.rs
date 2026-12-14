@@ -407,7 +407,12 @@ impl AppShell {
 
     /// Host: the lobby's pick opens, paused, in the player under the lobby, so Start plays
     /// at once. Another pick of the same film reopens that player on it.
-    pub(crate) fn preload_party_film(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn preload_party_film(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.playing_film(&id)
             && let Some(player) = self.open_player()
         {

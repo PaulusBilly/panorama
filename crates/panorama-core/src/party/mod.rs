@@ -9,11 +9,11 @@ mod compatibility;
 mod drift;
 mod host;
 pub mod invites;
+mod lending;
 mod member;
 mod offset;
 mod protocol;
 mod release;
-mod lending;
 mod share;
 mod sound;
 pub mod transport;
@@ -23,6 +23,7 @@ pub use clock::ClockSync;
 pub use compatibility::{Compatibility, Cut, Doubt, Evidence, Medium, ReleaseMetadata};
 pub use drift::{Correction, correct};
 pub use host::{ConnId, HostInput, HostOutput, HostSession, HostSettings, Knock};
+pub use lending::lendable;
 pub use member::{MemberInput, MemberOutput, MemberSession};
 pub use offset::TimelineOffset;
 pub use protocol::{
@@ -31,7 +32,6 @@ pub use protocol::{
     decode_up, encode, is_hidden_char, link_of,
 };
 pub use release::{PartyRelease, TorrentRef, find_exact};
-pub use lending::lendable;
 pub use share::{Hidden, HostLink, MAX_LINK, SharedLink, sendable};
 pub use sound::{SOUND_BANDS, SoundBatch, SoundFrame, SoundPrint};
 

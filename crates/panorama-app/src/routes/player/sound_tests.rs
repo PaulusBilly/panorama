@@ -52,11 +52,7 @@ fn matched(
     let (_host_player, host_events) = player(host_file, start)?;
     let (_guest_player, guest_events) = player(guest_file, start)?;
     let secret = PartySecret::from_hex(&"5".repeat(32)).unwrap();
-    let mut host = HostSession::new(
-        "Alex".into(),
-        secret.clone(),
-        HostSettings::default(),
-    );
+    let mut host = HostSession::new("Alex".into(), secret.clone(), HostSettings::default());
     let mut guest = MemberSession::new("Sam".into(), secret);
     let mut found = Vec::new();
 
@@ -108,7 +104,7 @@ fn matched(
                 video_id: "tt1".into(),
                 title: "Film".into(),
                 release: PartyRelease {
-            cached: None,
+                    cached: None,
                     addon: "addon".into(),
                     torrent: None,
                     label: "Film 1080p".into(),

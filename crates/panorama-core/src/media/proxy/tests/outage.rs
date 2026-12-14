@@ -140,7 +140,10 @@ async fn survives_a_long_outage(adaptive: bool) {
     let mut world = world(adaptive, 0).await;
     let end = world.fixture.0.bytes.len() as u64 - 1;
     drive(world.handle.session.prepare()).await.unwrap();
-    drive(until(|| !lock(&world.handle.session.state).samples.is_empty())).await;
+    drive(until(|| {
+        !lock(&world.handle.session.state).samples.is_empty()
+    }))
+    .await;
     world.handle.played();
     lock(&world.net).down = true;
     let reading = read(&world.handle, 0, end);
@@ -189,7 +192,10 @@ async fn a_fresh_link_is_asked_for_through_the_outage_and_carries_the_film_on() 
     let mut world = world(false, 3).await;
     let end = world.fixture.0.bytes.len() as u64 - 1;
     drive(world.handle.session.prepare()).await.unwrap();
-    drive(until(|| !lock(&world.handle.session.state).samples.is_empty())).await;
+    drive(until(|| {
+        !lock(&world.handle.session.state).samples.is_empty()
+    }))
+    .await;
     world.handle.played();
     {
         let mut net = lock(&world.net);
@@ -210,7 +216,10 @@ async fn closing_the_session_ends_a_wait_and_the_pending_read() {
     let mut world = world(false, 0).await;
     let end = world.fixture.0.bytes.len() as u64 - 1;
     drive(world.handle.session.prepare()).await.unwrap();
-    drive(until(|| !lock(&world.handle.session.state).samples.is_empty())).await;
+    drive(until(|| {
+        !lock(&world.handle.session.state).samples.is_empty()
+    }))
+    .await;
     world.handle.played();
     lock(&world.net).down = true;
     let reading = read(&world.handle, 0, end);
@@ -317,7 +326,10 @@ async fn only_a_session_that_has_played_outlasts_transient_failures() {
         assert!(!session.outlasts(error), "{error:?} before any media");
     }
     session.received(1 << 20);
-    assert!(!session.outlasts(&Transport), "bytes alone are no first frame");
+    assert!(
+        !session.outlasts(&Transport),
+        "bytes alone are no first frame"
+    );
     handle.played();
     for error in &transient {
         assert!(session.outlasts(error), "{error:?}");

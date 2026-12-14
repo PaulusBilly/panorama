@@ -186,11 +186,20 @@ impl Controls<'_, '_> {
         let control = if let Some(input) = state.input.as_ref().filter(|_| state.editing) {
             let save = self.pill(
                 "torbox-save",
-                if state.checking { "Checking…" } else { "Save" },
+                if state.checking {
+                    "Checking…"
+                } else {
+                    "Save"
+                },
                 TorBoxAction::Save.into(),
                 state.checking,
             );
-            let cancel = self.pill("torbox-cancel", "Cancel", TorBoxAction::Cancel.into(), false);
+            let cancel = self.pill(
+                "torbox-cancel",
+                "Cancel",
+                TorBoxAction::Cancel.into(),
+                false,
+            );
             div()
                 .flex()
                 .items_center()
@@ -205,12 +214,22 @@ impl Controls<'_, '_> {
                 .child(save)
                 .child(cancel)
         } else if state.saved {
-            let remove = self.pill("torbox-remove", "Remove", TorBoxAction::Remove.into(), false);
+            let remove = self.pill(
+                "torbox-remove",
+                "Remove",
+                TorBoxAction::Remove.into(),
+                false,
+            );
             div()
                 .flex()
                 .items_center()
                 .gap(px(12.))
-                .child(div().body().text_color(view.theme.ink_muted).child("Key saved"))
+                .child(
+                    div()
+                        .body()
+                        .text_color(view.theme.ink_muted)
+                        .child("Key saved"),
+                )
                 .child(remove)
         } else {
             div().child(self.pill("torbox-add", "Add key", TorBoxAction::Add.into(), false))

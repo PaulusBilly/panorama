@@ -171,7 +171,7 @@ impl Party {
             video_id: film.id.clone(),
             title: film.name.clone(),
             release: panorama_core::party::PartyRelease {
-            cached: None,
+                cached: None,
                 addon: "preview".into(),
                 torrent: None,
                 label: String::new(),
@@ -261,10 +261,7 @@ impl Party {
         }
         self.matching
             && !self.opening_copy
-            && !matches!(
-                self.view.sound,
-                SoundMatch::Off | SoundMatch::DifferentCut
-            )
+            && !matches!(self.view.sound, SoundMatch::Off | SoundMatch::DifferentCut)
     }
 
     /// Member: turns matching on or off. Turning it on, or asking again, also takes back an
@@ -901,7 +898,10 @@ impl AppState {
     /// Host: asks for the file link to lend when lending is on, `lend` being a setting the
     /// party has yet to take.
     fn find_lendable(&mut self, lend: Option<bool>) {
-        let runtime = self.services.as_ref().map(|services| services.runtime.clone());
+        let runtime = self
+            .services
+            .as_ref()
+            .map(|services| services.runtime.clone());
         if let (Some(party), Some(runtime)) = (self.party.as_mut(), runtime)
             && party.view.is_host()
         {
@@ -925,10 +925,11 @@ impl AppState {
         let source = streams.get(source.stream)?;
         let stream = serde_json::to_value(&source.stream).ok()?;
         let url = url::Url::parse(stream.get("url")?.as_str()?).ok()?;
-        let descriptor = self
-            .installed
-            .iter()
-            .find(|descriptor| client.addon_key(descriptor).is_ok_and(|key| key == group.addon))?;
+        let descriptor = self.installed.iter().find(|descriptor| {
+            client
+                .addon_key(descriptor)
+                .is_ok_and(|key| key == group.addon)
+        })?;
         let addon = descriptor.as_core().transport_url.clone();
         HostLink::new(url, addon)
     }
@@ -1352,7 +1353,7 @@ mod tests {
             video_id: "tt1".into(),
             title: "Film".into(),
             release: PartyRelease {
-            cached: None,
+                cached: None,
                 addon: "com.host.addon".into(),
                 torrent: None,
                 label: "Film 1080p".into(),
@@ -1637,7 +1638,7 @@ mod tests {
     fn an_agreed_copy_stays_agreed_when_its_label_changes() {
         let file = |label: &str, size| -> ReleaseMetadata {
             (&PartyRelease {
-            cached: None,
+                cached: None,
                 addon: "com.guest.addon".into(),
                 torrent: None,
                 label: label.into(),
@@ -1744,7 +1745,11 @@ mod tests {
         let (mut party, mut received) = guest();
         party.accept(mine.clone());
         party.plays(Some(mine.clone()));
-        assert_eq!(listens(&mut received), [true], "a different release is matched");
+        assert_eq!(
+            listens(&mut received),
+            [true],
+            "a different release is matched"
+        );
 
         let (mut party, mut received) = guest();
         party.declined_matching = true;
@@ -1756,7 +1761,11 @@ mod tests {
         party.accept(mine.clone());
         party.copy.as_mut().unwrap().by_hand = true;
         party.plays(Some(mine));
-        assert_eq!(listens(&mut received), Vec::<bool>::new(), "a hand-set offset stays");
+        assert_eq!(
+            listens(&mut received),
+            Vec::<bool>::new(),
+            "a hand-set offset stays"
+        );
     }
 
     #[test]

@@ -29,7 +29,11 @@ pub async fn lendable(link: &HostLink) -> Option<Url> {
     if !response.status().is_redirection() {
         return None;
     }
-    let location = response.headers().get(reqwest::header::LOCATION)?.to_str().ok()?;
+    let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)?
+        .to_str()
+        .ok()?;
     let target = link.url().join(location).ok()?;
     lent_target(link, target)
 }

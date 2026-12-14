@@ -161,12 +161,19 @@ fn a_friend_without_the_addon_gets_nothing_unless_the_host_lends() {
         lend: true,
         ..HostSettings::default()
     }));
-    assert!(room.links().is_empty(), "nothing is lent before the file link is known");
+    assert!(
+        room.links().is_empty(),
+        "nothing is lent before the file link is known"
+    );
     room.resolved(LINK, CDN);
     let links = room.links();
     assert_eq!(links.len(), 1);
     assert!(links[0].borrowed);
-    assert_eq!(links[0].url.as_str(), CDN, "the file link, never the addon's");
+    assert_eq!(
+        links[0].url.as_str(),
+        CDN,
+        "the file link, never the addon's"
+    );
 
     // The next film is lent once its file link is known; a late one for the film before isn't.
     let next = "https://aio.example/api/v1/debrid/playback/secret-auth/-/file/tt2/Next.mkv";

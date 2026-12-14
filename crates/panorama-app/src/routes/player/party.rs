@@ -312,7 +312,10 @@ impl Player {
     /// lobby shown or hidden.
     pub(super) fn holds_lobby_pick(&self, cx: &gpui::App) -> bool {
         let state = self.state.read(cx);
-        let playing = state.playback.as_ref().filter(|playing| playing.film.id == self.id);
+        let playing = state
+            .playback
+            .as_ref()
+            .filter(|playing| playing.film.id == self.id);
         playing
             .zip(state.party.as_ref())
             .is_some_and(|(playing, party)| party.in_lobby_with(&self.id, &playing.video_id))
@@ -530,4 +533,3 @@ pub(super) fn sound_of(event: &HostEvent) -> Option<SoundBatch> {
             .collect(),
     })
 }
-

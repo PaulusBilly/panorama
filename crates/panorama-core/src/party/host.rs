@@ -493,7 +493,10 @@ impl HostSession {
                 self.load(now_ms, media, at, link, &mut out);
             }
             HostInput::Lendable { link, lent } => {
-                if let Some(showing) = self.showing.as_mut().filter(|s| s.link.as_ref() == Some(&link))
+                if let Some(showing) = self
+                    .showing
+                    .as_mut()
+                    .filter(|s| s.link.as_ref() == Some(&link))
                     && share::sendable(&lent.0)
                 {
                     showing.lent = Some(lent);

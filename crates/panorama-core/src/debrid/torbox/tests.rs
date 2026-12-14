@@ -215,7 +215,9 @@ async fn falls_back_to_size_then_largest_video() {
         .unwrap();
     assert_eq!(by_size.file_id, 2);
     // A pack with no file of that name or size is another episode's: nothing is guessed.
-    let missing = client.cached_file(HASH, &hint(Some("other.mkv"), Some(1))).await;
+    let missing = client
+        .cached_file(HASH, &hint(Some("other.mkv"), Some(1)))
+        .await;
     assert_eq!(missing, Err(TorBoxError::NoVideo));
     let largest = client.cached_file(HASH, &hint(None, None)).await.unwrap();
     assert_eq!(largest.file_id, 1);

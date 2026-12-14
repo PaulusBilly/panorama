@@ -206,23 +206,24 @@ async fn host_source(
             .timer(Duration::from_millis(100))
             .await;
     }
-    let key = services.store.as_deref().and_then(crate::torbox_key::load)?;
+    let key = services
+        .store
+        .as_deref()
+        .and_then(crate::torbox_key::load)?;
     let cached = host.cached.clone()?;
     let hint = FileHint {
         index: cached.file_idx,
         name: host.file_name.clone(),
         size: host.file_size,
     };
-    let mut job = Job(services.runtime.spawn(own_torbox(key, cached.info_hash, hint)));
+    let mut job = Job(services
+        .runtime
+        .spawn(own_torbox(key, cached.info_hash, hint)));
     let (name, size, url) = (&mut job.0).await.ok().flatten()?;
     torbox_group(&name, size, &url)
 }
 
-async fn own_torbox(
-    key: ApiKey,
-    hash: String,
-    hint: FileHint,
-) -> Option<(String, u64, url::Url)> {
+async fn own_torbox(key: ApiKey, hash: String, hint: FileHint) -> Option<(String, u64, url::Url)> {
     let client = TorBox::new(key).ok()?;
     let file = tokio::time::timeout(TORBOX_WAIT, client.cached_file(&hash, &hint))
         .await
@@ -514,7 +515,8 @@ mod tests {
 
     #[test]
     fn the_hosts_link_counts_as_the_hosts_own_file() {
-        let url = url::Url::parse("https://aio.example/api/v1/debrid/playback/a/-/f/tt1/x").unwrap();
+        let url =
+            url::Url::parse("https://aio.example/api/v1/debrid/playback/a/-/f/tt1/x").unwrap();
         let group = link_group(&host(), "Host's link", &url).expect("a group");
         let mine = ReleaseMetadata::of(&group, source(&group));
         let theirs = ReleaseMetadata::from(&host());
@@ -528,10 +530,12 @@ mod tests {
     #[test]
     fn a_file_on_your_own_torbox_matches_by_name_and_size() {
         let url = url::Url::parse("https://api.torbox.app/v1/api/torrents/requestdl").unwrap();
-        let group =
-            torbox_group("The.Film.2160p.mkv", 13_314_398_618, &url).expect("a group");
+        let group = torbox_group("The.Film.2160p.mkv", 13_314_398_618, &url).expect("a group");
         let mine = ReleaseMetadata::of(&group, source(&group));
-        assert!(mine.against(&ReleaseMetadata::from(&host())).is_same_release());
+        assert!(
+            mine.against(&ReleaseMetadata::from(&host()))
+                .is_same_release()
+        );
         assert_eq!(group.name, "Your TorBox");
     }
 }
