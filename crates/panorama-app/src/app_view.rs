@@ -108,18 +108,18 @@ impl Render for AppShell {
         };
         let route = self.history.current();
         let account = self.state.read(cx).account.clone();
-        let update = (self.state.read(cx).update.as_ref()).map(|ready| ready.version.clone());
+        let update = self.state.read(cx).updates.available.is_some();
         let in_party = self.state.read(cx).active_party().is_some();
         let sidebar = (route.has_sidebar() && !testing).then(|| {
             self.sidebar.render(
                 route.destination(),
                 &account,
                 crate::sidebar::SidebarStatus {
-                    account_menu: self.menu.is_open(MenuKind::Account),
-                    update_menu: self.menu.is_open(MenuKind::Update),
+                    account_menu: self.menu.open,
+                    update_open: self.update_dialog.is_some(),
                     join: self.join.open,
                     in_party,
-                    update_ready: update.is_some(),
+                    update,
                     addon_trouble: self.state.read(cx).stream_trouble,
                 },
                 view,
@@ -128,20 +128,8 @@ impl Render for AppShell {
             )
         });
         let menu = self.menu.visible(self.reduced_motion).then(|| {
-            let viewport = window.viewport_size();
-            let anchor = match self.menu.kind {
-                MenuKind::Account => crate::sidebar::avatar_bounds(viewport),
-                MenuKind::Update => crate::sidebar::update_bounds(
-                    viewport,
-                    crate::sidebar::PartyEntry::for_session(
-                        matches!(account, Account::SignedIn(_)),
-                        in_party,
-                    )
-                    .is_some(),
-                ),
-            };
-            self.menu
-                .render(view, &account, update.as_deref(), anchor, window, cx)
+            let anchor = crate::sidebar::avatar_bounds(window.viewport_size());
+            self.menu.render(view, &account, anchor, window, cx)
         });
         let pill = (!player && self.lobby.is_none())
             .then(|| self.state.read(cx).active_party())
@@ -300,6 +288,9 @@ impl Render for AppShell {
             })
             .when_some(self.lobby.clone(), |shell, lobby| shell.child(lobby))
             .when_some(self.login.clone(), |shell, login| shell.child(login))
+            .when_some(self.update_dialog.clone(), |shell, dialog| {
+                shell.child(dialog)
+            })
             .when_some(self.prompt.clone(), |shell, prompt| shell.child(prompt))
             .when(self.state.read(cx).closing, |shell| {
                 shell.child(

@@ -688,3 +688,11 @@ fn a_new_release_of_the_same_video_is_a_source_switch() {
     );
     assert!(!switched_source(None, &playing), "the first film");
 }
+
+#[test]
+fn a_turned_away_friend_learns_who_needs_to_update() {
+    use super::version_mismatch_text;
+    assert!(version_mismatch_text(Some(true)).starts_with("A newer Panorama is out"));
+    assert!(version_mismatch_text(Some(false)).contains("host is on an older"));
+    assert!(version_mismatch_text(None).contains("different versions"));
+}

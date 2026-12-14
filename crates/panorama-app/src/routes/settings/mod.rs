@@ -114,6 +114,8 @@ enum Action {
     CloseSample,
     PerformanceSamples,
     TorBox(TorBoxAction),
+    /// Opens the update dialog, checking first when no update is known.
+    Updates,
 }
 
 #[derive(Default)]
@@ -383,6 +385,17 @@ impl Page {
         cx.notify();
     }
 
+    /// Check for updates, or See what's new once one is known.
+    fn updates(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let Some(shell) = self.shell.upgrade() else {
+            return;
+        };
+        shell.update(cx, |shell, cx| {
+            let known = shell.state.read(cx).updates.available.is_some();
+            shell.open_update(!known, window, cx);
+        });
+    }
+
     fn act(&mut self, action: Action, cx: &mut Context<Self>) {
         let Some(services) = self.services.clone() else {
             return;
@@ -557,6 +570,7 @@ impl Page {
                     .update(cx, |shell, cx| shell.start_playback_test(output, cx));
             }
             Action::Details => self.details = !self.details,
+            Action::Updates => {}
             Action::Log => cx.reveal_path(&services.data_dir.join("playback.log")),
             Action::Test => {
                 if matches!(self.speed, Speed::Running) {

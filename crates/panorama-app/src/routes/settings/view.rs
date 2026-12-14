@@ -45,7 +45,10 @@ impl Controls<'_, '_> {
             .when(enabled, |b| {
                 b.cursor_pointer()
                     .hover(|s| s.opacity(0.8))
-                    .on_click(self.cx.listener(move |page, _, _, cx| page.act(action, cx)))
+                    .on_click(self.cx.listener(move |page, _, window, cx| match action {
+                        Action::Updates => page.updates(window, cx),
+                        action => page.act(action, cx),
+                    }))
             })
             .when(!enabled, |b| b.opacity(0.45));
         focus_ring(
@@ -179,6 +182,31 @@ fn section(title: &'static str, t: Theme) -> Div {
         .label()
         .text_color(t.ink_muted)
         .child(caps(title))
+}
+
+/// Settings' Updates row: where this version stands.
+#[derive(Default)]
+pub(super) struct UpdatesRow {
+    pub detail: String,
+    /// A newer version is known, so the button shows it instead of checking.
+    pub available: bool,
+}
+
+impl UpdatesRow {
+    fn of(updates: &crate::updater::Updates) -> Self {
+        let current = crate::updater::Version::current();
+        let status = match (&updates.available, updates.outcome) {
+            (Some(available), _) => format!("Panorama {} is out.", available.version),
+            (None, _) if updates.checking => "Checking for updates…".into(),
+            (None, Some(crate::updater::Outcome::UpToDate)) => "That's the newest version.".into(),
+            (None, Some(crate::updater::Outcome::Failed)) => "Couldn't check for updates.".into(),
+            (None, None) => "Panorama looks for new versions while it's open.".into(),
+        };
+        Self {
+            detail: format!("You have {current}. {status}"),
+            available: updates.available.is_some(),
+        }
+    }
 }
 
 fn row(
@@ -496,6 +524,11 @@ impl Render for Page {
                 || state.error_reporting_preview.is_some()
                 || shell.capture_scrolls()
         });
+        let updates = self
+            .shell
+            .upgrade()
+            .map(|shell| UpdatesRow::of(&shell.read(cx).state.read(cx).updates))
+            .unwrap_or_default();
         self.torbox_input(window, cx);
         let mut c = Controls {
             view,
@@ -517,9 +550,12 @@ impl Render for Page {
             let content = match self.tab {
                 Tab::Playback => c.playback(settings, &self.player, performance.as_ref()),
                 Tab::Subtitles => c.subtitles(&self.player.subtitles),
-                Tab::Controls => {
-                    c.controls(self.player.controls, settings.device, self.discord.as_ref())
-                }
+                Tab::Controls => c.controls(
+                    self.player.controls,
+                    settings.device,
+                    self.discord.as_ref(),
+                    updates,
+                ),
                 Tab::Storage => c.storage(settings, self.services.as_deref(), &self.torbox),
                 Tab::Diagnostics => {
                     let page = c.diagnostics(

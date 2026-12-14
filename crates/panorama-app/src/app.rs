@@ -1,6 +1,6 @@
 //! The retained window shell and route presentation.
 use crate::{
-    account_menu::{AccountMenu, MenuKind},
+    account_menu::AccountMenu,
     app_state::{Account, AppState},
     args::Args,
     assets, debug,
@@ -56,6 +56,7 @@ pub struct AppShell {
     lobby: Option<Entity<crate::party_lobby::PartyLobby>>,
     /// A question the party needs answered, over everything else.
     pub(crate) prompt: Option<Entity<crate::party_prompt::PartyPrompt>>,
+    pub(crate) update_dialog: Option<Entity<crate::update_dialog::UpdateDialog>>,
     pending_invite: Option<String>,
     party_pill: FocusHandle,
     args: Args,
@@ -82,6 +83,7 @@ pub struct AppShell {
     invite_written: bool,
     _handoff: Task<()>,
     _visibility: gpui::Subscription,
+    _activation: gpui::Subscription,
 }
 
 impl AppShell {
@@ -118,6 +120,14 @@ impl AppShell {
                 window.refresh();
             }
         });
+        // Back at the window is when a release published meanwhile matters.
+        let activation = cx.observe_window_activation(window, |shell, window, cx| {
+            if window.is_window_active() {
+                shell
+                    .state
+                    .update(cx, |state, cx| state.check_updates(false, cx));
+            }
+        });
         let handoff = cx.spawn_in(window, async move |shell, cx| {
             loop {
                 cx.background_executor()
@@ -143,6 +153,7 @@ impl AppShell {
             login: None,
             lobby: None,
             prompt: None,
+            update_dialog: None,
             pending_invite: None,
             party_pill: cx.focus_handle(),
             args: args.clone(),
@@ -166,6 +177,7 @@ impl AppShell {
             invite_written: false,
             _handoff: handoff,
             _visibility: visibility,
+            _activation: activation,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -185,16 +197,16 @@ impl AppShell {
                 cx.notify();
             });
         }
-        if args.update_ready {
+        if let Some(preview) = args.update_preview.as_deref() {
             shell.state.update(cx, |state, _| {
-                state.update = Some(crate::updater::Ready::preview("0.1.3"));
+                state.updates = crate::updater::Updates::capture(preview);
             });
         }
         if args.open_account_menu {
-            shell.menu.toggle(MenuKind::Account);
+            shell.menu.toggle();
         }
-        if args.open_update_menu {
-            shell.menu.toggle(MenuKind::Update);
+        if args.open_update {
+            shell.open_update(false, window, cx);
         }
         if args.open_report && args.fixtures {
             shell.state.update(cx, |state, _| {

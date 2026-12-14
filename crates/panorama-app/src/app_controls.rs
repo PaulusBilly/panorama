@@ -12,26 +12,18 @@ impl AppShell {
         }
         cx.notify();
     }
-    /// Open or close the sidebar popup for `kind`; from the keyboard, focus its row.
+    /// Open or close the account popup; from the keyboard, focus its row.
     pub(crate) fn open_menu(
         &mut self,
-        kind: crate::account_menu::MenuKind,
         event: &gpui::ClickEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.menu.toggle(kind);
+        self.menu.toggle();
         if self.menu.open && matches!(event, gpui::ClickEvent::Keyboard(_)) {
             self.menu.focus_first(window, cx);
         }
         cx.notify();
-    }
-    /// The sidebar control the popup belongs to, for focus to return to.
-    pub(crate) fn menu_owner(&self) -> &gpui::FocusHandle {
-        match self.menu.kind {
-            crate::account_menu::MenuKind::Account => &self.sidebar.account,
-            crate::account_menu::MenuKind::Update => &self.sidebar.update,
-        }
     }
     pub(crate) fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self
@@ -49,21 +41,19 @@ impl AppShell {
 
     pub(crate) fn finish_quit(&mut self, restart: bool, cx: &mut Context<Self>) {
         if restart {
-            let Some(ready) = self.state.read(cx).update.clone() else {
+            let crate::updater::Install::Ready(ready) = &self.state.read(cx).updates.install else {
                 return;
             };
-            if !crate::updater::apply_after_exit(&ready, true) {
+            if !crate::updater::apply_after_exit(ready) {
                 return;
             }
-            self.state
-                .update(cx, |state, _| state.update_restarting = true);
         }
         crate::playback::window::quit(self.state.clone(), cx);
     }
 
     /// A dialog above the lobby holds the focus.
     pub(crate) fn covers_lobby(&self) -> bool {
-        self.login.is_some() || self.prompt.is_some()
+        self.login.is_some() || self.prompt.is_some() || self.update_dialog.is_some()
     }
     pub fn finish_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.prompt.is_none() {

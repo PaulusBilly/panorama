@@ -33,6 +33,9 @@ const ROOM_TITLE: TypeStyle = TypeStyle {
     weight: 500.0,
     line_height: 1.0,
 };
+/// The host runs another version of Panorama.
+const MISMATCH: crate::party::EndReason =
+    crate::party::EndReason::Bye(panorama_core::party::ByeReason::VersionMismatch);
 const SMALL: TypeStyle = TypeStyle {
     size: 12.0,
     ..LABEL
@@ -158,12 +161,11 @@ impl Render for PartyLobby {
         let mut body = div().px(px(GUTTER)).flex().flex_col();
         if finished {
             if let Some(reason) = party.as_ref().and_then(|p| p.ended()) {
-                body = body.child(
-                    LABEL
-                        .apply(div())
-                        .py(px(20.))
-                        .child(crate::party::lobby_ended_text(reason, !member)),
-                );
+                body = body.child(LABEL.apply(div()).py(px(20.)).child(if reason == MISMATCH {
+                    crate::party::version_mismatch_text(self.update_out(cx))
+                } else {
+                    crate::party::lobby_ended_text(reason, !member)
+                }));
             }
         } else if self.changing {
             body = self.choices(look, window, cx);
@@ -965,6 +967,29 @@ impl PartyLobby {
         )
     }
 
+    /// Whether a newer Panorama is out for this person: `None` until Panorama has checked.
+    fn update_out(&self, cx: &gpui::App) -> Option<bool> {
+        let updates = &self.state.read(cx).updates;
+        if updates.available.is_some() {
+            Some(true)
+        } else if updates.outcome == Some(crate::updater::Outcome::UpToDate) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// The host turned this person away for an older version, and a newer one is out.
+    fn behind(&self, cx: &gpui::App) -> bool {
+        let ended = self
+            .state
+            .read(cx)
+            .party
+            .as_ref()
+            .and_then(|party| party.view.ended());
+        ended == Some(MISMATCH) && self.update_out(cx) == Some(true)
+    }
+
     fn footer(&self, view: Option<&PartyView>, look: Look, cx: &mut Context<Self>) -> Div {
         let theme = look.theme;
         let open = self.exit.is_none();
@@ -1002,12 +1027,25 @@ impl PartyLobby {
                             })),
                     )
                 })
+                .when(self.behind(cx), |row| {
+                    row.child(
+                        Button::primary("party-lobby-update", "Update")
+                            .focus(&self.start, look.keyboard)
+                            .tab_stop(open)
+                            .on_click(cx.listener(|lobby, _, window, cx| {
+                                let _ = lobby
+                                    .shell
+                                    .update(cx, |shell, cx| shell.open_update(false, window, cx));
+                            })),
+                    )
+                })
                 .when_some(
                     self.state
                         .read(cx)
                         .party
                         .as_ref()
-                        .and_then(|party| party.rejoin_invite().map(str::to_owned)),
+                        .and_then(|party| party.rejoin_invite().map(str::to_owned))
+                        .filter(|_| !self.behind(cx)),
                     |row, invite| {
                         row.child(
                             Button::primary("party-lobby-rejoin", "Rejoin")

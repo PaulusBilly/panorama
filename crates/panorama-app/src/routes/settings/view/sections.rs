@@ -241,6 +241,7 @@ impl Controls<'_, '_> {
         c: controls::Controls,
         d: Device,
         discord: Option<&prefs::DiscordView>,
+        updates: UpdatesRow,
     ) -> Div {
         let v = self.view;
         let t = v.theme;
@@ -350,6 +351,7 @@ impl Controls<'_, '_> {
                     }),
                 ),
             ));
+        let saving = self.disabled;
         if let Some(a) = discord {
             self.disabled |= a.busy || !a.available;
             page = page.child(row(
@@ -363,8 +365,19 @@ impl Controls<'_, '_> {
                     Action::Discord,
                 ),
             ));
+            self.disabled = saving;
         }
-        page
+        let label = if updates.available {
+            "See what's new"
+        } else {
+            "Check for updates"
+        };
+        page.child(section("Updates", t)).child(row(
+            v,
+            "Panorama",
+            updates.detail,
+            self.pill("updates", label, Action::Updates, false),
+        ))
     }
 
     fn colors(

@@ -434,6 +434,16 @@ pub(crate) fn trace(message: impl FnOnce() -> String) {
 #[cfg(test)]
 mod tests;
 
+/// The host turned this person away for running another version. `update_out` is whether a newer
+/// Panorama is out for them, which makes them the one behind; `None` before Panorama has checked.
+pub(crate) fn version_mismatch_text(update_out: Option<bool>) -> &'static str {
+    match update_out {
+        Some(true) => "A newer Panorama is out. Update, then rejoin.",
+        Some(false) => "The host is on an older Panorama. Ask them to update, then rejoin.",
+        None => "You and the host are on different versions of Panorama. Update both, then rejoin.",
+    }
+}
+
 /// Why the party ended for this person, as the player says it.
 pub(crate) fn ended_text(reason: EndReason, host: bool) -> &'static str {
     match reason {

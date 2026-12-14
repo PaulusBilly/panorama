@@ -109,6 +109,9 @@ fn main() -> ExitCode {
             return;
         }
         Theme::default().install(cx);
+        if !capture_requested {
+            panorama_app::app_menu::install(cx);
+        }
         let bounds = Bounds::centered(None, size(px(args.size.0), px(args.size.1)), cx);
         let result = cx.open_window(
             WindowOptions {
@@ -146,12 +149,6 @@ fn main() -> ExitCode {
                 }
                 let quit_state = state.clone();
                 cx.on_app_quit(move |cx| {
-                    let quitting = quit_state.read(cx);
-                    if let Some(ready) = &quitting.update
-                        && !quitting.update_restarting
-                    {
-                        panorama_app::updater::apply_after_exit(ready, false);
-                    }
                     let done = quit_state.update(cx, |state, _| {
                         panorama_app::playback::window::begin_shutdown(state)
                     });

@@ -16,8 +16,6 @@ const WIDTH: f32 = 224.0;
 /// One row of the account popup.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MenuEntry {
-    /// Quits into the downloaded update and reopens.
-    Update,
     /// Ends the session.
     LogOut,
     /// Opens the sign-in dialog.
@@ -28,7 +26,6 @@ impl MenuEntry {
     /// Visible and accessible label.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Update => "Restart to update",
             Self::LogOut => "Sign out",
             Self::LogIn => "Sign in",
         }
@@ -62,23 +59,13 @@ pub fn popover_shadow() -> Vec<BoxShadow> {
     ]
 }
 
-/// Which sidebar control the popup belongs to.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum MenuKind {
-    /// The avatar: the session.
-    #[default]
-    Account,
-    /// The update item: the downloaded version.
-    Update,
-}
-
-/// The popup's one row. The sidebar has its own items for Addons, the watch party and a ready
-/// update, so the account popup holds the session alone.
-pub fn entry(kind: MenuKind, signed_in: bool) -> MenuEntry {
-    match kind {
-        MenuKind::Update => MenuEntry::Update,
-        MenuKind::Account if signed_in => MenuEntry::LogOut,
-        MenuKind::Account => MenuEntry::LogIn,
+/// The popup's one row. The sidebar has its own items for Addons, the watch party and a new
+/// version, so the account popup holds the session alone.
+pub fn entry(signed_in: bool) -> MenuEntry {
+    if signed_in {
+        MenuEntry::LogOut
+    } else {
+        MenuEntry::LogIn
     }
 }
 
@@ -86,8 +73,6 @@ pub fn entry(kind: MenuKind, signed_in: bool) -> MenuEntry {
 pub struct AccountMenu {
     /// Whether the popup accepts interaction.
     pub open: bool,
-    /// The control it opened from; kept through the exit so the closing popup stays put.
-    pub kind: MenuKind,
     presence: Tween,
     focus: FocusHandle,
 }
@@ -96,22 +81,12 @@ impl AccountMenu {
     pub fn new(cx: &mut Context<AppShell>) -> Self {
         Self {
             open: false,
-            kind: MenuKind::Account,
             presence: Tween::fixed(0.0),
             focus: cx.focus_handle().tab_stop(false),
         }
     }
-    /// Whether the popup is open for `kind`.
-    pub fn is_open(&self, kind: MenuKind) -> bool {
-        self.open && self.kind == kind
-    }
-    /// Open for `kind`, or close when already open for it. Another control's open popup
-    /// switches over without an exit.
-    pub fn toggle(&mut self, kind: MenuKind) {
-        if self.open && self.kind != kind {
-            self.dismiss();
-        }
-        self.kind = kind;
+    /// Open, or close when already open.
+    pub fn toggle(&mut self) {
         self.set_open(!self.open);
     }
     /// Reverse popup presence from its current pose.
@@ -162,7 +137,6 @@ impl AccountMenu {
         &self,
         view: crate::home_layout::ViewSettings,
         account: &Account,
-        update: Option<&str>,
         anchor: Bounds<Pixels>,
         window: &Window,
         cx: &mut Context<AppShell>,
@@ -173,23 +147,17 @@ impl AccountMenu {
         let progress = self.presence.value(Instant::now(), reduced);
         let rise = if reduced { 0.0 } else { 6.0 * (1.0 - progress) };
         let email = match account {
-            Account::SignedIn(email) if self.kind == MenuKind::Account => Some(email.clone()),
+            Account::SignedIn(email) => Some(email.clone()),
             _ => None,
         };
-        let entry = entry(self.kind, matches!(account, Account::SignedIn(_)));
+        let entry = entry(matches!(account, Account::SignedIn(_)));
         let label = entry.label();
-        let caption = (entry == MenuEntry::Update)
-            .then(|| update.map(|version| format!("Panorama {version} is ready")))
-            .flatten();
         let mut shadow = popover_shadow();
         shadow[0].color = theme.rule.into();
         div()
             .id("account-menu")
             .role(gpui::Role::Menu)
-            .aria_label(match self.kind {
-                MenuKind::Account => "Account",
-                MenuKind::Update => "Update",
-            })
+            .aria_label("Account")
             .absolute()
             .left(px(SIDEBAR_WIDTH + 8.0))
             .bottom(viewport.height - anchor.bottom() - px(rise))
@@ -234,7 +202,6 @@ impl AccountMenu {
                     .on_click(cx.listener(move |shell, _, window, cx| {
                         shell.menu.set_open(false);
                         match entry {
-                            MenuEntry::Update => shell.request_quit(true, window, cx),
                             MenuEntry::LogOut => {
                                 shell.state.update(cx, |state, cx| state.sign_out(cx));
                                 shell.sidebar.account.focus(window, cx);
@@ -243,11 +210,7 @@ impl AccountMenu {
                         }
                         cx.notify();
                     }))
-                    .child(div().label().child(label))
-                    .when_some(caption, |row, caption| {
-                        row.pb(px(2.0))
-                            .child(div().caption().text_color(theme.ink_muted).child(caption))
-                    }),
+                    .child(div().label().child(label)),
                 &self.focus,
                 theme,
                 self.open,
@@ -263,10 +226,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_account_popup_holds_the_session_and_the_update_popup_the_update() {
-        assert_eq!(entry(MenuKind::Account, false), MenuEntry::LogIn);
-        assert_eq!(entry(MenuKind::Account, true), MenuEntry::LogOut);
-        assert_eq!(entry(MenuKind::Update, true), MenuEntry::Update);
-        assert_eq!(entry(MenuKind::Update, false), MenuEntry::Update);
+    fn the_account_popup_holds_the_session() {
+        assert_eq!(entry(false), MenuEntry::LogIn);
+        assert_eq!(entry(true), MenuEntry::LogOut);
     }
 }

@@ -1,6 +1,5 @@
 pub use crate::theme::SIDEBAR_WIDTH;
 use crate::{
-    account_menu::MenuKind,
     app::AppShell,
     app_state::Account,
     assets::Weighted,
@@ -29,24 +28,39 @@ pub struct Sidebar {
     pub(crate) account: FocusHandle,
 }
 
-/// The sidebar's watch party action, declared beside the avatar it sits above. It opens the
-/// field for an invite link.
+/// The sidebar's watch party item, last in the list under the pages. It is always there, so
+/// the list never shifts, and does what fits the moment.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct PartyEntry;
+pub enum PartyEntry {
+    /// Opens the field for a room code or invite link.
+    Join,
+    /// Joining plays the host's film, which needs an account: signing in comes first.
+    SignIn,
+    /// Already in a party: opens it, like the Watch party pill.
+    Open,
+}
 
 impl PartyEntry {
-    /// Joining plays the host's film, which needs an account, so signed out there is none. In a
-    /// party the Watch party pill at the top of the window leads to it instead.
-    pub fn for_session(signed_in: bool, in_party: bool) -> Option<Self> {
-        (signed_in && !in_party).then_some(Self)
+    pub fn for_session(signed_in: bool, in_party: bool) -> Self {
+        match (signed_in, in_party) {
+            (_, true) => Self::Open,
+            (true, false) => Self::Join,
+            (false, false) => Self::SignIn,
+        }
     }
 
     pub fn label(self) -> &'static str {
-        "Join watch party"
+        match self {
+            Self::Join | Self::SignIn => "Join watch party",
+            Self::Open => "Watch party",
+        }
     }
 
     fn icon(self) -> &'static str {
-        "user-plus.svg"
+        match self {
+            Self::Join | Self::SignIn => "user-plus.svg",
+            Self::Open => crate::button::Icon::Users.path(),
+        }
     }
 }
 
@@ -56,9 +70,10 @@ pub struct SidebarStatus {
     pub account_menu: bool,
     pub join: bool,
     pub in_party: bool,
-    /// A downloaded update waits behind its own item.
-    pub update_ready: bool,
-    pub update_menu: bool,
+    /// A newer version is out.
+    pub update: bool,
+    /// Its dialog is open.
+    pub update_open: bool,
     /// A stream addon's server didn't answer the last check.
     pub addon_trouble: bool,
 }
@@ -99,14 +114,18 @@ impl Sidebar {
         cx: &mut Context<AppShell>,
     ) -> Stateful<Div> {
         let theme = view.theme;
-        let party_entry =
-            PartyEntry::for_session(matches!(account, Account::SignedIn(_)), status.in_party);
+        let party = self.party_item(
+            PartyEntry::for_session(matches!(account, Account::SignedIn(_)), status.in_party),
+            status.join,
+            view,
+            window,
+            cx,
+        );
         let update = status
-            .update_ready
-            .then(|| self.update_item(status.update_menu, party_entry.is_some(), view, window, cx));
-        let party = party_entry.map(|entry| self.party_item(entry, status.join, view, window, cx));
+            .update
+            .then(|| self.update_item(status.update_open, view, window, cx));
         let trouble = |destination| status.addon_trouble && destination == Destination::Addons;
-        let items = Destination::ALL
+        let mut items = Destination::ALL
             .iter()
             .zip(&self.items)
             .map(|(&destination, focus)| {
@@ -177,7 +196,12 @@ impl Sidebar {
                         ITEM * 0.5,
                         window,
                     ))
-            });
+            })
+            .map(IntoElement::into_any_element)
+            .collect::<Vec<_>>();
+        // Watch party sits above Settings, which stays last.
+        items.insert(PARTY_SLOT, party.into_any_element());
+
         let avatar = avatar_bounds(window.viewport_size());
         let initial = match account {
             Account::SignedIn(email) => email.chars().next().map(|c| c.to_uppercase().to_string()),
@@ -212,11 +236,10 @@ impl Sidebar {
                     .flex()
                     .flex_col()
                     .justify_center()
-                    .gap(px(8.0))
+                    .gap(px(ITEM_GAP))
                     .children(items),
             )
             .children(update)
-            .children(party)
             .child(focus_ring(
                 div()
                     .id("sidebar-account")
@@ -239,7 +262,7 @@ impl Sidebar {
                     .aria_label("Account menu")
                     .aria_expanded(menu_open)
                     .on_click(cx.listener(|shell, event: &gpui::ClickEvent, window, cx| {
-                        shell.open_menu(MenuKind::Account, event, window, cx)
+                        shell.open_menu(event, window, cx)
                     }))
                     .map(|avatar| match initial {
                         Some(initial) => avatar
@@ -262,18 +285,17 @@ impl Sidebar {
 }
 
 impl Sidebar {
-    /// A downloaded update, above the party item: it opens a popup that restarts into it, so a
-    /// stray click never quits a film.
+    /// A newer version, just above the avatar. It opens what changed, and installs nothing
+    /// until Update is pressed there.
     fn update_item(
         &self,
         open: bool,
-        party: bool,
         view: ViewSettings,
         window: &Window,
         cx: &mut Context<AppShell>,
     ) -> Div {
         let theme = view.theme;
-        let at = update_bounds(window.viewport_size(), party);
+        let at = update_bounds(window.viewport_size());
         div()
             .absolute()
             .left(at.origin.x)
@@ -291,11 +313,11 @@ impl Sidebar {
                     .when(open, |item| item.bg(theme.glass))
                     .hover(|style| style.bg(theme.glass))
                     .role(gpui::Role::Button)
-                    .aria_label("Update ready")
+                    .aria_label("New version of Panorama")
                     .aria_expanded(open)
-                    .on_click(cx.listener(|shell, event: &gpui::ClickEvent, window, cx| {
-                        shell.open_menu(MenuKind::Update, event, window, cx)
-                    }))
+                    .on_click(
+                        cx.listener(|shell, _, window, cx| shell.open_update(false, window, cx)),
+                    )
                     .child(
                         svg()
                             .path("download.svg")
@@ -322,7 +344,7 @@ impl Sidebar {
             ))
     }
 
-    /// Join watch party, just above the avatar.
+    /// Watch party, last in the list.
     fn party_item(
         &self,
         entry: PartyEntry,
@@ -332,11 +354,12 @@ impl Sidebar {
         cx: &mut Context<AppShell>,
     ) -> Div {
         let theme = view.theme;
-        let at = join_bounds(window.viewport_size());
         div()
-            .absolute()
-            .left(at.origin.x)
-            .top(at.origin.y)
+            .w(px(SIDEBAR_WIDTH))
+            .h(px(ITEM))
+            .flex()
+            .items_center()
+            .justify_center()
             .child(focus_ring(
                 div()
                     .id("sidebar-party")
@@ -352,7 +375,11 @@ impl Sidebar {
                     .role(gpui::Role::Button)
                     .aria_label(entry.label())
                     .aria_expanded(open)
-                    .on_click(cx.listener(|shell, _, window, cx| shell.toggle_join(window, cx)))
+                    .on_click(cx.listener(move |shell, _, window, cx| match entry {
+                        PartyEntry::Join => shell.toggle_join(window, cx),
+                        PartyEntry::SignIn => shell.open_login(window, cx),
+                        PartyEntry::Open => shell.open_party_panel(window, cx),
+                    }))
                     .child(
                         svg()
                             .path(entry.icon())
@@ -369,31 +396,39 @@ impl Sidebar {
     }
 }
 
-/// Gap between the party item and the avatar under it.
-const PARTY_GAP: f32 = 8.0;
+/// Gap between items in the list.
+const ITEM_GAP: f32 = 8.0;
+/// Gap between the update item and the avatar under it.
+const UPDATE_GAP: f32 = 8.0;
 
-/// Where the party item sits: one item's height above the avatar, centred in the sidebar.
-/// The join popover anchors to it.
+/// The watch party item's place in the list: just above Settings, which stays last.
+const PARTY_SLOT: usize = Destination::ALL.len() - 1;
+
+/// Where the watch party item sits in the list, which is centred down the window. The join
+/// popover anchors to it.
 pub fn join_bounds(viewport: Size<Pixels>) -> Bounds<Pixels> {
-    let avatar = avatar_bounds(viewport);
+    let count = Destination::ALL.len() as f32 + 1.0;
+    let list = count * ITEM + (count - 1.0) * ITEM_GAP;
+    let top = (f32::from(viewport.height) - list) * 0.5;
     bounds(
         point(
             px((SIDEBAR_WIDTH - ITEM) * 0.5),
-            avatar.origin.y - px(PARTY_GAP + ITEM),
+            px(top + PARTY_SLOT as f32 * (ITEM + ITEM_GAP)),
         ),
         size(px(ITEM), px(ITEM)),
     )
 }
 
-/// Where the update item sits: above the party item, or in its place when there is none. The
-/// update popup anchors to it.
-pub fn update_bounds(viewport: Size<Pixels>, party: bool) -> Bounds<Pixels> {
-    let slot = join_bounds(viewport);
-    if party {
-        slot - point(px(0.0), px(PARTY_GAP + ITEM))
-    } else {
-        slot
-    }
+/// Where the update item sits: just above the avatar.
+pub fn update_bounds(viewport: Size<Pixels>) -> Bounds<Pixels> {
+    let avatar = avatar_bounds(viewport);
+    bounds(
+        point(
+            px((SIDEBAR_WIDTH - ITEM) * 0.5),
+            avatar.origin.y - px(UPDATE_GAP + ITEM),
+        ),
+        size(px(ITEM), px(ITEM)),
+    )
 }
 
 /// Gap between the avatar and the window's bottom edge.
@@ -424,38 +459,42 @@ mod tests {
     }
 
     #[test]
-    fn the_party_item_joins_signed_in_and_steps_aside_in_a_party() {
-        assert_eq!(PartyEntry::for_session(false, false), None);
-        assert_eq!(PartyEntry::for_session(true, false), Some(PartyEntry));
-        assert_eq!(PartyEntry::for_session(true, true), None);
-        assert_eq!(PartyEntry.label(), "Join watch party");
+    fn the_party_item_stays_and_does_what_fits() {
+        assert_eq!(PartyEntry::for_session(false, false), PartyEntry::SignIn);
+        assert_eq!(PartyEntry::for_session(true, false), PartyEntry::Join);
+        assert_eq!(PartyEntry::for_session(true, true), PartyEntry::Open);
+        assert_eq!(PartyEntry::Join.label(), "Join watch party");
+        assert_eq!(PartyEntry::Open.label(), "Watch party");
     }
 
     #[test]
-    fn the_party_item_draws_a_bundled_icon() {
+    fn the_party_items_draw_bundled_icons() {
         use gpui::AssetSource;
-        let icon = crate::assets::Assets.load(PartyEntry.icon()).unwrap();
-        assert!(icon.is_some(), "{} is not bundled", PartyEntry.icon());
+        for entry in [PartyEntry::Join, PartyEntry::Open] {
+            let icon = crate::assets::Assets.load(entry.icon()).unwrap();
+            assert!(icon.is_some(), "{} is not bundled", entry.icon());
+        }
     }
 
     #[test]
-    fn the_party_item_sits_just_above_the_avatar() {
+    fn the_party_item_sits_above_settings_in_the_centred_list() {
+        assert_eq!(Destination::ALL[PARTY_SLOT], Destination::Settings);
         let viewport = size(px(1280.0), px(800.0));
         let item = join_bounds(viewport);
-        assert_eq!(
-            item.bottom() + px(PARTY_GAP),
-            avatar_bounds(viewport).origin.y
-        );
+        let count = Destination::ALL.len() as f32 + 1.0;
+        let list = count * ITEM + (count - 1.0) * ITEM_GAP;
+        let first = item.origin.y - px(PARTY_SLOT as f32 * (ITEM + ITEM_GAP));
+        assert_eq!(first + px(list * 0.5), px(400.0));
         assert_eq!(item.center().x, avatar_bounds(viewport).center().x);
     }
 
     #[test]
-    fn the_update_item_stacks_above_the_party_item_or_takes_its_place() {
+    fn the_update_item_sits_just_above_the_avatar() {
         let viewport = size(px(1280.0), px(800.0));
-        let party = join_bounds(viewport);
-        assert_eq!(update_bounds(viewport, false), party);
-        let above = update_bounds(viewport, true);
-        assert_eq!(above.bottom() + px(PARTY_GAP), party.origin.y);
-        assert_eq!(above.center().x, party.center().x);
+        let update = update_bounds(viewport);
+        let avatar = avatar_bounds(viewport);
+        assert_eq!(update.bottom() + px(UPDATE_GAP), avatar.origin.y);
+        assert_eq!(update.center().x, avatar.center().x);
+        assert!(update.origin.y > join_bounds(viewport).bottom());
     }
 }

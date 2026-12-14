@@ -64,10 +64,11 @@ pub struct Args {
     pub focus_first_card: bool,
     /// Open the account popup before capture.
     pub open_account_menu: bool,
-    /// With `--update-ready`, open the update popup before capture.
-    pub open_update_menu: bool,
-    /// Show a downloaded update as ready before capture.
-    pub update_ready: bool,
+    /// Open the update dialog before capture.
+    pub open_update: bool,
+    /// Show a made-up update before capture: `available`, `downloading`, `ready`, `opened`,
+    /// `failed`, `checking` or `current`.
+    pub update_preview: Option<String>,
     /// Open the sidebar's Join watch party field before capture.
     pub open_join: bool,
     /// Open Diagnostics' playback report over made-up plays before capture.
@@ -180,8 +181,8 @@ impl Args {
             open_trailer_card: false,
             focus_first_card: false,
             open_account_menu: false,
-            open_update_menu: false,
-            update_ready: false,
+            open_update: false,
+            update_preview: None,
             open_join: false,
             open_report: false,
             error_reporting: None,
@@ -366,8 +367,20 @@ impl Args {
                 }
                 "--focus-first-card" => result.focus_first_card = true,
                 "--open-account-menu" => result.open_account_menu = true,
-                "--open-update-menu" => result.open_update_menu = true,
-                "--update-ready" => result.update_ready = true,
+                "--open-update" => result.open_update = true,
+                "--update" => {
+                    result.update_preview = Some(
+                        match args.next().as_deref().and_then(|value| value.to_str()) {
+                            Some(
+                                state @ ("available" | "downloading" | "ready" | "opened"
+                                | "failed" | "checking" | "current"),
+                            ) => state.into(),
+                            _ => {
+                                return Err("--update needs available, downloading, ready, opened, failed, checking or current".into());
+                            }
+                        },
+                    )
+                }
                 "--open-join" => result.open_join = true,
                 "--open-report" => result.open_report = true,
                 "--synthetic-panic" => result.synthetic_panic = true,
