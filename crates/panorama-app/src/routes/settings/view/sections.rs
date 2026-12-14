@@ -22,8 +22,11 @@ impl Controls<'_, '_> {
             .aria_expanded(open)
             .bg(t.glass)
             .w(px(172.))
+            .justify_between()
+            .pl(px(20.))
+            .pr(px(16.))
             .gap(px(12.))
-            .child(value.to_owned())
+            .child(div().min_w_0().truncate().child(value.to_owned()))
             .child(
                 gpui::svg()
                     .path(if open {
@@ -32,6 +35,7 @@ impl Controls<'_, '_> {
                         "chevron-down-thin.svg"
                     })
                     .size(px(14.))
+                    .flex_shrink_0()
                     .text_color(t.ink_muted),
             );
         let mut group = div().child(row(view, title, detail, button));
