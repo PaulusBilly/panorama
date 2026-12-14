@@ -12,19 +12,19 @@ rust-version = "1.99"
 stremio-core = { git = "https://github.com/Stremio/stremio-core", rev = "474ffaa42e0b7b9bcba0dd99368c41e828579dec", features = ["derive", "env-future-send"] }
 # `system-proxy` follows the Windows and macOS proxy settings, as browsers do.
 reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls", "json", "stream", "system-proxy"] }
-rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 # Certificates are checked by the operating system, which trusts what the user's machine trusts.
 rustls-platform-verifier = "=0.7.1"
-tokio = { version = "=1.53.2", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
+tokio = { version = "=1.54.2", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
 futures = "=0.3.34"
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.151"
-url = "=2.5.8"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+url = "=2.5.9"
 http = "=1.5.0"
-chrono = "=0.4.45"
+chrono = "=0.4.46"
 tracing = "=0.1.44"
 tiny_http = "=0.12.0"
-rcgen = "=0.14.7"
+rcgen = "=0.14.12"
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 libloading = "=0.8.9"
 raw-window-handle = "=0.6.2"
@@ -39,10 +39,10 @@ hmac = "=0.12.1"
 getrandom = "=0.3.4"
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio"] }
-hyper = { version = "=1.12.0", features = ["server", "http1"] }
+hyper = { version = "=1.13.1", features = ["server", "http1"] }
 hyper-util = { version = "=0.1.21", features = ["tokio"] }
 http-body-util = "=0.1.5"
-bytes = "=1.12.1"
+bytes = "=1.12.2"
 httpdate = "=1.0.3"
 fs4 = { version = "=0.13.1", default-features = false, features = ["sync"] }
 librqbit = { version = "=9.1.0", default-features = false, features = ["rust-tls"] }
@@ -50,7 +50,7 @@ tokio-util = { version = "=0.7.20", features = ["rt"] }
 cap-std = "=4.0.3"
 cap-primitives = "=4.0.3"
 same-file = "=1.0.6"
-anyhow = "=1.0.104"
+anyhow = "=1.0.105"
 # Watch party transport: QUIC with hole punching and the free n0 relays as fallback.
 iroh = { version = "=1.4.1", default-features = false, features = ["tls-ring", "portmapper"] }
 iroh-tickets = "=1.0.0"

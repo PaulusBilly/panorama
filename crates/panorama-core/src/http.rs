@@ -16,6 +16,9 @@ fn system_tls() -> Option<rustls::ClientConfig> {
     static CONFIG: OnceLock<Option<rustls::ClientConfig>> = OnceLock::new();
     CONFIG
         .get_or_init(|| {
+            // rustls deprecates `ring` for lacking post-quantum key exchange. Its replacement,
+            // aws-lc-rs, needs a C toolchain in every build; moving is a decision of its own.
+            #[allow(deprecated)]
             let provider = Arc::new(rustls::crypto::ring::default_provider());
             let mut config = rustls::ClientConfig::builder_with_provider(provider)
                 .with_safe_default_protocol_versions()

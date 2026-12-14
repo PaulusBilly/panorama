@@ -30,7 +30,10 @@ impl TlsMock {
             rcgen::generate_simple_self_signed(vec!["127.0.0.1".into(), "addon.test".into()])
                 .unwrap();
         let certificate = reqwest::Certificate::from_der(certified.cert.der()).unwrap();
-        let config = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+        // The client's provider, deprecated for lacking post-quantum key exchange; see `http`.
+        #[allow(deprecated)]
+        let provider = ring::default_provider();
+        let config = ServerConfig::builder_with_provider(Arc::new(provider))
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()
