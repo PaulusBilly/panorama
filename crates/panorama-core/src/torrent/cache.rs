@@ -408,9 +408,21 @@ mod tests {
         let cache = Cache::new(dir.path().join("one"), budget.clone()).unwrap();
         cache.write(0, 0, &[1]).unwrap();
         assert_eq!(lock(&budget).used, BLOCK);
-        // Something else now sits where the cache was, so deleting it is refused.
-        fs::rename(&cache.path, dir.path().join("moved")).unwrap();
-        fs::create_dir(&cache.path).unwrap();
+        #[cfg(not(windows))]
+        {
+            fs::rename(&cache.path, dir.path().join("moved")).unwrap();
+            fs::create_dir(&cache.path).unwrap();
+        }
+        // Windows denies the rename while the directory is open. Block deletion instead.
+        #[cfg(windows)]
+        let _locked = {
+            use std::os::windows::fs::OpenOptionsExt;
+            File::options()
+                .read(true)
+                .share_mode(0)
+                .open(cache.path.join("0-0"))
+                .unwrap()
+        };
         assert!(cache.retire().is_err());
         assert_eq!(lock(&budget).used, 0);
         let next = Cache::new(dir.path().join("two"), budget.clone()).unwrap();

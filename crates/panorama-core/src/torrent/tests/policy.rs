@@ -175,7 +175,7 @@ async fn no_peers_after_metadata_is_reported_in_stats() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn invalid_file_index_no_video_and_free_space_failure() {
     let swarm = Swarm::new().await;
-    let (source, _) = swarm.video("notes.txt", 1024 * 1024).await;
+    let (source, data) = swarm.video("notes.txt", 1024 * 1024).await;
     let engine = swarm.engine(swarm.dir.path().join("cache"), 8 * 1024 * 1024);
     assert_eq!(
         engine
@@ -194,6 +194,8 @@ async fn invalid_file_index_no_video_and_free_space_failure() {
         .open(indexed, CancellationToken::new())
         .await
         .unwrap();
+    // Finish allocating the first stream before denying all new disk allocations.
+    assert_eq!(get(&stream.url, None, None).await.2, data);
     let (other, _) = swarm.video("other.mp4", 1024 * 1024).await;
     let host = engine.host_for_test().await;
     lock(&host.shared.budget).free_override = Some(0);
