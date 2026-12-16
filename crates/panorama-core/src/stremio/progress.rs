@@ -369,6 +369,9 @@ impl CoreSession {
 
 #[cfg(test)]
 mod watched_tests {
+    use proptest::prelude::*;
+    use stremio_core::types::resource::Video;
+
     use super::*;
 
     fn video(id: &str, number: u32, numbered: bool) -> Episode {
@@ -403,5 +406,131 @@ mod watched_tests {
             watched,
             HashSet::from(["bonus".to_owned(), "e2".to_owned()])
         );
+    }
+
+    /// One episode as the addon lists it, with the bit the core would write for it.
+    #[derive(Clone, Debug)]
+    struct Listed {
+        /// `(season, episode)`, or `None` for a video the addon left unnumbered.
+        number: Option<(u32, u32)>,
+        released: Option<u32>,
+        watched: bool,
+    }
+
+    fn day(released: Option<u32>) -> Option<String> {
+        released.map(|day| format!("2020-01-{:02}", day + 1))
+    }
+
+    fn listing() -> impl Strategy<Value = Vec<Listed>> {
+        let numbered = proptest::collection::hash_set((0u32..4, 1u32..5), 0..10);
+        let unnumbered = proptest::collection::vec(proptest::option::of(0u32..25), 0..4);
+        (
+            numbered,
+            proptest::collection::vec(proptest::option::of(0u32..25), 10),
+            unnumbered,
+            proptest::collection::vec(any::<bool>(), 14),
+        )
+            .prop_map(|(numbered, dates, mut unnumbered, bits)| {
+                // Addons list unnumbered videos oldest first, undated ones before dated ones.
+                unnumbered.sort();
+                let mut listed = numbered
+                    .into_iter()
+                    .zip(dates)
+                    .map(|(number, released)| (Some(number), released))
+                    .chain(unnumbered.into_iter().map(|released| (None, released)))
+                    .zip(bits)
+                    .map(|((number, released), watched)| Listed {
+                        number,
+                        released,
+                        watched,
+                    })
+                    .collect::<Vec<_>>();
+                listed.sort_by_key(|video| video.number.is_none());
+                listed
+            })
+    }
+
+    fn videos(listed: &[Listed]) -> Vec<Video> {
+        listed
+            .iter()
+            .enumerate()
+            .map(|(index, video)| {
+                let mut json = json!({"id": format!("v{index}"), "title": "t"});
+                if let Some((season, episode)) = video.number {
+                    json["season"] = season.into();
+                    json["episode"] = episode.into();
+                }
+                if let Some(released) = day(video.released) {
+                    json["released"] = format!("{released}T00:00:00.000Z").into();
+                }
+                serde_json::from_value(json).unwrap()
+            })
+            .collect()
+    }
+
+    /// Episodes as the addon client builds them: an unnumbered video is numbered by its
+    /// position in season 1.
+    fn episodes(listed: &[Listed]) -> Vec<Episode> {
+        listed
+            .iter()
+            .enumerate()
+            .map(|(index, video)| {
+                let (season, number) = video.number.unwrap_or((1, index as u32 + 1));
+                Episode {
+                    id: format!("v{index}"),
+                    season,
+                    number,
+                    numbered: video.number.is_some(),
+                    title: "t".into(),
+                    overview: None,
+                    thumbnail: None,
+                    released: day(video.released),
+                    runtime: None,
+                }
+            })
+            .collect()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        /// Guards the watched episodes being read off the wrong bits when the sort differs
+        /// from the core's, as it did for unnumbered videos (44059ce93).
+        #[test]
+        fn the_episodes_the_core_marked_watched_are_the_ones_read_back(
+            listed in listing(),
+            seed in any::<u64>(),
+        ) {
+            let videos = videos(&listed);
+            let mut field = LibraryItemState::default().watched_bitfield(&videos);
+            for (video, entry) in videos.iter().zip(&listed) {
+                if entry.watched {
+                    field.set_video(&video.id, true);
+                }
+            }
+            let state = LibraryItemState {
+                watched: Some(field.into()),
+                ..Default::default()
+            };
+            let expected = videos
+                .iter()
+                .zip(&listed)
+                .filter(|(_, entry)| entry.watched)
+                .map(|(video, _)| video.id.clone())
+                .collect::<HashSet<_>>();
+            // The ids reach `watched_ids` in any order.
+            let mut episodes = episodes(&listed);
+            let mut state_of_rng = seed;
+            for index in (1..episodes.len()).rev() {
+                state_of_rng = state_of_rng
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                episodes.swap(index, (state_of_rng >> 33) as usize % (index + 1));
+            }
+            prop_assert_eq!(watched_ids(&state, &episodes), expected);
+        }
     }
 }
