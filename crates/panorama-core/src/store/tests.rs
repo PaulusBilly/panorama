@@ -1039,6 +1039,9 @@ mod properties {
     fn a_film_id_cannot_take_another_family_s_key() {
         assert!(!valid_id("awards|tt1"));
         assert!(Key::meta("awards|tt1").is_err());
+        // A film id with `/` would take a show's key: `meta:series/tt1`.
+        assert!(Key::meta("series/tt1").is_err());
+        assert!(Key::typed_meta("movie", "series/tt1").is_err());
         assert_apart((Family::Movie, "awards|tt1"), (Family::Awards, "tt1"));
         assert_apart(
             (Family::Movie, "foreign|tt1"),
