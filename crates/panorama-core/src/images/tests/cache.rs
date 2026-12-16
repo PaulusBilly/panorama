@@ -196,3 +196,77 @@ fn a_late_decode_failure_only_discards_the_original_bytes() {
     assert!(!path.exists());
     cache.discard(&key, &bad).unwrap();
 }
+
+mod discard_properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    /// How what the decoder failed on differs from what is on disk now.
+    #[derive(Clone, Debug)]
+    enum Held {
+        Same,
+        Flipped(prop::sample::Index),
+        Shorter(prop::sample::Index),
+        Longer(Vec<u8>),
+        Other(Vec<u8>),
+    }
+
+    /// Lengths around the 8192-byte pieces the comparison reads in.
+    fn content() -> impl Strategy<Value = Vec<u8>> {
+        prop_oneof![0usize..64, 8190usize..8196, 16382usize..16390]
+            .prop_flat_map(|length| prop::collection::vec(any::<u8>(), length))
+    }
+
+    fn held() -> impl Strategy<Value = Held> {
+        prop_oneof![
+            2 => Just(Held::Same),
+            3 => any::<prop::sample::Index>().prop_map(Held::Flipped),
+            1 => any::<prop::sample::Index>().prop_map(Held::Shorter),
+            1 => prop::collection::vec(any::<u8>(), 1..16).prop_map(Held::Longer),
+            1 => content().prop_map(Held::Other),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 32,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        /// Guards a late decode failure deleting the picture that has since replaced the bad
+        /// one (0e45388af).
+        #[test]
+        fn a_cached_original_is_discarded_only_while_it_still_holds_those_bytes(
+            stored in content(),
+            held in held(),
+        ) {
+            let bytes = match held {
+                Held::Same => stored.clone(),
+                Held::Flipped(at) => {
+                    let mut bytes = stored.clone();
+                    if !bytes.is_empty() {
+                        let at = at.index(bytes.len());
+                        bytes[at] ^= 1;
+                    }
+                    bytes
+                }
+                Held::Shorter(to) => stored[..to.index(stored.len() + 1)].to_vec(),
+                Held::Longer(tail) => [stored.clone(), tail].concat(),
+                Held::Other(other) => other,
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let config = options(dir.path());
+            let cache = super::super::super::cache::Cache::new(&config).unwrap();
+            let key = "a".repeat(64);
+            let path = config.cache_dir.join("aa").join(&key);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, &stored).unwrap();
+            cache.discard(&key, &bytes).unwrap();
+            prop_assert_eq!(fs::read(&path).ok(), (bytes != stored).then(|| stored.clone()));
+            // Discarding what is already gone is not an error.
+            cache.discard(&key, &bytes).unwrap();
+        }
+    }
+}
