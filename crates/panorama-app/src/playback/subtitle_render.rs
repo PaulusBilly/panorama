@@ -87,8 +87,9 @@ const WINDOWS_1252_HIGH: [char; 32] = [
 
 /// UTF-8 that was read as Windows-1252 or Latin-1 and encoded again (`Ã©` for `é`), as
 /// Stremio's subtitle conversion does to some files that were already UTF-8. `None` unless every
-/// character maps back to one byte and those bytes are valid UTF-8 beyond ASCII, which real
-/// text such as `SÃO` or `café` never is.
+/// character maps back to one byte, those bytes are valid UTF-8 beyond ASCII, and the result
+/// reads as text. Real text such as `SÃO` or `café` is never valid UTF-8 that way; a capital
+/// before a curly mark (`JOSÉ’S`) can be, but reads back as a symbol (`JOSɒS`).
 fn undo_double_encoding(text: &str) -> Option<String> {
     let bytes: Vec<u8> = text
         .chars()
@@ -102,7 +103,36 @@ fn undo_double_encoding(text: &str) -> Option<String> {
     if bytes.is_ascii() {
         return None;
     }
-    String::from_utf8(bytes).ok()
+    String::from_utf8(bytes)
+        .ok()
+        .filter(|text| reads_as_text(text))
+}
+
+/// Whether a repair gave letters of a script subtitles are written in, with no word mixing
+/// Latin letters with Greek, Cyrillic, Hebrew or Arabic ones, the scripts a misread pair of
+/// characters can turn into. Leaves real text that happens to be valid UTF-8 alone: it turns
+/// into controls, phonetic symbols, combining marks, rare scripts or such a mixed word.
+fn reads_as_text(text: &str) -> bool {
+    let written = text.chars().all(|c| match u32::from(c) {
+        0..=0x7f | 0xa0..=0x1ff | 0x218..=0x21b | 0x2c6 | 0x2dc => true,
+        0x386..=0x3ce | 0x400..=0x4ff | 0x5d0..=0x5ea => true,
+        0x60c | 0x61b | 0x61f | 0x620..=0x652 => true,
+        // Three and four bytes: punctuation, symbols, CJK, emoji.
+        code => code >= 0x800,
+    });
+    written
+        && text
+            // Marks of those scripts stay in their word, as they sit on its letters.
+            .split(|c: char| !c.is_alphabetic() && !two_byte(c))
+            .all(|word| !word.chars().any(latin) || !word.chars().any(two_byte))
+}
+
+fn two_byte(c: char) -> bool {
+    (0x370..0x800).contains(&u32::from(c))
+}
+
+fn latin(c: char) -> bool {
+    c.is_ascii_alphabetic() || matches!(u32::from(c), 0xc0..=0x24f | 0x1e00..=0x1eff)
 }
 
 /// Plain cue text: misencoded UTF-8 repaired, ASS override blocks removed, line breaks normalised, control characters
@@ -493,7 +523,8 @@ mod tests {
             4 => "[ -z]",
             3 => "[À-ÿ]",
             2 => "[€’‘“”…—–•™ŠšŒœŽžŸƒˆ˜\u{a0}«»¿¡°£]",
-            1 => "[\u{391}-\u{3c9}А-яא-ת]",
+            // Spaced, as no subtitle word mixes these with Latin letters.
+            1 => "[\u{391}-\u{3c9}А-яא-ת]".prop_map(|letter| format!(" {letter} ")),
             1 => "[一-龥ぁ-ん🎵😀]",
             1 => Just("\n".to_owned()),
         ];
@@ -567,21 +598,21 @@ mod tests {
         }
 
         /// Real capitals before a curly apostrophe, ellipsis or closing quote happen to be
-        /// valid UTF-8 when read back as bytes, so the repair rewrites them (3f46a010e).
+        /// valid UTF-8 when read back as bytes, and were rewritten (3f46a010e). `Â` to `Ç`
+        /// are left out: before these marks they are exactly how `à`, `Ò` or `Œ` misread, and
+        /// no decoder can tell those apart.
         #[test]
-        #[ignore = "fails at HEAD: \"JOSÉ’S\" is repaired into \"JOSɒS\""]
         fn an_accented_capital_before_a_curly_mark_is_unchanged(
             name in "[A-Z]{1,6}",
-            accented in "[À-Þ]",
+            accented in "[È-Þ]",
             mark in "[’”…\u{a0}]",
         ) {
-            let text = format!("{name}{accented}{mark}");
+            let text = format!("{name}{accented}{mark}S");
             prop_assert_eq!(sanitize_cue(&text), Some(text.clone()));
         }
     }
 
     #[test]
-    #[ignore = "fails at HEAD: \"JOSÉ’S\" is repaired into \"JOSɒS\""]
     fn a_name_in_capitals_with_a_curly_apostrophe_is_kept() {
         assert_eq!(sanitize_cue("JOSÉ’S").as_deref(), Some("JOSÉ’S"));
     }
