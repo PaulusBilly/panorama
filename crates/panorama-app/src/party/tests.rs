@@ -696,3 +696,67 @@ fn a_turned_away_friend_learns_who_needs_to_update() {
     assert!(version_mismatch_text(Some(false)).contains("host is on an older"));
     assert!(version_mismatch_text(None).contains("different versions"));
 }
+
+mod reports {
+    use super::*;
+    use crate::playback::model::{
+        HostEvent,
+        property_tests::{fresh, host_event},
+    };
+    use panorama_mpv::PlayerEvent;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
+
+        /// A player is never reported as playing while a seek has yet to land or before its
+        /// position has moved (57ec140a9, ae14cc463).
+        #[test]
+        fn a_player_is_not_playing_until_its_position_moves_past_every_seek(
+            events in prop::collection::vec(host_event(), 0..80),
+        ) {
+            let mut model = fresh();
+            let mut moved = false;
+            for event in events {
+                match &event {
+                    HostEvent::Resolving | HostEvent::Closed => moved = false,
+                    HostEvent::Mpv(PlayerEvent::TimePos(Some(now))) => {
+                        let now = Some(*now).filter(|now| now.is_finite() && *now >= 0.0);
+                        moved |= model.time.zip(now).is_some_and(|(before, now)| now != before);
+                    }
+                    _ => {}
+                }
+                model.apply(event);
+                if let Some((MemberState::Playing, ..)) = member_state(&model) {
+                    prop_assert!(moved);
+                    prop_assert!(!model.seeking());
+                }
+            }
+        }
+
+        /// A ready player with a seek pending counts as buffering, except a paused one within
+        /// the last 3 s of the film, where `thin_cache` deliberately finds nothing left to
+        /// cache and it reads as paused (ae14cc463).
+        #[test]
+        fn a_ready_player_with_a_seek_pending_is_buffering_unless_paused_at_the_very_end(
+            events in prop::collection::vec(host_event(), 0..80),
+        ) {
+            let mut model = fresh();
+            for event in events {
+                model.apply(event);
+                if model.status == Status::Ready && model.seeking() {
+                    let at_the_end = model
+                        .time
+                        .zip(model.duration)
+                        .is_some_and(|(time, duration)| duration - time <= READY_CACHE);
+                    let expected = if model.paused && at_the_end {
+                        MemberState::Paused
+                    } else {
+                        MemberState::Buffering
+                    };
+                    prop_assert_eq!(member_state(&model).unwrap().0, expected);
+                }
+            }
+        }
+    }
+}
