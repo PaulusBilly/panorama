@@ -48,8 +48,14 @@ impl Key {
         Ok(Self(format!("catalog:{addon_id}|{kind}|{catalog_id}")))
     }
 
-    /// Identifies cached film details; supports 200 Unicode characters (800 bytes).
+    /// Identifies cached film details; supports 200 Unicode characters (800 bytes). The `|`
+    /// separates the per-film families under `meta:`, so a film id cannot carry one.
     pub fn meta(film_id: &str) -> Result<Self, StoreError> {
+        if film_id.contains('|') {
+            return Err(StoreError::InvalidKey {
+                reason: "film ID cannot contain |",
+            });
+        }
         if film_id.chars().count() <= 200 {
             validate_with_limit(film_id, 800, "film ID exceeds 800 bytes")?;
         } else {

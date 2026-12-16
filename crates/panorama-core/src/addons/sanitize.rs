@@ -13,7 +13,7 @@ pub(crate) fn valid_id(id: &str) -> bool {
     (1..=200).contains(&length)
         && !id
             .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '?' | '#'))
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '?' | '#' | '|'))
 }
 
 pub(super) fn text(value: &str, limit: usize) -> String {

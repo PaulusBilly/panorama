@@ -938,13 +938,7 @@ mod properties {
             "[a-z0-9|:._-]{0,5}",
         )
             .prop_map(|(prefix, rest)| format!("{prefix}{rest}"))
-            .prop_filter("a film id", |id| valid_id(id))
-    }
-
-    fn reserved(id: &str) -> bool {
-        ["awards|", "foreign|", "tmdb3|", "tmdbeps2|", "source|"]
-            .iter()
-            .any(|prefix| id.starts_with(prefix))
+            .prop_filter("a film id", |id| !id.is_empty())
     }
 
     fn catalog() -> impl Strategy<Value = (String, String, String)> {
@@ -993,30 +987,21 @@ mod properties {
             ..ProptestConfig::default()
         })]
 
-        /// Guards a film id landing on another family's key (f5cda5be1, 2990c7812). Fails at
-        /// HEAD: a movie id such as `awards|tt1` is a valid id and takes the key of tt1's awards.
+        /// Guards a film id landing on another family's key (f5cda5be1, 2990c7812), as a movie
+        /// id such as `awards|tt1` once took the key of tt1's awards.
         #[test]
-        #[ignore = "fails at HEAD: Key::meta(\"awards|tt1\") equals Key::awards(\"tt1\")"]
         fn two_different_titles_never_share_a_cache_key((f1, a, f2, b) in pair()) {
             prop_assume!((f1, &a) != (f2, &b));
-            assert_apart((f1, &a), (f2, &b));
-        }
-
-        /// The same guard for every id that does not start with another family's prefix, so a
-        /// changed separator in `typed_meta` is still caught (f5cda5be1, 2990c7812).
-        #[test]
-        fn titles_never_share_a_cache_key_unless_an_id_starts_with_a_family_prefix((f1, a, f2, b) in pair()) {
-            prop_assume!((f1, &a) != (f2, &b));
-            prop_assume!(![(f1, &a), (f2, &b)]
-                .iter()
-                .any(|(family, id)| *family == Family::Movie && reserved(id)));
             assert_apart((f1, &a), (f2, &b));
         }
 
         /// A show's key never lands on a movie whose id merely looks like `series<sep><id>`
         /// (f5cda5be1).
         #[test]
-        fn a_series_key_never_equals_a_movie_key(id in film_id(), sep in "[|:._ -]") {
+        fn a_series_key_never_equals_a_movie_key(
+            id in film_id().prop_filter("a valid id", |id| valid_id(id)),
+            sep in "[:._ -]",
+        ) {
             let lookalike = format!("series{sep}{id}");
             prop_assume!(valid_id(&lookalike));
             prop_assert_ne!(
@@ -1028,7 +1013,9 @@ mod properties {
         /// Movies keep the untyped key so caches written before series got their own stay valid
         /// (f5cda5be1).
         #[test]
-        fn a_movie_keeps_its_untyped_meta_key(id in film_id()) {
+        fn a_movie_keeps_its_untyped_meta_key(
+            id in film_id().prop_filter("a valid id", |id| valid_id(id)),
+        ) {
             prop_assert_eq!(Key::typed_meta("movie", &id).unwrap(), Key::meta(&id).unwrap());
         }
 
@@ -1049,8 +1036,9 @@ mod properties {
     }
 
     #[test]
-    #[ignore = "fails at HEAD: a film id can carry another family's prefix"]
-    fn an_addon_film_id_can_take_the_awards_key_of_another_film() {
+    fn a_film_id_cannot_take_another_family_s_key() {
+        assert!(!valid_id("awards|tt1"));
+        assert!(Key::meta("awards|tt1").is_err());
         assert_apart((Family::Movie, "awards|tt1"), (Family::Awards, "tt1"));
         assert_apart(
             (Family::Movie, "foreign|tt1"),
