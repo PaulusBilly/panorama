@@ -707,3 +707,71 @@ mod origin_properties {
         assert_eq!(country(&sent), Some("a".repeat(299)));
     }
 }
+
+mod metadata_base_properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    /// The id the caller asks for and the id of the details cached under its key: the same, a
+    /// near miss, or unrelated.
+    fn ids() -> impl Strategy<Value = (String, String)> {
+        let id = || "opaque:[a-z0-9|:._-]{1,6}";
+        (id(), id(), 0u8..5).prop_map(|(asked, other, how)| {
+            let cached = match how {
+                0 | 1 => asked.clone(),
+                2 => format!("{asked}:1"),
+                3 => asked.to_ascii_uppercase().replace("OPAQUE:", "opaque:"),
+                _ => other,
+            };
+            (asked, cached)
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 32,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        /// Guards playback being pointed at the addon of another title whose details sit
+        /// under this one's key (f5cda5be1).
+        #[test]
+        fn cached_details_name_their_addon_only_for_their_own_title((asked, cached) in ids()) {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .start_paused(true)
+                .build()
+                .unwrap();
+            let (found, installed) = runtime.block_on(async {
+                let fake = Fake::default();
+                fake.set(
+                    "meta.test",
+                    "meta",
+                    &cached,
+                    Reply::json(json!({"meta": movie(&cached, "Film")})),
+                );
+                let store = Arc::new(Store::open_in_memory().unwrap());
+                let client = AddonClient::new(store.clone(), fake).await.unwrap();
+                let addons = [addon(
+                    "meta.test",
+                    "meta",
+                    json!([]),
+                    json!(["meta"]),
+                    json!(["opaque:"]),
+                )];
+                client
+                    .details(&addons, Kind::Movie, &cached, None)
+                    .collect::<Vec<_>>()
+                    .await;
+                // Move what was cached for one title under the other's key.
+                let bytes = store.get(&Key::meta(&cached).unwrap()).unwrap().unwrap();
+                store.set(&Key::meta(&asked).unwrap(), &bytes).unwrap();
+                let found = client.metadata_base(&addons, Kind::Movie, &asked).await;
+                (found, addons[0].as_core().transport_url.clone())
+            });
+            prop_assert_eq!(found, (asked == cached).then_some(installed));
+        }
+    }
+}
