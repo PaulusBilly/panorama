@@ -21,6 +21,8 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 const SUBTITLE_REPLY: u64 = 1;
 /// The same for the filter that listens.
 const SOUND_REPLY: u64 = 2;
+/// The same for night mode's filter: refused, the film plays as it is.
+const NIGHT_REPLY: u64 = 3;
 
 /// Runtime loader namespace. Load on an application background thread.
 pub struct Mpv;
@@ -48,6 +50,7 @@ enum Request {
     Property(String, PropertyValue),
     Properties(Vec<(String, PropertyValue)>),
     Listen(bool),
+    Night(bool),
 }
 
 /// Non-blocking command sender. The worker owns all playback operations.
@@ -238,9 +241,9 @@ impl Player {
             args.iter().map(|s| (*s).to_owned()).collect(),
         ))
     }
-    /// Queues volume in the inclusive range 0 through 100.
+    /// Queues volume in the inclusive range 0 through 150; above 100 is a boost.
     pub fn set_volume(&self, volume: f64) -> Result<(), MpvError> {
-        if !(0.0..=100.0).contains(&volume) {
+        if !(0.0..=150.0).contains(&volume) {
             return Err(MpvError::InvalidArgument);
         }
         self.property("volume", volume)
@@ -255,6 +258,11 @@ impl Player {
     /// decodes the audio.
     pub fn listen(&self, on: bool) -> Result<(), MpvError> {
         self.send(Request::Listen(on))
+    }
+    /// Night mode, which evens out quiet and loud passages. Like listening, it starts once a
+    /// file plays, and stays off while a receiver decodes the audio.
+    pub fn set_night(&self, on: bool) -> Result<(), MpvError> {
+        self.send(Request::Night(on))
     }
     /// Signals stop and wakeup, then returns a completion receiver immediately.
     /// Poll it off GPUI; the two-second deadline includes event-thread join and
@@ -323,6 +331,50 @@ impl Drop for Player {
         if self.done.is_some() {
             drop(self.begin_close());
         }
+    }
+}
+
+/// Keeps night mode's filter in step with what was asked, under the same conditions as the
+/// listening filter: only while a file plays, never under passthrough.
+#[derive(Default)]
+struct Night {
+    wanted: bool,
+    on: bool,
+    refused: bool,
+}
+
+impl Night {
+    fn lift(&mut self, client: &Client) {
+        if self.on {
+            let args = [
+                "af".into(),
+                "remove".into(),
+                crate::options::NIGHT_LABEL.into(),
+            ];
+            let _ = client.command_tagged(&args, NIGHT_REPLY);
+            self.on = false;
+        }
+    }
+
+    fn sync(&mut self, client: &Client, ear: &Ear) {
+        let wanted = self.wanted && ear.playing && !ear.passthrough && !self.refused;
+        if wanted == self.on {
+            return;
+        }
+        let args = if wanted {
+            [
+                "af".into(),
+                "add".into(),
+                crate::options::NIGHT_FILTER.into(),
+            ]
+        } else {
+            [
+                "af".into(),
+                "remove".into(),
+                crate::options::NIGHT_LABEL.into(),
+            ]
+        };
+        self.on = client.command_tagged(&args, NIGHT_REPLY).is_ok() && wanted;
     }
 }
 
@@ -430,6 +482,7 @@ fn run(
         let mut seeking = false;
         let mut batch = std::collections::VecDeque::new();
         let mut ear = Ear::new(&options);
+        let mut night = Night::default();
         while !stopping.load(Ordering::Acquire) {
             if !pending {
                 let next = if let Some((name, value)) = batch.pop_front() {
@@ -444,6 +497,7 @@ fn run(
                         if loading {
                             ear.playing = false;
                             ear.sync(&client, &updates);
+                            night.sync(&client, &ear);
                         }
                         Some(client.command(&args))
                     }
@@ -457,6 +511,7 @@ fn run(
                         {
                             ear.passthrough = !codecs.is_empty();
                             ear.sync(&client, &updates);
+                            night.sync(&client, &ear);
                             ear.explain(&updates);
                         }
                         Some(client.set(&name, &mut value))
@@ -465,9 +520,18 @@ fn run(
                         batch.extend(values);
                         continue;
                     }
+                    Some(Request::Night(wanted)) => {
+                        night.wanted = wanted;
+                        night.sync(&client, &ear);
+                        continue;
+                    }
                     Some(Request::Listen(wanted)) => {
                         ear.wanted = wanted;
+                        // Filters run in the order added: the party hears the film as it is,
+                        // so night mode is taken off and put back after the listener.
+                        night.lift(&client);
                         ear.sync(&client, &updates);
+                        night.sync(&client, &ear);
                         ear.explain(&updates);
                         continue;
                     }
@@ -492,16 +556,22 @@ fn run(
             let received = client.receive(&mut properties);
             let subtitle_reply = received.reply && received.tag == SUBTITLE_REPLY;
             let sound_reply = received.reply && received.tag == SOUND_REPLY;
-            if received.reply && !subtitle_reply && !sound_reply {
+            let night_reply = received.reply && received.tag == NIGHT_REPLY;
+            if received.reply && !subtitle_reply && !sound_reply && !night_reply {
                 pending = false;
             }
             for event in received.events {
                 if event == PlayerEvent::PlaybackRestart {
                     ear.playing = true;
                     ear.sync(&client, &updates);
+                    night.sync(&client, &ear);
                 }
                 let _ = updates.send(match event {
                     PlayerEvent::Error(_) if subtitle_reply => PlayerEvent::SubtitleFailed,
+                    PlayerEvent::Error(_) if night_reply => {
+                        night.refused = true;
+                        continue;
+                    }
                     PlayerEvent::Error(_) if sound_reply => {
                         if ear.on {
                             ear.refuse(&updates);
@@ -536,9 +606,12 @@ pub const EXTRA_OPTIONS: &[&str] = &[
     "audio-files",
     "cache-pause-wait",
     "correct-downscaling",
+    "cscale",
+    "deband",
     "demuxer-max-bytes",
     "dither",
     "dscale",
+    "gpu-shader-cache-dir",
     "hdr-compute-peak",
     "http-proxy",
     "hwdec",

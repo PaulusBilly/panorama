@@ -61,10 +61,14 @@ impl ProgressSink for CoreProgress {
     fn send(&self, event: Progress) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             // Kept locally whether or not anyone is signed in: the next resume opens it again.
-            if let Progress::Begin(selection, _) = &event
-                && let Some(source) = super::selection::LastSource::of(selection)
-            {
-                self.services.remember_source(&selection.video_id, &source);
+            if let Progress::Begin(selection, _) = &event {
+                let previous = self.services.last_source(&selection.video_id);
+                let now = crate::services::now_ms();
+                if let Some(source) =
+                    super::selection::LastSource::with_link(selection, previous.as_ref(), now)
+                {
+                    self.services.remember_source(&selection.video_id, &source);
+                }
             }
             let Some(session) = &self.services.session else {
                 return;

@@ -227,6 +227,7 @@ mod platform {
                 name: String::from_utf16_lossy(&name[..end]).trim().to_owned(),
                 driver: driver(&adapter),
                 shared_limit: Some(description.SharedSystemMemory as u64),
+                dedicated: Some(description.DedicatedVideoMemory as u64),
                 software: description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0,
                 old: direct3d
                     .as_ref()

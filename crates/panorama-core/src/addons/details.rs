@@ -4,8 +4,8 @@ use stremio_core::types::addon::{ResourcePath, ResourceResponse};
 
 use super::{
     AddonClient, AddonKey, DetailsStream, FailureKind, FilmDetails, Kind, ResourceEvent,
-    StreamGroup, StreamState, StreamsEvent, StreamsStream, SubtitleSource, delivery, sanitize,
-    supports,
+    StreamGroup, StreamState, StreamsEvent, StreamsStream, SubtitleSource, VideoFile, delivery,
+    sanitize, supports,
 };
 use crate::{store::Key, stremio::Descriptor};
 use std::{sync::Arc, time::Duration};
@@ -196,6 +196,32 @@ impl AddonClient {
             return vec![];
         }
         let path = ResourcePath::without_extra("subtitles", kind.stremio(), video_id);
+        self.subtitles_at(addons, path).await
+    }
+
+    /// Subtitle files for the file that plays, as Stremio asks once a video has loaded: with
+    /// its OpenSubtitles hash, size and name, so a subtitle addon can answer with files made
+    /// for this very release, which are already in sync. Nothing is asked when `file` names
+    /// nothing.
+    pub async fn subtitles_for(
+        &self,
+        addons: &[Descriptor],
+        kind: Kind,
+        video_id: &str,
+        file: &VideoFile,
+    ) -> Vec<SubtitleSource> {
+        if !sanitize::valid_id(video_id) {
+            return vec![];
+        }
+        let extra = file.extra();
+        if extra.is_empty() {
+            return vec![];
+        }
+        let path = ResourcePath::with_extra("subtitles", kind.stremio(), video_id, &extra);
+        self.subtitles_at(addons, path).await
+    }
+
+    async fn subtitles_at(&self, addons: &[Descriptor], path: ResourcePath) -> Vec<SubtitleSource> {
         let plan = self
             .installations(addons)
             .filter(|addon| supports(addon, &path, false))

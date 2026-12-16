@@ -14,6 +14,11 @@ use std::time::Duration;
 const COUNTDOWN: Duration = Duration::from_secs(10);
 /// Shorter videos are not offered early, so a brief episode is not covered for its whole length.
 const OFFER_FROM_SECS: f64 = 120.0;
+/// Episodes started on their own, with no input since, before the next one waits to be asked
+/// for; as Nuvio, so a sleeping viewer doesn't stream all night on the shared account.
+const ASK_AFTER: u8 = 3;
+/// How long "Still watching?" waits before the player closes.
+const ASK_FOR: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum UpNext {
@@ -21,8 +26,34 @@ pub(super) enum UpNext {
     Hidden,
     Offered,
     Counting(Instant),
+    /// "Still watching?" in place of the countdown, since when.
+    Asking(Instant),
     /// Cancelled, until the viewer seeks back out of the closing stretch.
     Dismissed,
+}
+
+/// Episodes that started on their own with no input since.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Streak {
+    count: u8,
+    /// When the last of them started.
+    at: Option<Instant>,
+}
+
+impl Streak {
+    /// The countdown started the next episode; `input` is the viewer's last.
+    fn autoplayed(&mut self, input: Instant, now: Instant) {
+        self.count = match self.at {
+            Some(at) if input <= at => self.count.saturating_add(1),
+            _ => 1,
+        };
+        self.at = Some(now);
+    }
+
+    /// Whether to ask before starting another.
+    fn ask(self, input: Instant) -> bool {
+        self.count >= ASK_AFTER && self.at.is_some_and(|at| input <= at)
+    }
 }
 
 impl UpNext {
@@ -43,7 +74,7 @@ impl UpNext {
         });
         match self {
             Self::Dismissed if ended || closing => self,
-            Self::Counting(_) if ended => self,
+            Self::Counting(_) | Self::Asking(_) if ended => self,
             _ if ended => Self::Counting(now),
             _ if closing => Self::Offered,
             _ => Self::Hidden,
@@ -52,8 +83,13 @@ impl UpNext {
 
     fn seconds_left(self, now: Instant) -> Option<u64> {
         match self {
-            Self::Counting(since) => {
-                let left = COUNTDOWN.saturating_sub(now.saturating_duration_since(since));
+            Self::Counting(since) | Self::Asking(since) => {
+                let length = if let Self::Asking(_) = self {
+                    ASK_FOR
+                } else {
+                    COUNTDOWN
+                };
+                let left = length.saturating_sub(now.saturating_duration_since(since));
                 Some(left.as_secs_f32().ceil() as u64)
             }
             _ => None,
@@ -72,14 +108,34 @@ impl Player {
         let (time, duration) = (self.model.time, self.model.duration);
         let left = time.zip(duration).map(|(time, duration)| duration - time);
         let ended = self.model.status == Status::Ended;
+        let was = self.up_next;
         self.up_next = self
             .up_next
             .advance(left, duration, ended, now, self.controls);
-        if let UpNext::Counting(_) = self.up_next {
+        if was == UpNext::Hidden && self.up_next != UpNext::Hidden {
+            self.prefetch_next(cx);
+        }
+        if let UpNext::Counting(since) = self.up_next
+            && !matches!(was, UpNext::Counting(_))
+            && self.streak.ask(self.chrome.last_input())
+        {
+            self.up_next = UpNext::Asking(since);
+        }
+        if let UpNext::Counting(_) | UpNext::Asking(_) = self.up_next {
             if self.up_next.seconds_left(now) == Some(0) {
-                cx.on_next_frame(window, |player, _, cx| {
-                    if player.counting_down() && player.model.status == Status::Ended {
-                        player.play_next(cx);
+                cx.on_next_frame(window, |player, window, cx| {
+                    if player.model.status != Status::Ended {
+                        return;
+                    }
+                    match player.up_next {
+                        UpNext::Counting(_) => {
+                            player
+                                .streak
+                                .autoplayed(player.chrome.last_input(), Instant::now());
+                            player.play_next(cx);
+                        }
+                        UpNext::Asking(_) => player.close(window, cx),
+                        _ => {}
                     }
                 });
             } else {
@@ -89,8 +145,19 @@ impl Player {
         }
     }
 
+    /// Look up the next episode's sources while the card shows, so its play joins them.
+    fn prefetch_next(&self, cx: &mut Context<Self>) {
+        let (Some(next), Some(selection)) = (&self.next, self.selection(cx)) else {
+            return;
+        };
+        let (kind, id) = (selection.film.kind, next.id.clone());
+        self.state
+            .update(cx, |state, cx| state.prefetch_episode(kind, &id, cx));
+    }
+
+    /// The card speaks for the end: counting down, or asking whether anyone watches.
     pub(super) fn counting_down(&self) -> bool {
-        matches!(self.up_next, UpNext::Counting(_))
+        matches!(self.up_next, UpNext::Counting(_) | UpNext::Asking(_))
     }
 
     pub(super) fn play_next(&mut self, cx: &mut Context<Self>) {
@@ -126,10 +193,18 @@ impl Player {
         self.up_next = UpNext::Hidden;
         self.late_subtitles = None;
         self.subtitle_queue.clear();
+        self.match_hold = false;
+        self.subtitle_match = None;
         self.subtitle_wait = None;
         self.subtitles_expected = 0;
         self.model.apply(HostEvent::Resolving);
         cx.notify();
+    }
+
+    /// "Keep watching": someone is there, so the count starts over.
+    fn keep_watching(&mut self, cx: &mut Context<Self>) {
+        self.streak = Streak::default();
+        self.play_next(cx);
     }
 
     pub(super) fn dismiss_up_next(&mut self, cx: &mut Context<Self>) {
@@ -138,12 +213,21 @@ impl Player {
     }
 
     pub(super) fn up_next_card(&self, theme: Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let shown = matches!(self.up_next, UpNext::Offered | UpNext::Counting(_))
-            && self.up_next_allowed(cx);
+        let shown = matches!(
+            self.up_next,
+            UpNext::Offered | UpNext::Counting(_) | UpNext::Asking(_)
+        ) && self.up_next_allowed(cx);
         let next = self.next.as_ref().filter(|_| shown)?;
-        let heading = match self.up_next.seconds_left(Instant::now()) {
-            Some(seconds) => format!("Next episode in {seconds}"),
-            None => "Next episode".to_owned(),
+        let asking = matches!(self.up_next, UpNext::Asking(_));
+        let heading = match (asking, self.up_next.seconds_left(Instant::now())) {
+            (true, Some(seconds)) => format!("Still watching? Closing in {seconds}"),
+            (false, Some(seconds)) => format!("Next episode in {seconds}"),
+            _ => "Next episode".to_owned(),
+        };
+        let (play, stop) = if asking {
+            ("Keep watching", "Close")
+        } else {
+            ("Play now", "Cancel")
         };
         Some(
             div()
@@ -178,18 +262,24 @@ impl Player {
                         .mt(px(16.0))
                         .flex()
                         .gap(px(8.0))
-                        .child(
-                            Button::primary("up-next-play", "Play now")
-                                .compact()
-                                .on_click(cx.listener(|player, _, _, cx| player.play_next(cx))),
-                        )
-                        .child(
-                            Button::glass("up-next-cancel", "Cancel")
-                                .compact()
-                                .on_click(
-                                    cx.listener(|player, _, _, cx| player.dismiss_up_next(cx)),
-                                ),
-                        ),
+                        .child(Button::primary("up-next-play", play).compact().on_click(
+                            cx.listener(move |player, _, _, cx| {
+                                if asking {
+                                    player.keep_watching(cx);
+                                } else {
+                                    player.play_next(cx);
+                                }
+                            }),
+                        ))
+                        .child(Button::glass("up-next-cancel", stop).compact().on_click(
+                            cx.listener(move |player, _, window, cx| {
+                                if asking {
+                                    player.close(window, cx);
+                                } else {
+                                    player.dismiss_up_next(cx);
+                                }
+                            }),
+                        )),
                 ),
         )
     }
@@ -279,5 +369,34 @@ mod tests {
         );
         assert_eq!(counting.seconds_left(now + COUNTDOWN), Some(0));
         assert_eq!(UpNext::Offered.seconds_left(now), None);
+    }
+
+    #[test]
+    fn three_unattended_episodes_ask_before_a_fourth() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut streak = Streak::default();
+        let input = start;
+        for episode in 1..=3 {
+            assert!(!streak.ask(input), "asked before episode {episode}");
+            streak.autoplayed(input, at(episode * 1000));
+        }
+        assert!(streak.ask(input));
+        // Any input since the last start means someone is there.
+        assert!(!streak.ask(at(3500)));
+        streak.autoplayed(at(3500), at(4000));
+        assert!(!streak.ask(at(3500)), "input restarts the count");
+    }
+
+    #[test]
+    fn asking_holds_at_the_end_and_waits_a_minute() {
+        let now = Instant::now();
+        let asking = UpNext::Asking(now);
+        assert_eq!(
+            asking.advance(Some(0.0), LONG, true, now, Default::default()),
+            asking
+        );
+        assert_eq!(asking.seconds_left(now), Some(60));
+        assert_eq!(asking.seconds_left(now + ASK_FOR), Some(0));
     }
 }

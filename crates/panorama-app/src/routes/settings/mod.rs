@@ -95,6 +95,8 @@ enum Action {
     TorrentCache(u64),
     Profile(TorrentProfile),
     Discord,
+    /// Make `stremio://` and `magnet:` links open here, or give them back.
+    OpenLinks,
     Expand(&'static str),
     Cache(u64),
     Choose,
@@ -118,6 +120,14 @@ enum Action {
     Updates,
 }
 
+/// Whether `stremio://` and `magnet:` links open in Panorama, as the system last said.
+#[derive(Default, Clone)]
+pub(super) struct LinksRow {
+    pub(super) on: bool,
+    pub(super) busy: bool,
+    pub(super) error: Option<String>,
+}
+
 #[derive(Default)]
 enum Speed {
     #[default]
@@ -136,6 +146,7 @@ pub(super) struct Page {
     focus: HashMap<gpui::SharedString, FocusHandle>,
     expanded: Option<&'static str>,
     discord: Option<prefs::DiscordView>,
+    links: LinksRow,
     services: Option<Arc<Services>>,
     settings: Settings,
     player: prefs::Loaded,
@@ -182,6 +193,7 @@ impl Page {
             focus: Default::default(),
             expanded: None,
             discord: None,
+            links: LinksRow::default(),
             services: None,
             settings: Default::default(),
             player: Default::default(),
@@ -220,12 +232,14 @@ impl Page {
                 prefs::DiscordPort::settings(&*services).map(prefs::DiscordView::from_settings),
                 prefs::load(services.store.as_deref()),
                 services.store.is_some() && services.data_dir.join("playback.log").is_file(),
+                crate::link_handler::opens_links(),
             )
         });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |page, cx| {
-                if let Ok((settings, discord, player, log)) = result {
+                if let Ok((settings, discord, player, log, links)) = result {
+                    page.links.on = links;
                     page.settings = settings;
                     page.discord = discord;
                     page.player = player;
@@ -423,6 +437,33 @@ impl Page {
                         if let Some(d) = &page.discord {
                             page.discord = Some(d.finished(result));
                         }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            Action::OpenLinks => {
+                if self.links.busy {
+                    return;
+                }
+                self.links.busy = true;
+                self.links.error = None;
+                let on = !self.links.on;
+                let data_dir = services.data_dir.clone();
+                let job = services.runtime.spawn_blocking(move || {
+                    let result = crate::link_handler::set_opens_links(on, &data_dir);
+                    (crate::link_handler::opens_links(), result.err())
+                });
+                cx.spawn(async move |this, cx| {
+                    let (on, error) = job
+                        .await
+                        .unwrap_or((!on, Some("Panorama couldn't change this".into())));
+                    let _ = this.update(cx, |page, cx| {
+                        page.links = LinksRow {
+                            on,
+                            busy: false,
+                            error,
+                        };
                         cx.notify();
                     });
                 })

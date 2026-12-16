@@ -157,7 +157,7 @@ fn unplayable_rows_are_disabled_unless_current() {
     assert!(rows[2].disabled);
     assert_eq!(
         rows[2].description.as_deref(),
-        Some("Not playable in Panorama")
+        Some("A YouTube video Panorama can’t play")
     );
     assert_eq!(content.enabled(), [true, true, false]);
     assert_eq!(content.selected(), Some(0));

@@ -40,8 +40,12 @@ fn main() -> ExitCode {
     );
     let initial = runtime.block_on(host.start());
     let locked = matches!(initial, Err(StartupError::Locked));
+    let opened = args
+        .party_join
+        .clone()
+        .or_else(|| args.opened.as_ref().map(|opened| opened.link().to_owned()));
     if locked
-        && let Some(link) = &args.party_join
+        && let Some(link) = &opened
         && host
             .data_dir()
             .is_some_and(|dir| party::handoff::deliver(&dir, link).is_ok())

@@ -58,6 +58,8 @@ pub enum Command {
     Listen(bool),
     /// Audio and video output properties (`audio-device`, `audio-channels`, ...).
     Output(Vec<(&'static str, String)>),
+    /// Night mode and volume boost.
+    Sound(super::output::Sound),
     Stop,
     Attach(mpsc::UnboundedSender<HostEvent>),
     Shutdown(tokio::sync::oneshot::Sender<()>),
@@ -196,6 +198,7 @@ struct Runner {
     /// The latest subtitle and output settings, replayed onto every new player.
     subtitles: Option<SubtitleSetup>,
     output: Option<Vec<(&'static str, String)>>,
+    sound: super::output::Sound,
     /// The addons' subtitle files for this film.
     addon_subtitles: Vec<panorama_core::addons::SubtitleSource>,
     reports: (Reports, Kind),
@@ -237,6 +240,7 @@ impl Runner {
             fallbacks: 0,
             party: None,
             listen: false,
+            sound: Default::default(),
             fallback_due: None,
             watch: Watch::default(),
             recovery: Recovery::default(),
@@ -399,6 +403,9 @@ impl Runner {
         if self.background {
             let _ = active.command(&Command::Background(true));
         }
+        if self.sound != Default::default() {
+            let _ = active.command(&Command::Sound(self.sound));
+        }
         if self.listen {
             let _ = active.command(&Command::Listen(true));
         }
@@ -432,6 +439,12 @@ impl Runner {
                 self.subtitles = Some((*setup).clone());
                 if let Some(active) = &mut self.active {
                     let _ = active.command(&Command::Subtitles(setup));
+                }
+            }
+            Command::Sound(sound) => {
+                self.sound = sound;
+                if let Some(active) = &mut self.active {
+                    let _ = active.command(&Command::Sound(sound));
                 }
             }
             Command::Output(properties) => {

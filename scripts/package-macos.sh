@@ -48,6 +48,13 @@ cat > "$app/Contents/Info.plist" <<EOF
       <key>CFBundleURLSchemes</key>
       <array><string>panorama</string></array>
     </dict>
+    <dict>
+      <key>CFBundleURLName</key><string>Stremio addon or magnet link</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>CFBundleURLSchemes</key>
+      <array><string>stremio</string><string>magnet</string></array>
+    </dict>
   </array>
 </dict>
 </plist>

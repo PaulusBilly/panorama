@@ -45,6 +45,8 @@ pub struct AppState {
     pub installed: Vec<Descriptor>,
     /// The session has said who is signed in, so a signed-out account is not just unread.
     pub account_known: bool,
+    /// An addon link opened from outside, for the Addons screen to preview when it opens.
+    pub addon_link: Option<String>,
     /// Live services, absent after a startup failure.
     pub services: Option<Arc<Services>>,
     /// Startup failure shown with Reload Panorama.
@@ -235,6 +237,7 @@ impl AppState {
             account: Account::SignedOut,
             installed: vec![],
             account_known: false,
+            addon_link: None,
             services,
             runtime_error,
             runtime_problem: None,

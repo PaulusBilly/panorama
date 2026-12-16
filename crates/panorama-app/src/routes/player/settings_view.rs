@@ -124,6 +124,37 @@ impl Player {
                 cx,
             ))
             .child(self.audio_delay_row(theme, keyboard, window, cx))
+            // The receiver decodes passthrough audio, so neither can reach it.
+            .when(!passthrough, |body| {
+                body.child(self.checkbox(
+                    "settings-night",
+                    slot::NIGHT,
+                    "Night mode",
+                    self.ui.output.sound.night,
+                    !self.ui.loaded,
+                    theme,
+                    keyboard,
+                    window,
+                    |player, cx| player.toggle_night(cx),
+                    cx,
+                ))
+                .child(helper_line("Quiet dialogue louder, loud scenes softer."))
+                .child(self.checkbox(
+                    "settings-boost",
+                    slot::BOOST,
+                    "Volume boost",
+                    self.ui.output.sound.boost,
+                    !self.ui.loaded,
+                    theme,
+                    keyboard,
+                    window,
+                    |player, cx| player.toggle_boost(cx),
+                    cx,
+                ))
+                .child(helper_line(
+                    "Full volume plays at 150%. Loud scenes may distort.",
+                ))
+            })
             .when(available, |body| {
                 body.child(self.checkbox(
                     "settings-passthrough",

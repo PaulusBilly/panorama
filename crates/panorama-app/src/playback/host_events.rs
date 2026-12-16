@@ -62,6 +62,31 @@ impl Runner {
         self.presence();
     }
 
+    /// Tell the player what file plays, read through the local proxy when the addon didn't
+    /// say: subtitle addons answer with files made for it.
+    fn describe_file(&self) {
+        // Always told, even knowing nothing: the player's subtitles wait for this.
+        let hints = self
+            .selection
+            .as_ref()
+            .and_then(PlaybackSelection::selected)
+            .map(crate::playback::file_info::hints)
+            .unwrap_or_default();
+        let url = self
+            .active
+            .as_ref()
+            .and_then(|active| active.local_stream())
+            .map(str::to_owned);
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            let file = match url {
+                Some(url) => crate::playback::file_info::read(&url, hints).await,
+                None => hints,
+            };
+            let _ = events.unbounded_send(HostEvent::File(file));
+        });
+    }
+
     pub(super) async fn sample(&mut self, seek: bool) {
         let Some(selection) = &self.selection else {
             return;
@@ -201,6 +226,7 @@ impl Runner {
                 if let Some(active) = &self.active {
                     active.played();
                 }
+                self.describe_file();
             }
             if time || pause {
                 self.sample(false).await;

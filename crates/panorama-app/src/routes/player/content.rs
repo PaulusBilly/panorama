@@ -323,7 +323,10 @@ fn source_row(group: usize, index: usize, stream: &StreamSource, current: Source
                 (description, seeders) => description.or(seeders),
             }
         } else {
-            Some("Not playable in Panorama".into())
+            Some(format!(
+                "{} Panorama can’t play",
+                source::unsupported_kind(stream)
+            ))
         },
         label,
         tags,

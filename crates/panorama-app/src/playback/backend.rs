@@ -305,8 +305,12 @@ impl NativeBackend {
                             .map_err(media_error)?;
                         (session.url.clone(), Transport::Http(session))
                     }
-                    ResolvedSource::Torrent(source) => {
+                    ResolvedSource::Torrent(torrent) => {
                         record.transport(Reported::Torrent);
+                        let source = match source::episode(&selection) {
+                            Some((season, number)) => torrent.for_episode(season, number),
+                            None => torrent,
+                        };
                         let options = settings.torrent_options(&cache_dir);
                         let engine = {
                             let mut slot = self.torrent.lock().await;
@@ -338,6 +342,14 @@ impl NativeBackend {
             .await
             .ok()
             .and_then(Result::ok);
+            let shaders = services.data_dir.join("cache").join("shaders");
+            let shaders = tokio::task::spawn_blocking(move || {
+                std::fs::create_dir_all(&shaders).map(|()| shaders)
+            })
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .filter(|dir| dir.is_absolute());
             let output = tokio::task::spawn_blocking({
                 let services = services.clone();
                 move || super::prefs::load(services.store.as_deref()).output.video
@@ -352,10 +364,14 @@ impl NativeBackend {
                     ..setup
                 },
                 light,
+                fine: services.performance.fine(),
                 video_buffer: services.performance.decision().video_buffer(),
+                volume: 100,
+                sound: Default::default(),
                 services: self.services.clone(),
                 device: settings.device,
                 fonts,
+                shaders,
                 url,
                 transport,
                 player: None,

@@ -10,6 +10,8 @@ mod search;
 mod transport;
 mod types;
 
+/// The core's parsed stream target, for matching on what a stream plays from.
+pub use stremio_core::types::resource::StreamSource as CoreSource;
 pub use transport::{AddonTransport, CoreAddonTransport, TransportResponse};
 pub use types::*;
 

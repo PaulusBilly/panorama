@@ -591,3 +591,87 @@ async fn malformed_and_stalled_addons_fail_alone() {
     }
     assert!(matches!(states[4], StreamState::Ready(sources) if sources.len() == 1));
 }
+
+#[tokio::test(start_paused = true)]
+async fn matched_subtitles_tell_the_addon_the_files_hash_size_and_name() {
+    let fake = Fake::default();
+    let client = client(&fake).await;
+    let addons = [addon(
+        "open.test",
+        "open.id",
+        json!([]),
+        json!(["subtitles"]),
+        json!(["tt"]),
+    )];
+    fake.set(
+        "open.test",
+        "subtitles",
+        "tt1",
+        Reply::json(json!({"subtitles":[{"id":"1","lang":"eng","url":"https://subs.test/1.srt"}]})),
+    );
+    let file = VideoFile {
+        hash: Some("8e245d9679d31e12".into()),
+        size: Some(12_909_756),
+        filename: Some("Film.2024.1080p.mkv".into()),
+    };
+    let found = client
+        .subtitles_for(&addons, Kind::Movie, "tt1", &file)
+        .await;
+    assert_eq!(found.len(), 1);
+    let calls = fake.calls.lock().unwrap().clone();
+    let extra: Vec<_> = calls[0]
+        .1
+        .extra
+        .iter()
+        .map(|extra| (extra.name.as_str(), extra.value.as_str()))
+        .collect();
+    assert_eq!(
+        extra,
+        [
+            ("videoHash", "8e245d9679d31e12"),
+            ("videoSize", "12909756"),
+            ("filename", "Film.2024.1080p.mkv"),
+        ]
+    );
+    // A file that names nothing asks nothing; a bad hash or a path is left out.
+    fake.calls.lock().unwrap().clear();
+    let empty = client
+        .subtitles_for(&addons, Kind::Movie, "tt1", &VideoFile::default())
+        .await;
+    assert!(empty.is_empty() && fake.calls.lock().unwrap().is_empty());
+    let odd = VideoFile {
+        hash: Some("not-a-hash".into()),
+        size: None,
+        filename: Some("../etc/passwd".into()),
+    };
+    assert!(odd.extra().is_empty());
+}
+
+#[test]
+fn the_opensubtitles_hash_sums_the_size_and_both_ends() {
+    let zeros = vec![0u8; HASH_CHUNK];
+    assert_eq!(
+        opensubtitles_hash(131_072, &zeros, &zeros).as_deref(),
+        Some("0000000000020000")
+    );
+    let mut head = zeros.clone();
+    head[0] = 1;
+    let mut tail = zeros.clone();
+    tail[8] = 2;
+    assert_eq!(
+        opensubtitles_hash(131_072, &head, &tail).as_deref(),
+        Some("0000000000020003")
+    );
+    // Words wrap rather than overflow.
+    let ones = vec![0xffu8; HASH_CHUNK];
+    let words = (HASH_CHUNK / 8) as u64;
+    let expected = 131_072u64
+        .wrapping_add(u64::MAX.wrapping_mul(words))
+        .wrapping_add(u64::MAX.wrapping_mul(words));
+    assert_eq!(
+        opensubtitles_hash(131_072, &ones, &ones),
+        Some(format!("{expected:016x}"))
+    );
+    assert_eq!(opensubtitles_hash(1000, &zeros, &zeros), None);
+    assert_eq!(opensubtitles_hash(131_072, &zeros[..10], &zeros), None);
+}

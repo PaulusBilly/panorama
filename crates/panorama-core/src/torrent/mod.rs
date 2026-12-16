@@ -2,6 +2,7 @@
 mod cache;
 mod directory;
 mod engine;
+mod files;
 mod opening;
 mod runtime;
 mod server;

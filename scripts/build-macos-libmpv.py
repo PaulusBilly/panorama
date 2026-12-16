@@ -109,6 +109,9 @@ cmake('freetype', ['-DFT_DISABLE_ZLIB=ON', '-DFT_DISABLE_BZIP2=ON', '-DFT_DISABL
 meson('harfbuzz', ['-Dglib=disabled', '-Dgobject=disabled', '-Dcairo=disabled',
                   '-Dicu=disabled', '-Dfreetype=disabled', '-Dtests=disabled', '-Ddocs=disabled', '-Dutilities=disabled'])
 meson('fribidi', ['-Ddocs=false', '-Dbin=false', '-Dtests=false'])
+# mpv guesses a subtitle file's encoding with uchardet; without it, a CP1251 or GBK
+# .srt is read as Latin-1 and shows as garbage.
+cmake('uchardet', ['-DBUILD_BINARY=OFF', '-DCMAKE_POLICY_VERSION_MINIMUM=3.5'])
 meson('libass', ['-Dfontconfig=disabled', '-Dcoretext=enabled', '-Dtest=disabled'])
 meson('dav1d', ['-Denable_tools=false', '-Denable_tests=false'])
 shutil.copytree(paths['fast-float'] / 'include', paths['libplacebo'] / '3rdparty/fast_float/include', dirs_exist_ok=True)
@@ -160,12 +163,15 @@ if not audio_applied.exists():
     audio_applied.write_text(audio_digest)
     (builds / 'mpv' / '.installed').unlink(missing_ok=True)
 meson('mpv', ['-Dauto_features=disabled', '-Ddefault_library=shared', '-Dprefer_static=true',
-              '-Db_lundef=true', "-Dobjc_link_args=['-lc++', '-framework', 'Metal', '-framework', 'IOSurface']", '-Dlibmpv=true', '-Dcplayer=false', '-Dgl=enabled', '-Dgl-cocoa=enabled',
+              '-Db_lundef=true', "-Dobjc_link_args=['-lc++', '-liconv', '-framework', 'Metal', '-framework', 'IOSurface']", '-Dlibmpv=true', '-Dcplayer=false', '-Dgl=enabled', '-Dgl-cocoa=enabled',
               '-Dplain-gl=enabled', '-Dvulkan=enabled', '-Dvideotoolbox-gl=enabled',
               '-Dvideotoolbox-pl=enabled', '-Dcoreaudio=enabled',
               # Matroska compresses subtitle tracks with zlib (most PGS); without it mpv
               # lists those tracks but skips every packet, so they never show.
               '-Dzlib=enabled',
+              # uchardet names a subtitle file's encoding and iconv converts it; macOS keeps iconv in
+              # its own libiconv, hence `-liconv` in the link arguments above.
+              '-Duchardet=enabled', '-Diconv=enabled',
               '-Dcocoa=enabled', '-Dswift-build=disabled'])
 licenses = prefix / 'licenses'
 licenses.mkdir(exist_ok=True)

@@ -31,6 +31,8 @@ pub mod join_party;
 #[allow(unsafe_code)]
 pub mod link_handler;
 pub mod login;
+pub mod media_session;
+pub mod opened_link;
 pub mod party;
 pub mod party_lobby;
 pub mod party_prompt;

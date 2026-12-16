@@ -6,6 +6,7 @@ mod edit;
 mod input;
 pub mod keyboard;
 mod measure;
+mod media;
 mod overlays;
 pub mod panel;
 mod panel_motion;
@@ -21,6 +22,7 @@ mod prefs_ui;
 mod range;
 mod range_view;
 mod settings_view;
+mod skip;
 #[cfg(test)]
 mod sound_tests;
 mod stepper_view;
@@ -100,6 +102,7 @@ pub struct Player {
     controls: crate::playback::controls::Controls,
     audio_delay_ms: i32,
     up_next: up_next::UpNext,
+    streak: up_next::Streak,
     party: party::PartyTap,
     surface_shown: bool,
     awake: crate::awake::Awake,
@@ -156,6 +159,11 @@ pub struct Player {
     subtitle_wait: Option<usize>,
     /// External tracks mpv will have once every file sent so far loaded or failed.
     subtitles_expected: usize,
+    /// The queue waits for the addons' answer about this very file, so a subtitle made for the
+    /// release wins the auto-pick; cleared by that answer or after `MATCH_WAIT`.
+    match_hold: bool,
+    subtitle_match: Option<Task<()>>,
+    media: media::Media,
     bounds: Option<Subscription>,
     activation: Option<Subscription>,
     visibility: Option<Subscription>,
@@ -239,6 +247,7 @@ impl Player {
             controls: Default::default(),
             audio_delay_ms: 0,
             up_next: Default::default(),
+            streak: Default::default(),
             party: Default::default(),
             surface_shown: false,
             awake: Default::default(),
@@ -289,6 +298,9 @@ impl Player {
             subtitle_queue: vec![],
             subtitle_wait: None,
             subtitles_expected: 0,
+            match_hold: false,
+            subtitle_match: None,
+            media: Default::default(),
             bounds: None,
             activation: None,
             visibility: None,
@@ -450,6 +462,9 @@ impl Player {
                     | PlayerEvent::PlaybackRestart
             )
         );
+        if let HostEvent::File(file) = &event {
+            self.match_subtitles(file.clone(), cx);
+        }
         let sound = party::sound_of(&event);
         self.model.apply(event);
         self.sync_reconnect(cx);
@@ -509,6 +524,7 @@ impl Player {
         self.tap_party(changed, cx);
         self.heard(sound, cx);
         self.sync_shell(cx);
+        self.sync_media();
         if !quiet_sample {
             cx.notify();
         }
@@ -685,6 +701,7 @@ impl Player {
             }));
             return;
         }
+        self.open_media(window, cx);
         if let Some(mut receiver) = receiver {
             self.events = Some(cx.spawn(async move |entity, cx| {
                 while let Some(event) = receiver.next().await {
@@ -697,6 +714,14 @@ impl Player {
                 }
             }));
         }
+        // Real addons can match subtitles to the file once it plays; fixtures have none.
+        self.match_hold = !self.args.fixtures
+            && self
+                .state
+                .read(cx)
+                .services
+                .as_ref()
+                .is_some_and(|services| services.addons.is_some());
         if let Some(lookup) = selection.late_subtitles.clone() {
             self.late_subtitles = Some(cx.spawn(async move |entity, cx| {
                 let files = lookup.await;
@@ -889,6 +914,7 @@ impl Player {
         self.ui.select = None;
         self.ui.color_open = false;
         self.send(Command::Stop, cx);
+        self.close_media();
         self.awake.set(false);
         #[cfg(any(windows, target_os = "macos"))]
         if let Some(surface) = self.surface.take() {
@@ -908,7 +934,7 @@ impl Player {
         self.surface_shown = false;
     }
 
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let asked = self
             .shell
             .update(cx, |shell, cx| shell.ask_before_closing_film(window, cx))

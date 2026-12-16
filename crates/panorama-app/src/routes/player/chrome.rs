@@ -43,6 +43,8 @@ pub struct Shown {
 #[derive(Clone, Copy, Debug)]
 pub struct Chrome {
     activity: Instant,
+    /// The viewer's own last input; `activity` also restarts when a pin releases.
+    input: Instant,
     pinned: bool,
 }
 
@@ -51,6 +53,7 @@ impl Chrome {
     pub fn new(now: Instant) -> Self {
         Self {
             activity: now,
+            input: now,
             pinned: false,
         }
     }
@@ -58,6 +61,12 @@ impl Chrome {
     /// A pointer move or press, a shortcut, or a fullscreen change restarts the timer.
     pub fn activity(&mut self, now: Instant) {
         self.activity = now;
+        self.input = now;
+    }
+
+    /// When the viewer last moved, pressed or typed.
+    pub fn last_input(&self) -> Instant {
+        self.input
     }
 
     fn pinned(inputs: Inputs) -> bool {

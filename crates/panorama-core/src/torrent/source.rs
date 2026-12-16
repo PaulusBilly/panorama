@@ -7,11 +7,62 @@ pub struct TorrentSource {
     pub(super) hash: String,
     pub(super) file_idx: Option<usize>,
     pub(super) dht: bool,
+    /// The addon's `fileMustInclude` regular expressions, for a torrent without `fileIdx`.
+    pub(super) file_must_include: Vec<String>,
+    /// Season and episode being played, to find the episode in a season pack.
+    pub(super) episode: Option<(u32, u32)>,
     magnet: String,
     trackers: usize,
 }
 
+/// Most `fileMustInclude` patterns read, and the longest one.
+const MAX_PATTERNS: usize = 8;
+const MAX_PATTERN_CHARS: usize = 512;
+
 impl TorrentSource {
+    /// A `magnet:` link, as some addons send in a stream's `url`. Its trackers are kept, and
+    /// DHT stays on as it would in any torrent client.
+    pub fn from_magnet(uri: &str) -> Result<Self, TorrentError> {
+        let url = url::Url::parse(uri).map_err(|_| TorrentError::InvalidSource)?;
+        if url.scheme() != "magnet" {
+            return Err(TorrentError::InvalidSource);
+        }
+        let mut hash = None;
+        let mut sources = Vec::new();
+        for (key, value) in url.query_pairs() {
+            match key.as_ref() {
+                "xt" if hash.is_none() => {
+                    hash = value
+                        .strip_prefix("urn:btih:")
+                        .or_else(|| value.strip_prefix("urn:BTIH:"))
+                        .map(str::to_owned);
+                }
+                "tr" => sources.push(format!("tracker:{value}")),
+                _ => {}
+            }
+        }
+        let hash = hash.ok_or(TorrentError::InvalidSource)?;
+        sources.push(format!("dht:{hash}"));
+        Self::from_stream(&hash, None, &sources)
+    }
+
+    /// The addon's `fileMustInclude` patterns, bounded in number and length.
+    pub fn with_file_must_include(mut self, patterns: &[String]) -> Self {
+        self.file_must_include = patterns
+            .iter()
+            .filter(|pattern| !pattern.is_empty() && pattern.chars().count() <= MAX_PATTERN_CHARS)
+            .take(MAX_PATTERNS)
+            .cloned()
+            .collect();
+        self
+    }
+
+    /// The season and episode this source is played for.
+    pub fn for_episode(mut self, season: u32, number: u32) -> Self {
+        self.episode = Some((season, number));
+        self
+    }
+
     /// Validate BTv1 hex/base32, filter addon sources, and encode magnet trackers.
     pub fn from_stream(
         info_hash: &str,
@@ -57,6 +108,8 @@ impl TorrentSource {
             hash,
             dht,
             file_idx: file_idx.map(|idx| idx as usize),
+            file_must_include: Vec::new(),
+            episode: None,
             magnet,
             trackers,
         })
@@ -123,5 +176,26 @@ mod debug_tests {
         let source = TorrentSource::from_stream(hash, Some(1), &sources).unwrap();
         let text = format!("{source:?} {source:#?}");
         assert!(!text.contains(hash) && !text.contains("tracker.invalid"));
+    }
+
+    #[test]
+    fn a_magnet_link_keeps_its_hash_and_trackers_with_dht_on() {
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        let source = TorrentSource::from_magnet(&format!(
+            "magnet:?xt=urn:btih:{}&dn=Film&tr=udp%3A%2F%2Ftracker.invalid%3A6969",
+            hash.to_uppercase()
+        ))
+        .unwrap();
+        assert_eq!(source.info_hash(), hash);
+        assert!(source.dht);
+        assert_eq!(source.trackers, 1);
+        assert!(source.magnet_uri().contains("tracker.invalid"));
+        for invalid in [
+            "magnet:?dn=Film",
+            "https://example.invalid/?xt=urn:btih:abc",
+            "magnet:?xt=urn:btih:xyz",
+        ] {
+            assert!(TorrentSource::from_magnet(invalid).is_err(), "{invalid}");
+        }
     }
 }

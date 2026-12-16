@@ -89,6 +89,15 @@ pub struct Services {
     pub clips: tokio::sync::OnceCell<Option<panorama_mpv::MpvLibrary>>,
 }
 
+/// Unix milliseconds now; 0 if the clock reads before 1970.
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        })
+}
+
 /// A per-run temporary file removed on drop.
 pub struct FixtureFile(std::path::PathBuf);
 

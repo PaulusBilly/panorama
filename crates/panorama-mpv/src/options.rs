@@ -16,7 +16,24 @@ pub(crate) const OPTIONS: &[(&str, &str, bool)] = &[
     ("cache-pause-initial", "yes", true),
     ("network-timeout", "60", true),
     ("audio-client-name", "Panorama", false),
+    // A computer without a working audio device still shows the picture, as Stremio does.
+    ("audio-fallback-to-null", "yes", false),
+    // Dither to the screen's own depth, not a fixed 8 bits; `FAST_RENDER_OPTIONS` turns it off.
+    ("dither-depth", "auto", false),
+    // Volume boost reaches 150%; mpv's own ceiling is 130.
+    ("volume-max", "150", false),
+    // Panorama answers the media keys and the system's media overlay itself, through the watch
+    // party; mpv's own would pause it behind the party's back. Older libmpv lacks both.
+    ("media-controls", "no", true),
+    ("input-media-keys", "no", true),
 ];
+
+/// Night mode: quiet dialogue comes up and loud scenes come down, so one low volume does for
+/// a whole film. A compressor with gentle settings, then a limiter so the makeup gain can't
+/// clip; both add no more than a few milliseconds of delay.
+pub(crate) const NIGHT_FILTER: &str = "@panorama-night:lavfi=[acompressor=threshold=0.05:ratio=4:attack=20:release=250:makeup=3,alimiter=limit=0.9:level=0]";
+/// The label `NIGHT_FILTER` goes by, to remove it.
+pub(crate) const NIGHT_LABEL: &str = "@panorama-night";
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) const PLATFORM_OPTIONS: &[(&str, &str, bool)] = &[
@@ -83,6 +100,16 @@ pub const FAST_RENDER_OPTIONS: &[(&str, &str)] = &[
     ("sigmoid-upscaling", "no"),
     ("hdr-compute-peak", "no"),
     ("allow-delayed-peak-detect", "yes"),
+];
+
+/// The finest drawing, for a GPU with memory of its own and power to spare: what Stremio and
+/// Nuvio use on such GPUs (mpv's old `gpu-hq`). Debanding smooths the steps in dark
+/// gradients that compressed streams carry.
+pub const FINE_RENDER_OPTIONS: &[(&str, &str)] = &[
+    ("scale", "spline36"),
+    ("cscale", "spline36"),
+    ("dscale", "mitchell"),
+    ("deband", "yes"),
 ];
 
 /// Options for a player that fetches a remote HTTP(S) source itself instead of reading

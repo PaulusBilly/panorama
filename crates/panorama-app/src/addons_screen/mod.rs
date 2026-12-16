@@ -91,6 +91,8 @@ pub struct Addons {
     leaving: HashSet<AddonKey>,
     notice: Option<String>,
     pending_input: Option<String>,
+    /// Preview `pending_input` once it is in the field.
+    preview_pending: bool,
     notice_generation: u64,
     handles: HashMap<Slot, FocusHandle>,
     launched: Instant,
@@ -201,6 +203,7 @@ impl Addons {
             leaving: HashSet::new(),
             notice: None,
             pending_input: None,
+            preview_pending: false,
             notice_generation: 0,
             handles: HashMap::new(),
             launched: Instant::now(),
@@ -289,11 +292,19 @@ impl Render for Addons {
         if let Some(key) = self.focus_after.take() {
             self.handle(Slot::Remove(key), cx).focus(window, cx);
         }
+        // A `stremio://` link someone opened: shown and previewed, never installed unasked.
+        if self.state.read(cx).addon_link.is_some() {
+            self.pending_input = self.state.update(cx, |state, _| state.addon_link.take());
+            self.preview_pending = true;
+        }
         if let Some(value) = self.pending_input.take() {
             self.input.update(cx, |input, cx| {
                 input.set_readonly(false, cx);
                 input.set_value(value, window, cx);
             });
+            if std::mem::take(&mut self.preview_pending) && signed_in(self.state.read(cx)) {
+                self.submit(window, cx);
+            }
         }
         let (is_signed_in, runtime_error) = {
             let state = self.state.read(cx);

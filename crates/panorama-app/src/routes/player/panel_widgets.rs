@@ -36,7 +36,9 @@ pub(super) mod slot {
     /// Let in, then Turn away, for each knock shown.
     pub const PARTY_DOOR: usize = 67;
     pub const PARTY_NEW_CODE: usize = 75;
-    pub const COUNT: usize = 76;
+    pub const NIGHT: usize = 76;
+    pub const BOOST: usize = 77;
+    pub const COUNT: usize = 78;
 }
 
 /// The text colour presets (`textColors`).

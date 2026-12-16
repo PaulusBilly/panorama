@@ -245,6 +245,7 @@ impl Controls<'_, '_> {
         c: controls::Controls,
         d: Device,
         discord: Option<&prefs::DiscordView>,
+        links: &LinksRow,
         updates: UpdatesRow,
     ) -> Div {
         let v = self.view;
@@ -371,6 +372,21 @@ impl Controls<'_, '_> {
             ));
             self.disabled = saving;
         }
+        self.disabled |= links.busy;
+        page = page.child(row(
+            v,
+            "Open Stremio and magnet links",
+            links.error.clone().unwrap_or_else(|| {
+                "Addon install links and torrent links from your browser open in Panorama.".into()
+            }),
+            self.switch(
+                "links",
+                "Open Stremio and magnet links",
+                links.on,
+                Action::OpenLinks,
+            ),
+        ));
+        self.disabled = saving;
         let label = if updates.available {
             "See what's new"
         } else {

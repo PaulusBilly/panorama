@@ -122,6 +122,8 @@ pub struct Gpu {
     pub name: String,
     pub driver: Option<String>,
     pub shared_limit: Option<u64>,
+    /// Video memory of its own. An integrated GPU has little and borrows the computer's.
+    pub dedicated: Option<u64>,
     /// Windows draws on the CPU: there is no graphics driver.
     pub software: bool,
     /// Below Direct3D feature level 11.
@@ -482,6 +484,19 @@ impl Live {
     fn decision(&self) -> Decision {
         decide(self.choice, &self.device, self.gauge.level, self.slow_draws)
     }
+
+    /// Automatic draws light on an integrated GPU, as Stremio and Nuvio do, while buffers
+    /// and artwork still follow the rest of the computer. Only Windows reports it.
+    fn light(&self) -> bool {
+        self.decision().profile == Profile::Compatibility
+            || (self.choice == Choice::Automatic
+                && self
+                    .device
+                    .gpu
+                    .as_ref()
+                    .and_then(|gpu| gpu.dedicated)
+                    .is_some_and(|bytes| bytes < GIB))
+    }
 }
 
 /// The policy in force, shared by the interface and the player.
@@ -562,8 +577,9 @@ impl Current {
     /// that failed is not tried first again.
     pub fn setup(&self, output: Video) -> (Setup, bool) {
         let live = self.live();
-        let light = live.decision().profile == Profile::Compatibility;
-        let renderer = if light && output != Video::Hdr {
+        let light = live.light();
+        let renderer = if live.decision().profile == Profile::Compatibility && output != Video::Hdr
+        {
             Renderer::Gpu
         } else {
             Renderer::GpuNext
@@ -577,6 +593,13 @@ impl Current {
             hardware: live.hardware,
         };
         (setup, light)
+    }
+
+    /// Whether the next player draws with finer scaling and debanding: High performance on a
+    /// GPU that need not draw light.
+    pub fn fine(&self) -> bool {
+        let live = self.live();
+        live.decision().profile == Profile::High && !live.light()
     }
 
     /// What to recommend, given the output the user chose.

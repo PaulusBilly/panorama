@@ -1,4 +1,4 @@
-use crate::{AudioDevice, CacheState, DroppedFrames, PlayerEvent, Track, TrackKind};
+use crate::{AudioDevice, CacheState, Chapter, DroppedFrames, PlayerEvent, Track, TrackKind};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Node {
@@ -135,6 +135,7 @@ impl Properties {
             }
             "hwdec-current" => PlayerEvent::HwdecCurrent(value.string()),
             "track-list" => PlayerEvent::TrackList(tracks(&value)),
+            "chapter-list" => PlayerEvent::Chapters(chapters(&value)),
             "audio-device-list" => {
                 let devices = if let Node::Array(entries) = value {
                     entries
@@ -171,6 +172,27 @@ impl Properties {
         events.push(event);
         events
     }
+}
+
+/// At most this many chapters are kept; a file listing more is not marking scenes.
+const MAX_CHAPTERS: usize = 256;
+
+pub(crate) fn chapters(node: &Node) -> Vec<Chapter> {
+    let Node::Array(entries) = node else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .take(MAX_CHAPTERS)
+        .filter_map(|entry| {
+            let time = entry.get("time").number()?;
+            let title = entry
+                .get("title")
+                .string()
+                .map(|title| title.chars().take(120).collect());
+            Some(Chapter { time, title })
+        })
+        .collect()
 }
 
 /// FNV-1a: stable across platforms and builds, unlike the standard hasher.
@@ -220,6 +242,37 @@ mod tests {
             }]
         );
         assert!(tracks(&Node::None).is_empty());
+    }
+
+    #[test]
+    fn chapters_keep_their_time_and_title_and_skip_malformed_entries() {
+        let chapter = |time: Node, title: Option<&str>| {
+            Node::Map(
+                [("time".to_owned(), time)]
+                    .into_iter()
+                    .chain(title.map(|title| ("title".to_owned(), Node::String(title.into()))))
+                    .collect(),
+            )
+        };
+        let node = Node::Array(vec![
+            chapter(Node::Double(0.0), Some("Intro")),
+            chapter(Node::Double(f64::NAN), Some("Broken")),
+            chapter(Node::Double(92.5), None),
+        ]);
+        assert_eq!(
+            chapters(&node),
+            vec![
+                Chapter {
+                    time: 0.0,
+                    title: Some("Intro".into())
+                },
+                Chapter {
+                    time: 92.5,
+                    title: None
+                }
+            ]
+        );
+        assert!(chapters(&Node::None).is_empty());
     }
 
     #[test]

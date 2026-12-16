@@ -6555,6 +6555,7 @@ name = "panorama-app"
 version = "0.3.4"
 dependencies = [
  "backtrace",
+ "block2 0.6.2",
  "chrono",
  "embed-resource",
  "futures",
@@ -6607,6 +6608,7 @@ dependencies = [
  "panorama-resize",
  "proptest",
  "rcgen",
+ "regex",
  "reqwest 0.12.28",
  "rusqlite",
  "rustls",

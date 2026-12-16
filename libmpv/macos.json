@@ -59,6 +59,13 @@
       "archive": "fribidi.0.16.tar.xz"
     },
     {
+      "name": "uchardet",
+      "version": "0.0.8",
+      "url": "https://www.freedesktop.org/software/uchardet/releases/uchardet-0.0.8.tar.xz",
+      "sha256": "e97a60cfc00a1c147a674b097bb1422abd9fa78a2d9ce3f3fdcc2e78a34ac5f0",
+      "archive": "uchardet.0.8.tar.xz"
+    },
+    {
       "name": "dav1d",
       "version": "1.5.1",
       "url": "https://code.videolan.org/videolan/dav1d/-/archive/1.5.1/dav1d-1.5.1.tar.gz",

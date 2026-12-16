@@ -14,9 +14,20 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 use tokio::{
-    io::AsyncReadExt,
+    io::{AsyncReadExt, AsyncSeekExt},
     time::{Instant, timeout_at},
 };
+
+/// The end of a file the anchor asks for: where MP4 keeps its index when it isn't at the
+/// start, and MKV its cues. The player reads them to start such an MP4 and before its
+/// first seek, a resume included; Nuvio fetches the same tail early.
+pub(super) const TAIL: u64 = 8 * 1024 * 1024;
+
+/// Where the anchor waits: librqbit fetches the 32 MiB ahead of every open stream, so an
+/// anchor here asks for the tail and, once that has arrived, for nothing.
+fn tail_start(size: u64) -> u64 {
+    size.saturating_sub(TAIL)
+}
 
 async fn session(
     shared: &Shared,
@@ -143,7 +154,7 @@ pub(super) async fn open(
             .iter()
             .map(|file| (file.relative_filename.clone(), file.len))
             .collect();
-        let index = choose(&files, source.file_idx)?;
+        let index = super::files::choose(&files, &source)?;
         let mut selected = lock(&entry.selected).clone();
         selected.insert(index);
         *lock(&entry.selected) = selected;
@@ -174,7 +185,7 @@ pub(super) async fn open(
             .iter_file_details()
             .map(|file| (file.filename.to_pathbuf(), file.len))
             .collect();
-        let index = choose(&files, source.file_idx)?;
+        let index = super::files::choose(&files, &source)?;
         let size = files[index].1;
         let cache = {
             let mut state = timeout_at(metadata_deadline, shared.state.lock())
@@ -228,13 +239,19 @@ pub(super) async fn open(
     let mut first = [0; 1];
     let result = timeout_at(payload_deadline, reader.inner.read_exact(&mut first)).await;
     if result.as_ref().is_ok_and(|read| read.is_ok()) && lock(&entry.anchor).is_none() {
-        let anchor = entry
-            .torrent
-            .clone()
-            .stream(index)
-            .await
-            .map_err(|_| TorrentError::Engine)?;
-        lock(&entry.anchor).get_or_insert(Box::pin(anchor));
+        let mut anchor: std::pin::Pin<Box<dyn super::stream::MediaRead>> = Box::pin(
+            entry
+                .torrent
+                .clone()
+                .stream(index)
+                .await
+                .map_err(|_| TorrentError::Engine)?,
+        );
+        // At byte 0 it only repeated what the player asks for anyway.
+        let _ = anchor
+            .seek(std::io::SeekFrom::Start(tail_start(size)))
+            .await;
+        lock(&entry.anchor).get_or_insert(anchor);
     }
     drop(reader);
     entry.monitor(shared.options.no_peers_timeout).await;
@@ -323,36 +340,6 @@ async fn session_delete(entry: &Entry) -> Result<(), TorrentError> {
         .map_err(|_| TorrentError::Engine)
 }
 
-fn choose(
-    files: &[(std::path::PathBuf, u64)],
-    index: Option<usize>,
-) -> Result<usize, TorrentError> {
-    if let Some(index) = index {
-        return files
-            .get(index)
-            .filter(|(_, size)| *size > 0)
-            .map(|_| index)
-            .ok_or(TorrentError::InvalidSource);
-    }
-    files
-        .iter()
-        .enumerate()
-        .filter(|(_, (path, size))| {
-            *size > 0
-                && path
-                    .extension()
-                    .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| {
-                        matches!(
-                            ext.to_ascii_lowercase().as_str(),
-                            "mkv" | "mp4" | "avi" | "mov" | "webm" | "m4v" | "ts"
-                        )
-                    })
-        })
-        .max_by_key(|(_, (_, size))| *size)
-        .map(|(index, _)| index)
-        .ok_or(TorrentError::NoVideoFile)
-}
 fn display_name(path: &std::path::Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())

@@ -142,6 +142,10 @@ fn stored_settings_round_trip_and_reject_malformed_input() {
         channels: Channels::Surround51,
         video: Video::Sdr,
         receivers: vec!["wasapi/hdmi".into()],
+        sound: Sound {
+            night: true,
+            boost: true,
+        },
     };
     assert_eq!(PlaybackSettings::from_bytes(&settings.to_bytes()), settings);
     for bytes in [
@@ -159,6 +163,29 @@ fn stored_settings_round_trip_and_reject_malformed_input() {
             PlaybackSettings::default()
         );
     }
+}
+
+#[test]
+fn settings_saved_before_night_mode_keep_everything_else() {
+    let old = br#"{"device":"a","channels":"stereo","video":"sdr","receivers":[]}"#;
+    let settings = PlaybackSettings::from_bytes(old);
+    assert_eq!(settings.device, "a");
+    assert_eq!(settings.channels, Channels::Stereo);
+    assert_eq!(settings.sound, Sound::default());
+}
+
+#[test]
+fn boost_scales_the_slider_to_150_percent() {
+    let plain = Sound::default();
+    let boosted = Sound {
+        boost: true,
+        ..plain
+    };
+    assert_eq!(plain.volume(100), 100.0);
+    assert_eq!(boosted.volume(100), 150.0);
+    assert_eq!(boosted.volume(50), 75.0);
+    assert_eq!(boosted.volume(255), 150.0);
+    assert_eq!(plain.volume(0), 0.0);
 }
 
 #[test]

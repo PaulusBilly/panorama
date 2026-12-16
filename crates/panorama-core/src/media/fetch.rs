@@ -3,21 +3,66 @@
 use super::MediaError;
 use bytes::Bytes;
 use futures::{Stream, StreamExt, future::BoxFuture};
-use http::{HeaderMap, Method};
+use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use std::{fmt, net::IpAddr, pin::Pin, sync::Arc};
 
 mod destination;
 use destination::{SafeDns, forbidden_address, transport_error};
 
-/// Credential-free HTTP source with redacted diagnostics.
+/// HTTP source without URL credentials, with redacted diagnostics, plus the request headers
+/// its addon says the server needs (`behaviorHints.proxyHeaders.request`), which may carry a
+/// cookie or token and are as secret as the URL.
 #[derive(Clone, PartialEq, Eq)]
-pub struct MediaSource(reqwest::Url);
+pub struct MediaSource {
+    url: reqwest::Url,
+    headers: Arc<[(HeaderName, HeaderValue)]>,
+}
+
+/// Most headers an addon may attach to one source.
+const MAX_HEADERS: usize = 16;
+/// Longest header value an addon may attach.
+const MAX_HEADER_VALUE: usize = 4096;
+/// Total bytes of names and values an addon may attach to one source.
+const MAX_HEADER_BYTES: usize = 8192;
 
 impl MediaSource {
     /// Validates scheme and rejects URL credentials.
     pub fn new(value: &str) -> Result<Self, MediaError> {
         let url = reqwest::Url::parse(value).map_err(|_| MediaError::InvalidDestination)?;
         Self::validate(url)
+    }
+    /// [`Self::new`] with the request headers an addon requires for this source. Headers that
+    /// would break ranged transfers or the connection, or that are malformed or over the
+    /// limits, are left out rather than failing the source.
+    pub fn with_headers<'a>(
+        value: &str,
+        headers: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Result<Self, MediaError> {
+        let mut source = Self::new(value)?;
+        let mut kept = Vec::new();
+        let mut bytes = 0usize;
+        for (name, value) in headers {
+            if kept.len() == MAX_HEADERS {
+                break;
+            }
+            let length = name.len().saturating_add(value.len());
+            if value.len() > MAX_HEADER_VALUE || bytes.saturating_add(length) > MAX_HEADER_BYTES {
+                continue;
+            }
+            let (Ok(name), Ok(value)) = (
+                HeaderName::from_bytes(name.trim().as_bytes()),
+                HeaderValue::from_str(value.trim()),
+            ) else {
+                continue;
+            };
+            if reserved(&name) || kept.iter().any(|(kept, _)| *kept == name) {
+                continue;
+            }
+            bytes += length;
+            kept.push((name, value));
+        }
+        source.headers = kept.into();
+        Ok(source)
     }
     fn validate(url: reqwest::Url) -> Result<Self, MediaError> {
         if !matches!(url.scheme(), "http" | "https")
@@ -31,12 +76,74 @@ impl MediaSource {
         {
             return Err(MediaError::InvalidDestination);
         }
-        Ok(Self(url))
+        Ok(Self {
+            url,
+            headers: Arc::new([]),
+        })
+    }
+    /// The source a redirect points to. It keeps the addon's headers, except that credentials
+    /// stay with the origin they were given for.
+    fn redirect(&self, location: &str) -> Result<Self, MediaError> {
+        let url = self
+            .url
+            .join(location)
+            .map_err(|_| MediaError::InvalidDestination)?;
+        let same_origin = url.origin() == self.url.origin();
+        let mut next = Self::validate(url)?;
+        next.headers = self
+            .headers
+            .iter()
+            .filter(|(name, _)| same_origin || !credential(name))
+            .cloned()
+            .collect();
+        Ok(next)
     }
     /// Returns the secret transport URL for the HTTP client or resolver only.
     pub fn as_str(&self) -> &str {
-        self.0.as_str()
+        self.url.as_str()
     }
+    /// Whether the addon requires request headers, which only Panorama's proxy can send.
+    pub fn has_headers(&self) -> bool {
+        !self.headers.is_empty()
+    }
+    /// The addon's required request headers; secret, never log them.
+    pub fn headers(&self) -> &[(HeaderName, HeaderValue)] {
+        &self.headers
+    }
+}
+
+/// Headers Panorama sets itself for ranged, uncompressed, uncached transfers, or that belong
+/// to the connection rather than the request.
+fn reserved(name: &HeaderName) -> bool {
+    use http::header::*;
+    [
+        HOST,
+        CONNECTION,
+        CONTENT_LENGTH,
+        TRANSFER_ENCODING,
+        TE,
+        TRAILER,
+        UPGRADE,
+        PROXY_AUTHORIZATION,
+        PROXY_AUTHENTICATE,
+        RANGE,
+        IF_RANGE,
+        IF_MATCH,
+        IF_NONE_MATCH,
+        IF_MODIFIED_SINCE,
+        IF_UNMODIFIED_SINCE,
+        EXPECT,
+        ACCEPT_ENCODING,
+        CACHE_CONTROL,
+    ]
+    .contains(name)
+        || name.as_str() == "keep-alive"
+        || name.as_str().starts_with("proxy-")
+}
+
+/// Headers that identify the viewer to one server and must not follow a redirect elsewhere.
+fn credential(name: &HeaderName) -> bool {
+    *name == http::header::COOKIE || *name == http::header::AUTHORIZATION
 }
 impl fmt::Debug for MediaSource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -122,12 +229,18 @@ impl MediaFetch for HttpMediaFetch {
                 let mut headers = request.headers.clone();
                 headers.remove(http::header::COOKIE);
                 headers.remove(http::header::AUTHORIZATION);
+                // The addon's headers never replace the range and validators asked for here.
+                for (name, value) in source.headers.iter() {
+                    if !headers.contains_key(name) {
+                        headers.insert(name.clone(), value.clone());
+                    }
+                }
                 headers.insert(
                     http::header::CACHE_CONTROL,
                     http::HeaderValue::from_static("no-store"),
                 );
                 let response = client
-                    .request(request.method.clone(), source.0.clone())
+                    .request(request.method.clone(), source.url.clone())
                     .headers(headers)
                     .send()
                     .await
@@ -139,12 +252,7 @@ impl MediaFetch for HttpMediaFetch {
                     if hops == 10 {
                         return Err(MediaError::RedirectLimit);
                     }
-                    source = MediaSource::validate(
-                        source
-                            .0
-                            .join(location)
-                            .map_err(|_| MediaError::InvalidDestination)?,
-                    )?;
+                    source = source.redirect(location)?;
                     continue;
                 }
                 let headers = response.headers().clone();

@@ -27,12 +27,12 @@ pub fn deliver(dir: &Path, link: &str) -> io::Result<()> {
     std::fs::rename(&staged, dir.join(FILE))
 }
 
-/// Hands the open window the first valid invite among the links the system opened, as macOS
-/// reports them to a running app.
+/// Hands the open window the first link it acts on among those the system opened, as macOS
+/// reports them to a running app: an invite, an addon link or a magnet.
 pub fn deliver_first_valid(dir: &Path, urls: &[String]) {
     if let Some(link) = urls
         .iter()
-        .find(|url| panorama_core::party::transport::parse_join(url).is_ok())
+        .find(|url| crate::opened_link::OpenedLink::parse(url).is_some())
     {
         let _ = deliver(dir, link);
     }
@@ -50,8 +50,8 @@ pub fn take(dir: &Path, now: SystemTime) -> Option<String> {
         return None;
     }
     let link = link.ok()?.trim().to_owned();
-    panorama_core::party::transport::parse_join(&link)
-        .is_ok()
+    crate::opened_link::OpenedLink::parse(&link)
+        .is_some()
         .then_some(link)
 }
 

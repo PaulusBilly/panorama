@@ -23,6 +23,7 @@ pub(crate) const OBSERVED: &[&str] = &[
     "frame-drop-count",
     "decoder-frame-drop-count",
     "track-list",
+    "chapter-list",
     "audio-device-list",
     "sub-text",
     "sub-start/full",

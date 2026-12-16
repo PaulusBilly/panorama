@@ -120,6 +120,14 @@ pub enum TrackKind {
     Subtitle,
 }
 
+/// A chapter the file marks, as an intro or the credits.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chapter {
+    /// Seconds from the start of the media.
+    pub time: f64,
+    pub title: Option<String>,
+}
+
 /// Owned track-list entry; IDs are local to the loaded media.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Track {
@@ -255,6 +263,8 @@ pub enum PlayerEvent {
     FramesDropped(DroppedFrames),
     /// Copied and parsed tracks.
     TrackList(Vec<Track>),
+    /// The file's chapters, in order; empty when it marks none.
+    Chapters(Vec<Chapter>),
     /// Copied output device list.
     AudioDeviceList(Vec<AudioDevice>),
     /// Subtitle text for a renderer bridge; mpv keeps rendering by default.

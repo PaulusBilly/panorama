@@ -2,8 +2,14 @@
 use crate::router::Route;
 use std::{ffi::OsString, path::PathBuf};
 
-/// What the system passes when someone opens an invite link, or the join page's room code link.
-const INVITE_LINKS: [&str; 2] = ["panorama://party/", "panorama://join/"];
+/// What the system passes when someone opens an invite link, the join page's room code link, an
+/// addon's `stremio://` link or a `magnet:` link.
+const INVITE_LINKS: [&str; 4] = [
+    "panorama://party/",
+    "panorama://join/",
+    "stremio://",
+    "magnet:",
+];
 
 /// The link a system launch carries. It is the whole command line, either `--open-url <link>` or
 /// a bare `panorama://party/...`, so a crafted link cannot bring other flags with it.
@@ -127,6 +133,8 @@ pub struct Args {
     pub party_host: bool,
     /// Join this party link at startup, from `--party-join` or an opened invite link (never logged).
     pub party_join: Option<String>,
+    /// An addon or magnet link the system opened Panorama with.
+    pub opened: Option<crate::opened_link::OpenedLink>,
     /// Debug: the name to show in the party, for this run only.
     pub party_name: Option<String>,
     /// Debug: write the host's invite link here once it is ready.
@@ -211,6 +219,7 @@ impl Args {
             data_dir: None,
             party_host: false,
             party_join: None,
+            opened: None,
             party_name: None,
             party_invite_file: None,
             party_play: None,
@@ -219,8 +228,12 @@ impl Args {
             runtime_problem: None,
         };
         if let Some(link) = link {
-            if panorama_core::party::transport::parse_join(&link).is_ok() {
-                result.party_join = Some(link);
+            match crate::opened_link::OpenedLink::parse(&link) {
+                Some(crate::opened_link::OpenedLink::Party(invite)) => {
+                    result.party_join = Some(invite);
+                }
+                Some(opened) => result.opened = Some(opened),
+                None => {}
             }
             return Ok(result);
         }

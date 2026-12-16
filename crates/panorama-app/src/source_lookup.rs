@@ -371,6 +371,13 @@ impl AppState {
         self.start_sources(key, false, FRESH, true, FixtureSources::default(), cx);
     }
 
+    /// The episode after the one playing, asked for while that one closes so Up Next opens at
+    /// once, as Stremio and Nuvio do. A play joins it while it runs or is young enough.
+    pub fn prefetch_episode(&mut self, kind: Kind, video_id: &str, cx: &mut Context<Self>) {
+        let key = (kind, video_id.to_owned());
+        self.start_sources(key, false, FRESH, true, FixtureSources::default(), cx);
+    }
+
     /// Joins or starts the lookup a play waits on, and follows it. `None` without services.
     pub(crate) fn follow_sources(
         &mut self,
@@ -452,8 +459,23 @@ fn lookup_task(
             if fixture.hold {
                 std::future::pending::<()>().await;
             } else if let Some(client) = &services.addons {
+                // The link the last play used, while it is young, answers first and stays first,
+                // so a resume starts at once and every answer after keeps the same positions.
+                let pinned = services
+                    .last_source(&id)
+                    .and_then(|last| last.pinned(crate::services::now_ms()));
+                if let Some(pinned) = &pinned
+                    && sender
+                        .unbounded_send(StreamsEvent::Groups(Arc::new(vec![pinned.clone()])))
+                        .is_err()
+                {
+                    return;
+                }
                 let mut events = client.at(class).streams(&addons, kind, &id);
-                while let Some(event) = events.next().await {
+                while let Some(mut event) = events.next().await {
+                    if let (Some(pinned), StreamsEvent::Groups(groups)) = (&pinned, &mut event) {
+                        Arc::make_mut(groups).insert(0, pinned.clone());
+                    }
                     if sender.unbounded_send(event).is_err() {
                         break;
                     }

@@ -153,3 +153,128 @@ async fn media_requests_name_panorama_as_the_user_agent() {
         Some(crate::http::USER_AGENT)
     );
 }
+
+/// Serves one request on `listener`, answering with `location` as a redirect when given, and
+/// records the request's headers.
+fn record_one(
+    listener: tokio::net::TcpListener,
+    location: Option<String>,
+) -> (
+    Arc<std::sync::Mutex<Option<HeaderMap>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let seen = Arc::new(std::sync::Mutex::new(None));
+    let recorded = seen.clone();
+    let task = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let service = hyper::service::service_fn(move |request: http::Request<_>| {
+            *recorded.lock().unwrap() = Some(request.headers().clone());
+            let location = location.clone();
+            async move {
+                let mut response =
+                    http::Response::new(http_body_util::Full::new(Bytes::from_static(b"x")));
+                if let Some(location) = location {
+                    *response.status_mut() = http::StatusCode::FOUND;
+                    response.headers_mut().insert(
+                        http::header::LOCATION,
+                        http::HeaderValue::from_str(&location).unwrap(),
+                    );
+                }
+                Ok::<_, std::convert::Infallible>(response)
+            }
+        });
+        let _ = hyper::server::conn::http1::Builder::new()
+            .serve_connection(hyper_util::rt::TokioIo::new(socket), service)
+            .await;
+    });
+    (seen, task)
+}
+
+#[tokio::test]
+async fn addon_headers_are_sent_and_credentials_stay_with_their_origin() {
+    let first = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let second = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = first.local_addr().unwrap();
+    // Another port is another origin.
+    let elsewhere = format!(
+        "http://upstream.invalid:{}/film",
+        second.local_addr().unwrap().port()
+    );
+    let (at_first, first_task) = record_one(first, Some(elsewhere));
+    let (at_second, second_task) = record_one(second, None);
+    let source = MediaSource::with_headers(
+        &format!("http://upstream.invalid:{}/start", address.port()),
+        [
+            ("Referer", "https://site.invalid/"),
+            ("Cookie", "session=private"),
+            ("User-Agent", "Addon/1.0"),
+            ("Range", "bytes=9-"),
+            ("Bad Name", "x"),
+        ],
+    )
+    .unwrap();
+    assert!(source.has_headers());
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        http::header::RANGE,
+        http::HeaderValue::from_static("bytes=0-0"),
+    );
+    let response = HttpMediaFetch::for_test(address)
+        .unwrap()
+        .fetch(
+            source,
+            FetchRequest {
+                method: Method::GET,
+                headers,
+            },
+        )
+        .await
+        .unwrap();
+    first_task.abort();
+    second_task.abort();
+    assert_eq!(response.status, 200);
+    assert!(response.final_source.has_headers());
+    let header = |seen: &Arc<std::sync::Mutex<Option<HeaderMap>>>, name: http::HeaderName| {
+        seen.lock().unwrap().as_ref().and_then(|headers| {
+            headers
+                .get(name)
+                .map(|value| value.to_str().unwrap().to_owned())
+        })
+    };
+    use http::header::{COOKIE, RANGE, REFERER, USER_AGENT};
+    assert_eq!(
+        header(&at_first, REFERER).as_deref(),
+        Some("https://site.invalid/")
+    );
+    assert_eq!(
+        header(&at_first, COOKIE).as_deref(),
+        Some("session=private")
+    );
+    // The addon's User-Agent replaces Panorama's; its Range never replaces the one asked for.
+    assert_eq!(header(&at_first, USER_AGENT).as_deref(), Some("Addon/1.0"));
+    assert_eq!(header(&at_first, RANGE).as_deref(), Some("bytes=0-0"));
+    assert_eq!(
+        header(&at_second, REFERER).as_deref(),
+        Some("https://site.invalid/")
+    );
+    assert_eq!(header(&at_second, COOKIE), None);
+}
+
+#[test]
+fn addon_headers_are_bounded() {
+    let many: Vec<(String, String)> = (0..40).map(|i| (format!("x-h{i}"), "v".into())).collect();
+    let source = MediaSource::with_headers(
+        "https://media.invalid/film",
+        many.iter()
+            .map(|(name, value)| (name.as_str(), value.as_str())),
+    )
+    .unwrap();
+    assert_eq!(source.headers().len(), 16);
+    let huge = "v".repeat(5000);
+    let source =
+        MediaSource::with_headers("https://media.invalid/film", [("x-big", huge.as_str())])
+            .unwrap();
+    assert!(!source.has_headers());
+    // Headers never make an invalid destination valid.
+    assert!(MediaSource::with_headers("ftp://media.invalid/film", [("referer", "x")]).is_err());
+}

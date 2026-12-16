@@ -99,6 +99,33 @@ pub struct PlaybackSettings {
     pub video: Video,
     /// Devices whose receiver passthrough the user turned on.
     pub receivers: Vec<String>,
+    /// Night mode and volume boost.
+    pub sound: Sound,
+}
+
+/// What the viewer hears, beyond where it plays: neither applies under passthrough, where the
+/// receiver decodes the audio.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Sound {
+    /// Even out quiet dialogue and loud scenes.
+    pub night: bool,
+    /// The volume slider's top reaches 150% instead of 100%.
+    pub boost: bool,
+}
+
+impl Sound {
+    /// The highest volume mpv is given, at the slider's top.
+    const BOOSTED: u32 = 150;
+
+    /// mpv's volume for the slider's `volume` (0 to 100).
+    pub fn volume(self, volume: u8) -> f64 {
+        let volume = u32::from(volume.min(100));
+        f64::from(if self.boost {
+            volume * Self::BOOSTED / 100
+        } else {
+            volume
+        })
+    }
 }
 
 impl Default for PlaybackSettings {
@@ -108,6 +135,7 @@ impl Default for PlaybackSettings {
             channels: Channels::Auto,
             video: Video::Auto,
             receivers: vec![],
+            sound: Sound::default(),
         }
     }
 }
@@ -136,12 +164,19 @@ impl PlaybackSettings {
                     .map(str::to_owned)
             })
             .collect();
+        // Added later than the rest: settings saved before them keep the rest.
+        let flag = |name: &str| value.get(name).and_then(Value::as_bool).unwrap_or(false);
+        let sound = Sound {
+            night: flag("night"),
+            boost: flag("boost"),
+        };
         match receivers {
             Some(receivers) if receivers.len() <= 100 => Self {
                 device: device.to_owned(),
                 channels,
                 video,
                 receivers,
+                sound,
             },
             _ => Self::default(),
         }
@@ -154,6 +189,8 @@ impl PlaybackSettings {
             "channels": self.channels.name(),
             "video": self.video.name(),
             "receivers": self.receivers,
+            "night": self.sound.night,
+            "boost": self.sound.boost,
         }))
         .unwrap_or_default()
     }

@@ -149,6 +149,8 @@ pub struct PlaybackModel {
     pub rebuffers: u32,
     pub audio: Vec<Track>,
     pub subtitles: Vec<Track>,
+    /// The file's chapters, in order.
+    pub chapters: Vec<panorama_mpv::Chapter>,
     /// The cue now showing, sanitized (`sub-text`).
     pub cue: Option<String>,
     /// Why a player asked to listen to this source can't.
@@ -208,6 +210,8 @@ pub enum HostEvent {
     Seeked(f64),
     Link(super::health::LinkHealth),
     Torrent(TorrentHealth),
+    /// What the file that plays is, for subtitles made for it; once per source.
+    File(panorama_core::addons::VideoFile),
 }
 
 impl std::fmt::Debug for HostEvent {
@@ -230,6 +234,7 @@ impl std::fmt::Debug for HostEvent {
             Self::Seeked(seconds) => f.debug_tuple("Seeked").field(seconds).finish(),
             Self::Link(_) => f.write_str("Link"),
             Self::Torrent(health) => f.debug_tuple("Torrent").field(health).finish(),
+            Self::File(_) => f.write_str("File"),
         }
     }
 }
@@ -290,6 +295,7 @@ impl PlaybackModel {
             rebuffers: 0,
             audio: vec![],
             subtitles: vec![],
+            chapters: vec![],
             cue: None,
             deaf: None,
             devices: vec![],
@@ -344,6 +350,7 @@ impl PlaybackModel {
                 self.held_cache = None;
                 self.audio.clear();
                 self.subtitles.clear();
+                self.chapters.clear();
                 self.cue = None;
                 self.deaf = None;
                 self.hwdec = None;
@@ -397,6 +404,7 @@ impl PlaybackModel {
             HostEvent::Mpv(event) => self.mpv(event),
             HostEvent::Link(_) => {}
             HostEvent::Torrent(health) => self.torrent_health(health),
+            HostEvent::File(_) => {}
         }
         self.has_reached_playable |= matches!(
             self.status,
@@ -509,6 +517,7 @@ impl PlaybackModel {
                     })
                     .collect();
             }
+            PlayerEvent::Chapters(chapters) => self.chapters = chapters,
             PlayerEvent::TrackList(tracks) => {
                 self.video_codec = tracks
                     .iter()

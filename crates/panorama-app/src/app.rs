@@ -58,6 +58,8 @@ pub struct AppShell {
     pub(crate) prompt: Option<Entity<crate::party_prompt::PartyPrompt>>,
     pub(crate) update_dialog: Option<Entity<crate::update_dialog::UpdateDialog>>,
     pending_invite: Option<String>,
+    /// An addon or magnet link that arrived while a party question was open.
+    pending_link: Option<crate::opened_link::OpenedLink>,
     party_pill: FocusHandle,
     args: Args,
     viewport: gpui::Size<gpui::Pixels>,
@@ -155,6 +157,7 @@ impl AppShell {
             prompt: None,
             update_dialog: None,
             pending_invite: None,
+            pending_link: None,
             party_pill: cx.focus_handle(),
             args: args.clone(),
             viewport: window.viewport_size(),
@@ -236,6 +239,9 @@ impl AppShell {
         }
         if args.open_sign_in {
             shell.open_login(window, cx);
+        }
+        if let Some(opened) = args.opened.clone() {
+            shell.open_link(opened, window, cx);
         }
         if let Some(invite) = &args.party_join
             && let Err(error) =
@@ -523,8 +529,18 @@ impl AppShell {
         prompt: Option<&crate::party_prompt::PartyPrompt>,
         cx: &gpui::App,
     ) {
-        if let Some(invite) = self.read_handoff(cx)
-            && !prompt.is_some_and(|prompt| prompt.asks_about(&invite))
+        let Some(link) = self.read_handoff(cx) else {
+            return;
+        };
+        let invite = match crate::opened_link::OpenedLink::parse(&link) {
+            Some(crate::opened_link::OpenedLink::Party(invite)) => invite,
+            Some(other) => {
+                self.pending_link = Some(other);
+                return;
+            }
+            None => return,
+        };
+        if !prompt.is_some_and(|prompt| prompt.asks_about(&invite))
             && !self
                 .state
                 .read(cx)
@@ -536,12 +552,59 @@ impl AppShell {
     }
 
     fn take_handoff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(invite) = self.read_handoff(cx) else {
+        let Some(link) = self
+            .read_handoff(cx)
+            .and_then(|link| crate::opened_link::OpenedLink::parse(&link))
+        else {
             return;
         };
-        if let Err(error) = self.join_party_from_invite(&invite, None, window, cx) {
-            crate::debug::log(format!("party join refused: {error}"));
+        self.open_link(link, window, cx);
+    }
+
+    /// Acts on a link the system opened Panorama with: joins the party, previews the addon on
+    /// the Addons screen (nothing installs until the user says so), or plays the magnet. A
+    /// magnet waits while a party plays: it would take the player from under the party.
+    pub(crate) fn open_link(
+        &mut self,
+        link: crate::opened_link::OpenedLink,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::opened_link::OpenedLink;
+        match link {
+            OpenedLink::Party(invite) => {
+                if let Err(error) = self.join_party_from_invite(&invite, None, window, cx) {
+                    crate::debug::log(format!("party join refused: {error}"));
+                }
+            }
+            OpenedLink::Addon(link) => {
+                self.state
+                    .update(cx, |state, _| state.addon_link = Some(link));
+                self.navigate(Route::Addons, window, cx);
+            }
+            OpenedLink::Magnet(magnet) => {
+                if self.state.read(cx).active_party().is_some() {
+                    crate::debug::log("magnet link ignored during a party".into());
+                    return;
+                }
+                let Some(selection) = magnet.selection() else {
+                    return;
+                };
+                let id = selection.film.id.clone();
+                if self.playing_film(&id)
+                    && let Some(player) = self.open_player()
+                {
+                    player.update(cx, |player, cx| player.restart(cx));
+                }
+                self.state.update(cx, |state, cx| {
+                    state.playback = Some(selection);
+                    cx.notify();
+                });
+                self.navigate(Route::Player { id }, window, cx);
+            }
         }
+        cx.activate(true);
+        window.activate_window();
     }
 
     /// Opens what the party (or `--party-play`) asks for once its details are in, and hands a
@@ -575,6 +638,9 @@ impl AppShell {
             self.collect_handoff(previous.as_ref().map(|prompt| prompt.read(cx)), cx);
             window.focus(&self.focus, cx);
             self.offer_pending_invite(window, cx);
+            if let Some(link) = self.pending_link.take() {
+                self.open_link(link, window, cx);
+            }
             cx.notify();
         }
         if self.state.read(cx).party_stopped()

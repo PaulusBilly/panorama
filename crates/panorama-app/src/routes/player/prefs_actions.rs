@@ -103,6 +103,7 @@ impl Player {
     }
 
     fn apply_output(&mut self, cx: &mut Context<Self>) {
+        self.send(Command::Sound(self.ui.output.sound), cx);
         let devices = output::select_devices(&self.model.devices);
         self.send(
             Command::Output(output::properties(
@@ -204,6 +205,66 @@ impl Player {
         self.send_subtitles(cx);
     }
 
+    /// Ask the subtitle addons again, telling them what file plays, and put what they answer
+    /// ahead of the queue, as Stremio does once a video has loaded. The queue holds until then,
+    /// so the auto-pick can be a file made for this release; a slow answer is let go.
+    pub(super) fn match_subtitles(
+        &mut self,
+        file: panorama_core::addons::VideoFile,
+        cx: &mut Context<Self>,
+    ) {
+        /// How long the auto-pick waits for the matched answer.
+        const MATCH_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+        if !self.match_hold || self.subtitle_match.is_some() {
+            return;
+        }
+        let state = self.state.read(cx);
+        let asked = state
+            .services
+            .clone()
+            .zip(self.selection(cx))
+            .filter(|_| file != Default::default());
+        let Some((services, selection)) = asked else {
+            self.match_hold = false;
+            self.send_subtitles(cx);
+            return;
+        };
+        let addons = state.installed.clone();
+        let (kind, id) = (selection.film.kind, selection.video_id.clone());
+        let runtime = services.runtime.clone();
+        let lookup = runtime.spawn(async move {
+            let Some(client) = &services.addons else {
+                return vec![];
+            };
+            let chosen = services
+                .network
+                .class(panorama_core::net::Priority::Selected);
+            client
+                .at(chosen)
+                .subtitles_for(&addons, kind, &id, &file)
+                .await
+        });
+        self.subtitle_match = Some(cx.spawn(async move |entity, cx| {
+            let timer = cx.background_executor().timer(MATCH_WAIT);
+            let matched = match futures::future::select(lookup, Box::pin(timer)).await {
+                futures::future::Either::Left((Ok(files), _)) => files,
+                _ => vec![],
+            };
+            let _ = entity.update(cx, |player, cx| {
+                player.match_hold = false;
+                // Matched files go first; one the plain lookup also found keeps that place.
+                let mut seen = std::collections::HashSet::new();
+                let queue = std::mem::take(&mut player.subtitle_queue);
+                player.subtitle_queue = matched
+                    .into_iter()
+                    .chain(queue)
+                    .filter(|file| seen.insert(file.url.clone()))
+                    .collect();
+                player.send_subtitles(cx);
+            });
+        }));
+    }
+
     /// Send the queued files once the preferences say what to auto-pick. mpv downloads each
     /// in turn before its next command, so when the first file is in the remembered language
     /// it goes alone and the rest follow once it loaded (or failed) and restore selected it.
@@ -213,7 +274,7 @@ impl Player {
             return;
         }
         self.subtitle_wait = None;
-        if !self.ui.loaded || self.subtitle_queue.is_empty() {
+        if self.match_hold || !self.ui.loaded || self.subtitle_queue.is_empty() {
             return;
         }
         let lang = self.ui.prefs.language;
@@ -247,6 +308,7 @@ impl Player {
     /// Addon subtitle files are still being looked up, queued, or downloaded by mpv.
     pub(super) fn subtitles_loading(&self) -> bool {
         self.late_subtitles.is_some()
+            || self.match_hold
             || !self.subtitle_queue.is_empty()
             || self.external_subtitles() < self.subtitles_expected
     }
@@ -483,6 +545,18 @@ impl Player {
     }
 
     /// Toggle receiver passthrough for the current device.
+    pub(super) fn toggle_night(&mut self, cx: &mut Context<Self>) {
+        let mut next = self.ui.output.clone();
+        next.sound.night = !next.sound.night;
+        self.set_output(next, cx);
+    }
+
+    pub(super) fn toggle_boost(&mut self, cx: &mut Context<Self>) {
+        let mut next = self.ui.output.clone();
+        next.sound.boost = !next.sound.boost;
+        self.set_output(next, cx);
+    }
+
     pub(super) fn toggle_passthrough(&mut self, cx: &mut Context<Self>) {
         let device = output::select_devices(&self.model.devices)
             .into_iter()

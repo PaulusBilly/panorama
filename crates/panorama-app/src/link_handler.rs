@@ -29,10 +29,192 @@ pub fn register() {
     }
 }
 
-/// Removes the `panorama://` registration, for the uninstaller.
+/// Removes the `panorama://` registration, for the uninstaller, and the `stremio://` and
+/// `magnet:` ones when they still point here.
 pub fn unregister() {
     #[cfg(target_os = "windows")]
-    registry::remove(SCHEME_KEY);
+    {
+        registry::remove(SCHEME_KEY);
+        if let Ok(exe) = std::env::current_exe() {
+            let ours = command_for(&exe);
+            for scheme in SCHEMES {
+                let key = scheme_key(scheme);
+                if registry::command(&key).is_some_and(|set| set.eq_ignore_ascii_case(&ours)) {
+                    registry::remove(&key);
+                }
+            }
+        }
+    }
+}
+
+/// The links Panorama can open besides its own: addons and torrents.
+pub const SCHEMES: [&str; 2] = ["stremio", "magnet"];
+/// Where the handlers these links had before Panorama took them are kept, to give them back.
+const BACKUP: &str = "link-handlers.json";
+
+#[cfg(target_os = "windows")]
+fn scheme_key(scheme: &str) -> String {
+    format!(r"Software\Classes\{scheme}")
+}
+
+/// Whether `stremio://` and `magnet:` links open in Panorama.
+pub fn opens_links() -> bool {
+    SCHEMES.iter().all(|scheme| platform::ours(scheme))
+}
+
+/// Makes `stremio://` and `magnet:` links open in Panorama, keeping in `data_dir` what opened
+/// them before; or gives them back to it. The user asks for this in Settings: an installed
+/// Stremio or torrent client is never replaced unasked.
+pub fn set_opens_links(on: bool, data_dir: &Path) -> Result<(), String> {
+    let path = data_dir.join(BACKUP);
+    let mut backup: std::collections::BTreeMap<String, String> = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    for scheme in SCHEMES {
+        if on {
+            if platform::ours(scheme) {
+                continue;
+            }
+            if let Some(previous) = platform::current(scheme) {
+                backup.insert(scheme.to_owned(), previous);
+            }
+            platform::take(scheme)?;
+        } else if platform::ours(scheme) {
+            platform::give_back(scheme, backup.remove(scheme).as_deref())?;
+        }
+    }
+    let bytes = serde_json::to_vec(&backup).map_err(|error| error.to_string())?;
+    crate::party::handoff::write_private(&path, &String::from_utf8_lossy(&bytes))
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(target_os = "windows")]
+mod platform {
+    use super::{command_for, registry, scheme_key};
+
+    fn ours_command() -> Option<String> {
+        std::env::current_exe().ok().map(|exe| command_for(&exe))
+    }
+
+    pub fn current(scheme: &str) -> Option<String> {
+        registry::command(&scheme_key(scheme))
+    }
+
+    pub fn ours(scheme: &str) -> bool {
+        ours_command()
+            .zip(current(scheme))
+            .is_some_and(|(ours, set)| set.eq_ignore_ascii_case(&ours))
+    }
+
+    pub fn take(scheme: &str) -> Result<(), String> {
+        let command = ours_command().ok_or("Panorama's location is unknown")?;
+        let label = match scheme {
+            "magnet" => "URL:Magnet link",
+            _ => "URL:Stremio addon",
+        };
+        registry::ensure_labelled(&scheme_key(scheme), label, &command)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    /// Puts back the command the scheme had in this user's settings, or removes Panorama's,
+    /// which lets one set for the whole computer apply again.
+    pub fn give_back(scheme: &str, previous: Option<&str>) -> Result<(), String> {
+        let key = scheme_key(scheme);
+        match previous {
+            Some(previous) => registry::ensure_labelled(&key, "", previous)
+                .map(|_| ())
+                .map_err(|error| error.to_string()),
+            None => {
+                registry::remove(&key);
+                Ok(())
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod platform {
+    use objc2_foundation::NSString;
+    use std::ffi::c_void;
+
+    /// The bundle identifier `scripts/package-macos.sh` gives the app.
+    pub(super) const BUNDLE_ID: &str = "dev.pbilly.panorama.native";
+
+    #[link(name = "CoreServices", kind = "framework")]
+    unsafe extern "C" {
+        fn LSCopyDefaultHandlerForURLScheme(scheme: *const c_void) -> *const c_void;
+        fn LSSetDefaultHandlerForURLScheme(scheme: *const c_void, handler: *const c_void) -> i32;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(value: *const c_void);
+    }
+
+    pub fn current(scheme: &str) -> Option<String> {
+        let scheme = NSString::from_str(scheme);
+        // SAFETY: an NSString is a CFString (toll-free bridged) and outlives the call; the
+        // returned string is owned (Copy rule), read, then released.
+        unsafe {
+            let handler = LSCopyDefaultHandlerForURLScheme((&*scheme as *const NSString).cast());
+            if handler.is_null() {
+                return None;
+            }
+            let text = (*handler.cast::<NSString>()).to_string();
+            CFRelease(handler);
+            Some(text)
+        }
+    }
+
+    pub fn ours(scheme: &str) -> bool {
+        current(scheme).is_some_and(|handler| handler.eq_ignore_ascii_case(BUNDLE_ID))
+    }
+
+    fn set(scheme: &str, handler: &str) -> Result<(), String> {
+        let scheme = NSString::from_str(scheme);
+        let handler = NSString::from_str(handler);
+        // SAFETY: both NSStrings are CFStrings that outlive the call.
+        let status = unsafe {
+            LSSetDefaultHandlerForURLScheme(
+                (&*scheme as *const NSString).cast(),
+                (&*handler as *const NSString).cast(),
+            )
+        };
+        (status == 0)
+            .then_some(())
+            .ok_or_else(|| format!("macOS refused the change ({status})"))
+    }
+
+    pub fn take(scheme: &str) -> Result<(), String> {
+        set(scheme, BUNDLE_ID)
+    }
+
+    /// macOS can't leave a scheme without a handler: with nothing to give it back to, Panorama
+    /// stays its handler.
+    pub fn give_back(scheme: &str, previous: Option<&str>) -> Result<(), String> {
+        match previous {
+            Some(previous) => set(scheme, previous),
+            None => Err("No other app opens these links".into()),
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+mod platform {
+    pub fn current(_: &str) -> Option<String> {
+        None
+    }
+    pub fn ours(_: &str) -> bool {
+        false
+    }
+    pub fn take(_: &str) -> Result<(), String> {
+        Err("Not supported here".into())
+    }
+    pub fn give_back(_: &str, _: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -117,12 +299,19 @@ mod registry {
     /// Points `key` at `command`. Returns whether anything was written. The command goes last, so
     /// a half-written scheme is repaired by the next launch.
     pub fn ensure(key: &str, command: &str) -> windows::core::Result<bool> {
+        ensure_labelled(key, "URL:Panorama watch party", command)
+    }
+
+    /// [`ensure`] with the scheme's own label; an empty label leaves the one there.
+    pub fn ensure_labelled(key: &str, label: &str, command: &str) -> windows::core::Result<bool> {
         let open = format!(r"{key}\shell\open\command");
         let current = read(&open, None).is_some_and(|set| set.eq_ignore_ascii_case(command));
         if current && read(key, Some("URL Protocol")).is_some() {
             return Ok(false);
         }
-        write(key, None, "URL:Panorama watch party")?;
+        if !label.is_empty() {
+            write(key, None, label)?;
+        }
         write(key, Some("URL Protocol"), "")?;
         write(&open, None, command)?;
         Ok(true)
@@ -135,7 +324,6 @@ mod registry {
         let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr())) };
     }
 
-    #[cfg(test)]
     pub fn command(key: &str) -> Option<String> {
         read(&format!(r"{key}\shell\open\command"), None)
     }

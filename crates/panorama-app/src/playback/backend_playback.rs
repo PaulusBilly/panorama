@@ -21,12 +21,19 @@ pub(super) struct NativePlayback {
     pub(super) setup: Setup,
     /// Skip costly scaling and dithering.
     pub(super) light: bool,
+    /// Scale finer and deband; never with `light`.
+    pub(super) fine: bool,
+    /// The slider's volume, and night mode and boost, which scale it.
+    pub(super) volume: u8,
+    pub(super) sound: crate::playback::output::Sound,
     /// mpv's forward buffer limit, followed while the video plays.
     pub(super) video_buffer: u64,
     pub(super) services: std::sync::Weak<crate::services::Services>,
     pub(super) device: crate::device::Device,
     /// Directory holding the Aspekta faces for libass; `None` falls back to system fonts.
     pub(super) fonts: Option<PathBuf>,
+    /// Where compiled shaders are kept between launches; `None` compiles them every time.
+    pub(super) shaders: Option<PathBuf>,
     pub(super) url: String,
     pub(super) transport: Transport,
     pub(super) player: Option<Player>,
@@ -112,21 +119,31 @@ impl Playback for NativePlayback {
             .library
             .create(PlayerOptions {
                 wid: window,
-                extra: init_options(self.fonts.as_deref(), self.setup.hardware)
-                    .into_iter()
-                    .chain(draw_options(self.setup, self.light, self.video_buffer))
-                    .chain(self.device.mpv())
-                    .chain(
-                        http_options(&self.transport)
-                            .iter()
-                            .map(|&(name, value)| (name.into(), value.into())),
-                    )
-                    .collect(),
+                extra: init_options(
+                    self.fonts.as_deref(),
+                    self.shaders.as_deref(),
+                    self.setup.hardware,
+                )
+                .into_iter()
+                .chain(draw_options(
+                    self.setup,
+                    self.light,
+                    self.fine,
+                    self.video_buffer,
+                ))
+                .chain(self.device.mpv())
+                .chain(
+                    http_options(&self.transport)
+                        .iter()
+                        .map(|&(name, value)| (name.into(), value.into())),
+                )
+                .collect(),
             })
             .map_err(PlaybackError::from)?;
         self.events = Some(player.events().map_err(PlaybackError::from)?);
+        self.volume = volume;
         player
-            .set_volume(f64::from(volume))
+            .set_volume(self.sound.volume(volume))
             .map_err(PlaybackError::from)?;
         player
             .set_property("mute", muted)
@@ -177,7 +194,16 @@ impl Playback for NativePlayback {
             Command::TogglePause => player.toggle_pause(),
             Command::Seek(seconds) => player.seek(*seconds, SeekMode::Absolute),
             Command::SeekRelative(seconds) => player.seek(*seconds, SeekMode::Relative),
-            Command::SetVolume(volume) => player.set_volume(f64::from((*volume).min(100))),
+            Command::SetVolume(volume) => {
+                self.volume = (*volume).min(100);
+                player.set_volume(self.sound.volume(self.volume))
+            }
+            Command::Sound(sound) => {
+                self.sound = *sound;
+                player
+                    .set_night(sound.night)
+                    .and_then(|()| player.set_volume(sound.volume(self.volume)))
+            }
             Command::SetMuted(muted) => player.set_property("mute", *muted),
             Command::SetAudioDelay(ms) => {
                 player.set_property("audio-delay", f64::from(*ms) / 1000.)
@@ -455,24 +481,35 @@ fn http_options(transport: &Transport) -> &'static [(&'static str, &'static str)
 }
 
 /// The renderer, its cost and the memory it may read ahead into.
-fn draw_options(setup: Setup, light: bool, video_buffer: u64) -> Vec<(String, String)> {
+fn draw_options(setup: Setup, light: bool, fine: bool, video_buffer: u64) -> Vec<(String, String)> {
+    let detail: &[(&str, &str)] = if light {
+        panorama_mpv::FAST_RENDER_OPTIONS
+    } else if fine {
+        panorama_mpv::FINE_RENDER_OPTIONS
+    } else {
+        &[]
+    };
     [
         ("vo".to_owned(), setup.renderer.mpv().to_owned()),
         ("demuxer-max-bytes".to_owned(), video_buffer.to_string()),
     ]
     .into_iter()
     .chain(
-        light
-            .then_some(panorama_mpv::FAST_RENDER_OPTIONS)
-            .into_iter()
-            .flatten()
+        detail
+            .iter()
             .map(|&(name, value)| (name.into(), value.into())),
     )
     .collect()
 }
 
-/// Init options, including the bundled faces libass loads before any subtitle renders.
-fn init_options(fonts: Option<&std::path::Path>, hardware: bool) -> Vec<(String, String)> {
+/// Init options, including the bundled faces libass loads before any subtitle renders and
+/// the shader cache, which libmpv leaves off without a folder of its own: a weak GPU
+/// otherwise compiles every shader again before each first frame.
+fn init_options(
+    fonts: Option<&std::path::Path>,
+    shaders: Option<&std::path::Path>,
+    hardware: bool,
+) -> Vec<(String, String)> {
     fonts
         .and_then(std::path::Path::to_str)
         .map(|dir| {
@@ -483,6 +520,11 @@ fn init_options(fonts: Option<&std::path::Path>, hardware: bool) -> Vec<(String,
         })
         .unwrap_or_default()
         .into_iter()
+        .chain(
+            shaders
+                .and_then(std::path::Path::to_str)
+                .map(|dir| ("gpu-shader-cache-dir".into(), dir.into())),
+        )
         .chain([("sid".into(), "no".into())])
         .chain((!hardware).then(|| ("hwdec".into(), "no".into())))
         .collect()
@@ -631,11 +673,18 @@ mod tests {
 
     #[test]
     fn init_options_are_all_accepted_by_the_mpv_host() {
-        let names: Vec<_> = init_options(Some(std::path::Path::new("/fonts")), true)
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
-        assert_eq!(names, ["sub-fonts-dir", "sub-font", "sid"]);
+        let names: Vec<_> = init_options(
+            Some(std::path::Path::new("/fonts")),
+            Some(std::path::Path::new("/shaders")),
+            true,
+        )
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+        assert_eq!(
+            names,
+            ["sub-fonts-dir", "sub-font", "gpu-shader-cache-dir", "sid"]
+        );
         for name in &names {
             assert!(
                 panorama_mpv::EXTRA_OPTIONS.contains(&name.as_str()),
@@ -685,9 +734,9 @@ mod tests {
     #[test]
     fn disabling_hardware_decoding_overrides_the_platform_default() {
         assert!(panorama_mpv::EXTRA_OPTIONS.contains(&"hwdec"));
-        assert!(init_options(None, false).contains(&("hwdec".into(), "no".into())));
+        assert!(init_options(None, None, false).contains(&("hwdec".into(), "no".into())));
         assert!(
-            !init_options(None, true)
+            !init_options(None, None, true)
                 .iter()
                 .any(|(name, _)| name == "hwdec")
         );
@@ -699,7 +748,8 @@ mod tests {
             renderer: crate::performance::Renderer::Gpu,
             hardware: true,
         };
-        let light = draw_options(setup, true, 64 << 20);
+        // Light wins over fine.
+        let light = draw_options(setup, true, true, 64 << 20);
         assert!(light.contains(&("vo".into(), "gpu".into())));
         assert!(light.contains(&("demuxer-max-bytes".into(), "67108864".into())));
         assert!(light.contains(&("scale".into(), "bilinear".into())));
@@ -710,7 +760,24 @@ mod tests {
                 "{name}"
             );
         }
-        assert_eq!(draw_options(setup, false, 1).len(), 2);
+        assert_eq!(draw_options(setup, false, false, 1).len(), 2);
+    }
+
+    #[test]
+    fn a_fine_profile_debands_and_scales_with_spline36() {
+        let setup = Setup {
+            renderer: crate::performance::Renderer::GpuNext,
+            hardware: true,
+        };
+        let fine = draw_options(setup, false, true, 1);
+        assert!(fine.contains(&("deband".into(), "yes".into())));
+        assert!(fine.contains(&("scale".into(), "spline36".into())));
+        for (name, _) in &fine {
+            assert!(
+                panorama_mpv::EXTRA_OPTIONS.contains(&name.as_str()),
+                "{name}"
+            );
+        }
     }
 
     #[test]

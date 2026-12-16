@@ -554,6 +554,7 @@ impl Render for Page {
                     self.player.controls,
                     settings.device,
                     self.discord.as_ref(),
+                    &self.links,
                     updates,
                 ),
                 Tab::Storage => c.storage(settings, self.services.as_deref(), &self.torbox),

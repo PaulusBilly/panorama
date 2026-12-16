@@ -47,9 +47,11 @@ impl HttpRoute {
         Self::Proxy
     }
 
+    /// Direct playback can't send an addon's required headers, so those sources keep the proxy.
     pub fn permits(&self, source: &MediaSource) -> bool {
-        matches!(self, Self::Direct(origin) if url::Url::parse(source.as_str())
-            .is_ok_and(|url| &url.origin() == origin))
+        !source.has_headers()
+            && matches!(self, Self::Direct(origin) if url::Url::parse(source.as_str())
+                .is_ok_and(|url| &url.origin() == origin))
     }
 }
 
@@ -59,33 +61,69 @@ pub enum ResolvedSource {
     Torrent(TorrentSource),
 }
 
+/// What a stream plays from. Reads the core's parsed source: the addon's `sources` arrive
+/// there as `announce`, and an HTTP link keeps the request headers its addon requires.
 pub fn resolve(stream: &StreamSource) -> Result<ResolvedSource, PlaybackError> {
-    let value =
-        serde_json::to_value(&stream.stream).map_err(|_| PlaybackError::SourceUnavailable)?;
-    if let Some(url) = value.get("url").and_then(|value| value.as_str()) {
-        return MediaSource::new(url)
-            .map(ResolvedSource::Http)
-            .map_err(|_| PlaybackError::SourceUnavailable);
-    }
-    if let Some(hash) = value.get("infoHash").and_then(|value| value.as_str()) {
-        let index = value
-            .get("fileIdx")
-            .and_then(|value| value.as_u64())
-            .map(u32::try_from)
-            .transpose()
-            .map_err(|_| PlaybackError::SourceUnavailable)?;
-        let sources = value
-            .get("sources")
-            .and_then(|value| value.as_array())
-            .into_iter()
-            .flatten()
-            .filter_map(|value| value.as_str().map(str::to_owned))
-            .collect::<Vec<_>>();
-        return TorrentSource::from_stream(hash, index, &sources)
+    use panorama_core::addons::CoreSource as Source;
+    let unavailable = |_| PlaybackError::SourceUnavailable;
+    match &stream.stream.source {
+        Source::Url { url } if url.scheme() == "magnet" => TorrentSource::from_magnet(url.as_str())
             .map(ResolvedSource::Torrent)
-            .map_err(|_| PlaybackError::SourceUnavailable);
+            .map_err(unavailable),
+        Source::Url { url } => {
+            let headers = stream
+                .stream
+                .behavior_hints
+                .proxy_headers
+                .iter()
+                .flat_map(|headers| headers.request.iter())
+                .map(|(name, value)| (name.as_str(), value.as_str()));
+            MediaSource::with_headers(url.as_str(), headers)
+                .map(ResolvedSource::Http)
+                .map_err(|_| PlaybackError::SourceUnavailable)
+        }
+        Source::Torrent {
+            info_hash,
+            file_idx,
+            announce,
+            file_must_include,
+        } => {
+            let hash: String = info_hash.iter().map(|byte| format!("{byte:02x}")).collect();
+            TorrentSource::from_stream(&hash, file_idx.map(u32::from), announce)
+                .map(|source| {
+                    ResolvedSource::Torrent(source.with_file_must_include(file_must_include))
+                })
+                .map_err(unavailable)
+        }
+        _ => Err(PlaybackError::SourceUnavailable),
     }
-    Err(PlaybackError::SourceUnavailable)
+}
+
+/// What a source Panorama can't play is, for its row in Sources.
+pub fn unsupported_kind(stream: &StreamSource) -> &'static str {
+    use panorama_core::addons::CoreSource as Source;
+    match &stream.stream.source {
+        Source::YouTube { .. } => "A YouTube video",
+        Source::Rar { .. }
+        | Source::Zip { .. }
+        | Source::Zip7 { .. }
+        | Source::Tgz { .. }
+        | Source::Tar { .. } => "An archive",
+        Source::Nzb { .. } => "A Usenet download",
+        Source::PlayerFrame { .. } | Source::External { .. } => "A web page",
+        Source::Url { .. } | Source::Torrent { .. } => "A link",
+    }
+}
+
+/// The season and number of the episode playing, so a season pack opens on its file. An
+/// episode the addon left unnumbered gives none rather than a guess.
+pub(super) fn episode(selection: &super::selection::PlaybackSelection) -> Option<(u32, u32)> {
+    selection
+        .film
+        .episodes
+        .iter()
+        .find(|episode| episode.numbered && episode.id == selection.video_id)
+        .map(|episode| (episode.season, episode.number))
 }
 
 pub(super) fn refresh(
@@ -179,6 +217,70 @@ mod tests {
         assert!(permits("https://media.invalid/file.mp4"));
         assert!(!permits("https://media.invalid:9443/file.mp4"));
         assert!(!permits("https://media.invalid.other.invalid/file.mp4"));
+    }
+
+    fn stream(value: serde_json::Value) -> StreamSource {
+        StreamSource {
+            stream: serde_json::from_value(value).unwrap(),
+            name: None,
+            title: None,
+            description: None,
+        }
+    }
+
+    #[test]
+    fn addon_trackers_and_file_hints_reach_the_torrent() {
+        let resolved = resolve(&stream(serde_json::json!({
+            "infoHash": "dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c",
+            "sources": [
+                "tracker:udp://tracker.invalid:6969/announce",
+                "tracker:https://other.invalid/announce",
+                "dht:dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c"
+            ],
+            "fileMustInclude": ["S01E05"]
+        })));
+        let Ok(ResolvedSource::Torrent(torrent)) = resolved else {
+            panic!("a torrent");
+        };
+        assert!(format!("{torrent:?}").contains("tracker_count: 2"));
+        assert!(torrent.magnet_uri().contains("tracker.invalid"));
+    }
+
+    #[test]
+    fn a_magnet_url_plays_as_a_torrent() {
+        let resolved = resolve(&stream(serde_json::json!({
+            "url": "magnet:?xt=urn:btih:dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c&tr=udp%3A%2F%2Ftracker.invalid%3A6969"
+        })));
+        assert!(matches!(resolved, Ok(ResolvedSource::Torrent(_))));
+    }
+
+    #[test]
+    fn required_headers_travel_with_the_link_and_keep_it_on_the_proxy() {
+        let resolved = resolve(&stream(serde_json::json!({
+            "url": "https://media.invalid/video.mp4",
+            "behaviorHints": {
+                "notWebReady": true,
+                "proxyHeaders": {"request": {
+                    "Referer": "https://site.invalid/",
+                    "User-Agent": "Addon/1.0",
+                    "Range": "bytes=0-",
+                    "Host": "elsewhere.invalid"
+                }}
+            }
+        })));
+        let Ok(ResolvedSource::Http(source)) = resolved else {
+            panic!("an HTTP source");
+        };
+        let mut names: Vec<_> = source
+            .headers()
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["referer", "user-agent"]);
+        let route = HttpRoute::parse(Some("direct"), Some("https://media.invalid"));
+        assert!(!route.permits(&source));
+        assert!(!format!("{source:?}").contains("site.invalid"));
     }
 
     #[test]

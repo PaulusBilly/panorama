@@ -252,3 +252,36 @@ fn this_computer_reports_its_processor_and_memory() {
     assert!(total > GB);
     assert!(sample.available_bytes.is_none_or(|bytes| bytes <= total));
 }
+
+#[test]
+fn automatic_draws_light_on_an_integrated_gpu_and_fine_only_on_high() {
+    let integrated = || {
+        let mut device = capable();
+        device.gpu.as_mut().unwrap().dedicated = Some(128 << 20);
+        device
+    };
+    let current = automatic(integrated());
+    // Buffers still follow the computer; only the drawing is light.
+    assert_eq!(current.decision().profile, Profile::High);
+    assert!(current.setup(Video::Auto).1);
+    assert!(!current.fine());
+    // The renderer follows the profile alone.
+    assert_eq!(current.setup(Video::Auto).0.renderer, Renderer::GpuNext);
+
+    let discrete = automatic(Device {
+        gpu: Some(Gpu {
+            dedicated: Some(8 * GB),
+            ..Default::default()
+        }),
+        ..capable()
+    });
+    assert!(!discrete.setup(Video::Auto).1);
+    assert!(discrete.fine());
+
+    // A chosen profile is kept as chosen.
+    current.choose(Choice::High, true);
+    assert!(!current.setup(Video::Auto).1);
+    assert!(current.fine());
+    current.choose(Choice::Balanced, true);
+    assert!(!current.fine());
+}

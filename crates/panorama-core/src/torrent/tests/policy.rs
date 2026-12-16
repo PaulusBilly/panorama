@@ -31,9 +31,11 @@ async fn stream_queue_lookahead_and_no_reader_pause() {
         .await
         .unwrap();
     assert_eq!(first, data[..4 * 1024 * 1024]);
-    let bound = (4 + 32) * 1024 * 1024 + 64 * 1024;
+    // The reader's window, and the tail the anchor waits on, which arrives unread.
+    let tail = super::super::opening::TAIL;
+    let bound = (4 + 32) * 1024 * 1024 + tail + 64 * 1024;
     timeout(Duration::from_secs(45), async {
-        while stream.stats().verified_bytes < 36 * 1024 * 1024 {
+        while stream.stats().verified_bytes < 36 * 1024 * 1024 + tail {
             assert!(stream.stats().error.is_none(), "{:?}", stream.stats());
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

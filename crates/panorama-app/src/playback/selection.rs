@@ -65,9 +65,10 @@ impl std::fmt::Debug for PlaybackSelection {
     }
 }
 
-/// The source a film or episode last played from, so a resume opens the same release. Holds
-/// no stream URL, which may carry an account token: a torrent by its hash and file, anything
-/// else by the labels the addon printed for it.
+/// The source a film or episode last played from, so a resume opens the same release: a
+/// torrent by its hash and file, anything else by the labels the addon printed for it. It may
+/// also keep the stream itself for a few hours ([`SavedLink`]), so a resume starts before any
+/// addon answers.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LastSource {
     addon: String,
@@ -75,7 +76,37 @@ pub struct LastSource {
     torrent: Option<String>,
     label: String,
     binge_group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    link: Option<SavedLink>,
 }
+
+/// The stream a video last played, as its addon gave it. A debrid link carries the account's
+/// token, so this is never printed, never leaves this computer, lives in the store's `meta:`
+/// rows that signing out deletes, and is used only while young: links expire, and an old one
+/// would only cost a failed open before the lookup.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct SavedLink {
+    stream: serde_json::Value,
+    name: Option<String>,
+    title: Option<String>,
+    description: Option<String>,
+    /// Unix milliseconds when the addon gave it; playing it again doesn't renew it.
+    saved_ms: i64,
+}
+
+impl std::fmt::Debug for SavedLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SavedLink(..)")
+    }
+}
+
+/// How long a saved web link is tried first: debrid links outlive this, and a resume within an
+/// evening is the case it serves.
+const LINK_LIFE_MS: i64 = 3 * 60 * 60 * 1000;
+/// A torrent never expires, but its swarm and the addon's answer change over days.
+const TORRENT_LIFE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+/// The name of the group a saved link plays from.
+pub const SAVED_GROUP: &str = "Last played";
 
 impl LastSource {
     /// What is playing in `selection`, if anything is.
@@ -101,7 +132,57 @@ impl LastSource {
             torrent,
             label: label(source),
             binge_group: source.stream.behavior_hints.binge_group.clone(),
+            link: None,
         }
+    }
+
+    /// What plays in `selection`, with the stream itself kept for the next resume. A link that
+    /// `previous` already held keeps its age.
+    pub fn with_link(
+        selection: &PlaybackSelection,
+        previous: Option<&Self>,
+        now_ms: i64,
+    ) -> Option<Self> {
+        let mut source = Self::of(selection)?;
+        let selected = selection.selected()?;
+        let stream = serde_json::to_value(&selected.stream).ok()?;
+        let saved_ms = previous
+            .and_then(|previous| previous.link.as_ref())
+            .filter(|link| link.stream == stream)
+            .map_or(now_ms, |link| link.saved_ms);
+        source.link = Some(SavedLink {
+            stream,
+            name: selected.name.clone(),
+            title: selected.title.clone(),
+            description: selected.description.clone(),
+            saved_ms,
+        });
+        Some(source)
+    }
+
+    /// The saved stream as a group of its own, while it is young enough to try. It goes by its
+    /// addon's key, so a link that has expired refreshes through that addon like any other.
+    pub fn pinned(&self, now_ms: i64) -> Option<StreamGroup> {
+        let link = self.link.as_ref()?;
+        let life = if self.torrent.is_some() {
+            TORRENT_LIFE_MS
+        } else {
+            LINK_LIFE_MS
+        };
+        let age = now_ms.checked_sub(link.saved_ms)?;
+        if !(0..life).contains(&age) {
+            return None;
+        }
+        Some(StreamGroup {
+            addon: serde_json::from_value(self.addon.clone().into()).ok()?,
+            name: SAVED_GROUP.into(),
+            state: StreamState::Ready(vec![StreamSource {
+                stream: serde_json::from_value(link.stream.clone()).ok()?,
+                name: link.name.clone(),
+                title: link.title.clone(),
+                description: link.description.clone(),
+            }]),
+        })
     }
 
     /// The same stream among `groups`, if its addon still offers it: by torrent, then by label,
@@ -605,6 +686,62 @@ mod ranking {
                 _ => unreachable!(),
             },
         )
+    }
+
+    fn debrid_selection(url: &str) -> PlaybackSelection {
+        PlaybackSelection {
+            film: crate::fixtures::details("tmdb:100").unwrap(),
+            video_id: "tmdb:100".into(),
+            groups: Arc::new(groups(vec![vec![source(
+                serde_json::json!({ "url": url }),
+                "[RD+] Film 1080p",
+            )]])),
+            source: at(0, 0),
+            start: StartMode::Restart,
+            meta_base: None,
+            subtitles: vec![],
+            late_subtitles: None,
+        }
+    }
+
+    #[test]
+    fn a_saved_link_is_tried_first_only_while_young_and_never_printed() {
+        let hour = 60 * 60 * 1000;
+        let selection = debrid_selection("https://rd.test/token-1/a.mkv");
+        let saved = LastSource::with_link(&selection, None, 10 * hour).unwrap();
+        assert!(!format!("{saved:?}").contains("token-1"));
+        let group = saved.pinned(12 * hour).expect("two hours old");
+        assert_eq!(group.name, SAVED_GROUP);
+        assert_eq!(group.addon, selection.groups[0].addon);
+        let StreamState::Ready(streams) = &group.state else {
+            panic!("ready");
+        };
+        assert_eq!(streams[0], *selection.selected().unwrap());
+        assert!(
+            saved.pinned(13 * hour + 1).is_none(),
+            "three hours is the limit"
+        );
+        assert!(saved.pinned(9 * hour).is_none(), "a clock set back");
+    }
+
+    #[test]
+    fn playing_a_saved_link_again_does_not_renew_it() {
+        let hour = 60 * 60 * 1000;
+        let selection = debrid_selection("https://rd.test/token-1/a.mkv");
+        let first = LastSource::with_link(&selection, None, 0).unwrap();
+        let again = LastSource::with_link(&selection, Some(&first), 2 * hour).unwrap();
+        assert!(again.pinned(3 * hour + 1).is_none());
+        // A fresh link from the addon starts its own life.
+        let fresh = debrid_selection("https://rd.test/token-2/a.mkv");
+        let renewed = LastSource::with_link(&fresh, Some(&first), 2 * hour).unwrap();
+        assert!(renewed.pinned(3 * hour + 1).is_some());
+    }
+
+    #[test]
+    fn sources_saved_before_links_still_load() {
+        let old = br#"{"addon":"a","torrent":null,"label":"Film","binge_group":null}"#;
+        let last: LastSource = serde_json::from_slice(old).unwrap();
+        assert!(last.pinned(0).is_none());
     }
 
     #[test]

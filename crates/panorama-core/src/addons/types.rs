@@ -344,3 +344,70 @@ pub enum Health {
     /// Answered with an error status.
     Failing,
 }
+
+/// What a subtitle addon is told about the file that plays (Stremio's `videoHash`,
+/// `videoSize` and `filename` extras).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct VideoFile {
+    /// The OpenSubtitles hash: 16 lowercase hex digits ([`opensubtitles_hash`]).
+    pub hash: Option<String>,
+    /// Bytes.
+    pub size: Option<u64>,
+    /// The file's own name, without any folder.
+    pub filename: Option<String>,
+}
+
+impl VideoFile {
+    /// The extras, in the order Stremio sends them; a hash that isn't one is left out.
+    pub(crate) fn extra(&self) -> Vec<stremio_core::types::addon::ExtraValue> {
+        let hash = self
+            .hash
+            .as_ref()
+            .filter(|hash| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
+        let filename = self
+            .filename
+            .as_ref()
+            .filter(|name| !name.is_empty() && name.len() <= 512 && !name.contains(['/', '\\']));
+        [
+            ("videoHash", hash.cloned()),
+            (
+                "videoSize",
+                self.size
+                    .filter(|size| *size > 0)
+                    .map(|size| size.to_string()),
+            ),
+            ("filename", filename.cloned()),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| {
+            value.map(|value| stremio_core::types::addon::ExtraValue {
+                name: name.into(),
+                value,
+            })
+        })
+        .collect()
+    }
+}
+
+/// Bytes the OpenSubtitles hash reads from each end of a file.
+pub const HASH_CHUNK: usize = 64 * 1024;
+
+/// The OpenSubtitles hash of a file of `size` bytes whose first and last [`HASH_CHUNK`] bytes
+/// are `head` and `tail`: the size plus every little-endian 64-bit word of both, wrapping.
+/// `None` for a file too small to have both ends.
+pub fn opensubtitles_hash(size: u64, head: &[u8], tail: &[u8]) -> Option<String> {
+    if size < HASH_CHUNK as u64 || head.len() != HASH_CHUNK || tail.len() != HASH_CHUNK {
+        return None;
+    }
+    let sum = |bytes: &[u8]| {
+        bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .fold(0u64, |sum, word| sum.wrapping_add(u64::from_le_bytes(*word)))
+    };
+    Some(format!(
+        "{:016x}",
+        size.wrapping_add(sum(head)).wrapping_add(sum(tail))
+    ))
+}
