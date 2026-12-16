@@ -383,6 +383,67 @@ fn a_connection_may_burst_then_keeps_to_its_rate() {
     assert_eq!((0..100).filter(|_| limit.allow(much_later)).count(), 60);
 }
 
+mod rate_properties {
+    use super::{
+        Instant,
+        service::{BURST, RATE, RateLimit},
+    };
+    use proptest::prelude::*;
+    use std::time::Duration;
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        /// A peer could flood a connection (6e3a550e2): over any stretch of time, no more
+        /// gets through than a burst and what the rate earns in it.
+        #[test]
+        fn no_stretch_of_time_lets_more_than_a_burst_and_the_rate_through(
+            sends in proptest::collection::vec(
+                (prop_oneof![Just(0u64), 0..100u64, 0..5_000u64], 1..90usize),
+                1..20,
+            ),
+        ) {
+            let start = Instant::now();
+            let mut limit = RateLimit::new(start);
+            let mut now = 0;
+            let accepted: Vec<(u64, usize)> = sends
+                .iter()
+                .map(|&(gap, lines)| {
+                    now += gap;
+                    let at = start + Duration::from_millis(now);
+                    (now, (0..lines).filter(|_| limit.allow(at)).count())
+                })
+                .collect();
+            for (first, &(from, _)) in accepted.iter().enumerate() {
+                let mut through = 0;
+                for &(until, lines) in &accepted[first..] {
+                    through += lines;
+                    let allowed = BURST + RATE * (until - from) as f64 / 1000.0;
+                    prop_assert!(through as f64 <= allowed + 1e-6, "{through} in {accepted:?}");
+                }
+            }
+        }
+
+        /// A clock read out of order must neither panic nor earn lines (6e3a550e2).
+        #[test]
+        fn a_clock_that_stands_still_or_steps_back_earns_nothing(
+            mut times in proptest::collection::vec(0..10_000u64, 1..200),
+        ) {
+            times.sort_unstable_by(|a, b| b.cmp(a));
+            let start = Instant::now();
+            let mut limit = RateLimit::new(start + Duration::from_millis(times[0]));
+            let through = times
+                .iter()
+                .filter(|&&at| limit.allow(start + Duration::from_millis(at)))
+                .count();
+            prop_assert_eq!(through, times.len().min(BURST as usize));
+        }
+    }
+}
+
 #[test]
 fn a_peer_that_stops_reading_overflows_its_queue() {
     let (queue, _unread) = service::Queue::new();
