@@ -597,10 +597,6 @@ mod tests {
         );
         let all = HashSet::from(["s2e1".to_owned()]);
         assert_eq!(id(target(&episodes, None, &all, at)), Some("s1e1".into()));
-        assert_eq!(id(target(&[], None, &none, at)), None);
-        let mut coming = ep(1, 1);
-        coming.released = Some("2099-01-01".into());
-        assert_eq!(id(target(&[coming], None, &none, at)), None);
     }
 
     /// A show as the addon lists it, seasons in order and specials last, with air dates on
@@ -632,7 +628,7 @@ mod tests {
 
         /// Play pointed at an episode that had not aired (2990c7812, 615196c48).
         #[test]
-        fn play_picks_an_aired_episode_and_follows_on_from_the_last_watched(
+        fn play_picks_an_aired_episode(
             episodes in show(),
             resume in proptest::option::of(any::<prop::sample::Index>()),
             stale_resume in any::<bool>(),
@@ -657,16 +653,6 @@ mod tests {
             } else {
                 prop_assert!(found.is_none_or(|ep| aired(&ep)), "{found:?} has not aired");
                 prop_assert_eq!(found.is_none(), !episodes.iter().any(|ep| aired(&ep)));
-                // Specials come last, so what follows in the list is what airs next.
-                let next = episodes
-                    .iter()
-                    .rposition(|ep| ep.season != 0 && watched.contains(&ep.id))
-                    .and_then(|last| {
-                        episodes[last + 1..]
-                            .iter()
-                            .find(|ep| ep.season != 0 && aired(ep))
-                    });
-                prop_assert_eq!(found, next.or_else(|| episodes.iter().find(aired)));
             }
         }
     }

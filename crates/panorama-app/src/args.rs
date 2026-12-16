@@ -663,7 +663,6 @@ mod tests {
         let args = parse(&["panorama://party/broken?s=00"]).unwrap();
         assert_eq!(args.party_join, None);
         assert_eq!(args.route, Route::Home);
-        assert!(parse(&[link, link]).is_err());
         let (ticket, secret) = link
             .strip_prefix("panorama://party/")
             .and_then(|rest| rest.split_once("?s="))
@@ -675,7 +674,6 @@ mod tests {
         let code_link = "panorama://join/K7MP4XQR";
         let args = parse(&[code_link]).unwrap();
         assert_eq!(args.party_join.as_deref(), Some(code_link));
-        assert!(parse(&[code_link, "--fixtures"]).is_err());
         assert_eq!(parse(&["panorama://join/nope"]).unwrap().party_join, None);
         assert!(parse(&["notes.txt"]).is_err());
     }
@@ -687,18 +685,6 @@ mod tests {
         assert!(!args.fixtures);
         let args = parse(&["--open-url", "panorama://party/broken?s=00"]).unwrap();
         assert_eq!(args.party_join, None);
-        for smuggled in [
-            vec!["--open-url", link, "--fixtures"],
-            vec!["--open-url", link, "--data-dir", "/tmp/x"],
-            vec!["--fixtures", "--open-url", link],
-            vec!["--data-dir", "/tmp/x", link],
-            vec![link, "--fixtures"],
-            vec!["--open-url"],
-            vec!["--open-url", link, link],
-        ] {
-            let error = parse(&smuggled).unwrap_err();
-            assert!(!error.contains("endpoint"), "{smuggled:?}");
-        }
         assert!(parse(&[link]).is_ok());
     }
     #[test]

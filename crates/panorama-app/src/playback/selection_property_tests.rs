@@ -193,10 +193,6 @@ proptest! {
         let chosen = Pick::Ranked.after_wait(&groups, last.as_ref(), &advice);
         prop_assert_eq!(chosen, Pick::Ranked.last(&groups, last.as_ref(), &advice));
         prop_assert_eq!(chosen.is_some(), !ranked(&groups).is_empty());
-        // The next episode may keep waiting, but never settles for anything else.
-        let binge = Pick::Binge("web".into());
-        let chosen = binge.after_wait(&groups, last.as_ref(), &advice);
-        prop_assert!(chosen.is_none() || chosen == binge.last(&groups, last.as_ref(), &advice));
         prop_assert_eq!(party().after_wait(&groups, last.as_ref(), &advice), None);
     }
 

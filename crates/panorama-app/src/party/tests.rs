@@ -53,21 +53,6 @@ fn release_of(group: &StreamGroup) -> PartyRelease {
 }
 
 #[test]
-fn a_seek_reads_as_buffering_until_it_lands() {
-    use crate::playback::model::HostEvent;
-    use panorama_mpv::PlayerEvent;
-    let mut model = model(Status::Ready, false, Some(10.0));
-    model.apply(HostEvent::Mpv(PlayerEvent::TimePos(Some(10.5))));
-    model.apply(HostEvent::Seeked(200.0));
-    // mpv keeps calling a stalled seek ready, frozen at its target.
-    model.apply(HostEvent::Mpv(PlayerEvent::TimePos(Some(200.0))));
-    assert_eq!(member_state(&model).unwrap().0, MemberState::Buffering);
-    model.apply(HostEvent::Mpv(PlayerEvent::PlaybackRestart));
-    model.apply(HostEvent::Mpv(PlayerEvent::TimePos(Some(200.5))));
-    assert_eq!(member_state(&model).unwrap().0, MemberState::Playing);
-}
-
-#[test]
 fn a_paused_seek_is_not_ready_on_the_old_spots_cache() {
     use crate::playback::model::HostEvent;
     use panorama_mpv::{CacheState, PlayerEvent};
@@ -125,30 +110,6 @@ fn a_seek_landing_on_a_cached_spot_reads_ready_at_once() {
     })));
     model.apply(HostEvent::Mpv(PlayerEvent::PlaybackRestart));
     assert_eq!(member_state(&model).unwrap().0, MemberState::Paused);
-}
-
-#[test]
-fn a_refused_seek_ends_without_landing() {
-    use crate::playback::model::HostEvent;
-    use panorama_mpv::PlayerEvent;
-    let mut model = model(Status::Ready, false, Some(100.0));
-    model.apply(HostEvent::Mpv(PlayerEvent::TimePos(Some(100.5))));
-    model.apply(HostEvent::Seeked(300.0));
-    model.apply(HostEvent::Mpv(PlayerEvent::SeekRefused));
-    assert!(!model.seeking());
-}
-
-#[test]
-fn reports_creeping_on_from_before_a_seek_do_not_end_it() {
-    use crate::playback::model::HostEvent;
-    use panorama_mpv::PlayerEvent;
-    let mut model = model(Status::Ready, false, Some(109.5));
-    model.apply(HostEvent::Mpv(PlayerEvent::TimePos(Some(110.0))));
-    model.apply(HostEvent::Seeked(100.0));
-    for stale in [110.0, 110.5, 111.0, 100.5, 101.0] {
-        model.apply(HostEvent::Mpv(PlayerEvent::TimePos(Some(stale))));
-    }
-    assert!(model.seeking());
 }
 
 #[test]

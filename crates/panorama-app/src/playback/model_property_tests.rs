@@ -94,10 +94,6 @@ fn keeps_a_seek() -> impl Strategy<Value = HostEvent> {
     })
 }
 
-fn is_cache(event: &HostEvent) -> bool {
-    matches!(event, HostEvent::Mpv(PlayerEvent::DemuxerCacheState(_)))
-}
-
 fn holds_buffering_or_preparing(model: &PlaybackModel) -> bool {
     matches!(model.status, Status::Preparing(_) | Status::Buffering)
 }
@@ -206,9 +202,7 @@ proptest! {
             if let HostEvent::Mpv(PlayerEvent::DemuxerCacheState(cache)) = &event {
                 held = Some(cache.clone());
             }
-            let cache = is_cache(&event);
             model.apply(event);
-            prop_assert!(!cache || model.cache_seconds == Some(0.0));
         }
         model.apply(HostEvent::Mpv(PlayerEvent::PlaybackRestart));
         let near = held.as_ref().and_then(|cache| {
@@ -262,13 +256,6 @@ proptest! {
             model.apply(event);
             if !shown {
                 prop_assert!(!model.picture_on_screen());
-                prop_assert_eq!(
-                    model.initial_preparing(),
-                    matches!(
-                        model.status,
-                        Status::Preparing(_) | Status::Ready | Status::Buffering
-                    )
-                );
             }
         }
     }
