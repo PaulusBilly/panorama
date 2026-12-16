@@ -253,7 +253,7 @@ fn insert(response: &mut Response<Body>, name: header::HeaderName, value: String
     }
 }
 
-pub(super) fn client_range(value: Option<&str>, size: u64) -> Result<(u64, u64, bool), ()> {
+pub(crate) fn client_range(value: Option<&str>, size: u64) -> Result<(u64, u64, bool), ()> {
     let Some(value) = value.and_then(|value| value.strip_prefix("bytes=")) else {
         return Ok((0, size, false));
     };
@@ -269,29 +269,26 @@ pub(super) fn client_range(value: Option<&str>, size: u64) -> Result<(u64, u64, 
     {
         return Ok((0, size, false));
     }
-    if size == 0 {
-        return Err(());
-    }
     let (start, end) = if left.is_empty() {
         let suffix = right.parse::<u64>().map_err(|_| ())?;
-        if suffix == 0 {
+        if suffix == 0 || size == 0 {
             return Err(());
         }
         (size.saturating_sub(suffix), size - 1)
     } else {
         let start = left.parse::<u64>().map_err(|_| ())?;
+        let last = match right {
+            "" => None,
+            right => Some(right.parse::<u64>().map_err(|_| ())?),
+        };
+        // A range that runs backwards is invalid, so the header is ignored (RFC 9110 14.2).
+        if last.is_some_and(|last| last < start) {
+            return Ok((0, size, false));
+        }
         if start >= size {
             return Err(());
         }
-        let end = if right.is_empty() {
-            size - 1
-        } else {
-            right.parse::<u64>().map_err(|_| ())?.min(size - 1)
-        };
-        if end < start {
-            return Ok((0, size, false));
-        }
-        (start, end)
+        (start, last.map_or(size - 1, |last| last.min(size - 1)))
     };
     if start >= size {
         return Err(());

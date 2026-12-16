@@ -879,3 +879,303 @@ fn pruning_expired_cache_uses_the_store_clock() {
     assert!(store.get(&old).unwrap().is_none());
     assert!(store.get(&pref).unwrap().is_some());
 }
+
+mod properties {
+    use std::collections::HashMap;
+
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::addons::valid_id;
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Family {
+        Movie,
+        Series,
+        Awards,
+        OriginalTitle,
+        TmdbTitles,
+        TmdbEpisodes,
+        LastSource,
+    }
+
+    const FAMILIES: [Family; 7] = [
+        Family::Movie,
+        Family::Series,
+        Family::Awards,
+        Family::OriginalTitle,
+        Family::TmdbTitles,
+        Family::TmdbEpisodes,
+        Family::LastSource,
+    ];
+
+    fn key_of(family: Family, id: &str) -> Result<Key, StoreError> {
+        match family {
+            Family::Movie => Key::typed_meta("movie", id),
+            Family::Series => Key::typed_meta("series", id),
+            Family::Awards => Key::awards(id),
+            Family::OriginalTitle => Key::original_title(id),
+            Family::TmdbTitles => Key::tmdb_titles(id),
+            Family::TmdbEpisodes => Key::tmdb_episodes(id),
+            Family::LastSource => Key::last_source(id),
+        }
+    }
+
+    /// Ids an addon can send, leaning on the separators and prefixes the key families use.
+    fn film_id() -> impl Strategy<Value = String> {
+        (
+            prop::sample::select(vec![
+                "",
+                "awards|",
+                "foreign|",
+                "tmdb3|",
+                "tmdbeps2|",
+                "source|",
+                "series|",
+                "series:",
+                "tt",
+            ]),
+            "[a-z0-9|:._-]{0,5}",
+        )
+            .prop_map(|(prefix, rest)| format!("{prefix}{rest}"))
+            .prop_filter("a film id", |id| !id.is_empty())
+    }
+
+    fn catalog() -> impl Strategy<Value = (String, String, String)> {
+        (
+            "[a-z0-9:._-]{1,4}",
+            prop_oneof![Just("movie".to_string()), "[a-z|]{1,4}"],
+            "[a-z0-9:._|-]{1,4}",
+        )
+    }
+
+    /// Two titles, the second often the first with a family prefix added or taken off, since
+    /// unrelated ids would almost never meet.
+    fn pair() -> impl Strategy<Value = (Family, String, Family, String)> {
+        let family = || prop::sample::select(FAMILIES.to_vec());
+        (family(), film_id(), family(), film_id(), 0u8..4, 0usize..7).prop_map(
+            |(f1, a, f2, other, how, prefix)| {
+                let prefix = [
+                    "awards|",
+                    "foreign|",
+                    "tmdb3|",
+                    "tmdbeps2|",
+                    "source|",
+                    "series|",
+                    "series:",
+                ][prefix];
+                let b = match how {
+                    0 => other,
+                    1 => a.clone(),
+                    2 => format!("{prefix}{a}"),
+                    _ => a.strip_prefix(prefix).map_or_else(|| other, str::to_owned),
+                };
+                (f1, a, f2, b)
+            },
+        )
+    }
+
+    fn assert_apart(first: (Family, &str), second: (Family, &str)) {
+        if let (Ok(a), Ok(b)) = (key_of(first.0, first.1), key_of(second.0, second.1)) {
+            assert_ne!(a, b, "{first:?} and {second:?} share a key");
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        /// Guards a film id landing on another family's key (f5cda5be1, 2990c7812), as a movie
+        /// id such as `awards|tt1` once took the key of tt1's awards.
+        #[test]
+        fn two_different_titles_never_share_a_cache_key((f1, a, f2, b) in pair()) {
+            prop_assume!((f1, &a) != (f2, &b));
+            assert_apart((f1, &a), (f2, &b));
+        }
+
+        /// A show's key never lands on a movie whose id merely looks like `series<sep><id>`
+        /// (f5cda5be1).
+        #[test]
+        fn a_series_key_never_equals_a_movie_key(
+            id in film_id().prop_filter("a valid id", |id| valid_id(id)),
+            sep in "[:._ -]",
+        ) {
+            let lookalike = format!("series{sep}{id}");
+            prop_assume!(valid_id(&lookalike));
+            prop_assert_ne!(
+                Key::typed_meta("series", &id).unwrap(),
+                Key::typed_meta("movie", &lookalike).unwrap()
+            );
+        }
+
+        /// Movies keep the untyped key so caches written before series got their own stay valid
+        /// (f5cda5be1).
+        #[test]
+        fn a_movie_keeps_its_untyped_meta_key(
+            id in film_id().prop_filter("a valid id", |id| valid_id(id)),
+        ) {
+            prop_assert_eq!(Key::typed_meta("movie", &id).unwrap(), Key::meta(&id).unwrap());
+        }
+
+        /// Catalog keys of different addons, types or catalogs never meet (f5cda5be1).
+        #[test]
+        fn two_different_catalogs_never_share_a_cache_key(
+            first in catalog(),
+            second in catalog(),
+        ) {
+            prop_assume!(first != second);
+            let key = |(addon, kind, id): &(String, String, String)| {
+                Key::typed_catalog(addon, kind, id)
+            };
+            if let (Ok(a), Ok(b)) = (key(&first), key(&second)) {
+                prop_assert_ne!(a, b);
+            }
+        }
+    }
+
+    #[test]
+    fn a_film_id_cannot_take_another_family_s_key() {
+        assert!(!valid_id("awards|tt1"));
+        assert!(Key::meta("awards|tt1").is_err());
+        // A film id with `/` would take a show's key: `meta:series/tt1`.
+        assert!(Key::meta("series/tt1").is_err());
+        assert!(Key::typed_meta("movie", "series/tt1").is_err());
+        assert_apart((Family::Movie, "awards|tt1"), (Family::Awards, "tt1"));
+        assert_apart(
+            (Family::Movie, "foreign|tt1"),
+            (Family::OriginalTitle, "tt1"),
+        );
+        assert_apart((Family::Movie, "tmdb3|tt1"), (Family::TmdbTitles, "tt1"));
+        assert_apart(
+            (Family::Movie, "tmdbeps2|tt1"),
+            (Family::TmdbEpisodes, "tt1"),
+        );
+        assert_apart(
+            (Family::Movie, "source|tt1:1:2"),
+            (Family::LastSource, "tt1:1:2"),
+        );
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Row {
+        Core,
+        Pref,
+        Catalog,
+        Meta,
+        Awards,
+        Source,
+    }
+
+    fn row_key(row: Row, index: u8) -> Key {
+        let name = format!("{}{}", ["a", "b", "x"][index as usize % 3], index);
+        match row {
+            Row::Core => Key::core(&name),
+            Row::Pref => Key::pref(&name),
+            Row::Catalog => Key::catalog("addon", &name),
+            Row::Meta => Key::meta(&name),
+            Row::Awards => Key::awards(&name),
+            Row::Source => Key::last_source(&name),
+        }
+        .unwrap()
+    }
+
+    fn rows() -> impl Strategy<Value = Vec<(Row, u8, i64)>> {
+        let row = prop::sample::select(vec![
+            Row::Core,
+            Row::Pref,
+            Row::Catalog,
+            Row::Meta,
+            Row::Awards,
+            Row::Source,
+        ]);
+        proptest::collection::vec((row, 0u8..8, 0i64..3 * CACHE_MAX_AGE_MS), 1..30)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 32,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        /// Guards pruning by age missing a cache family or touching core and preference rows
+        /// (46aba9954).
+        #[test]
+        fn pruning_removes_exactly_the_cache_rows_older_than_the_lifetime(
+            sets in rows(),
+            now in 0i64..4 * CACHE_MAX_AGE_MS,
+        ) {
+            let (store, time) = memory(0);
+            let mut model = HashMap::new();
+            for (row, index, at) in &sets {
+                time.store(*at, Ordering::SeqCst);
+                let key = row_key(*row, *index);
+                store.set(&key, b"value").unwrap();
+                model.insert(key, (*row, *at));
+            }
+            let expired = |row: Row, at: i64| {
+                !matches!(row, Row::Core | Row::Pref) && at < now.saturating_sub(CACHE_MAX_AGE_MS)
+            };
+            let report = store.prune_cache(now).unwrap();
+            prop_assert_eq!(
+                report.removed_by_age,
+                model.values().filter(|(row, at)| expired(*row, *at)).count()
+            );
+            prop_assert_eq!(report.removed_by_count, 0);
+            for (key, (row, at)) in &model {
+                prop_assert_eq!(
+                    store.get(key).unwrap().is_some(),
+                    !expired(*row, *at),
+                    "{} written at {}", key, at
+                );
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 16,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        /// Guards the cache growing past its cap, or the cap dropping newer rows first
+        /// (46aba9954).
+        #[test]
+        fn pruning_keeps_the_newest_cache_rows_up_to_the_cap(
+            stamps in proptest::collection::vec(
+                0i64..40,
+                CACHE_MAX_ENTRIES + 1..=CACHE_MAX_ENTRIES + 40,
+            ),
+        ) {
+            let (store, time) = memory(0);
+            let core = Key::core("profile").unwrap();
+            let pref = Key::pref("theme").unwrap();
+            store.set(&core, b"keep").unwrap();
+            store.set(&pref, b"keep").unwrap();
+            let mut cache = Vec::new();
+            for (index, at) in stamps.iter().enumerate() {
+                time.store(*at, Ordering::SeqCst);
+                let key = if index % 2 == 0 {
+                    Key::meta(&index.to_string()).unwrap()
+                } else {
+                    Key::catalog("addon", &index.to_string()).unwrap()
+                };
+                store.set(&key, b"cached").unwrap();
+                cache.push((*at, key));
+            }
+            cache.sort_by(|a, b| (a.0, a.1.as_str()).cmp(&(b.0, b.1.as_str())));
+            let excess = cache.len() - CACHE_MAX_ENTRIES;
+            let report = store.prune_cache(CACHE_MAX_AGE_MS).unwrap();
+            prop_assert_eq!(report.removed_by_age, 0);
+            prop_assert_eq!(report.removed_by_count, excess);
+            for (rank, (_, key)) in cache.iter().enumerate() {
+                prop_assert_eq!(store.get(key).unwrap().is_some(), rank >= excess);
+            }
+            prop_assert!(store.get(&core).unwrap().is_some());
+            prop_assert!(store.get(&pref).unwrap().is_some());
+        }
+    }
+}

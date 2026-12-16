@@ -284,3 +284,37 @@ fn addon_headers_are_bounded() {
     // Headers never make an invalid destination valid.
     assert!(MediaSource::with_headers("ftp://media.invalid/film", [("referer", "x")]).is_err());
 }
+
+use proptest::prelude::*;
+
+/// Any IPv4 address, with the blocked and private ranges drawn often enough to matter.
+fn ipv4() -> impl Strategy<Value = std::net::Ipv4Addr> {
+    let within = |first: u32, size: u32| (0..size).prop_map(move |rest| first + rest);
+    prop_oneof![
+        4 => any::<u32>(),
+        2 => within(0x7f00_0000, 1 << 24),
+        2 => within(0xa9fe_0000, 1 << 16),
+        1 => Just(0),
+        1 => within(0x0a00_0000, 1 << 24),
+        1 => within(0xc0a8_0000, 1 << 16),
+    ]
+    .prop_map(std::net::Ipv4Addr::from)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    /// Guards an IPv4 address written as IPv6 getting past the filter (0e45388af).
+    #[test]
+    fn an_ipv4_mapped_address_is_blocked_exactly_when_the_ipv4_one_is(address in ipv4()) {
+        prop_assert_eq!(
+            forbidden_address(address.to_ipv6_mapped().into()),
+            forbidden_address(address.into()),
+            "{}",
+            address
+        );
+    }
+}

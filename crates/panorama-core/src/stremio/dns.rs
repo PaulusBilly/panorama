@@ -567,7 +567,7 @@ impl Answer {
                 ttl = ttl.min(Duration::from_secs(record.ttl));
                 record.data.parse::<IpAddr>().ok()
             })
-            .filter(|address| !address.is_unspecified() && !address.is_loopback())
+            .filter(|address| !crate::destination::forbidden_address(*address))
             .collect();
         (addresses, ttl.max(SHORTEST))
     }

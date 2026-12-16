@@ -327,7 +327,8 @@ pub fn ranked(groups: &[StreamGroup]) -> Vec<SourceRef> {
 }
 
 /// [`ranked`], moved by what this computer plays well. Reliability still comes first: no
-/// preference lifts a dead torrent or puts an ordinary torrent above a direct link.
+/// preference lifts a dead torrent, or puts a torrent above a direct link that [`ranked`]
+/// puts ahead of it (an oversized link can already sit below a torrent there).
 pub fn recommended(groups: &[StreamGroup], taste: &Taste) -> Vec<SourceRef> {
     ordered(groups, |source| preference(Traits::of(source), taste))
 }
@@ -450,6 +451,10 @@ fn after(text: &str, marker: &str) -> Option<f32> {
 }
 
 #[cfg(test)]
+#[path = "selection_property_tests.rs"]
+mod property_tests;
+
+#[cfg(test)]
 mod ranking {
     use super::*;
     use crate::performance::Decoders;
@@ -474,21 +479,21 @@ mod ranking {
         assert_eq!(within(&unknown, 8.), Some(at(0, 0)));
     }
 
-    fn torrent(hash: char, label: &str) -> StreamSource {
+    pub(super) fn torrent(hash: char, label: &str) -> StreamSource {
         source(
             serde_json::json!({ "infoHash": hash.to_string().repeat(40), "fileIdx": 0 }),
             label,
         )
     }
 
-    fn link(label: &str) -> StreamSource {
+    pub(super) fn link(label: &str) -> StreamSource {
         source(
             serde_json::json!({ "url": "https://cdn.test/film.mkv" }),
             label,
         )
     }
 
-    fn source(stream: serde_json::Value, label: &str) -> StreamSource {
+    pub(super) fn source(stream: serde_json::Value, label: &str) -> StreamSource {
         StreamSource {
             stream: serde_json::from_value(stream).unwrap(),
             name: Some("Addon".into()),
@@ -497,7 +502,7 @@ mod ranking {
         }
     }
 
-    fn groups(groups: Vec<Vec<StreamSource>>) -> Vec<StreamGroup> {
+    pub(super) fn groups(groups: Vec<Vec<StreamSource>>) -> Vec<StreamGroup> {
         groups
             .into_iter()
             .enumerate()
@@ -509,7 +514,7 @@ mod ranking {
             .collect()
     }
 
-    fn at(group: usize, stream: usize) -> SourceRef {
+    pub(super) fn at(group: usize, stream: usize) -> SourceRef {
         SourceRef { group, stream }
     }
 
@@ -672,13 +677,13 @@ mod ranking {
         assert_eq!(ranked(&groups), [at(0, 1), at(0, 2), at(0, 0)]);
     }
 
-    fn binged(stream: serde_json::Value, label: &str, group: &str) -> StreamSource {
+    pub(super) fn binged(stream: serde_json::Value, label: &str, group: &str) -> StreamSource {
         let mut stream = stream;
         stream["behaviorHints"] = serde_json::json!({ "bingeGroup": group });
         source(stream, label)
     }
 
-    fn playing(groups: Vec<StreamGroup>, at: SourceRef) -> LastSource {
+    pub(super) fn playing(groups: Vec<StreamGroup>, at: SourceRef) -> LastSource {
         LastSource::from_stream(
             groups[at.group].addon.as_str(),
             match &groups[at.group].state {

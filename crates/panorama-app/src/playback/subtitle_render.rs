@@ -87,8 +87,9 @@ const WINDOWS_1252_HIGH: [char; 32] = [
 
 /// UTF-8 that was read as Windows-1252 or Latin-1 and encoded again (`Ã©` for `é`), as
 /// Stremio's subtitle conversion does to some files that were already UTF-8. `None` unless every
-/// character maps back to one byte and those bytes are valid UTF-8 beyond ASCII, which real
-/// text such as `SÃO` or `café` never is.
+/// character maps back to one byte, those bytes are valid UTF-8 beyond ASCII, and the result
+/// reads as text. Real text such as `SÃO` or `café` is never valid UTF-8 that way; a capital
+/// before a curly mark (`JOSÉ’S`) can be, but reads back as a symbol (`JOSɒS`).
 fn undo_double_encoding(text: &str) -> Option<String> {
     let bytes: Vec<u8> = text
         .chars()
@@ -102,7 +103,51 @@ fn undo_double_encoding(text: &str) -> Option<String> {
     if bytes.is_ascii() {
         return None;
     }
-    String::from_utf8(bytes).ok()
+    String::from_utf8(bytes)
+        .ok()
+        .filter(|text| reads_as_text(text))
+}
+
+/// Whether a repair gave letters of a script subtitles are written in, with no word mixing
+/// Latin letters with Greek, Cyrillic, Hebrew or Arabic ones, the scripts a misread pair of
+/// characters can turn into. Leaves real text that happens to be valid UTF-8 alone: it turns
+/// into controls, phonetic symbols, combining marks, rare scripts or such a mixed word.
+fn reads_as_text(text: &str) -> bool {
+    let written = text.chars().all(|c| match u32::from(c) {
+        // Latin with Romanian, Azerbaijani ə, the Ukrainian apostrophe and the accents of
+        // decomposed Vietnamese, Greek, Cyrillic, Hebrew with its points and punctuation, and
+        // the whole Arabic block, which Persian and Urdu letters and Arabic digits need.
+        0..=0x7f | 0xa0..=0x1ff | 0x218..=0x21b | 0x259 | 0x2bc | 0x2c6 | 0x2dc => true,
+        0x386..=0x3ce | 0x400..=0x4ff | 0x591..=0x5f4 | 0x600..=0x6ff => true,
+        // Not the rest of the combining block: an accented capital before a curly quote,
+        // an ellipsis or a no-break space reads back as one of those (`Ì’` is U+0312).
+        code if ACCENTS.contains(&code) => true,
+        // Three and four bytes: punctuation, symbols, CJK, emoji.
+        code => code >= 0x800,
+    });
+    written
+        && text
+            // Marks of those scripts stay in their word, as they sit on its letters.
+            .split(|c: char| !c.is_alphabetic() && !two_byte(c) && !combining(c))
+            .all(|word| !word.chars().any(latin) || !word.chars().any(two_byte))
+}
+
+/// Combining accents a decomposed Latin subtitle uses: grave, acute, circumflex, tilde, breve,
+/// diaeresis, hook above, ring, caron, horn and dot below.
+const ACCENTS: [u32; 11] = [
+    0x300, 0x301, 0x302, 0x303, 0x306, 0x308, 0x309, 0x30a, 0x30c, 0x31b, 0x323,
+];
+
+fn combining(c: char) -> bool {
+    ACCENTS.contains(&u32::from(c))
+}
+
+fn two_byte(c: char) -> bool {
+    (0x370..0x800).contains(&u32::from(c))
+}
+
+fn latin(c: char) -> bool {
+    c.is_ascii_alphabetic() || matches!(u32::from(c), 0xc0..=0x24f | 0x1e00..=0x1eff)
 }
 
 /// Plain cue text: misencoded UTF-8 repaired, ASS override blocks removed, line breaks normalised, control characters
@@ -248,6 +293,7 @@ pub fn mpv_style(prefs: &SubtitlePreferences) -> SubtitleStyle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     #[test]
     fn the_codec_table_splits_text_bitmap_and_authored() {
@@ -298,6 +344,33 @@ mod tests {
         assert_eq!(sanitize_cue("nul\0l\u{7}ed").as_deref(), Some("nulled"));
         assert_eq!(sanitize_cue("  \n ").as_deref(), None);
         assert_eq!(sanitize_cue("<b>kept</b>").as_deref(), Some("<b>kept</b>"));
+    }
+
+    #[test]
+    fn misread_persian_urdu_hebrew_and_vietnamese_are_repaired() {
+        for text in [
+            // Persian and Urdu letters and Arabic-Indic and Persian digits.
+            "این یک فیلم است ۱۳۹۹",
+            "پچگژک",
+            "یہ ٹھیک ہے",
+            "الساعة ٣:٣٠",
+            // Hebrew with gershayim and maqaf, and with points.
+            "צה״ל בתל־אביב",
+            "שָׁלוֹם",
+            // Vietnamese decomposed, as Windows-1258 gives it.
+            "Vie\u{0302}\u{0323}t Nam",
+            // Ukrainian apostrophe and Azerbaijani schwa.
+            "Мʼята",
+            "Gəncə",
+        ] {
+            for windows in [true, false] {
+                assert_eq!(
+                    sanitize_cue(&misread(text, windows)).as_deref(),
+                    Some(text),
+                    "{text}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -455,5 +528,134 @@ mod tests {
         );
         assert!(!SubtitleSetup::new(&prefs, Renderer::Gpui).mpv_visible);
         assert!(SubtitleSetup::new(&prefs, Renderer::Mpv(Limitation::Bitmap)).mpv_visible);
+    }
+
+    /// Windows-1252's 0x80–0x9F block, written out again so the properties don't lean on the
+    /// table they test.
+    const HIGH: &str = "€\u{81}‚ƒ„…†‡ˆ‰Š‹Œ\u{8D}Ž\u{8F}\u{90}‘’“”•–—˜™š›œ\u{9D}žŸ";
+
+    /// `text`'s UTF-8 bytes read as Windows-1252, or as Latin-1.
+    fn misread(text: &str, windows: bool) -> String {
+        text.bytes()
+            .map(|byte| match byte {
+                0x80..=0x9F if windows => HIGH.chars().nth(usize::from(byte - 0x80)).unwrap(),
+                _ => char::from(byte),
+            })
+            .collect()
+    }
+
+    /// Whether `text` could itself be a misreading, which no decoder can tell from the real
+    /// thing.
+    fn looks_misread(text: &str) -> bool {
+        let bytes: Option<Vec<u8>> = text
+            .chars()
+            .map(|c| {
+                HIGH.chars()
+                    .position(|high| high == c)
+                    .map(|at| 0x80 + at as u8)
+                    .or_else(|| u8::try_from(u32::from(c)).ok())
+            })
+            .collect();
+        bytes.is_some_and(|bytes| !bytes.is_ascii() && std::str::from_utf8(&bytes).is_ok())
+    }
+
+    /// Letters and punctuation that subtitles print, from one to four bytes each.
+    fn written() -> impl Strategy<Value = String> {
+        let one = prop_oneof![
+            4 => "[ -z]",
+            3 => "[À-ÿ]",
+            2 => "[€’‘“”…—–•™ŠšŒœŽžŸƒˆ˜\u{a0}«»¿¡°£]",
+            // Spaced, as no subtitle word mixes these with Latin letters.
+            1 => "[\u{391}-\u{3c9}А-яא-ת]".prop_map(|letter| format!(" {letter} ")),
+            1 => "[一-龥ぁ-ん🎵😀]",
+            1 => Just("\n".to_owned()),
+        ];
+        proptest::collection::vec(one, 1..40).prop_map(|parts| parts.concat())
+    }
+
+    /// Anything a file might hold: controls, ASS braces, misreadings and cues past the cap.
+    fn messy() -> impl Strategy<Value = String> {
+        let part = prop_oneof![
+            4 => written(),
+            2 => any::<char>().prop_map(String::from),
+            2 => "[\u{0}-\u{1f}\u{7f}-\u{9f}]",
+            2 => proptest::sample::select(vec!["{", "\\", "}", "{\\i1}", "\r\n", " "])
+                .prop_map(str::to_owned),
+            1 => written().prop_map(|text| misread(&text, true)),
+            1 => "[a-zé ]{100,400}",
+        ];
+        proptest::collection::vec(part, 0..12).prop_map(|parts| parts.concat())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 512,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        /// Subtitles encoded to UTF-8 twice showed "Henri MÃ©nessier" (3f46a010e).
+        #[test]
+        fn text_read_as_windows_1252_or_latin_1_reads_as_the_original(
+            text in written(),
+            windows in any::<bool>(),
+        ) {
+            prop_assume!(!text.is_ascii() && !text.contains("{\\") && !looks_misread(&text));
+            prop_assert_eq!(sanitize_cue(&misread(&text, windows)), sanitize_cue(&text));
+        }
+
+        /// The repair must not leave a cue that a second look would change (3f46a010e). A file
+        /// encoded three times, or braces that only meet once a tag is gone, do change again;
+        /// a cue is cleaned only once.
+        #[test]
+        fn a_cleaned_cue_stays_as_it_is(text in messy()) {
+            if let Some(clean) = sanitize_cue(&text) {
+                prop_assume!(!clean.contains("{\\") && !looks_misread(&clean));
+                prop_assert_eq!(sanitize_cue(&clean), Some(clean.clone()));
+            }
+        }
+
+        /// A repaired cue must still be capped and free of controls (3f46a010e).
+        #[test]
+        fn a_cue_is_capped_and_holds_no_control_characters(text in messy()) {
+            if let Some(clean) = sanitize_cue(&text) {
+                prop_assert!(clean.chars().count() <= MAX_CUE_CHARS);
+                prop_assert!(clean.chars().all(|c| !c.is_control() || c == '\n' || c == '\t'));
+                prop_assert_eq!(clean.trim(), clean.as_str());
+            }
+        }
+
+        /// The repair could eat real accented text (3f46a010e). An accented letter before a
+        /// plain one is never valid UTF-8 when read back as bytes, whatever surrounds it.
+        #[test]
+        fn text_with_an_accented_letter_before_a_plain_one_is_unchanged(
+            before in written(),
+            accented in "[À-ÿ]",
+            plain in "[ a-zA-Z.]",
+            after in written(),
+        ) {
+            let text = format!("x{before}{accented}{plain}{after}x");
+            prop_assume!(!text.contains("{\\"));
+            prop_assert_eq!(sanitize_cue(&text), Some(text.clone()));
+        }
+
+        /// Real capitals before a curly apostrophe, ellipsis or closing quote happen to be
+        /// valid UTF-8 when read back as bytes, and were rewritten (3f46a010e). `Â` to `Ç`
+        /// are left out: before these marks they are exactly how `à`, `Ò` or `Œ` misread, and
+        /// no decoder can tell those apart.
+        #[test]
+        fn an_accented_capital_before_a_curly_mark_is_unchanged(
+            name in "[A-Z]{1,6}",
+            accented in "[È-Þ]",
+            mark in "[’”…\u{a0}]",
+        ) {
+            let text = format!("{name}{accented}{mark}S");
+            prop_assert_eq!(sanitize_cue(&text), Some(text.clone()));
+        }
+    }
+
+    #[test]
+    fn a_name_in_capitals_with_a_curly_apostrophe_is_kept() {
+        assert_eq!(sanitize_cue("JOSÉ’S").as_deref(), Some("JOSÉ’S"));
     }
 }

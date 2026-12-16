@@ -48,8 +48,15 @@ impl Key {
         Ok(Self(format!("catalog:{addon_id}|{kind}|{catalog_id}")))
     }
 
-    /// Identifies cached film details; supports 200 Unicode characters (800 bytes).
+    /// Identifies cached film details; supports 200 Unicode characters (800 bytes). The `|`
+    /// separates the per-film families under `meta:` and the `/` a show's from a film's, so a
+    /// film id cannot carry either.
     pub fn meta(film_id: &str) -> Result<Self, StoreError> {
+        if film_id.contains(['|', '/']) {
+            return Err(StoreError::InvalidKey {
+                reason: "film ID cannot contain | or /",
+            });
+        }
         if film_id.chars().count() <= 200 {
             validate_with_limit(film_id, 800, "film ID exceeds 800 bytes")?;
         } else {
@@ -59,8 +66,8 @@ impl Key {
     }
 
     /// Like [`Key::meta`] for a title of the given addon type: a film and a show can share an
-    /// id. Movies keep the untyped form so existing caches stay valid. The `/` cannot appear in
-    /// a film id, so no movie's key can land on a show's.
+    /// id. Movies keep the untyped form so existing caches stay valid. [`Key::meta`] refuses a
+    /// `/` in a film id, so no movie's key can land on a show's.
     pub fn typed_meta(kind: &str, film_id: &str) -> Result<Self, StoreError> {
         let Self(key) = Self::meta(film_id)?;
         if kind == "movie" {

@@ -175,13 +175,13 @@ fn client_range_contract_includes_suffix_invalid_and_unsatisfiable_ranges() {
         server::client_range(Some("bytes=2-99"), 10),
         Ok((2, 9, true))
     );
-    assert_eq!(server::client_range(Some("bytes=-"), 10), Ok((0, 9, true)));
-    for value in [
-        "bytes=-0",
-        "bytes=10-",
-        "bytes=5-2",
-        "bytes=9007199254740992-",
-    ] {
+    // Not a valid range, so ignored: the whole file without a 206 (RFC 9110 14.2).
+    assert_eq!(server::client_range(Some("bytes=-"), 10), Ok((0, 9, false)));
+    assert_eq!(
+        server::client_range(Some("bytes=5-2"), 10),
+        Ok((0, 9, false))
+    );
+    for value in ["bytes=-0", "bytes=10-", "bytes=9007199254740992-"] {
         assert!(server::client_range(Some(value), 10).is_err());
     }
 }
@@ -339,4 +339,131 @@ async fn session_debug_and_disk_names_never_contain_source_urls() {
         }
     }
     drive(proxy.close()).await;
+}
+
+use proptest::prelude::*;
+
+/// What a `Range` header asks for, read independently of either server.
+#[derive(Clone, Copy, Debug)]
+enum Asked {
+    /// Not one byte range: absent, another unit, several ranges or not digits.
+    Nothing,
+    /// `bytes=-`, which names neither end.
+    Dash,
+    /// A number too large to hold.
+    TooLarge,
+    Suffix(u64),
+    From(u64),
+    Between(u64, u64),
+}
+
+fn asked(value: Option<&str>) -> Asked {
+    let digits = |text: &str| text.chars().all(|c| c.is_ascii_digit());
+    let Some((first, last)) = value
+        .and_then(|value| value.strip_prefix("bytes="))
+        .and_then(|value| value.split_once('-'))
+        .filter(|(first, last)| digits(first) && digits(last))
+    else {
+        return Asked::Nothing;
+    };
+    let number = |text: &str| text.parse::<u64>();
+    match (first.is_empty(), last.is_empty()) {
+        (true, true) => Asked::Dash,
+        (true, false) => number(last).map_or(Asked::TooLarge, Asked::Suffix),
+        (false, true) => number(first).map_or(Asked::TooLarge, Asked::From),
+        (false, false) => match (number(first), number(last)) {
+            (Ok(first), Ok(last)) => Asked::Between(first, last),
+            _ => Asked::TooLarge,
+        },
+    }
+}
+
+/// The inclusive bytes a request can be given from a file of `size` bytes.
+fn satisfiable(asked: Asked, size: u64) -> Option<(u64, u64)> {
+    let end = size.checked_sub(1)?;
+    match asked {
+        Asked::Suffix(count) if count > 0 => Some((size - count.min(size), end)),
+        Asked::From(first) if first < size => Some((first, end)),
+        Asked::Between(first, last) if first < size && first <= last => {
+            Some((first, last.min(end)))
+        }
+        _ => None,
+    }
+}
+
+fn header_text() -> impl Strategy<Value = Option<String>> {
+    let number = || {
+        prop_oneof![
+            3 => Just(String::new()),
+            8 => (0u64..24).prop_map(|n| n.to_string()),
+            1 => Just("007".to_owned()),
+            1 => Just(u64::MAX.to_string()),
+            1 => Just("99999999999999999999".to_owned()),
+            1 => Just("+1".to_owned()),
+        ]
+    };
+    let unit =
+        prop_oneof![8 => Just("bytes="), 1 => Just("Bytes="), 1 => Just("bytes ="), 1 => Just("")];
+    let tail = prop_oneof![8 => Just(""), 1 => Just(",3-4"), 1 => Just("-"), 1 => Just(" ")];
+    prop_oneof![
+        1 => Just(None),
+        12 => (unit, number(), number(), tail).prop_map(|(unit, first, last, tail)| {
+            Some(format!("{unit}{first}-{last}{tail}"))
+        }),
+        2 => "[bytes=0-9, -]{0,16}".prop_map(Some),
+        1 => ".{0,16}".prop_map(Some),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        failure_persistence: None,
+        cases: 1024,
+        ..ProptestConfig::default()
+    })]
+
+    /// Guards both loopback servers reading a player's `Range` the same way (0e45388af).
+    #[test]
+    fn both_range_parsers_match_an_independent_reading_of_the_header(
+        value in header_text(),
+        size in prop_oneof![8 => 0u64..24, 1 => Just(1u64 << 40), 1 => any::<u64>()],
+    ) {
+        let value = value.as_deref();
+        let asked = asked(value);
+        let range = satisfiable(asked, size);
+
+        // Both serve the whole file for a header that is not one valid byte range, including
+        // `bytes=-` and a range that runs backwards (RFC 9110 14.2).
+        let ignored = match asked {
+            Asked::Nothing | Asked::Dash => true,
+            Asked::Between(first, last) => last < first,
+            _ => false,
+        };
+        // The torrent server answers with a length.
+        let torrent = if ignored {
+            Ok((0, size, false))
+        } else {
+            range.map(|(start, end)| (start, end - start + 1, true)).ok_or(())
+        };
+        // The media proxy answers with the last byte, has nothing to serve from an empty
+        // file and keeps to JavaScript's safe integers.
+        let media = if ignored {
+            size.checked_sub(1).map(|end| (0, end, false))
+        } else {
+            range.map(|(start, end)| (start, end, true))
+        }
+        .filter(|(_, end, _)| *end <= 9_007_199_254_740_991)
+        .ok_or(());
+
+        let from_torrent = crate::torrent::client_range(value, size);
+        let from_media = server::client_range(value, size);
+        prop_assert_eq!(from_torrent, torrent, "torrent {:?} of {}", value, size);
+        prop_assert_eq!(from_media, media, "media {:?} of {}", value, size);
+        if let Ok((start, length, true)) = from_torrent {
+            prop_assert!(length >= 1 && start.checked_add(length).is_some_and(|end| end <= size));
+        }
+        if let Ok((start, end, true)) = from_media {
+            prop_assert!(start <= end && end < size);
+        }
+    }
 }

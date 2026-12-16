@@ -1,25 +1,10 @@
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
 use super::ImageError;
 
-// Mirrors media::fetch::destination; share this policy once both changes land.
-pub(super) fn forbidden_address(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(address) => {
-            address.is_loopback() || address.is_unspecified() || address.is_link_local()
-        }
-        IpAddr::V6(address) => {
-            address.is_loopback()
-                || address.is_unspecified()
-                || address.is_unicast_link_local()
-                || address
-                    .to_ipv4_mapped()
-                    .is_some_and(|address| forbidden_address(address.into()))
-        }
-    }
-}
+pub(super) use crate::destination::forbidden_address;
 
 pub(super) fn filter_addresses(
     addresses: impl Iterator<Item = SocketAddr>,
