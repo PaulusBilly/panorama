@@ -384,3 +384,161 @@ fn a_debrid_file_of_the_same_name_and_size_is_exact_however_its_label_reads() {
         );
     }
 }
+
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    const HASHES: [&str; 2] = [HASH, "0000000000000000000000000000000000000000"];
+    const NAMES: [&str; 3] = [
+        "The.Film.2026.1080p.BluRay.x264-GRP.mkv",
+        "The.Film.2026.2160p.WEB-DL-GRP.mkv",
+        "Show.S01E02.1080p.WEB-DL.mkv",
+    ];
+
+    /// The marks an addon prints around a release: cache state, age, size, edition words.
+    /// Never an episode or a video file name, which say what the file is.
+    fn noise() -> impl Strategy<Value = String> {
+        let mark = prop_oneof![
+            Just("\u{26A1}"),
+            Just("\u{2605}"),
+            Just("cached"),
+            Just("4d"),
+            Just("RD+"),
+            Just("16.4 GB"),
+            Just("Bluray"),
+            Just("WEB-DL"),
+            Just("Extended"),
+            Just("Theatrical Cut"),
+            Just("1080p"),
+            Just("\n"),
+        ];
+        proptest::collection::vec(mark, 0..6).prop_map(|marks| marks.join(" "))
+    }
+
+    /// What one addon says of one file.
+    #[derive(Clone, Debug)]
+    struct Copy {
+        hash: Option<usize>,
+        file_idx: Option<u64>,
+        name: Option<usize>,
+        size: Option<u64>,
+        label: String,
+    }
+
+    fn copy() -> impl Strategy<Value = Copy> {
+        (
+            proptest::option::weighted(0.3, 0..HASHES.len()),
+            proptest::option::of(0u64..2),
+            proptest::option::weighted(0.8, 0..NAMES.len()),
+            proptest::option::weighted(0.8, prop_oneof![Just(0u64), Just(7), Just(8)]),
+            noise(),
+        )
+            .prop_map(|(hash, file_idx, name, size, label)| Copy {
+                hash,
+                file_idx,
+                name,
+                size,
+                label,
+            })
+    }
+
+    fn streams(copy: &Copy) -> StreamGroup {
+        let mut stream = json!({
+            "behaviorHints": {
+                "filename": copy.name.map(|at| NAMES[at]),
+                "videoSize": copy.size,
+            },
+        });
+        match copy.hash {
+            Some(at) => {
+                stream["infoHash"] = HASHES[at].into();
+                stream["fileIdx"] = json!(copy.file_idx);
+            }
+            None => stream["url"] = "https://d.test/x".into(),
+        }
+        group("org.debrid#1", vec![source(stream, &copy.label)])
+    }
+
+    fn metadata(copy: &Copy) -> ReleaseMetadata {
+        let group = streams(copy);
+        let StreamState::Ready(streams) = &group.state else {
+            unreachable!()
+        };
+        ReleaseMetadata::of(&group, &streams[0])
+    }
+
+    fn released(copy: &Copy) -> PartyRelease {
+        let group = streams(copy);
+        let StreamState::Ready(streams) = &group.state else {
+            unreachable!()
+        };
+        PartyRelease::of(&group, &streams[0])
+    }
+
+    /// Whether the two provably name one file: by torrent and file in it, or by the file's
+    /// name and size when the torrents don't already say it is another file.
+    fn one_file(host: &Copy, yours: &Copy) -> bool {
+        let same_torrent = host.hash.is_some() && host.hash == yours.hash;
+        if same_torrent && host.file_idx == yours.file_idx {
+            return true;
+        }
+        if same_torrent && host.file_idx.is_some() && yours.file_idx.is_some() {
+            return false;
+        }
+        let named = |copy: &Copy| Some((copy.name?, copy.size.filter(|size| *size > 0)?));
+        named(host).is_some() && named(host) == named(yours)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        /// Guards a friend with the host's own file being told it matches nothing (f6c66f60b).
+        #[test]
+        fn a_copy_that_names_its_file_is_exact_against_itself(copy in copy()) {
+            let own = metadata(&copy);
+            prop_assert_eq!(
+                own.against(&own) == Compatibility::Exact,
+                own.names_a_file(),
+                "{:?}", copy
+            );
+        }
+
+        /// Guards a new label hiding that a file of the same name and size is the same (f6c66f60b).
+        #[test]
+        fn the_same_name_and_size_is_exact_however_the_labels_read(
+            name in 0..NAMES.len(),
+            size in 1u64..u64::MAX,
+            host_label in noise(),
+            label in noise(),
+        ) {
+            let copy = |label| Copy {
+                hash: None,
+                file_idx: None,
+                name: Some(name),
+                size: Some(size),
+                label,
+            };
+            let verdict = metadata(&copy(label)).against(&metadata(&copy(host_label)));
+            prop_assert_eq!(verdict, Compatibility::Exact);
+        }
+
+        /// Guards the member's copy being chosen for them on less than proof (f6c66f60b).
+        #[test]
+        fn find_exact_picks_the_hosts_file_and_nothing_less(
+            host in copy(),
+            mine in proptest::collection::vec(copy(), 0..5),
+        ) {
+            let groups = mine.iter().map(streams).collect::<Vec<_>>();
+            let found = find_exact(&released(&host), &groups);
+            prop_assert_eq!(
+                found,
+                mine.iter().position(|copy| one_file(&host, copy)).map(|at| (at, 0)),
+                "host {:?}", host
+            );
+        }
+    }
+}
