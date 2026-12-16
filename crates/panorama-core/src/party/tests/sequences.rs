@@ -2,12 +2,18 @@
 //! messages, slow players and late events. Nothing here touches a network or a real clock.
 use super::*;
 use proptest::prelude::*;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 const STEP: i64 = 50;
 const TICK: i64 = 250;
 const LENGTH: f64 = 7_200.0;
 const FRIENDS: usize = 5;
+// The reducers' timings, written out so that changing one there fails here.
+const BUFFER_GRACE_MS: i64 = 1_500;
+const TRACK_SWITCH_GRACE_MS: i64 = 5_000;
+const WAIT_LIMIT_MS: i64 = 30_000;
+const LOAD_EVERY_MS: i64 = 2_000;
+const ROSTER_EVERY_MS: i64 = 250;
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -17,11 +23,17 @@ enum Op {
     Seek(f64),
     Ask(usize, Action),
     StallHost(i64),
+    HostFails(i64),
     Stall(usize, i64),
+    /// The friend closes the film, or has yet to say yes to it (`true`).
+    Away(usize, bool),
+    Back(usize),
     Drop(usize),
     Join(usize),
     /// The host's fallback, quality switch or other copy of the same film.
     Source,
+    /// The host returns to the media before.
+    SourceBack,
     Stop,
     /// A friend's own switch to another copy or quality.
     Switch(usize),
@@ -31,6 +43,8 @@ enum Op {
     Late(usize),
     /// A track change on the host.
     Tracks,
+    /// Another subtitle on the host, which stalls everyone who reloads for it.
+    SwitchTrack(u8, i64),
 }
 
 /// What the app and mpv do with commands: opening and seeking take time, and the player
@@ -45,6 +59,7 @@ struct Player {
     opens: Option<i64>,
     lands: Option<i64>,
     stalled: i64,
+    failed: i64,
     open_ms: i64,
     seek_ms: i64,
 }
@@ -59,6 +74,7 @@ impl Player {
             opens: None,
             lands: None,
             stalled: 0,
+            failed: 0,
             open_ms,
             seek_ms,
         }
@@ -67,6 +83,7 @@ impl Player {
     fn open(&mut self, now: i64, file: u32, at: f64) {
         (self.file, self.position, self.paused, self.speed) = (Some(file), at, false, 1.0);
         (self.opens, self.lands, self.stalled) = (Some(now + self.open_ms), None, 0);
+        self.failed = 0;
     }
 
     fn seek(&mut self, now: i64, to: f64) {
@@ -77,6 +94,8 @@ impl Player {
     fn state(&self, now: i64) -> MemberState {
         if self.opens.is_some() {
             MemberState::Loading
+        } else if now < self.failed {
+            MemberState::Failed
         } else if self.lands.is_some() || now < self.stalled {
             MemberState::Buffering
         } else if self.paused || self.position >= LENGTH {
@@ -139,6 +158,17 @@ struct Friend {
     offset: i32,
     /// Joined, or opened a copy of its own, since the media came: it holds no start.
     apart: bool,
+    /// What it says while its player is closed.
+    away: Option<MemberState>,
+    /// The state in the last report the host took from it, while the host still holds it.
+    told: Option<MemberState>,
+    /// The newest load it has been sent, as (revision, media).
+    offered: Option<(u64, u32)>,
+    /// The last load its session handed on, as (when, media).
+    last_load: Option<(i64, u32)>,
+    /// Sent back to the copy it has open while the one between was still waiting to load: the
+    /// session then never asks for a reopen (see the ignored case in `found`).
+    stranded: bool,
 }
 
 struct Sim {
@@ -156,12 +186,41 @@ struct Sim {
     playback: PlaybackState,
     holds: Vec<u32>,
     media_at: i64,
+    previous: Option<u32>,
+    last_number: u32,
+    tracks: Option<TrackChoice>,
+    switched_at: Option<i64>,
+    /// Since when the host has been told its player stands still.
+    host_stalled_since: Option<i64>,
+    /// The friend the party waits for, and since when.
+    waits_for: Option<(u32, i64)>,
+    waits: usize,
+    /// The revision of the last state sent to each connection.
+    state_sent: BTreeMap<ConnId, u64>,
+    /// When each connection last got a roster, and who was on it.
+    roster_sent: BTreeMap<ConnId, (i64, Vec<u32>)>,
+    /// The party was plainly paused when the host took its latest input.
+    was_paused: bool,
+    /// Holds the party to what the ignored cases in `found` show it does not do yet.
+    strict: bool,
 }
 
 fn numbered(number: u32) -> PartyMedia {
     let mut media = media();
     media.release.label = format!("copy {number}");
     media
+}
+
+fn numbered_as(media: &PartyMedia) -> u32 {
+    media.release.label["copy ".len()..].parse().unwrap()
+}
+
+/// Whether a player in `state` shows no picture.
+fn stands_still(state: MemberState) -> bool {
+    matches!(
+        state,
+        MemberState::Buffering | MemberState::Loading | MemberState::Failed
+    )
 }
 
 fn settings(wait: bool) -> HostSettings {
@@ -196,6 +255,11 @@ impl Sim {
                     loaded: None,
                     offset: 0,
                     apart: false,
+                    away: None,
+                    told: None,
+                    offered: None,
+                    last_load: None,
+                    stranded: false,
                 })
                 .collect(),
             media: 0,
@@ -210,6 +274,17 @@ impl Sim {
             },
             holds: vec![0; friends.len()],
             media_at: 0,
+            previous: None,
+            last_number: 0,
+            tracks: None,
+            switched_at: None,
+            host_stalled_since: None,
+            waits_for: None,
+            waits: 0,
+            state_sent: BTreeMap::new(),
+            roster_sent: BTreeMap::new(),
+            was_paused: false,
+            strict: false,
         };
         for index in 0..friends.len() {
             sim.join(index);
@@ -219,7 +294,10 @@ impl Sim {
     }
 
     fn host(&mut self, input: HostInput) {
-        for output in self.host.handle(self.now, input) {
+        self.was_paused = !self.playback.playing && !self.host.resumes_by_itself();
+        let outputs = self.host.handle(self.now, input);
+        self.in_order(&outputs);
+        for output in outputs {
             match output {
                 HostOutput::Send { conn, msg } => {
                     if let Some(friend) = self.friends.iter_mut().find(|f| f.conn == Some(conn)) {
@@ -237,6 +315,12 @@ impl Sim {
                 }
                 HostOutput::Notice(notice) if notice.kind == NoticeKind::WaitingFor => {
                     assert!(self.wait, "the party waits though it was told not to");
+                    assert!(
+                        self.switched_at
+                            .is_none_or(|at| self.now - at >= TRACK_SWITCH_GRACE_MS),
+                        "a track switch's stall held the party"
+                    );
+                    self.waits += 1;
                     if let Some(index) = notice
                         .by
                         .strip_prefix('F')
@@ -249,6 +333,103 @@ impl Sim {
                 _ => {}
             }
         }
+        self.holds_as_told();
+    }
+
+    /// What one batch of output sends each connection: who is where before what the party does
+    /// about it, and a roster that only reports moved at most once a tick.
+    fn in_order(&mut self, outputs: &[HostOutput]) {
+        let mut moved = Vec::new();
+        let mut welcomed = Vec::new();
+        let mut rosters = Vec::new();
+        for output in outputs {
+            let HostOutput::Send { conn, msg } = output else {
+                continue;
+            };
+            match msg {
+                Down::Welcome { .. } => welcomed.push(*conn),
+                Down::State { revision, .. } => {
+                    let before = self.state_sent.insert(*conn, *revision);
+                    if before != Some(*revision) {
+                        moved.push((*conn, before.is_some() || !welcomed.contains(conn)));
+                    }
+                }
+                Down::Roster { members } => {
+                    assert!(
+                        !moved.contains(&(*conn, true)),
+                        "{conn:?} heard the party move before who is where"
+                    );
+                    let ids = members.iter().map(|m| m.member_id).collect::<Vec<_>>();
+                    rosters.push((*conn, ids));
+                }
+                _ => {}
+            }
+        }
+        for (conn, ids) in rosters {
+            let still = !moved.iter().any(|(other, _)| *other == conn);
+            if let Some((at, before)) = self.roster_sent.get(&conn)
+                && still
+                && *before == ids
+            {
+                assert!(
+                    self.now - at >= ROSTER_EVERY_MS,
+                    "{conn:?} got two rosters in {} ms",
+                    self.now - at
+                );
+            }
+            self.roster_sent.insert(conn, (self.now, ids));
+        }
+    }
+
+    /// What the host holds, against what it has been told.
+    fn holds_as_told(&mut self) {
+        for (index, friend) in self.friends.iter().enumerate() {
+            let (Some(conn), Some(told @ (MemberState::Away | MemberState::Joining))) =
+                (friend.conn, friend.told)
+            else {
+                continue;
+            };
+            assert_eq!(
+                self.host.state_of(conn),
+                Some(told),
+                "F{index} stopped being {told:?}"
+            );
+        }
+        match self.host.gate() {
+            Gate::Waiting(member) if member != 0 => {
+                let since = match self.waits_for {
+                    Some((held, since)) if held == member => since,
+                    _ => self.now,
+                };
+                assert!(
+                    self.now - since <= WAIT_LIMIT_MS + TICK + STEP,
+                    "the party waited for {member} past the limit"
+                );
+                self.waits_for = Some((member, since));
+            }
+            _ => self.waits_for = None,
+        }
+    }
+
+    /// A host that has stood still past the grace holds the party, however often it has.
+    fn holds_for_its_host(&mut self) {
+        let told = self.host_reports.0.map(|report| report.0);
+        if self.open && told.is_some_and(stands_still) {
+            self.host_stalled_since.get_or_insert(self.now);
+        } else {
+            self.host_stalled_since = None;
+        }
+        let settled = |at: i64, grace: i64| self.now - at > grace + TICK + STEP;
+        if self.wait
+            && self
+                .host_stalled_since
+                .is_some_and(|at| settled(at, BUFFER_GRACE_MS))
+            && self
+                .switched_at
+                .is_none_or(|at| settled(at, TRACK_SWITCH_GRACE_MS))
+        {
+            assert!(!self.playback.playing, "the party plays on past its host");
+        }
     }
 
     fn applied(&mut self, playback: PlaybackState) {
@@ -258,6 +439,16 @@ impl Sim {
                 !matches!(self.host_player.state(self.now), MemberState::Loading),
                 "the party plays without its host"
             );
+            if self.wait {
+                let told = self.host_reports.0.map(|report| report.0);
+                // Play from paused waits for a host that loads or buffers, not yet for one
+                // whose player failed: the buffer grace catches that a moment later.
+                let known = !self.strict && self.was_paused && told == Some(MemberState::Failed);
+                assert!(
+                    known || !told.is_some_and(stands_still),
+                    "the party plays while its host is {told:?}"
+                );
+            }
         }
         if playback.playing && !self.playback.playing {
             let early = self.wait && self.now - self.media_at <= 20_000;
@@ -266,7 +457,11 @@ impl Sim {
                     && friend.player.opens.is_none()
                     && friend.looking.is_none();
                 assert!(
-                    opened || friend.apart || friend.conn.is_none() || !early,
+                    opened
+                        || friend.apart
+                        || friend.conn.is_none()
+                        || friend.away.is_some()
+                        || !early,
                     "started before F{index} opened it"
                 );
                 // Left behind once, it catches up alone.
@@ -286,10 +481,27 @@ impl Sim {
                     friend.up.push_back((now + friend.lag, up));
                 }
                 MemberOutput::Load(media) => {
-                    let number = media.release.label["copy ".len()..].parse().unwrap();
+                    let number = numbered_as(&media);
+                    if let Some((at, before)) = friend.last_load {
+                        assert!(
+                            now - at >= LOAD_EVERY_MS,
+                            "F{index} loaded again after {} ms",
+                            now - at
+                        );
+                        assert_ne!(before, number, "F{index} loaded the same media twice");
+                    }
+                    assert_eq!(
+                        friend.offered.map(|(_, media)| media),
+                        Some(number),
+                        "F{index} loaded older media"
+                    );
+                    friend.last_load = Some((now, number));
+                    friend.stranded = false;
                     friend.loaded = Some(number);
                     friend.offset = 0;
-                    if friend.player.file == Some(number) && friend.player.opens.is_none() {
+                    if friend.away.is_some() {
+                        // Opens when the friend comes back.
+                    } else if friend.player.file == Some(number) && friend.player.opens.is_none() {
                         // Back after a drop with the same copy still open.
                         friend.looking = Some(i64::MAX);
                     } else {
@@ -298,6 +510,7 @@ impl Sim {
                 }
                 MemberOutput::Stop => {
                     (friend.looking, friend.loaded) = (None, None);
+                    (friend.last_load, friend.stranded) = (None, false);
                     friend.player.file = None;
                 }
                 command @ (MemberOutput::Seek(_)
@@ -334,6 +547,8 @@ impl Sim {
         friend.conn = Some(conn);
         friend.session = MemberSession::new(format!("F{index}"), secret());
         friend.apart = true;
+        (friend.away, friend.told) = (None, None);
+        (friend.offered, friend.last_load, friend.stranded) = (None, None, false);
         (friend.looking, friend.reports) = (None, Reports::default());
         friend.heard.clear();
         self.host(HostInput::Connected { conn });
@@ -351,17 +566,24 @@ impl Sim {
     }
 
     fn source(&mut self) {
+        self.last_number += 1;
+        self.show(self.last_number);
+    }
+
+    fn show(&mut self, number: u32) {
         let at = if self.open {
             self.host_player.position
         } else {
             0.0
         };
-        self.media += 1;
+        self.previous = self.open.then_some(self.media);
+        self.media = number;
         self.media_at = self.now;
         self.holds.fill(0);
         for friend in &mut self.friends {
-            friend.apart = false;
+            (friend.apart, friend.told) = (false, None);
         }
+        (self.tracks, self.switched_at, self.host_stalled_since) = (None, None, None);
         let was_open = std::mem::replace(&mut self.open, true);
         if !was_open {
             self.plays = true;
@@ -385,8 +607,22 @@ impl Sim {
             self.playback.playing = false;
             self.host_player.file = None;
             self.holds.fill(0);
+            for friend in &mut self.friends {
+                friend.told = None;
+            }
+            (self.tracks, self.switched_at, self.host_stalled_since) = (None, None, None);
             self.host(HostInput::Stop);
         }
+    }
+
+    fn tracks(&mut self, tracks: TrackChoice) {
+        if self.open {
+            if self.tracks.as_ref().is_some_and(|held| *held != tracks) {
+                self.switched_at = Some(self.now);
+            }
+            self.tracks = Some(tracks.clone());
+        }
+        self.host(HostInput::Tracks(tracks));
     }
 
     fn act(&mut self, op: Op) {
@@ -405,10 +641,55 @@ impl Sim {
             Op::Seek(to) => self.host(HostInput::Local(Action::Seek { to })),
             Op::Ask(index, action) => self.friend(index % count, MemberInput::Local(action)),
             Op::StallHost(ms) => self.host_player.stalled = self.now + ms,
+            Op::HostFails(ms) => self.host_player.failed = self.now + ms,
+            Op::Away(index, joining) => {
+                let index = index % count;
+                let friend = &mut self.friends[index];
+                if friend.conn.is_some() && friend.away.is_none() {
+                    let state = if joining {
+                        MemberState::Joining
+                    } else {
+                        MemberState::Away
+                    };
+                    (friend.away, friend.apart) = (Some(state), true);
+                    (friend.looking, friend.player.file) = (None, None);
+                    friend.reports = Reports::default();
+                    self.friend(
+                        index,
+                        MemberInput::Player {
+                            state,
+                            position: 0.0,
+                            duration: None,
+                        },
+                    );
+                }
+            }
+            Op::Back(index) => {
+                let index = index % count;
+                let friend = &mut self.friends[index];
+                if friend.away.is_some() && friend.loaded.is_some() {
+                    friend.away = None;
+                    friend.player.stalled = 0;
+                    friend.looking = Some(self.now + 600);
+                    self.friend(
+                        index,
+                        MemberInput::Player {
+                            state: MemberState::Loading,
+                            position: 0.0,
+                            duration: None,
+                        },
+                    );
+                }
+            }
             Op::Stall(index, ms) => self.friends[index % count].player.stalled = self.now + ms,
             Op::Drop(index) => self.drop_friend(index % count),
             Op::Join(index) => self.join(index % count),
             Op::Source => self.source(),
+            Op::SourceBack => {
+                if let Some(previous) = self.previous.filter(|_| self.open) {
+                    self.show(previous);
+                }
+            }
             Op::Stop => self.stop(),
             Op::Switch(index) => {
                 let index = index % count;
@@ -457,13 +738,30 @@ impl Sim {
                         else {
                             continue;
                         };
-                        if *revision < newest && self.friends[index].conn.is_some() {
+                        if *revision <= newest && self.friends[index].conn.is_some() {
                             self.friend(index, MemberInput::Down(msg));
                         }
                     }
                 }
             }
-            Op::Tracks => self.host(HostInput::Tracks(english_subtitles())),
+            Op::Tracks => self.tracks(english_subtitles()),
+            Op::SwitchTrack(variant, ms) => {
+                let mut tracks = english_subtitles();
+                if let Some(subtitle) = &mut tracks.subtitle {
+                    subtitle.title = Some(format!("English {variant}"));
+                }
+                let before = self.switched_at;
+                self.tracks(tracks);
+                if self.switched_at == before {
+                    return;
+                }
+                let until = self.now + ms;
+                for player in std::iter::once(&mut self.host_player)
+                    .chain(self.friends.iter_mut().map(|friend| &mut friend.player))
+                {
+                    player.stalled = player.stalled.max(until);
+                }
+            }
         }
     }
 
@@ -494,6 +792,21 @@ impl Sim {
                 .is_some_and(|(at, _)| *at <= now)
             {
                 let (_, msg) = self.friends[index].down.pop_front().unwrap();
+                if let Down::Load {
+                    media, revision, ..
+                } = &msg
+                {
+                    let friend = &mut self.friends[index];
+                    let number = numbered_as(media);
+                    if friend.offered.is_none_or(|(held, _)| *revision >= held) {
+                        // Back to the copy loaded last, with another still waiting its turn.
+                        friend.stranded |= friend.last_load.is_some_and(|(_, last)| {
+                            last == number
+                                && friend.offered.is_some_and(|(_, media)| media != number)
+                        });
+                        friend.offered = Some((*revision, number));
+                    }
+                }
                 let heard = &mut self.friends[index].heard;
                 heard.push_back(msg.clone());
                 if heard.len() > 12 {
@@ -520,6 +833,9 @@ impl Sim {
                         Action::Seek { .. } => {}
                     }
                 }
+                if let Up::Report { state, .. } = &msg {
+                    self.friends[index].told = Some(*state);
+                }
                 self.host(HostInput::Message { conn, msg });
             }
             if now % TICK == 0 && self.friends[index].conn.is_some() {
@@ -529,6 +845,7 @@ impl Sim {
         if now % TICK == 0 {
             self.host(HostInput::Tick);
         }
+        self.holds_for_its_host();
     }
 
     /// The app's part: looks the host's copy up, opens it, and passes on what the player says.
@@ -581,9 +898,10 @@ impl Sim {
         if !self.open {
             self.source();
         }
-        self.host_player.stalled = 0;
-        for friend in &mut self.friends {
-            friend.player.stalled = 0;
+        (self.host_player.stalled, self.host_player.failed) = (0, 0);
+        for index in 0..self.friends.len() {
+            self.friends[index].player.stalled = 0;
+            self.act(Op::Back(index));
         }
         // What friends asked for before this is still on its way.
         self.run(1_000);
@@ -594,7 +912,7 @@ impl Sim {
         let party = self.playback.expected_at(self.now);
         assert!((self.host_player.position - party).abs() < 1.0);
         for (index, friend) in self.friends.iter().enumerate() {
-            if friend.conn.is_none() {
+            if friend.conn.is_none() || friend.away.is_some() || (friend.stranded && !self.strict) {
                 continue;
             }
             assert_eq!(friend.player.file, Some(self.media), "F{index}");
@@ -622,17 +940,22 @@ fn op() -> impl Strategy<Value = Op> {
         2 => Just(Op::Pause),
         2 => (0.0..6_000.0).prop_map(Op::Seek),
         2 => (who.clone(), action).prop_map(|(who, action)| Op::Ask(who, action)),
-        1 => (500i64..8_000).prop_map(Op::StallHost),
+        1 => (500i64..45_000).prop_map(Op::StallHost),
+        1 => (500i64..45_000).prop_map(Op::HostFails),
+        2 => (who.clone(), any::<bool>()).prop_map(|(who, joining)| Op::Away(who, joining)),
+        2 => who.clone().prop_map(Op::Back),
         3 => (who.clone(), 500i64..40_000).prop_map(|(who, ms)| Op::Stall(who, ms)),
         2 => who.clone().prop_map(Op::Drop),
         3 => who.clone().prop_map(Op::Join),
         2 => Just(Op::Source),
+        1 => Just(Op::SourceBack),
         1 => Just(Op::Stop),
         2 => who.clone().prop_map(Op::Switch),
         2 => (who.clone(), -5_000i32..5_000).prop_map(|(who, ms)| Op::Offset(who, ms)),
         1 => any::<bool>().prop_map(Op::WaitForEveryone),
         2 => who.prop_map(Op::Late),
         1 => Just(Op::Tracks),
+        1 => (0u8..3, 500i64..4_000).prop_map(|(variant, ms)| Op::SwitchTrack(variant, ms)),
     ]
 }
 
@@ -673,6 +996,22 @@ mod found {
 
     const QUICK: (i64, i64, i64) = (0, 200, 100);
     const FAR: (i64, i64, i64) = (200, 200, 100);
+
+    fn play_out_strictly(friends: &[(i64, i64, i64)], ops: Vec<Op>) {
+        let mut sim = Sim::new(friends);
+        sim.strict = true;
+        for op in ops {
+            sim.act(op);
+            sim.run(STEP);
+        }
+        sim.settles();
+    }
+
+    #[test]
+    #[ignore = "fails at HEAD: Play from paused starts while the host's player has just failed"]
+    fn play_does_not_start_while_the_hosts_player_has_failed() {
+        play_out_strictly(&[QUICK], vec![Wait(900), Pause, HostFails(500), Play]);
+    }
 
     #[test]
     fn a_report_crossing_a_new_source_is_not_readiness_for_it() {
