@@ -181,7 +181,7 @@ fn key_components_are_validated_in_every_constructor() {
 }
 
 #[test]
-fn catalog_delimiters_cannot_collide_and_pairs_are_distinct() {
+fn a_catalog_key_part_cannot_carry_its_delimiter() {
     assert!(Key::catalog("a|b", "c").is_err());
     assert!(Key::catalog("a", "b|c").is_err());
 }

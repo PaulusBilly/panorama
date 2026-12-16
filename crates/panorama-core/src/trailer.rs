@@ -738,7 +738,7 @@ https://rr1---sn-a.googlevideo.com/videoplayback/sq/3/x.ts
     }
 
     #[test]
-    fn trailers_come_from_streams_then_the_legacy_list() {
+    fn a_meta_without_trailers_gives_none() {
         assert!(trailer_ids(&json!({"meta": {}})).is_empty());
     }
 

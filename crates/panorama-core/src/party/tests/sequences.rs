@@ -330,7 +330,7 @@ impl Sim {
                 _ => {}
             }
         }
-        self.holds_as_told();
+        self.holds_no_one_past_the_limit();
     }
 
     /// What one batch of output sends each connection: who is where before what the party does
@@ -378,8 +378,8 @@ impl Sim {
         }
     }
 
-    /// What the host holds, against what it has been told.
-    fn holds_as_told(&mut self) {
+    /// No friend holds the party past the wait limit.
+    fn holds_no_one_past_the_limit(&mut self) {
         match self.host.gate() {
             Gate::Waiting(member) if member != 0 => {
                 let since = match self.waits_for {
