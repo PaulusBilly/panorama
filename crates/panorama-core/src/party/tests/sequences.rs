@@ -1072,6 +1072,33 @@ proptest! {
         sim.settles();
     }
 
+    /// Guards someone with the film closed, or yet to say yes to it, holding everyone up
+    /// (1ff8d3bf2, e1a3ddcb9).
+    #[test]
+    fn an_absent_friend_holds_no_seek_play_or_new_source(
+        friends in friends(),
+        absent in any::<prop::sample::Index>(),
+        joining in any::<bool>(),
+        to in 100.0..6_000.0,
+    ) {
+        let mut sim = Sim::new(&friends);
+        sim.run(30_000);
+        sim.act(Op::Away(absent.index(friends.len()), joining));
+        sim.run(1_000);
+        // Past the slowest open and seek here, and well inside the limit on a start.
+        sim.act(Op::Seek(to));
+        sim.run(12_000);
+        prop_assert!(sim.playback.playing, "held a seek");
+        sim.act(Op::Pause);
+        sim.run(1_000);
+        sim.act(Op::Play);
+        sim.run(12_000);
+        prop_assert!(sim.playback.playing, "held a play");
+        sim.act(Op::Source);
+        sim.run(12_000);
+        prop_assert!(sim.playback.playing, "held a new source");
+    }
+
     /// Guards the reload a track switch causes from pausing everyone, without letting it hide
     /// a stall that goes on (1bb3204f9, 6878e2e1f).
     #[test]
