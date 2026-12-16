@@ -691,5 +691,8 @@ mod ranking {
             Pick::Ranked.after_wait(&after, Some(&last), &advice),
             Some(at(0, 0))
         );
+        // The next episode keeps waiting for the release the last one played.
+        let binge = Pick::Binge("addon|1080p|WEB".into());
+        assert_eq!(binge.after_wait(&after, Some(&last), &advice), None);
     }
 }

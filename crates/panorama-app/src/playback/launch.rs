@@ -92,8 +92,9 @@ impl Pick {
     }
 
     /// The source to start with once [`LAST_SOURCE_WAIT`] ran out while addons were still
-    /// answering: the same choice as when every addon has answered. A party copy keeps waiting,
-    /// since any other copy may be another cut.
+    /// answering: the same choice as when every addon has answered. A party copy and a binge
+    /// keep waiting: another copy may be another cut, and the next episode belongs to the
+    /// release the last one played.
     pub fn after_wait(
         &self,
         groups: &[StreamGroup],
@@ -101,8 +102,8 @@ impl Pick {
         advice: &Advice,
     ) -> Option<SourceRef> {
         match self {
-            Self::Party { .. } => None,
-            Self::Ranked | Self::Binge(_) => self.last(groups, last, advice),
+            Self::Party { .. } | Self::Binge(_) => None,
+            Self::Ranked => self.last(groups, last, advice),
         }
     }
 }
@@ -468,7 +469,7 @@ impl AppState {
                         // Something else is playable: give the held-out source a little longer.
                         if source.is_none()
                             && wait_until.is_none()
-                            && !matches!(pick, Pick::Party { .. })
+                            && matches!(pick, Pick::Ranked)
                             && !ranked(&groups).is_empty()
                         {
                             wait_until = Some(Instant::now() + LAST_SOURCE_WAIT);

@@ -132,10 +132,11 @@ fn reject_install(addon: &CoreDescriptor, error: OtherError) -> Effects {
     .unchanged()
 }
 
-/// Reads one stored bucket for startup. A bucket that no longer parses, after a stremio-core
-/// update or a downgrade, starts empty rather than failing every launch until the database is
-/// deleted by hand; its bytes are replaced the next time the core saves that bucket. A storage
-/// failure still fails startup.
+/// Reads one stored bucket for startup. A bucket that no longer parses at the current schema
+/// (stremio-core changed its shape without a migration) starts empty rather than failing every
+/// launch until the database is deleted by hand; its bytes are replaced the next time the core
+/// saves that bucket. An unreadable profile starts signed out. A storage failure, a failed
+/// migration and a schema downgrade still stop startup.
 async fn bucket<T: for<'de> serde::Deserialize<'de> + Send + 'static>(
     key: &'static str,
 ) -> Result<Option<T>, EnvError> {

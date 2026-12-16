@@ -8,7 +8,7 @@ use gpui::{Div, FocusHandle, Stateful, Transformation, div, prelude::*, px, svg}
 /// How long the connection stays down before another source is offered.
 pub(super) const OFFER_ANOTHER_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// The loading pill once a source has gone long without a first frame and nothing else is left
+/// The loading text once a source has gone long without a first frame and nothing else is left
 /// to try automatically.
 const SLOW_LABEL: &str = "Taking longer than usual";
 const SLOW_HINT: &str = "Keep waiting, or choose another source in Sources.";
@@ -124,9 +124,10 @@ impl Player {
             Status::Buffering if self.model.reconnecting => {
                 center.child(self.reconnecting(theme, reduced, keyboard, window, cx))
             }
-            Status::Preparing(_) | Status::Buffering if self.model.slow => center.child(
-                self.buffering_pill(SLOW_LABEL.into(), Some(SLOW_HINT.into()), theme, reduced),
-            ),
+            Status::Preparing(_) | Status::Buffering if self.model.slow => {
+                let caption = self.loading_caption().unwrap_or_else(|| SLOW_HINT.into());
+                center.child(self.buffering_pill(SLOW_LABEL.into(), Some(caption), theme, reduced))
+            }
             Status::Preparing(_) | Status::Buffering => {
                 let caption = self.loading_caption();
                 let label = if self.model.status == Status::Buffering {
@@ -338,13 +339,16 @@ impl Player {
 
     pub(super) fn preparing_text(&self, theme: Theme) -> Option<Div> {
         let caption = self.loading_caption();
-        if self.model.torrent.is_none() && caption.is_none() {
+        if self.model.torrent.is_none() && caption.is_none() && !self.model.slow {
             return None;
         }
-        let label = if self.model.finding_peers() {
-            "Finding peers"
+        // A slow source keeps any peer or speed caption, which says why it is slow.
+        let (label, caption) = if self.model.slow {
+            (SLOW_LABEL, caption.or_else(|| Some(SLOW_HINT.into())))
+        } else if self.model.finding_peers() {
+            ("Finding peers", caption)
         } else {
-            "Loading video"
+            ("Loading video", caption)
         };
         Some(
             div()
