@@ -648,7 +648,8 @@ mod tests {
             let watched: HashSet<String> = episodes
                 .iter()
                 .zip(&seen)
-                .filter_map(|(ep, seen)| seen.then(|| ep.id.clone()))
+                .filter(|(_, seen)| **seen)
+                .map(|(ep, _)| ep.id.clone())
                 .collect();
             let found = target(&episodes, resume.as_deref(), &watched, today);
             if let Some(resuming) = episodes.iter().find(|ep| resume.as_ref() == Some(&ep.id)) {

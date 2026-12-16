@@ -1643,8 +1643,8 @@ mod tests {
                 rejoins in prop_oneof![Just(0u8), 1..9u8, any::<u8>()],
             ) {
                 let mut party = member_watching("tt1");
-                party.view.link = link.clone();
-                party.view.me = me.map(Into::into);
+                party.view.link = link;
+                party.view.me = me;
                 party.invite = invited.then(|| "panorama://party/x".to_owned());
                 party.rejoins = rejoins;
                 let dropped = matches!(
