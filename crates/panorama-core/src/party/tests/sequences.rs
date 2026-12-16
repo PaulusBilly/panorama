@@ -1014,6 +1014,15 @@ mod found {
     }
 
     #[test]
+    #[ignore = "fails at HEAD: back to the loaded copy inside the load throttle never reopens it"]
+    fn a_friend_sent_back_to_the_copy_it_has_open_stays_with_the_party() {
+        play_out_strictly(
+            &[QUICK],
+            vec![Wait(10_000), Source, Wait(1_500), Source, SourceBack],
+        );
+    }
+
+    #[test]
     fn a_report_crossing_a_new_source_is_not_readiness_for_it() {
         play_out(&[FAR], vec![Wait(100), Switch(0), Source]);
         play_out(&[(250, 200, 100)], vec![Wait(1_100), Switch(0), Stop]);
