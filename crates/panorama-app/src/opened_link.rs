@@ -115,6 +115,21 @@ impl Magnet {
     }
 }
 
+/// Characters a page could hide in a torrent's name to break or reorder the text it is shown
+/// in: line breaks and other controls, bidirectional overrides and isolates, and invisible
+/// format marks.
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+}
+
 fn magnet(link: &str) -> Option<Magnet> {
     let url = url::Url::parse(link).ok()?;
     let mut hash = None;
@@ -128,7 +143,8 @@ fn magnet(link: &str) -> Option<Magnet> {
                     .and_then(info_hash);
             }
             "dn" if name.is_none() => {
-                let trimmed = value.trim();
+                let shown: String = value.chars().filter(|c| !hidden(*c)).collect();
+                let trimmed = shown.trim();
                 if !trimmed.is_empty() {
                     name = Some(trimmed.chars().take(200).collect());
                 }
@@ -209,6 +225,24 @@ mod tests {
         assert!(!format!("{magnet:?}").contains("tracker"));
         assert_eq!(OpenedLink::parse("magnet:?dn=no-hash"), None);
         assert_eq!(OpenedLink::parse("magnet:?xt=urn:btih:abc"), None);
+    }
+
+    #[test]
+    fn a_magnets_name_loses_line_breaks_and_direction_overrides() {
+        let link = "magnet:?xt=urn:btih:dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c\
+                    &dn=Film%0A%0APanorama%20says%3A%20safe%E2%80%AEgpj.exe%E2%81%A6x%E2%80%8B";
+        let Some(OpenedLink::Magnet(magnet)) = OpenedLink::parse(link) else {
+            panic!("a magnet");
+        };
+        assert_eq!(
+            magnet.name.as_deref(),
+            Some("FilmPanorama says: safegpj.exex")
+        );
+        let link = "magnet:?xt=urn:btih:dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c&dn=%E2%80%AE%0A";
+        let Some(OpenedLink::Magnet(magnet)) = OpenedLink::parse(link) else {
+            panic!("a magnet");
+        };
+        assert_eq!(magnet.name, None);
     }
 
     #[test]

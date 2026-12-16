@@ -160,11 +160,12 @@ impl Ask {
             Self::PlayMagnet(magnet) => Wording {
                 title: "Play this torrent?".into(),
                 body: format!(
-                    "A link from outside Panorama asks to play {}. People sharing a torrent can see your IP address.",
+                    "A link from outside Panorama asks to play {} (torrent {}). People sharing a torrent can see your IP address.",
                     magnet.name.as_deref().map_or_else(
                         || "a torrent with no name".to_owned(),
                         |name| shortened(name, 80)
-                    )
+                    ),
+                    &magnet.hash[..8]
                 ),
                 confirm: "Play",
                 stay: "Cancel",
