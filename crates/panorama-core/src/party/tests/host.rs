@@ -1665,3 +1665,216 @@ fn a_host_that_keeps_stalling_does_not_loop_the_scene_for_everyone() {
         "{resumes} replays in two minutes"
     );
 }
+
+mod properties {
+    use super::*;
+    use crate::party::code::RoomCode;
+    use proptest::prelude::*;
+
+    /// Draws nothing, or breaks the line: no roster name may hold one.
+    const UNSEEN: [char; 8] = [
+        '\u{202E}',
+        '\u{200B}',
+        '\u{2066}',
+        '\u{FEFF}',
+        '\u{00AD}',
+        '\u{E0041}',
+        '\n',
+        '\u{7}',
+    ];
+
+    /// Names that collide: cases of one name, ones already suffixed, and ones at the limit.
+    fn name() -> impl Strategy<Value = String> {
+        let base = prop_oneof![
+            3 => prop_oneof![Just("Alex"), Just("aLEX"), Just("Sam")].prop_map(str::to_owned),
+            2 => prop_oneof![Just("Alex (2)"), Just("alex (3)"), Just("Alex (2) (2)")]
+                .prop_map(str::to_owned),
+            3 => prop_oneof![Just("x"), Just("X"), Just("é"), Just("İ"), Just("🍿")]
+                .prop_flat_map(|c| (26usize..34).prop_map(move |n| c.repeat(n))),
+            1 => (25usize..29).prop_map(|n| format!("{} (2)", "x".repeat(n))),
+            1 => "\\PC{0,40}",
+        ];
+        let extra = prop_oneof![
+            8 => Just(None),
+            1 => (0..UNSEEN.len()).prop_map(|at| Some(UNSEEN[at])),
+            1 => Just(Some(' ')),
+        ];
+        (base, extra, any::<prop::sample::Index>()).prop_map(|(mut name, extra, at)| {
+            if let Some(extra) = extra {
+                let places = name.chars().count() + 1;
+                let byte = name
+                    .char_indices()
+                    .map(|(byte, _)| byte)
+                    .chain([name.len()])
+                    .nth(at.index(places))
+                    .unwrap();
+                name.insert(byte, extra);
+            }
+            name
+        })
+    }
+
+    #[derive(Clone, Debug)]
+    enum Step {
+        /// Says hello, or knocks with the room code.
+        Arrive(String, bool),
+        Leave(prop::sample::Index),
+        Admit(prop::sample::Index),
+    }
+
+    fn step() -> impl Strategy<Value = Step> {
+        prop_oneof![
+            6 => (name(), prop::bool::weighted(0.25))
+                .prop_map(|(name, knocks)| Step::Arrive(name, knocks)),
+            2 => any::<prop::sample::Index>().prop_map(Step::Leave),
+            1 => any::<prop::sample::Index>().prop_map(Step::Admit),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        /// Guards names that could pose as another person in the party (a3500eb5e).
+        #[test]
+        fn names_stay_distinct_readable_and_short(
+            host_name in prop_oneof![Just("Alex".to_owned()), Just("x".repeat(32))],
+            steps in proptest::collection::vec(step(), 1..30),
+        ) {
+            let code = RoomCode::parse("ABCD-EFGH").expect("a code");
+            let mut host = HostSession::new(host_name, secret(), HostSettings::default());
+            host.handle(0, HostInput::Code(Some(code)));
+            let mut here: Vec<ConnId> = Vec::new();
+            let mut members: Vec<String> = Vec::new();
+            let mut knocks: Vec<Knock> = Vec::new();
+            for (number, step) in steps.into_iter().enumerate() {
+                let now = number as i64 * 300;
+                let out = match step {
+                    Step::Arrive(name, knocking) => {
+                        let version = PROTOCOL_VERSION;
+                        let msg = if knocking {
+                            Up::Knock { name, version, code }
+                        } else {
+                            Up::Hello { name, version, secret: secret() }
+                        };
+                        // A name the wire refuses never reaches the host.
+                        let Ok(msg) = decode_up(&encode(&msg)) else {
+                            continue;
+                        };
+                        let conn = ConnId(number as u32 + 1);
+                        here.push(conn);
+                        host.handle(now, HostInput::Connected { conn });
+                        host.handle(now, HostInput::Message { conn, msg })
+                    }
+                    Step::Leave(at) if !here.is_empty() => {
+                        let conn = here.swap_remove(at.index(here.len()));
+                        host.handle(now, HostInput::Disconnected { conn })
+                    }
+                    Step::Admit(at) if !knocks.is_empty() => {
+                        let conn = knocks[at.index(knocks.len())].conn;
+                        host.handle(now, HostInput::Admit { conn })
+                    }
+                    Step::Leave(_) | Step::Admit(_) => continue,
+                };
+                for output in out {
+                    match output {
+                        HostOutput::Roster(roster) => {
+                            members = roster.iter().map(|m| m.name.clone()).collect();
+                            let msg = Down::Roster { members: roster };
+                            prop_assert!(decode_down(&encode(&msg)).is_ok(), "{:?}", msg);
+                        }
+                        HostOutput::Knocks(waiting) => knocks = waiting,
+                        _ => {}
+                    }
+                }
+                let names = members
+                    .iter()
+                    .chain(knocks.iter().map(|knock| &knock.name))
+                    .collect::<Vec<_>>();
+                let mut folded = names.iter().map(|n| n.to_lowercase()).collect::<Vec<_>>();
+                folded.sort();
+                folded.dedup();
+                prop_assert_eq!(folded.len(), names.len(), "alike: {:?}", names);
+                for name in names {
+                    prop_assert!((1..=32).contains(&name.chars().count()), "{:?}", name);
+                    prop_assert!(!name.contains(UNSEEN), "{:?}", name);
+                }
+            }
+        }
+
+        /// Guards seek targets and readings outside the media reaching members (542003e02).
+        #[test]
+        fn the_timeline_stays_on_the_media_for_any_seek(
+            start in any_position(),
+            duration in proptest::option::of(any_position()),
+            wait in any::<bool>(),
+            moves in proptest::collection::vec(
+                (0i64..40_000, any_position(), 0u8..6),
+                1..20,
+            ),
+        ) {
+            let mut host = HostSession::new(
+                "Alex".into(),
+                secret(),
+                HostSettings { wait_for_everyone: wait, anyone_controls: true, ..HostSettings::default() },
+            );
+            join(&mut host, 0, SAM, "Sam");
+            let mut out = set_media(&mut host, 0, start);
+            out.extend(host.handle(0, HostInput::Start));
+            let end = duration
+                .filter(|d| d.is_finite() && *d > 0.0)
+                .map_or(86_400.0, |d| d.min(86_400.0));
+            // Anchors set from here on know the length.
+            let known = 1_000;
+            out.extend(host.handle(known, HostInput::LocalReport {
+                state: MemberState::Paused,
+                position: 0.0,
+                duration,
+            }));
+            let mut now = known;
+            for (later, at, kind) in moves {
+                now += later;
+                let report = |state| HostInput::LocalReport { state, position: at, duration };
+                out.extend(match kind {
+                    0 => host.handle(now, HostInput::Local(Action::Seek { to: at })),
+                    1 => request(&mut host, now, SAM, Action::Seek { to: at }),
+                    2 => host.handle(now, HostInput::Local(Action::Play)),
+                    3 => host.handle(now, HostInput::Local(Action::Pause)),
+                    4 => host.handle(now, report(MemberState::Playing)),
+                    _ => host.handle(now, report(MemberState::Buffering)),
+                });
+            }
+            for output in &out {
+                let anchor = match output {
+                    HostOutput::Apply(playback) => *playback,
+                    HostOutput::Send { msg, .. } => {
+                        prop_assert!(decode_down(&encode(msg)).is_ok(), "members refuse {:?}", msg);
+                        let Down::State { playback, .. } = msg else { continue };
+                        *playback
+                    }
+                    _ => continue,
+                };
+                let end = if anchor.anchor_host_ms > known { end } else { 86_400.0 };
+                prop_assert!(
+                    (0.0..=end).contains(&anchor.anchor_position),
+                    "{:?} past {}", anchor, end
+                );
+            }
+        }
+    }
+
+    fn any_position() -> impl Strategy<Value = f64> {
+        prop_oneof![
+            3 => 0.0..200.0f64,
+            1 => Just(f64::NAN),
+            1 => Just(f64::INFINITY),
+            1 => Just(f64::NEG_INFINITY),
+            1 => Just(-5.0),
+            1 => Just(1e300),
+            1 => Just(90_000.0),
+            1 => any::<f64>(),
+        ]
+    }
+}
