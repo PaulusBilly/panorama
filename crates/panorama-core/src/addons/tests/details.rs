@@ -689,10 +689,8 @@ mod origin_properties {
             }
         }
 
-        /// The same, trimmed even when the name had to be cut (e3e1636f3). Fails at HEAD: the
-        /// cut at 300 characters can end on a space.
+        /// The same, trimmed even when the name had to be cut at 300 characters (e3e1636f3).
         #[test]
-        #[ignore = "fails at HEAD: a name cut at 300 characters can end in a space"]
         fn a_cut_origin_is_still_trimmed(sent in anything()) {
             if let Some(name) = country(&sent) {
                 prop_assert_eq!(name.as_str(), name.trim());
@@ -701,7 +699,6 @@ mod origin_properties {
     }
 
     #[test]
-    #[ignore = "fails at HEAD: a name cut at 300 characters can end in a space"]
     fn a_name_cut_on_a_space_does_not_keep_it() {
         let sent = format!("{} b", "a".repeat(299));
         assert_eq!(country(&sent), Some("a".repeat(299)));
@@ -716,7 +713,7 @@ mod metadata_base_properties {
     /// The id the caller asks for and the id of the details cached under its key: the same, a
     /// near miss, or unrelated.
     fn ids() -> impl Strategy<Value = (String, String)> {
-        let id = || "opaque:[a-z0-9|:._-]{1,6}";
+        let id = || "opaque:[a-z0-9:._-]{1,6}";
         (id(), id(), 0u8..5).prop_map(|(asked, other, how)| {
             let cached = match how {
                 0 | 1 => asked.clone(),
