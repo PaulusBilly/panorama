@@ -1048,6 +1048,46 @@ proptest! {
     }
 }
 
+proptest! {
+    #![proptest_config(ProptestConfig {
+        failure_persistence: None,
+        cases: 64,
+        ..ProptestConfig::default()
+    })]
+
+    /// Guards the reload a track switch causes from pausing everyone, without letting it hide
+    /// a stall that goes on (1bb3204f9, 6878e2e1f).
+    #[test]
+    fn only_a_stall_that_outlasts_a_track_switch_holds_the_party(
+        friends in friends(),
+        who in any::<prop::sample::Index>(),
+        ms in prop_oneof![500i64..4_500, 6_500i64..25_000],
+    ) {
+        // Quick seekers: catching up after a stall stands still too.
+        let friends: Vec<_> = friends.iter().map(|&(lag, open, _)| (lag, open, 100)).collect();
+        let mut sim = Sim::new(&friends);
+        sim.act(Op::Tracks);
+        sim.run(30_000);
+        prop_assert!(sim.playback.playing && sim.waits == 0);
+        sim.act(Op::SwitchTrack(0, 0));
+        // One stalls: a friend, or the host.
+        let who = who.index(friends.len() + 1);
+        let until = sim.now + ms;
+        match sim.friends.get_mut(who) {
+            Some(friend) => friend.player.stalled = until,
+            None => sim.host_player.stalled = until,
+        }
+        let mut paused = false;
+        for _ in 0..(ms + 5_000) / STEP {
+            sim.run(STEP);
+            paused |= !sim.playback.playing;
+        }
+        let held = ms > TRACK_SWITCH_GRACE_MS;
+        prop_assert_eq!(paused, held, "a {} ms stall of {}", ms, who);
+        prop_assert_eq!(sim.waits > 0, held, "a {} ms stall of {}", ms, who);
+    }
+}
+
 /// The shortest sequences that once failed, kept as they were found.
 mod found {
     use super::*;
