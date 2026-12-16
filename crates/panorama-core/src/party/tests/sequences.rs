@@ -502,9 +502,14 @@ impl Sim {
     }
 
     /// A seek starts a wait over unless the party is paused; a play starts one only if it is.
-    fn asked_for(&mut self, action: Action) {
+    /// `from` is where the party was: a report from there passes for one from a spot that
+    /// near, so such a seek shows nothing.
+    fn asked_for(&mut self, action: Action, from: f64) {
         match action {
-            Action::Seek { .. } => self.asked = (!self.was_paused).then_some(self.now),
+            Action::Seek { to } => {
+                let tells = !self.was_paused && (to - from).abs() > OFF_SPOT;
+                self.asked = tells.then_some(self.now);
+            }
             Action::Play if self.was_paused => self.asked = Some(self.now),
             Action::Play => {}
             Action::Pause => self.asked = None,
@@ -678,17 +683,18 @@ impl Sim {
             Op::Play => {
                 self.plays = true;
                 self.host(HostInput::Local(Action::Play));
-                self.asked_for(Action::Play);
+                self.asked_for(Action::Play, 0.0);
             }
             Op::Pause => {
                 self.plays = false;
                 self.host(HostInput::Local(Action::Pause));
-                self.asked_for(Action::Pause);
+                self.asked_for(Action::Pause, 0.0);
                 assert!(!self.host.resumes_by_itself());
             }
             Op::Seek(to) => {
+                let from = self.playback.expected_at(self.now);
                 self.host(HostInput::Local(Action::Seek { to }));
-                self.asked_for(Action::Seek { to });
+                self.asked_for(Action::Seek { to }, from);
             }
             Op::Ask(index, action) => self.friend(index % count, MemberInput::Local(action)),
             Op::StallHost(ms) => self.host_player.stalled = self.now + ms,
@@ -892,9 +898,10 @@ impl Sim {
                     Up::Request { action } => Some(*action),
                     _ => None,
                 };
+                let from = self.playback.expected_at(self.now);
                 self.host(HostInput::Message { conn, msg });
                 if let Some(action) = request {
-                    self.asked_for(action);
+                    self.asked_for(action, from);
                 }
             }
             if now % TICK == 0 && self.friends[index].conn.is_some() {
@@ -1097,6 +1104,35 @@ proptest! {
         sim.act(Op::Source);
         sim.run(12_000);
         prop_assert!(sim.playback.playing, "held a new source");
+    }
+
+    /// Guards a report a friend sent before it heard of a seek releasing the party
+    /// (57ec140a9, cdaa44ff6). The sim checks each resume.
+    #[test]
+    fn seeks_in_quick_succession_still_wait_for_everyone_to_land(
+        friends in proptest::collection::vec(
+            (1i64..6, 2i64..20, 10i64..50).prop_map(|(lag, open, seek)| (lag * 50, open * 100, seek * 100)),
+            1..=2,
+        ),
+        moves in proptest::collection::vec(
+            (
+                prop_oneof![
+                    5 => (100.0..6_000.0).prop_map(Op::Seek),
+                    1 => Just(Op::Pause),
+                    1 => Just(Op::Play),
+                ],
+                50i64..6_000,
+            ),
+            4..16,
+        ),
+    ) {
+        let mut sim = Sim::new(&friends);
+        sim.run(30_000);
+        for (op, gap) in moves {
+            sim.act(op);
+            sim.run(gap);
+        }
+        sim.settles();
     }
 
     /// Guards the reload a track switch causes from pausing everyone, without letting it hide
