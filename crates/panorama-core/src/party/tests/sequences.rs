@@ -14,6 +14,9 @@ const TRACK_SWITCH_GRACE_MS: i64 = 5_000;
 const WAIT_LIMIT_MS: i64 = 30_000;
 const LOAD_EVERY_MS: i64 = 2_000;
 const ROSTER_EVERY_MS: i64 = 250;
+const READY_TIMEOUT_MS: i64 = 20_000;
+/// How far from the spot a paused friend still counts as there, in seconds.
+const OFF_SPOT: f64 = 3.0;
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -201,6 +204,8 @@ struct Sim {
     roster_sent: BTreeMap<ConnId, (i64, Vec<u32>)>,
     /// The party was plainly paused when the host took its latest input.
     was_paused: bool,
+    /// When the latest seek or play was asked for, until something else can release the party.
+    asked: Option<i64>,
     /// Holds the party to what the ignored cases in `found` show it does not do yet.
     strict: bool,
 }
@@ -284,6 +289,7 @@ impl Sim {
             state_sent: BTreeMap::new(),
             roster_sent: BTreeMap::new(),
             was_paused: false,
+            asked: None,
             strict: false,
         };
         for index in 0..friends.len() {
@@ -321,6 +327,7 @@ impl Sim {
                         "a track switch's stall held the party"
                     );
                     self.waits += 1;
+                    self.asked = None;
                     if let Some(index) = notice
                         .by
                         .strip_prefix('F')
@@ -451,6 +458,7 @@ impl Sim {
             }
         }
         if playback.playing && !self.playback.playing {
+            self.landed_for(playback);
             let early = self.wait && self.now - self.media_at <= 20_000;
             for (index, friend) in self.friends.iter_mut().enumerate() {
                 let opened = friend.player.file == Some(self.media)
@@ -469,6 +477,38 @@ impl Sim {
             }
         }
         self.playback = playback;
+    }
+
+    /// A resume that came too soon after a seek or play to be the wait timing out means every
+    /// friend it waits for got there.
+    fn landed_for(&mut self, playback: PlaybackState) {
+        // Short of the limit by the time a report takes to reach the host.
+        let in_time = |at: i64| self.now > at && self.now - at < READY_TIMEOUT_MS - 1_000;
+        if !self.wait || !self.asked.take().is_some_and(in_time) {
+            return;
+        }
+        for (index, friend) in self.friends.iter().enumerate() {
+            if friend.conn.is_none() || friend.away.is_some() || friend.apart || friend.stranded {
+                continue;
+            }
+            let wanted = playback.anchor_position + f64::from(friend.offset) / 1_000.0;
+            let off = friend.player.position - wanted.clamp(0.0, LENGTH);
+            assert!(
+                friend.player.lands.is_none() && off.abs() <= OFF_SPOT,
+                "resumed with F{index} {off:.2} s from the spot, seek {:?}",
+                friend.player.lands
+            );
+        }
+    }
+
+    /// A seek starts a wait over unless the party is paused; a play starts one only if it is.
+    fn asked_for(&mut self, action: Action) {
+        match action {
+            Action::Seek { .. } => self.asked = (!self.was_paused).then_some(self.now),
+            Action::Play if self.was_paused => self.asked = Some(self.now),
+            Action::Play => {}
+            Action::Pause => self.asked = None,
+        }
     }
 
     fn friend(&mut self, index: usize, input: MemberInput) {
@@ -627,18 +667,29 @@ impl Sim {
 
     fn act(&mut self, op: Op) {
         let count = self.friends.len();
+        if matches!(
+            op,
+            Op::Offset(..) | Op::Source | Op::SourceBack | Op::Stop | Op::WaitForEveryone(_)
+        ) {
+            self.asked = None;
+        }
         match op {
             Op::Wait(ms) => self.run(ms),
             Op::Play => {
                 self.plays = true;
                 self.host(HostInput::Local(Action::Play));
+                self.asked_for(Action::Play);
             }
             Op::Pause => {
                 self.plays = false;
                 self.host(HostInput::Local(Action::Pause));
+                self.asked_for(Action::Pause);
                 assert!(!self.host.resumes_by_itself());
             }
-            Op::Seek(to) => self.host(HostInput::Local(Action::Seek { to })),
+            Op::Seek(to) => {
+                self.host(HostInput::Local(Action::Seek { to }));
+                self.asked_for(Action::Seek { to });
+            }
             Op::Ask(index, action) => self.friend(index % count, MemberInput::Local(action)),
             Op::StallHost(ms) => self.host_player.stalled = self.now + ms,
             Op::HostFails(ms) => self.host_player.failed = self.now + ms,
@@ -668,7 +719,8 @@ impl Sim {
                 let index = index % count;
                 let friend = &mut self.friends[index];
                 if friend.away.is_some() && friend.loaded.is_some() {
-                    friend.away = None;
+                    // A start may go out before the host hears it is back.
+                    (friend.away, friend.apart) = (None, true);
                     friend.player.stalled = 0;
                     friend.looking = Some(self.now + 600);
                     self.friend(
@@ -836,7 +888,14 @@ impl Sim {
                 if let Up::Report { state, .. } = &msg {
                     self.friends[index].told = Some(*state);
                 }
+                let request = match &msg {
+                    Up::Request { action } => Some(*action),
+                    _ => None,
+                };
                 self.host(HostInput::Message { conn, msg });
+                if let Some(action) = request {
+                    self.asked_for(action);
+                }
             }
             if now % TICK == 0 && self.friends[index].conn.is_some() {
                 self.friend(index, MemberInput::Tick);
