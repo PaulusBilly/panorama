@@ -668,4 +668,28 @@ mod ranking {
         assert_eq!(last.find(&after), None);
         assert_eq!(last.release(&after), Some(at(0, 1)));
     }
+
+    #[test]
+    fn a_resume_that_stops_waiting_for_its_drifted_link_starts_the_best_source() {
+        use crate::playback::launch::Pick;
+        let link_at = |url: &str, label: &str| source(serde_json::json!({ "url": url }), label);
+        let last = playing(
+            groups(vec![vec![link_at(
+                "https://rd.test/token-1/a.mkv",
+                "[RD+] Film 1080p\n👤 12",
+            )]]),
+            at(0, 0),
+        );
+        // The label now carries another seeder count, so the link is no longer recognised.
+        let after = groups(vec![vec![link_at(
+            "https://rd.test/token-2/a.mkv",
+            "[RD+] Film 1080p\n👤 13",
+        )]]);
+        let advice = Advice::default();
+        assert_eq!(Pick::Ranked.early(&after, Some(&last), &advice), None);
+        assert_eq!(
+            Pick::Ranked.after_wait(&after, Some(&last), &advice),
+            Some(at(0, 0))
+        );
+    }
 }

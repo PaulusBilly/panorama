@@ -112,7 +112,7 @@ impl Session {
             && self.cache.put(&chunk.key, bytes).await.is_err()
         {
             let mut state = lock(&self.state);
-            state.prefetch = false;
+            state.pause_prefetch();
             state.demand = 1;
         }
         Ok(())
@@ -129,7 +129,7 @@ impl Session {
                 *lock(&chunk.lease) = Some(lease);
                 return Ok(());
             }
-            lock(&self.state).prefetch = false;
+            lock(&self.state).pause_prefetch();
             if !opening && !self.needed(index) {
                 return Err(MediaError::Admission);
             }
@@ -201,8 +201,10 @@ impl Session {
                 // reset. Resetting one per jump is what opened a dozen connections per film.
                 let downloading = !complete && chunk.connected.load(Ordering::SeqCst);
                 ((!wanted && !downloading)
-                    || (complete && !needed && (self.cache.has(&chunk.key) || !state.prefetch)))
-                    .then_some(*index)
+                    || (complete
+                        && !needed
+                        && (self.cache.has(&chunk.key) || !state.prefetching())))
+                .then_some(*index)
             })
             .collect();
         for index in removed {
@@ -241,7 +243,7 @@ impl Session {
                 if pending >= parallel {
                     break;
                 }
-                if offset > 0 && (!foreground || !state.prefetch) {
+                if offset > 0 && (!foreground || !state.prefetching()) {
                     continue;
                 }
                 let index = first + offset;

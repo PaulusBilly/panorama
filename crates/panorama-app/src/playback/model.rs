@@ -128,6 +128,9 @@ pub struct PlaybackModel {
     pub status: Status,
     /// The host moved on from a failed or stuck source by itself; cleared by any source change.
     pub falling_back: bool,
+    /// The source has gone [`super::host_events::STUCK_AFTER`] without a first frame and there is
+    /// no other source to try; cleared by a source change or once it plays.
+    pub slow: bool,
     /// The source stopped delivering mid-film (an outage or an expired link) and the proxy is
     /// asking again. Playback waits and carries on by itself; it is not a failure. Whatever
     /// mpv has buffered still plays, then it stalls as `Status::Buffering`.
@@ -195,6 +198,8 @@ pub enum HostEvent {
     SourceChanged(SourceRef),
     /// The host is trying the next ranked source after the previous one failed or stuck.
     FallingBack,
+    /// The source is taking much longer than usual and nothing else is left to try.
+    Slow,
     /// The proxy started or stopped waiting out an outage of the source.
     Reconnecting(bool),
     Closed,
@@ -217,6 +222,7 @@ impl std::fmt::Debug for HostEvent {
             Self::Resolving => f.write_str("Resolving"),
             Self::Loading => f.write_str("Loading"),
             Self::FallingBack => f.write_str("FallingBack"),
+            Self::Slow => f.write_str("Slow"),
             Self::Reconnecting(on) => f.debug_tuple("Reconnecting").field(on).finish(),
             Self::Closed => f.write_str("Closed"),
             Self::Volume(volume) => f.debug_tuple("Volume").field(volume).finish(),
@@ -270,6 +276,7 @@ impl PlaybackModel {
         Self {
             status: Status::Idle,
             falling_back: false,
+            slow: false,
             reconnecting: false,
             has_reached_playable: false,
             title,
@@ -364,8 +371,10 @@ impl PlaybackModel {
             HostEvent::SourceChanged(source) => {
                 self.source = source;
                 self.falling_back = false;
+                self.slow = false;
             }
             HostEvent::FallingBack => self.falling_back = true,
+            HostEvent::Slow => self.slow = true,
             HostEvent::Closed => {
                 let (title, source, fullscreen) =
                     (self.title.clone(), self.source, self.fullscreen);
@@ -393,6 +402,9 @@ impl PlaybackModel {
             self.status,
             Status::Ready | Status::Buffering | Status::Ended
         );
+        if !matches!(self.status, Status::Preparing(_) | Status::Buffering) {
+            self.slow = false;
+        }
     }
 
     fn mpv(&mut self, event: PlayerEvent) {

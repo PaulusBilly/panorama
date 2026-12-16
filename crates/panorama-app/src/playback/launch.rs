@@ -28,6 +28,10 @@ use std::{
 const LINK_WAIT: Duration = Duration::from_secs(3);
 /// How long a friend's own TorBox gets to find the host's torrent.
 const TORBOX_WAIT: Duration = Duration::from_secs(25);
+/// How long a resume holds out for the source it last played from once something else is
+/// playable. Debrid labels drift between lookups, and the last source's addon may be the slow
+/// one, so waiting for every addon could leave Continue Watching spinning for 25 seconds.
+const LAST_SOURCE_WAIT: Duration = Duration::from_secs(3);
 
 /// Which source a launch starts with.
 #[derive(Clone, Debug, Default)]
@@ -85,6 +89,21 @@ impl Pick {
             Self::Ranked | Self::Binge(_) => last.and_then(|last| last.release(groups)),
         };
         found.or_else(|| automatic(groups, advice))
+    }
+
+    /// The source to start with once [`LAST_SOURCE_WAIT`] ran out while addons were still
+    /// answering: the same choice as when every addon has answered. A party copy keeps waiting,
+    /// since any other copy may be another cut.
+    pub fn after_wait(
+        &self,
+        groups: &[StreamGroup],
+        last: Option<&LastSource>,
+        advice: &Advice,
+    ) -> Option<SourceRef> {
+        match self {
+            Self::Party { .. } => None,
+            Self::Ranked | Self::Binge(_) => self.last(groups, last, advice),
+        }
     }
 }
 
@@ -383,9 +402,55 @@ impl AppState {
                     return;
                 };
                 let mut film = Some(film);
-                let mut latest = Arc::default();
+                let mut latest: Arc<Vec<StreamGroup>> = Arc::default();
                 let mut gave_up = false;
-                while let Some(event) = receiver.next().await {
+                let mut wait_until: Option<Instant> = None;
+                loop {
+                    let event = match wait_until.filter(|_| film.is_some()) {
+                        Some(until) => {
+                            let next = Box::pin(receiver.next());
+                            let timer = Box::pin(
+                                cx.background_executor()
+                                    .timer(until.saturating_duration_since(Instant::now())),
+                            );
+                            match futures::future::select(next, timer).await {
+                                futures::future::Either::Left((event, _)) => event,
+                                futures::future::Either::Right(_) => {
+                                    wait_until = None;
+                                    let picked = state.update(cx, |state, cx| {
+                                        let advice = state.advice();
+                                        let Some(source) =
+                                            pick.after_wait(&latest, last.as_ref(), &advice)
+                                        else {
+                                            return;
+                                        };
+                                        let Some(film) = film.take() else {
+                                            return;
+                                        };
+                                        state.playback = Some(PlaybackSelection {
+                                            film,
+                                            video_id: video_id.clone(),
+                                            groups: latest.clone(),
+                                            source,
+                                            start,
+                                            meta_base: meta_base.clone(),
+                                            subtitles: vec![],
+                                            late_subtitles: Some(subtitles.clone()),
+                                        });
+                                        cx.notify();
+                                    });
+                                    if picked.is_err() {
+                                        return;
+                                    }
+                                    continue;
+                                }
+                            }
+                        }
+                        None => receiver.next().await,
+                    };
+                    let Some(event) = event else {
+                        break;
+                    };
                     let groups = match event {
                         StreamsEvent::Groups(groups) => groups,
                         StreamsEvent::Failed(_) => {
@@ -400,6 +465,14 @@ impl AppState {
                         // last played from; without either, the best so far starts at once.
                         let source = pick.early(&groups, last.as_ref(), &state.advice());
                         latest = groups.clone();
+                        // Something else is playable: give the held-out source a little longer.
+                        if source.is_none()
+                            && wait_until.is_none()
+                            && !matches!(pick, Pick::Party { .. })
+                            && !ranked(&groups).is_empty()
+                        {
+                            wait_until = Some(Instant::now() + LAST_SOURCE_WAIT);
+                        }
                         if let Some(source) = source
                             && let Some(film) = film.take()
                         {

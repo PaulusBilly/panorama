@@ -10,7 +10,7 @@ use stremio_core::{
         player::Player,
     },
     runtime::{
-        Effects, Env, Update,
+        Effects, Env, EnvError, Update,
         msg::{Action, ActionCtx, Event, Internal, Msg},
     },
     types::{
@@ -132,20 +132,33 @@ fn reject_install(addon: &CoreDescriptor, error: OtherError) -> Effects {
     .unchanged()
 }
 
+/// Reads one stored bucket for startup. A bucket that no longer parses, after a stremio-core
+/// update or a downgrade, starts empty rather than failing every launch until the database is
+/// deleted by hand; its bytes are replaced the next time the core saves that bucket. A storage
+/// failure still fails startup.
+async fn bucket<T: for<'de> serde::Deserialize<'de> + Send + 'static>(
+    key: &'static str,
+) -> Result<Option<T>, EnvError> {
+    match PanoramaEnv::get_storage::<T>(key).await {
+        Err(EnvError::StorageReadError(_)) => Ok(None),
+        other => other,
+    }
+}
+
 pub(super) async fn rehydrate() -> Result<Ctx, CoreError> {
     PanoramaEnv::migrate_storage_schema()
         .await
         .map_err(|_| CoreError::from(CoreErrorKind::Storage))?;
     let (profile, recent, older, streams, urls, notifications, history, dismissed) =
         futures::try_join!(
-            PanoramaEnv::get_storage::<Profile>(PROFILE_STORAGE_KEY),
-            PanoramaEnv::get_storage::<LibraryBucket>(LIBRARY_RECENT_STORAGE_KEY),
-            PanoramaEnv::get_storage::<LibraryBucket>(LIBRARY_STORAGE_KEY),
-            PanoramaEnv::get_storage::<StreamsBucket>(STREAMS_STORAGE_KEY),
-            PanoramaEnv::get_storage::<ServerUrlsBucket>(STREAMING_SERVER_URLS_STORAGE_KEY),
-            PanoramaEnv::get_storage::<NotificationsBucket>(NOTIFICATIONS_STORAGE_KEY),
-            PanoramaEnv::get_storage::<SearchHistoryBucket>(SEARCH_HISTORY_STORAGE_KEY),
-            PanoramaEnv::get_storage::<DismissedEventsBucket>(DISMISSED_EVENTS_STORAGE_KEY),
+            bucket::<Profile>(PROFILE_STORAGE_KEY),
+            bucket::<LibraryBucket>(LIBRARY_RECENT_STORAGE_KEY),
+            bucket::<LibraryBucket>(LIBRARY_STORAGE_KEY),
+            bucket::<StreamsBucket>(STREAMS_STORAGE_KEY),
+            bucket::<ServerUrlsBucket>(STREAMING_SERVER_URLS_STORAGE_KEY),
+            bucket::<NotificationsBucket>(NOTIFICATIONS_STORAGE_KEY),
+            bucket::<SearchHistoryBucket>(SEARCH_HISTORY_STORAGE_KEY),
+            bucket::<DismissedEventsBucket>(DISMISSED_EVENTS_STORAGE_KEY),
         )
         .map_err(|_| CoreError::from(CoreErrorKind::Storage))?;
     let profile = profile.unwrap_or_default();

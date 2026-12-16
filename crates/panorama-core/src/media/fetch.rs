@@ -90,6 +90,8 @@ impl HttpMediaFetch {
     fn builder() -> reqwest::ClientBuilder {
         reqwest::Client::builder()
             .use_rustls_tls()
+            // Some CDNs answer 403 to a request with no User-Agent, which reads as an expired link.
+            .user_agent(crate::http::USER_AGENT)
             .no_gzip()
             .no_brotli()
             .no_deflate()

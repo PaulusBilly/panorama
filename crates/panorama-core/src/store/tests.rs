@@ -860,3 +860,22 @@ fn existing_permissive_sidecars_are_restricted_before_open() {
     }
     drop(store);
 }
+
+#[test]
+fn pruning_expired_cache_uses_the_store_clock() {
+    let (store, time) = memory(0);
+    let old = Key::meta("old").unwrap();
+    let pref = Key::pref("theme").unwrap();
+    store.set(&old, b"value").unwrap();
+    store.set(&pref, b"value").unwrap();
+    time.store(CACHE_MAX_AGE_MS + 1, Ordering::SeqCst);
+    assert_eq!(
+        store.prune_expired_cache().unwrap(),
+        PruneReport {
+            removed_by_age: 1,
+            removed_by_count: 0
+        }
+    );
+    assert!(store.get(&old).unwrap().is_none());
+    assert!(store.get(&pref).unwrap().is_some());
+}

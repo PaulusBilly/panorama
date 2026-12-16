@@ -415,3 +415,22 @@ fn reconnecting_is_not_a_failure_and_ends_with_the_source_or_a_real_error() {
         assert!(!model.reconnecting);
     }
 }
+
+#[test]
+fn a_slow_source_says_so_until_it_plays_or_another_starts() {
+    let mut model = PlaybackModel::new("Film".into(), SourceRef::default());
+    model.apply(HostEvent::Resolving);
+    model.apply(HostEvent::Slow);
+    assert!(model.slow);
+    model.apply(HostEvent::Loading);
+    assert!(model.slow, "still loading the same source");
+    model.apply(HostEvent::SourceChanged(SourceRef {
+        group: 0,
+        stream: 1,
+    }));
+    assert!(!model.slow);
+    model.apply(HostEvent::Slow);
+    model.apply(HostEvent::Mpv(PlayerEvent::Ready));
+    model.apply(HostEvent::Failed(PlaybackError::Network));
+    assert!(!model.slow, "a failure replaces the slow notice");
+}

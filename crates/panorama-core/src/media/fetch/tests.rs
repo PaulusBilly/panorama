@@ -109,3 +109,47 @@ async fn production_transport_rejects_loopback_dns_with_sanitized_error() {
     assert!(matches!(result, Err(MediaError::InvalidDestination)));
     assert!(!contacted.load(std::sync::atomic::Ordering::SeqCst));
 }
+
+#[tokio::test]
+async fn media_requests_name_panorama_as_the_user_agent() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(None));
+    let recorded = seen.clone();
+    let upstream = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let service = hyper::service::service_fn(move |request: http::Request<_>| {
+            *recorded.lock().unwrap() = request
+                .headers()
+                .get(http::header::USER_AGENT)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+            async {
+                Ok::<_, std::convert::Infallible>(http::Response::new(http_body_util::Full::new(
+                    Bytes::from_static(b"x"),
+                )))
+            }
+        });
+        let _ = hyper::server::conn::http1::Builder::new()
+            .serve_connection(hyper_util::rt::TokioIo::new(socket), service)
+            .await;
+    });
+    let source =
+        MediaSource::new(&format!("http://upstream.invalid:{}/film", address.port())).unwrap();
+    HttpMediaFetch::for_test(address)
+        .unwrap()
+        .fetch(
+            source,
+            FetchRequest {
+                method: Method::GET,
+                headers: HeaderMap::new(),
+            },
+        )
+        .await
+        .unwrap();
+    upstream.abort();
+    assert_eq!(
+        seen.lock().unwrap().as_deref(),
+        Some(crate::http::USER_AGENT)
+    );
+}

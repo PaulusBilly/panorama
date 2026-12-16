@@ -8,6 +8,10 @@ use gpui::{Div, FocusHandle, Stateful, Transformation, div, prelude::*, px, svg}
 /// How long the connection stays down before another source is offered.
 pub(super) const OFFER_ANOTHER_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// The loading pill once a source has gone long without a first frame and nothing else is left
+/// to try automatically.
+const SLOW_LABEL: &str = "Taking longer than usual";
+const SLOW_HINT: &str = "Keep waiting, or choose another source in Sources.";
 const NO_PEERS_HEADING: &str = "No one is sharing this torrent right now.";
 const NO_PEERS_BODY: &str =
     "It may start if a peer comes online. You can keep waiting or choose another source.";
@@ -120,6 +124,9 @@ impl Player {
             Status::Buffering if self.model.reconnecting => {
                 center.child(self.reconnecting(theme, reduced, keyboard, window, cx))
             }
+            Status::Preparing(_) | Status::Buffering if self.model.slow => center.child(
+                self.buffering_pill(SLOW_LABEL.into(), Some(SLOW_HINT.into()), theme, reduced),
+            ),
             Status::Preparing(_) | Status::Buffering => {
                 let caption = self.loading_caption();
                 let label = if self.model.status == Status::Buffering {

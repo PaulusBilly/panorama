@@ -428,3 +428,26 @@ fn real_sign_in_from_environment_without_printing_credentials() {
         session.sign_out().await.unwrap();
     });
 }
+
+#[test]
+fn rehydration_starts_an_unreadable_bucket_empty_and_keeps_the_rest() {
+    let fixture = TestEnv::memory(None);
+    fixture.runtime.block_on(async {
+        let mut ctx = model::defaults();
+        ctx.profile.addons = vec![serde_json::from_value(addon("saved")).unwrap()];
+        PanoramaEnv::set_storage(SCHEMA_VERSION_STORAGE_KEY, Some(&SCHEMA_VERSION))
+            .await
+            .unwrap();
+        PanoramaEnv::set_storage(PROFILE_STORAGE_KEY, Some(&ctx.profile))
+            .await
+            .unwrap();
+        for key in [LIBRARY_STORAGE_KEY, DISMISSED_EVENTS_STORAGE_KEY] {
+            PanoramaEnv::set_storage(key, Some(&json!("written by another version")))
+                .await
+                .unwrap();
+        }
+        let loaded = model::rehydrate().await.unwrap();
+        assert_eq!(loaded.profile, ctx.profile);
+        assert!(loaded.library.items.is_empty());
+    });
+}

@@ -44,6 +44,8 @@ pub struct ServicesHost {
     fixtures: bool,
     data_dir: Option<std::path::PathBuf>,
     store: Mutex<Option<Arc<Store>>>,
+    /// Opening found the database damaged and replaced it with an empty one.
+    storage_reset: std::sync::atomic::AtomicBool,
 }
 
 /// Live services, or in-process fixtures with no external I/O.
@@ -69,6 +71,8 @@ pub struct Services {
     pub images: Option<ImageLoader>,
     /// The single store; absent in fixture mode so previews never touch saved preferences.
     pub store: Option<Arc<Store>>,
+    /// The store was damaged and Panorama started this run with an empty one.
+    pub storage_reset: bool,
     /// Ordered preference writes; present exactly when `store` is.
     pub prefs_writer: Option<crate::playback::prefs::PrefsWriter>,
     /// The fixture presence's opt-in file, removed with the services.
@@ -120,6 +124,7 @@ impl ServicesHost {
             fixtures,
             data_dir,
             store: Mutex::new(None),
+            storage_reset: Default::default(),
         })
     }
 
@@ -157,6 +162,7 @@ impl ServicesHost {
                     .ok()
                 }),
                 store: None,
+                storage_reset: false,
                 device: Default::default(),
                 performance: Default::default(),
                 reports: Default::default(),
@@ -179,14 +185,17 @@ impl ServicesHost {
         let mut slot = self.store.lock().await;
         if slot.is_none() {
             let store_path = path.clone();
-            let store = tokio::task::spawn_blocking(move || Store::open(&store_path))
+            let (store, outcome) = tokio::task::spawn_blocking(move || Store::open(&store_path))
                 .await
                 .map_err(|_| StartupError::Failed("Could not open Panorama's storage.".into()))?
                 .map_err(|error| match error {
                     StoreError::Locked => StartupError::Locked,
                     _ => StartupError::Failed("Could not open Panorama's storage.".into()),
-                })?
-                .0;
+                })?;
+            if matches!(outcome, store::OpenOutcome::RecoveredFromCorruption { .. }) {
+                self.storage_reset
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             let store = Arc::new(store);
             PanoramaEnv::install(EnvConfig {
                 store: store.clone(),
@@ -197,6 +206,17 @@ impl ServicesHost {
                 runtime: self.runtime.clone(),
             })
             .map_err(|_| StartupError::Failed("Could not initialize Stremio.".into()))?;
+            // Catalog and film caches only ever grew, slowing every later launch. Prune once per
+            // run, after startup has settled, so it never competes with the first screen.
+            let pruning = store.clone();
+            self.runtime.spawn(async move {
+                tokio::time::sleep(PRUNE_AFTER).await;
+                let pruned =
+                    tokio::task::spawn_blocking(move || pruning.prune_expired_cache()).await;
+                if let Ok(Err(error)) = pruned {
+                    crate::debug::log(format!("cache pruning failed: {error}"));
+                }
+            });
             *slot = Some(store);
         }
         let store = slot
@@ -271,6 +291,9 @@ impl ServicesHost {
                 crate::playback::prefs::PrefsWriter::spawn(&self.runtime, store.clone()).0,
             ),
             store: Some(store),
+            storage_reset: self
+                .storage_reset
+                .load(std::sync::atomic::Ordering::Relaxed),
             fixture_file: None,
             credits: panorama_core::credits::CreditsClient::new()
                 .ok()
@@ -757,6 +780,8 @@ async fn wait_for_library_change(
     }
 }
 
+/// How long after startup the storage cache is pruned.
+const PRUNE_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
 const RECENT_FILMS_KEY: &str = "panoramaRecentFilms";
 const RECENT_FILMS: usize = 8;
 

@@ -6,6 +6,9 @@ use crate::{
 };
 use gpui::{Div, Render, div};
 
+/// Shown for the run in which Panorama replaced a damaged database with an empty one.
+const STORAGE_RESET: &str = "Panorama's saved data was damaged, so it started fresh. Sign in again to bring back your library and Continue Watching.";
+
 impl Home {
     fn first_viewport(
         &mut self,
@@ -196,6 +199,10 @@ impl Render for Home {
         let state = self.state.read(cx);
         let runtime_error = state.runtime_error.clone();
         let runtime_problem = state.runtime_problem;
+        let storage_reset = state
+            .services
+            .as_ref()
+            .is_some_and(|services| services.storage_reset);
         let error = state.catalog_error.clone();
         let empty = state.catalog.is_some() && self.grid.films.is_empty();
         let more = state.catalog.as_ref().is_some_and(|p| p.has_more);
@@ -209,6 +216,9 @@ impl Render for Home {
             .children(fetching.then(|| crate::film_grid::loading_more(view)));
         if self.switcher_visible(cx) {
             section = section.child(self.catalog_row(view, window, cx));
+        }
+        if storage_reset {
+            section = section.child(crate::alert_row::notice(STORAGE_RESET, view.theme));
         }
         if let Some(problem) = runtime_problem {
             section = section.child(crate::alert_row::notice(problem.message(), view.theme));

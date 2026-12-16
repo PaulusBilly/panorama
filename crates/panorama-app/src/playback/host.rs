@@ -88,7 +88,7 @@ impl PlaybackHost {
         Self::with_backend(
             &services.runtime,
             backend,
-            Arc::new(CoreProgress(services.clone())),
+            Arc::new(CoreProgress::new(services.clone())),
             (services.reports.clone(), Kind::Film),
         )
     }

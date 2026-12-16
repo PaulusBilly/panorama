@@ -432,3 +432,15 @@ async fn adaptive_read_ahead_limits_speculation_and_samples_only_current_burst()
     }
     drive(proxy.close()).await;
 }
+#[tokio::test(start_paused = true)]
+async fn read_ahead_comes_back_after_the_cache_refused_a_chunk() {
+    let fixture = Fixture::new();
+    let (_dir, mut proxy, handle) = drive(setup(&fixture, false)).await;
+    lock(&handle.session.state).pause_prefetch();
+    assert!(!lock(&handle.session.state).prefetching());
+    tokio::time::advance(session::PREFETCH_RETRY - Duration::from_millis(1)).await;
+    assert!(!lock(&handle.session.state).prefetching());
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert!(lock(&handle.session.state).prefetching());
+    drive(proxy.close()).await;
+}

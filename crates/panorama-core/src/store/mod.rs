@@ -312,6 +312,11 @@ impl Store {
         })
     }
 
+    /// [`Self::prune_cache`] at the store clock's current time.
+    pub fn prune_expired_cache(&self) -> Result<PruneReport, StoreError> {
+        self.prune_cache(self.clock.now_ms())
+    }
+
     /// Deletes core and cache rows atomically, retaining preferences, truncates WAL, and
     /// deletes quarantined corrupt copies, which may still hold the previous session key.
     /// A blocked checkpoint returns an error even though the deletion has committed;

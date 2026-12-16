@@ -81,7 +81,8 @@ pub(super) struct State {
     pub stall_cap: usize,
     pub target: u32,
     pub window: u64,
-    pub prefetch: bool,
+    /// Read-ahead stays off until then after the cache could not take a chunk.
+    pub prefetch_after: Instant,
     pub paused_until: Instant,
     pub cooldown: Duration,
     pub last_stall: Instant,
@@ -106,7 +107,17 @@ pub(super) struct State {
     /// The connection budget, at most `MAX_PARALLEL`.
     pub connections: usize,
 }
+/// How long read-ahead pauses after the cache could not take a chunk. A full cache often frees
+/// room as the reader moves on, so read-ahead tries again rather than staying off all film.
+pub(super) const PREFETCH_RETRY: Duration = Duration::from_secs(20);
+
 impl State {
+    pub fn prefetching(&self) -> bool {
+        Instant::now() >= self.prefetch_after
+    }
+    pub fn pause_prefetch(&mut self) {
+        self.prefetch_after = Instant::now() + PREFETCH_RETRY;
+    }
     /// Requests allowed at once, whatever the policy asks for.
     pub fn hard_limit(&self) -> usize {
         let limit = if self.background { 2 } else { MAX_PARALLEL };
@@ -234,7 +245,7 @@ impl Session {
                 stall_cap: MAX_PARALLEL,
                 target: 60,
                 window: 48,
-                prefetch: true,
+                prefetch_after: Instant::now(),
                 paused_until: now,
                 cooldown: base_cooldown,
                 last_stall: now,

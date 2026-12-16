@@ -4,7 +4,7 @@ use crate::playback::traits::Traits;
 /// Automatic source changes allowed in one play before its failure is shown.
 const MAX_FALLBACKS: u8 = 3;
 /// How long a source may go without a first frame before the next one is tried.
-const STUCK_AFTER: Duration = Duration::from_secs(45);
+pub(super) const STUCK_AFTER: Duration = Duration::from_secs(45);
 
 /// How often a play's memory use is read for the report.
 const MEMORY_EVERY: Duration = Duration::from_secs(10);
@@ -380,6 +380,18 @@ impl Runner {
         {
             self.fallback_due = Some(PlaybackError::SourceUnavailable);
             return;
+        }
+        // Nowhere else to go: keep waiting, but say so rather than spin without end.
+        if !self.begun
+            && !self.model.slow
+            && self.fallback_due.is_none()
+            && !self.can_fall_back(PlaybackError::SourceUnavailable)
+            && self
+                .source_since
+                .is_some_and(|since| since.elapsed() >= STUCK_AFTER)
+            && matches!(self.model.status, Status::Preparing(_) | Status::Buffering)
+        {
+            self.emit(HostEvent::Slow);
         }
         let Some(active) = self.active.as_ref() else {
             return;

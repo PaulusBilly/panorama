@@ -25,7 +25,8 @@ fn info_width(view: ViewSettings) -> f32 {
     (view.column().width * 0.3).clamp(380.0, 460.0)
 }
 const SYNOPSIS_WIDTH: f32 = 620.0;
-/// With nothing playable yet, sources can take 15 s; the page stops holding for them here.
+/// The page holds its reveal for the title logo and original title, never longer than this.
+/// It never holds for sources: Play shows "Loading sources" until one is found.
 const REVEAL_LIMIT: Duration = Duration::from_secs(4);
 /// A text title wraps here. On wide windows it has its own row, so it never moves the synopsis.
 const TITLE_WIDTH: f32 = 560.0;
@@ -213,7 +214,7 @@ impl Render for Film {
             let logo_pending = logo.is_some_and(|url| {
                 matches!(self.image(&url, FILM_LOGO, view, window, cx), (None, false))
             });
-            let waiting = logo_pending || self.sources_loading || self.original_pending;
+            let waiting = logo_pending || self.original_pending;
             if view.active && !self.loading && (!waiting || self.launched.elapsed() >= REVEAL_LIMIT)
             {
                 self.revealed = Some(Instant::now());

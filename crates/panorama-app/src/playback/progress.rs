@@ -35,7 +35,27 @@ impl ProgressSink for NoProgress {
     fn clear(&self) {}
 }
 
-pub struct CoreProgress(pub Arc<Services>);
+pub struct CoreProgress {
+    services: Arc<Services>,
+    /// The latest position sample that found the session busy; it goes out before the next
+    /// event that gets the session.
+    held: std::sync::Mutex<Option<(String, PlaybackSample)>>,
+}
+
+impl CoreProgress {
+    pub fn new(services: Arc<Services>) -> Self {
+        Self {
+            services,
+            held: Default::default(),
+        }
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, Option<(String, PlaybackSample)>> {
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
 
 impl ProgressSink for CoreProgress {
     fn send(&self, event: Progress) -> BoxFuture<'_, ()> {
@@ -44,21 +64,38 @@ impl ProgressSink for CoreProgress {
             if let Progress::Begin(selection, _) = &event
                 && let Some(source) = super::selection::LastSource::of(selection)
             {
-                self.0.remember_source(&selection.video_id, &source);
+                self.services.remember_source(&selection.video_id, &source);
             }
-            let Some(session) = &self.0.session else {
+            let Some(session) = &self.services.session else {
                 return;
             };
-            let session = session.lock().await;
+            let session = match &event {
+                // Samples arrive many times a minute, and account work can hold the session
+                // across a network call. Waiting for it here would stall the player's events.
+                Progress::Sample(id, sample) => match session.try_lock() {
+                    Ok(session) => session,
+                    Err(_) => {
+                        *self.held() = Some((id.clone(), *sample));
+                        return;
+                    }
+                },
+                _ => session.lock().await,
+            };
+            let held = self.held().take();
             if !session.is_signed_in() {
                 return;
+            }
+            // Sent even before a newer sample, so a pause made while the session was busy still
+            // counts as one.
+            if let Some((id, sample)) = held {
+                session.report_progress(&id, sample);
             }
             match event {
                 Progress::Begin(selection, seconds) => {
                     let Some(source) = selection.selected() else {
                         return;
                     };
-                    let Some(client) = &self.0.addons else {
+                    let Some(client) = &self.services.addons else {
                         return;
                     };
                     let Some(group) = selection.groups.get(selection.source.group) else {
@@ -111,7 +148,7 @@ impl ProgressSink for CoreProgress {
     }
 
     fn presence(&self, selection: &PlaybackSelection, model: &PlaybackModel) {
-        let Some(presence) = &self.0.discord else {
+        let Some(presence) = &self.services.discord else {
             return;
         };
         if !matches!(model.status, Status::Ready | Status::Buffering) {
@@ -143,7 +180,7 @@ impl ProgressSink for CoreProgress {
     }
 
     fn clear(&self) {
-        if let Some(presence) = &self.0.discord {
+        if let Some(presence) = &self.services.discord {
             presence.clear();
         }
     }
