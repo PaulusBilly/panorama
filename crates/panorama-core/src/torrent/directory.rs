@@ -406,4 +406,132 @@ mod tests {
         assert!(stale.join("junk").exists());
         assert_eq!(std::fs::read_dir(&target).unwrap().count(), 2);
     }
+
+    use proptest::prelude::*;
+
+    #[derive(Clone, Debug)]
+    enum Op {
+        Create,
+        /// The launch dies without removing its session.
+        Crash(prop::sample::Index),
+        Remove(prop::sample::Index),
+        PlantStale(u8),
+        PlantForeign(Foreign),
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Foreign {
+        UpperCaseDir,
+        FifteenDigitDir,
+        SeventeenDigitDir,
+        NamedDir,
+        TokenNamedFile,
+        #[cfg(unix)]
+        TokenNamedLink,
+    }
+
+    fn ops() -> impl Strategy<Value = Vec<Op>> {
+        let foreign = prop::sample::select(vec![
+            Foreign::UpperCaseDir,
+            Foreign::FifteenDigitDir,
+            Foreign::SeventeenDigitDir,
+            Foreign::NamedDir,
+            Foreign::TokenNamedFile,
+            #[cfg(unix)]
+            Foreign::TokenNamedLink,
+        ]);
+        let op = prop_oneof![
+            4 => Just(Op::Create),
+            2 => any::<prop::sample::Index>().prop_map(Op::Crash),
+            2 => any::<prop::sample::Index>().prop_map(Op::Remove),
+            2 => (0u8..4).prop_map(Op::PlantStale),
+            2 => foreign.prop_map(Op::PlantForeign),
+        ];
+        prop::collection::vec(op, 1..24)
+    }
+
+    /// Plants an entry the sweep must leave alone and returns a path that exists only if it did.
+    fn plant(root: &Path, outside: &Path, kind: Foreign) -> PathBuf {
+        match kind {
+            Foreign::UpperCaseDir => leftover(root, "ABCDEF0123456789").join("junk"),
+            Foreign::FifteenDigitDir => leftover(root, "0123456789abcde").join("junk"),
+            Foreign::SeventeenDigitDir => leftover(root, "0123456789abcdef0").join("junk"),
+            Foreign::NamedDir => leftover(root, "keep-me").join("junk"),
+            Foreign::TokenNamedFile => {
+                let file = root.join("fedcba9876543210");
+                std::fs::write(&file, b"file").unwrap();
+                file
+            }
+            #[cfg(unix)]
+            Foreign::TokenNamedLink => {
+                let link = root.join("00000000000000ff");
+                if link.symlink_metadata().is_err() {
+                    std::os::unix::fs::symlink(outside, &link).unwrap();
+                }
+                link.join("sentinel")
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            failure_persistence: None,
+            cases: 32,
+            ..ProptestConfig::default()
+        })]
+
+        /// Guards the sweep of dead launches' caches on a shared root (8fd1b4a95, 7911dd51d).
+        #[test]
+        fn a_sweep_removes_only_dead_sessions(mut ops in ops()) {
+            ops.push(Op::Create);
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("cache");
+            let outside = dir.path().join("outside");
+            std::fs::create_dir(&outside).unwrap();
+            std::fs::write(outside.join("sentinel"), b"keep").unwrap();
+            let mut live: Vec<OwnedDir> = Vec::new();
+            let mut stale: Vec<PathBuf> = Vec::new();
+            let mut foreign: Vec<PathBuf> = Vec::new();
+            for op in ops {
+                match op {
+                    Op::Create => {
+                        let session = OwnedDir::create_session(&root).unwrap();
+                        prop_assert!(live.iter().all(|other| other.path != session.path));
+                        std::fs::write(session.path.join("marker"), b"live").unwrap();
+                        live.push(session);
+                        for path in stale.drain(..) {
+                            prop_assert!(!path.exists(), "stale {path:?} survived a sweep");
+                        }
+                    }
+                    Op::Crash(index) if !live.is_empty() => {
+                        let session = live.swap_remove(index.index(live.len()));
+                        stale.push(session.path.clone());
+                    }
+                    Op::Remove(index) if !live.is_empty() => {
+                        let session = live.swap_remove(index.index(live.len()));
+                        session.remove().unwrap();
+                        prop_assert!(!session.path.exists());
+                    }
+                    Op::Crash(_) | Op::Remove(_) => {}
+                    Op::PlantStale(n) => {
+                        stale.push(leftover(&root, &format!("{n:016x}")));
+                    }
+                    Op::PlantForeign(kind) => {
+                        std::fs::create_dir_all(&root).unwrap();
+                        foreign.push(plant(&root, &outside, kind));
+                    }
+                }
+                for session in &live {
+                    prop_assert!(
+                        session.path.join("marker").exists(),
+                        "live {:?} was swept",
+                        session.path
+                    );
+                }
+                for path in &foreign {
+                    prop_assert!(path.exists(), "foreign {path:?} was removed");
+                }
+            }
+        }
+    }
 }
