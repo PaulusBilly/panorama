@@ -175,11 +175,12 @@ fn client_range_contract_includes_suffix_invalid_and_unsatisfiable_ranges() {
         server::client_range(Some("bytes=2-99"), 10),
         Ok((2, 9, true))
     );
-    assert_eq!(server::client_range(Some("bytes=-"), 10), Ok((0, 9, true)));
+    // Not a valid range, so ignored: the whole file without a 206 (RFC 9110 14.2).
+    assert_eq!(server::client_range(Some("bytes=-"), 10), Ok((0, 9, false)));
+    assert_eq!(server::client_range(Some("bytes=5-2"), 10), Ok((0, 9, false)));
     for value in [
         "bytes=-0",
         "bytes=10-",
-        "bytes=5-2",
         "bytes=9007199254740992-",
     ] {
         assert!(server::client_range(Some(value), 10).is_err());
@@ -432,21 +433,25 @@ proptest! {
         let asked = asked(value);
         let range = satisfiable(asked, size);
 
-        // The torrent server answers with a length, and serves the whole file for a header
-        // it does not understand, including a range that runs backwards.
-        let backwards = matches!(asked, Asked::Between(first, last) if first < size && last < first);
-        let torrent = match asked {
-            Asked::Nothing | Asked::Dash => Ok((0, size, false)),
-            _ if size > 0 && backwards => Ok((0, size, false)),
-            _ => range.map(|(start, end)| (start, end - start + 1, true)).ok_or(()),
+        // Both serve the whole file for a header that is not one valid byte range, including
+        // `bytes=-` and a range that runs backwards (RFC 9110 14.2).
+        let ignored = match asked {
+            Asked::Nothing | Asked::Dash => true,
+            Asked::Between(first, last) => last < first,
+            _ => false,
+        };
+        // The torrent server answers with a length.
+        let torrent = if ignored {
+            Ok((0, size, false))
+        } else {
+            range.map(|(start, end)| (start, end - start + 1, true)).ok_or(())
         };
         // The media proxy answers with the last byte, has nothing to serve from an empty
-        // file, takes `bytes=-` as the whole file and keeps to JavaScript's safe integers.
-        let whole = size.checked_sub(1).map(|end| (0, end));
-        let media = match asked {
-            Asked::Nothing => whole.map(|(start, end)| (start, end, false)),
-            Asked::Dash => whole.map(|(start, end)| (start, end, true)),
-            _ => range.map(|(start, end)| (start, end, true)),
+        // file and keeps to JavaScript's safe integers.
+        let media = if ignored {
+            size.checked_sub(1).map(|end| (0, end, false))
+        } else {
+            range.map(|(start, end)| (start, end, true))
         }
         .filter(|(_, end, _)| *end <= 9_007_199_254_740_991)
         .ok_or(());

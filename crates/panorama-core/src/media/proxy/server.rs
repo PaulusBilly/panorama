@@ -212,22 +212,31 @@ pub(super) fn client_range(value: Option<&str>, size: u64) -> Result<(u64, u64, 
         .filter(|(start, end)| {
             start.bytes().all(|byte| byte.is_ascii_digit())
                 && end.bytes().all(|byte| byte.is_ascii_digit())
+                && !(start.is_empty() && end.is_empty())
         });
     let (mut start, mut end) = (0, size - 1);
+    let mut ranged = parsed.is_some();
     if let Some((left, right)) = parsed {
         if !left.is_empty() {
             start = left.parse::<u64>().map_err(|_| ())?;
             if !right.is_empty() {
-                end = right.parse::<u64>().map_err(|_| ())?.min(size - 1);
+                let last = right.parse::<u64>().map_err(|_| ())?;
+                // A range that runs backwards is invalid, so the header is ignored (RFC 9110
+                // 14.2).
+                if last < start {
+                    (start, ranged) = (0, false);
+                } else {
+                    end = last.min(size - 1);
+                }
             }
-        } else if !right.is_empty() {
+        } else {
             start = size.saturating_sub(right.parse::<u64>().map_err(|_| ())?);
         }
     }
     if start > MAX_SAFE_INTEGER || end > MAX_SAFE_INTEGER || start >= size || start > end {
         return Err(());
     }
-    Ok((start, end, parsed.is_some()))
+    Ok((start, end, ranged))
 }
 
 async fn passthrough(request: Request<Incoming>, session: Arc<Session>) -> Response<Body> {
