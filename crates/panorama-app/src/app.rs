@@ -280,6 +280,14 @@ impl AppShell {
                     invite: String::new(),
                     hosting: Some(true),
                 },
+                "magnet" => match crate::opened_link::OpenedLink::parse(
+                    "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Big+Buck+Bunny",
+                ) {
+                    Some(crate::opened_link::OpenedLink::Magnet(magnet)) => {
+                        Ask::PlayMagnet(Box::new(magnet))
+                    }
+                    _ => Ask::StopFilm,
+                },
                 "next" => Ask::JoinFilm(Box::new((
                     film.clone(),
                     film.id.clone(),
@@ -564,6 +572,32 @@ impl AppShell {
     /// Acts on a link the system opened Panorama with: joins the party, previews the addon on
     /// the Addons screen (nothing installs until the user says so), or plays the magnet. A
     /// magnet waits while a party plays: it would take the player from under the party.
+    /// Plays a magnet link the viewer agreed to, unless a party began while they were asked.
+    pub(crate) fn play_magnet(
+        &mut self,
+        magnet: &crate::opened_link::Magnet,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.read(cx).active_party().is_some() {
+            return;
+        }
+        let Some(selection) = magnet.selection() else {
+            return;
+        };
+        let id = selection.film.id.clone();
+        if self.playing_film(&id)
+            && let Some(player) = self.open_player()
+        {
+            player.update(cx, |player, cx| player.restart(cx));
+        }
+        self.state.update(cx, |state, cx| {
+            state.playback = Some(selection);
+            cx.notify();
+        });
+        self.navigate(Route::Player { id }, window, cx);
+    }
+
     pub(crate) fn open_link(
         &mut self,
         link: crate::opened_link::OpenedLink,
@@ -587,20 +621,11 @@ impl AppShell {
                     crate::debug::log("magnet link ignored during a party".into());
                     return;
                 }
-                let Some(selection) = magnet.selection() else {
-                    return;
-                };
-                let id = selection.film.id.clone();
-                if self.playing_film(&id)
-                    && let Some(player) = self.open_player()
-                {
-                    player.update(cx, |player, cx| player.restart(cx));
-                }
-                self.state.update(cx, |state, cx| {
-                    state.playback = Some(selection);
-                    cx.notify();
-                });
-                self.navigate(Route::Player { id }, window, cx);
+                self.ask_party(
+                    crate::party_prompt::Ask::PlayMagnet(Box::new(magnet)),
+                    window,
+                    cx,
+                );
             }
         }
         cx.activate(true);

@@ -400,11 +400,9 @@ pub fn opensubtitles_hash(size: u64, head: &[u8], tail: &[u8]) -> Option<String>
         return None;
     }
     let sum = |bytes: &[u8]| {
-        bytes
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .fold(0u64, |sum, word| sum.wrapping_add(u64::from_le_bytes(*word)))
+        bytes.as_chunks::<8>().0.iter().fold(0u64, |sum, word| {
+            sum.wrapping_add(u64::from_le_bytes(*word))
+        })
     };
     Some(format!(
         "{:016x}",

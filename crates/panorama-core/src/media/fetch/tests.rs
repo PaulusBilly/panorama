@@ -207,6 +207,7 @@ async fn addon_headers_are_sent_and_credentials_stay_with_their_origin() {
         [
             ("Referer", "https://site.invalid/"),
             ("Cookie", "session=private"),
+            ("X-Api-Key", "secret"),
             ("User-Agent", "Addon/1.0"),
             ("Range", "bytes=9-"),
             ("Bad Name", "x"),
@@ -258,6 +259,11 @@ async fn addon_headers_are_sent_and_credentials_stay_with_their_origin() {
         Some("https://site.invalid/")
     );
     assert_eq!(header(&at_second, COOKIE), None);
+    // A token under any name stays with its origin; the User-Agent follows.
+    let token = http::HeaderName::from_static("x-api-key");
+    assert_eq!(header(&at_first, token.clone()).as_deref(), Some("secret"));
+    assert_eq!(header(&at_second, token), None);
+    assert_eq!(header(&at_second, USER_AGENT).as_deref(), Some("Addon/1.0"));
 }
 
 #[test]

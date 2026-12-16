@@ -81,8 +81,9 @@ impl MediaSource {
             headers: Arc::new([]),
         })
     }
-    /// The source a redirect points to. It keeps the addon's headers, except that credentials
-    /// stay with the origin they were given for.
+    /// The source a redirect points to. It keeps the addon's headers for the same origin; to
+    /// another origin only the few that can't carry a secret follow, since an addon's token may
+    /// sit under any name.
     fn redirect(&self, location: &str) -> Result<Self, MediaError> {
         let url = self
             .url
@@ -93,7 +94,7 @@ impl MediaSource {
         next.headers = self
             .headers
             .iter()
-            .filter(|(name, _)| same_origin || !credential(name))
+            .filter(|(name, _)| same_origin || public(name))
             .cloned()
             .collect();
         Ok(next)
@@ -141,9 +142,11 @@ fn reserved(name: &HeaderName) -> bool {
         || name.as_str().starts_with("proxy-")
 }
 
-/// Headers that identify the viewer to one server and must not follow a redirect elsewhere.
-fn credential(name: &HeaderName) -> bool {
-    *name == http::header::COOKIE || *name == http::header::AUTHORIZATION
+/// Headers that hosts check but that carry no secret, so they may follow a redirect to
+/// another origin.
+fn public(name: &HeaderName) -> bool {
+    use http::header::*;
+    [USER_AGENT, REFERER, ORIGIN, ACCEPT, ACCEPT_LANGUAGE].contains(name)
 }
 impl fmt::Debug for MediaSource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -64,6 +64,9 @@ pub enum Ask {
     },
     /// The host started a film while this friend was browsing.
     JoinFilm(Box<(FilmDetails, String, Pick)>),
+    /// A magnet link came from outside Panorama: a web page can send one unasked, and playing
+    /// a torrent shows this computer's address to everyone sharing it.
+    PlayMagnet(Box<crate::opened_link::Magnet>),
 }
 
 /// The words of one question.
@@ -152,6 +155,19 @@ impl Ask {
                 ),
                 confirm: "Watch now",
                 stay: "Not now",
+                destructive: false,
+            },
+            Self::PlayMagnet(magnet) => Wording {
+                title: "Play this torrent?".into(),
+                body: format!(
+                    "A link from outside Panorama asks to play {}. People sharing a torrent can see your IP address.",
+                    magnet.name.as_deref().map_or_else(
+                        || "a torrent with no name".to_owned(),
+                        |name| shortened(name, 80)
+                    )
+                ),
+                confirm: "Play",
+                stay: "Cancel",
                 destructive: false,
             },
         }
@@ -503,6 +519,7 @@ impl AppShell {
                 self.leave_party_route(window, cx);
             }
             Some(Ask::Quit { restart }) => self.finish_quit(restart, cx),
+            Some(Ask::PlayMagnet(magnet)) => self.play_magnet(&magnet, window, cx),
             Some(Ask::EndParty) => self.state.update(cx, |state, cx| state.leave_party(cx)),
             Some(Ask::JoinOther { invite, .. }) => {
                 if let Err(error) = self.join_party_now(&invite, None, window, cx) {
@@ -527,6 +544,14 @@ impl AppShell {
     }
 }
 
+/// `text` cut to `max` characters with an ellipsis, for names a link chose.
+fn shortened(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("“{}…”", &text[..end]),
+        None => format!("“{text}”"),
+    }
+}
+
 /// Whether a question to join holds what the party plays now, down to the episode.
 fn joins(next: &(FilmDetails, String, Pick), film_id: &str, video_id: &str) -> bool {
     next.0.id == film_id && next.1 == video_id
@@ -535,6 +560,22 @@ fn joins(next: &(FilmDetails, String, Pick), film_id: &str, video_id: &str) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_magnet_asks_first_and_keeps_its_name_short() {
+        let Some(crate::opened_link::OpenedLink::Magnet(magnet)) =
+            crate::opened_link::OpenedLink::parse(&format!(
+                "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn={}",
+                "a".repeat(500)
+            ))
+        else {
+            panic!("a valid magnet");
+        };
+        let wording = Ask::PlayMagnet(Box::new(magnet)).wording();
+        assert_eq!(wording.confirm, "Play");
+        assert!(wording.body.contains(&format!("“{}…”", "a".repeat(80))));
+        assert!(!wording.body.contains(&"a".repeat(81)));
+    }
 
     #[test]
     fn a_question_about_an_earlier_episode_joins_nothing() {

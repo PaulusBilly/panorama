@@ -426,11 +426,11 @@ impl Args {
                         .filter(|value| {
                             matches!(
                                 value.as_str(),
-                                "leave" | "stop" | "end" | "quit" | "switch" | "next"
+                                "leave" | "stop" | "end" | "quit" | "switch" | "next" | "magnet"
                             )
                         })
                         .ok_or(
-                            "--open-party-prompt needs leave, stop, end, quit, switch or next",
+                            "--open-party-prompt needs leave, stop, end, quit, switch, next or magnet",
                         )?;
                     result.open_party_prompt = Some(kind);
                 }
