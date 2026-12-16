@@ -784,6 +784,21 @@ fn a_closer_subtitle_turning_up_later_replaces_the_first_match() {
 }
 
 #[test]
+fn a_friend_already_on_a_copy_of_the_hosts_file_is_left_on_it() {
+    // The same addon file listed twice, as when it was added again; the second copy is on.
+    let file = |id, selected| Track {
+        source: Some(0xb),
+        ..track(id, "eng", "OpenSubtitles v3", true, selected)
+    };
+    let choice = choice_of(&[], &[file(3, true)]).unwrap();
+    let friend = [file(5, false), file(6, true)];
+    assert_eq!(
+        follow(PartySync::default(), &choice, &[], &friend),
+        Follow::default()
+    );
+}
+
+#[test]
 fn a_friend_picks_the_hosts_own_file_among_alike_addon_subtitles() {
     // OpenSubtitles offers many English files, all named alike, timed for different cuts.
     let file = |id, source, selected| Track {

@@ -246,7 +246,8 @@ pub fn ranked(groups: &[StreamGroup]) -> Vec<SourceRef> {
 }
 
 /// [`ranked`], moved by what this computer plays well. Reliability still comes first: no
-/// preference lifts a dead torrent or puts an ordinary torrent above a direct link.
+/// preference lifts a dead torrent, or puts a torrent above a direct link that [`ranked`]
+/// puts ahead of it (an oversized link can already sit below a torrent there).
 pub fn recommended(groups: &[StreamGroup], taste: &Taste) -> Vec<SourceRef> {
     ordered(groups, |source| preference(Traits::of(source), taste))
 }

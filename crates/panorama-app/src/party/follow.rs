@@ -153,15 +153,17 @@ fn find(tracks: &[Track], key: &TrackKey) -> Option<i64> {
     best(tracks, key).map(|(_, id)| id)
 }
 
-/// The closest match to `key` among `tracks`, with how close it is.
+/// The closest match to `key` among `tracks`, with how close it is. A tie goes to the track
+/// already on, so following never swaps one copy of a file for another, then to the first.
 fn best(tracks: &[Track], key: &TrackKey) -> Option<(u8, i64)> {
     tracks
         .iter()
-        .filter_map(|track| fit(track, key).map(|score| (score, track.id)))
-        .fold(None, |best: Option<(u8, i64)>, found| match best {
+        .filter_map(|track| fit(track, key).map(|score| ((score, track.selected), track.id)))
+        .fold(None, |best: Option<((u8, bool), i64)>, found| match best {
             Some(best) if best.0 >= found.0 => Some(best),
             _ => Some(found),
         })
+        .map(|((score, _), id)| (score, id))
 }
 
 /// How well `track` matches `key`, or `None` when it is a different language. The same file
