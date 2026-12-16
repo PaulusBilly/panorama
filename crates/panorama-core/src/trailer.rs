@@ -805,6 +805,97 @@ https://rr1---sn-a.googlevideo.com/videoplayback/sq/3/x.ts
         assert!(!is_imdb_id("tt12/../x"));
     }
 
+    mod properties {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        /// Host names, leaning on the ones that look like Cinemeta's and are not.
+        fn host() -> impl Strategy<Value = String> {
+            let label = || "[a-z][a-z0-9-]{0,4}[a-z0-9]";
+            prop_oneof![
+                Just("strem.io".to_owned()),
+                label().prop_map(|a| format!("{a}.strem.io")),
+                (label(), label()).prop_map(|(a, b)| format!("{a}.{b}.strem.io")),
+                label().prop_map(|a| format!("{a}strem.io")),
+                label().prop_map(|a| format!("strem.io.{a}.com")),
+                label().prop_map(|a| format!("strem.{a}")),
+                (label(), label()).prop_map(|(a, b)| format!("{a}.{b}")),
+            ]
+        }
+
+        /// A listed trailer id and whether it can be a YouTube video.
+        fn listed_id() -> impl Strategy<Value = (String, bool)> {
+            prop_oneof![
+                // A small pool, so the same id turns up again.
+                3 => "[aZ_-]{2}".prop_map(|end| (format!("abcdefghi{end}"), true)),
+                2 => "[A-Za-z0-9_-]{11}".prop_map(|id| (id, true)),
+                1 => "[A-Za-z0-9_-]{0,10}".prop_map(|id| (id, false)),
+                1 => "[A-Za-z0-9_-]{12,14}".prop_map(|id| (id, false)),
+                1 => "[A-Za-z0-9]{10}[./?&= %]".prop_map(|id| (id, false)),
+            ]
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            /// Guards a lookup following a redirect off Cinemeta's own hosts (c0b7197f6).
+            #[test]
+            fn a_redirect_is_followed_only_to_strem_io_over_https(
+                scheme in prop::sample::select(vec!["https", "http"]),
+                user in prop::sample::select(vec!["", "strem.io@"]),
+                host in host(),
+                shout in any::<bool>(),
+                port in prop::sample::select(vec!["", ":443", ":80", ":8443"]),
+                path in prop::sample::select(vec!["/meta", "/strem.io", "/?to=https://strem.io"]),
+            ) {
+                let written = if shout { host.to_uppercase() } else { host.clone() };
+                let url = Url::parse(&format!("{scheme}://{user}{written}{port}{path}")).unwrap();
+                let ours = host.split('.').rev().take(2).eq(["io", "strem"]);
+                // A scheme's own port is no port at all.
+                let default_port = port.is_empty() || (scheme, port) == ("https", ":443");
+                prop_assert_eq!(
+                    cinemeta_host(&url),
+                    scheme == "https" && default_port && ours,
+                    "{}", url
+                );
+            }
+
+            /// Guards an id that is no video reaching the player request, a dead trailer
+            /// being tried twice, or the older list outranking the streams (c0b7197f6).
+            #[test]
+            fn trailer_ids_are_the_listed_videos_once_each_streams_first(
+                streams in prop::collection::vec(listed_id(), 0..6),
+                legacy in prop::collection::vec(listed_id(), 0..6),
+                wrapped in any::<bool>(),
+            ) {
+                let mut meta = json!({
+                    "trailerStreams": streams
+                        .iter()
+                        .map(|(id, _)| json!({"ytId": id}))
+                        .collect::<Vec<_>>(),
+                    "trailers": legacy
+                        .iter()
+                        .map(|(id, _)| json!({"source": id}))
+                        .collect::<Vec<_>>(),
+                });
+                if wrapped {
+                    meta = json!({"meta": meta});
+                }
+                let mut expected: Vec<&str> = Vec::new();
+                for (id, video) in streams.iter().chain(&legacy) {
+                    if *video && !expected.contains(&id.as_str()) {
+                        expected.push(id);
+                    }
+                }
+                prop_assert_eq!(trailer_ids(&meta), expected);
+            }
+        }
+    }
+
     /// The whole lookup against the live services.
     #[tokio::test]
     #[ignore = "needs the network"]
