@@ -366,3 +366,174 @@ fn keys_are_validated() {
     assert!(ApiKey::new(&"a".repeat(129)).is_err());
     assert!(ApiKey::new("abcd-EFGH_1234").is_ok());
 }
+
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    /// One file of a torrent: whether it is a video, its size, and how TorBox names it.
+    #[derive(Clone, Debug)]
+    struct Listed {
+        video: bool,
+        size: u64,
+        folder: &'static str,
+        extension: &'static str,
+        short: bool,
+    }
+
+    impl Listed {
+        /// Unique per position, so a hint names one file.
+        fn name(&self, index: usize) -> String {
+            format!("Part {index} of it.{}", self.extension)
+        }
+    }
+
+    fn listed(video: bool) -> impl Strategy<Value = Listed> {
+        let extensions = if video {
+            vec!["mkv", "mp4", "MKV", "avi"]
+        } else {
+            vec!["srt", "nfo", "jpg", "txt"]
+        };
+        (
+            0u64..1000,
+            prop::sample::select(vec!["", "Pack/", "Pack/Season 1/", "Pack\\"]),
+            prop::sample::select(extensions),
+            any::<bool>(),
+        )
+            .prop_map(move |(size, folder, extension, short)| Listed {
+                video,
+                size,
+                folder,
+                extension,
+                short,
+            })
+    }
+
+    /// A torrent with `videos` videos among other files, in any order.
+    fn torrent(videos: std::ops::Range<usize>) -> impl Strategy<Value = Vec<Listed>> {
+        (
+            prop::collection::vec(listed(true), videos),
+            prop::collection::vec(listed(false), 0..4),
+        )
+            .prop_map(|(mut videos, others)| {
+                videos.extend(others);
+                videos
+            })
+            .prop_shuffle()
+            .prop_map(|mut files| {
+                // No two files weigh the same, so there is one largest and a size names one.
+                for (index, file) in files.iter_mut().enumerate() {
+                    file.size = file.size * 16 + index as u64;
+                }
+                files
+            })
+    }
+
+    fn files(listed: &[Listed]) -> Vec<File> {
+        listed
+            .iter()
+            .enumerate()
+            .map(|(index, file)| {
+                let name = file.name(index);
+                let mut value = json!({
+                    "id": index,
+                    "name": format!("{}{name}", file.folder),
+                    "size": file.size,
+                });
+                if file.short {
+                    value["short_name"] = name.into();
+                }
+                File::parse(&value).unwrap()
+            })
+            .collect()
+    }
+
+    fn chosen(listed: &[Listed], name: Option<String>, size: Option<u64>) -> Option<usize> {
+        let hint = FileHint {
+            index: None,
+            name,
+            size,
+        };
+        choose(&files(listed), &hint).map(|file| file.id as usize)
+    }
+
+    /// A name and size that fit no file, either of which may be left out.
+    fn stray() -> impl Strategy<Value = (Option<String>, Option<u64>)> {
+        (
+            prop::option::of(prop::sample::select(vec![
+                "Episode 9.mkv",
+                "Pack/Part 99 of it.mkv",
+                "Part of it",
+            ])),
+            prop::option::of(1_000_000u64..2_000_000),
+        )
+            .prop_map(|(name, size)| (name.map(str::to_owned), size))
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        /// Guards a pack playing another file than the one the host's addon named (e1a3ddcb9).
+        #[test]
+        fn a_named_file_is_the_one_chosen(
+            listed in torrent(1..5),
+            pick in any::<prop::sample::Index>(),
+            upper in any::<bool>(),
+            folder in prop::sample::select(vec!["", "Elsewhere/", "a\\b\\"]),
+            size in prop::option::of(any::<prop::sample::Index>()),
+        ) {
+            let wanted = pick.index(listed.len());
+            let name = listed[wanted].name(wanted);
+            let name = if upper {
+                name.to_ascii_uppercase()
+            } else {
+                name.to_ascii_lowercase()
+            };
+            // A size that points at another file does not outrank the name.
+            let size = size.map(|size| listed[size.index(listed.len())].size);
+            prop_assert_eq!(
+                chosen(&listed, Some(format!("{folder}{name}")), size),
+                Some(wanted)
+            );
+        }
+
+        /// Guards a pack playing a different episode when the hinted one isn't in it (e1a3ddcb9).
+        #[test]
+        fn a_pack_without_the_hinted_file_gives_nothing(
+            listed in torrent(2..5),
+            (name, size) in stray(),
+        ) {
+            prop_assume!(name.is_some() || size.is_some());
+            prop_assert_eq!(chosen(&listed, name, size), None);
+        }
+
+        /// Guards a sample or an extra being played in place of the film (e1a3ddcb9).
+        #[test]
+        fn with_nothing_to_go_by_the_largest_video_is_the_film(
+            listed in torrent(0..5),
+            name in prop::sample::select(vec![None, Some(""), Some("Pack/")]),
+        ) {
+            let largest = listed
+                .iter()
+                .enumerate()
+                .filter(|(_, file)| file.video)
+                .max_by_key(|(_, file)| file.size)
+                .map(|(index, _)| index);
+            prop_assert_eq!(chosen(&listed, name.map(str::to_owned), None), largest);
+        }
+
+        /// Guards a film being refused because its only video is named differently (e1a3ddcb9).
+        #[test]
+        fn a_lone_video_is_chosen_whatever_the_hint_says(
+            listed in torrent(1..2),
+            (name, size) in stray(),
+        ) {
+            let video = listed.iter().position(|file| file.video);
+            prop_assert_eq!(chosen(&listed, name, size), video);
+        }
+    }
+}
