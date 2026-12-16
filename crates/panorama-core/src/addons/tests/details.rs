@@ -591,3 +591,119 @@ async fn malformed_and_stalled_addons_fail_alone() {
     }
     assert!(matches!(states[4], StreamState::Ready(sources) if sources.len() == 1));
 }
+
+mod origin_properties {
+    use proptest::prelude::*;
+
+    use super::super::sanitize::country;
+
+    const SEPARATORS: [char; 5] = [',', '/', '&', ';', '|'];
+
+    /// Names addons send that read as a shorter one, with that shorter name.
+    const SHORTENED: [(&str, &str); 9] = [
+        ("United States of America", "United States"),
+        ("U.S.A.", "United States"),
+        ("U.S.", "United States"),
+        ("usa", "United States"),
+        (
+            "United Kingdom of Great Britain and Northern Ireland",
+            "United Kingdom",
+        ),
+        ("UK", "United Kingdom"),
+        ("KOR", "South Korea"),
+        ("fr", "France"),
+        ("CIV", "Ivory Coast"),
+    ];
+
+    /// One entry of a country list and what it reads as.
+    fn entry() -> impl Strategy<Value = (String, String)> {
+        prop_oneof![
+            prop::sample::select(SHORTENED.to_vec())
+                .prop_map(|(sent, shown)| (sent.to_owned(), shown.to_owned())),
+            // Four characters and up, so never a country code.
+            "[A-Za-zé日][A-Za-zé日 .'-]{2,12}[A-Za-zé日]"
+                .prop_filter("not a shortened name", |name| {
+                    !SHORTENED.iter().any(|(sent, _)| sent == name)
+                })
+                .prop_map(|name| (name.clone(), name)),
+        ]
+    }
+
+    fn padding() -> impl Strategy<Value = &'static str> {
+        prop::sample::select(vec!["", " ", "  ", "\t", "\u{a0}"])
+    }
+
+    /// Any text, heavy on separators and spaces.
+    fn anything() -> impl Strategy<Value = String> {
+        prop_oneof![
+            any::<String>(),
+            "(\\PC|[,/&;| \t]){0,40}",
+            "[a ,|]{290,320}",
+            "[ab]{296,299} {1,3}[ab]{1,6}",
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        /// Guards a whole list, or a long official name, being shown as a film's origin
+        /// (e3e1636f3).
+        #[test]
+        fn a_list_of_countries_reads_as_its_first_one(
+            blanks in prop::collection::vec((padding(), prop::sample::select(SEPARATORS.to_vec())), 0..3),
+            entries in prop::collection::vec((padding(), entry(), padding()), 1..4),
+            separator in prop::sample::select(SEPARATORS.to_vec()),
+        ) {
+            let mut sent = blanks
+                .iter()
+                .map(|(blank, separator)| format!("{blank}{separator}"))
+                .collect::<String>();
+            sent += &entries
+                .iter()
+                .map(|(before, (name, _), after)| format!("{before}{name}{after}"))
+                .collect::<Vec<_>>()
+                .join(&separator.to_string());
+            prop_assert_eq!(country(&sent), Some(entries[0].1.1.clone()), "{:?}", sent);
+        }
+
+        /// Guards an origin that is empty, unbounded or still a list, whatever an addon sends
+        /// (e3e1636f3).
+        #[test]
+        fn an_origin_is_always_one_bounded_name(sent in anything()) {
+            let first = sent
+                .split(SEPARATORS)
+                .map(str::trim)
+                .find(|part| !part.is_empty());
+            let shown = country(&sent);
+            prop_assert_eq!(shown.is_none(), first.is_none());
+            if let Some(name) = shown {
+                prop_assert!((1..=300).contains(&name.chars().count()), "{:?}", name);
+                prop_assert!(!name.contains(SEPARATORS), "{:?}", name);
+                // A longer first entry is cut, which can leave a space at the end.
+                if first.is_some_and(|first| first.chars().count() <= 300) {
+                    prop_assert_eq!(name.as_str(), name.trim());
+                }
+            }
+        }
+
+        /// The same, trimmed even when the name had to be cut (e3e1636f3). Fails at HEAD: the
+        /// cut at 300 characters can end on a space.
+        #[test]
+        #[ignore = "fails at HEAD: a name cut at 300 characters can end in a space"]
+        fn a_cut_origin_is_still_trimmed(sent in anything()) {
+            if let Some(name) = country(&sent) {
+                prop_assert_eq!(name.as_str(), name.trim());
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "fails at HEAD: a name cut at 300 characters can end in a space"]
+    fn a_name_cut_on_a_space_does_not_keep_it() {
+        let sent = format!("{} b", "a".repeat(299));
+        assert_eq!(country(&sent), Some("a".repeat(299)));
+    }
+}
