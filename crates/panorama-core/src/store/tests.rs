@@ -1013,6 +1013,18 @@ mod properties {
             assert_apart((f1, &a), (f2, &b));
         }
 
+        /// A show's key never lands on a movie whose id merely looks like `series<sep><id>`
+        /// (f5cda5be1).
+        #[test]
+        fn a_series_key_never_equals_a_movie_key(id in film_id(), sep in "[|:._ -]") {
+            let lookalike = format!("series{sep}{id}");
+            prop_assume!(valid_id(&lookalike));
+            prop_assert_ne!(
+                Key::typed_meta("series", &id).unwrap(),
+                Key::typed_meta("movie", &lookalike).unwrap()
+            );
+        }
+
         /// Movies keep the untyped key so caches written before series got their own stay valid
         /// (f5cda5be1).
         #[test]
