@@ -114,17 +114,32 @@ fn undo_double_encoding(text: &str) -> Option<String> {
 /// into controls, phonetic symbols, combining marks, rare scripts or such a mixed word.
 fn reads_as_text(text: &str) -> bool {
     let written = text.chars().all(|c| match u32::from(c) {
-        0..=0x7f | 0xa0..=0x1ff | 0x218..=0x21b | 0x2c6 | 0x2dc => true,
-        0x386..=0x3ce | 0x400..=0x4ff | 0x5d0..=0x5ea => true,
-        0x60c | 0x61b | 0x61f | 0x620..=0x652 => true,
+        // Latin with Romanian, Azerbaijani ə, the Ukrainian apostrophe and the accents of
+        // decomposed Vietnamese, Greek, Cyrillic, Hebrew with its points and punctuation, and
+        // the whole Arabic block, which Persian and Urdu letters and Arabic digits need.
+        0..=0x7f | 0xa0..=0x1ff | 0x218..=0x21b | 0x259 | 0x2bc | 0x2c6 | 0x2dc => true,
+        0x386..=0x3ce | 0x400..=0x4ff | 0x591..=0x5f4 | 0x600..=0x6ff => true,
+        // Not the rest of the combining block: an accented capital before a curly quote,
+        // an ellipsis or a no-break space reads back as one of those (`Ì’` is U+0312).
+        code if ACCENTS.contains(&code) => true,
         // Three and four bytes: punctuation, symbols, CJK, emoji.
         code => code >= 0x800,
     });
     written
         && text
             // Marks of those scripts stay in their word, as they sit on its letters.
-            .split(|c: char| !c.is_alphabetic() && !two_byte(c))
+            .split(|c: char| !c.is_alphabetic() && !two_byte(c) && !combining(c))
             .all(|word| !word.chars().any(latin) || !word.chars().any(two_byte))
+}
+
+/// Combining accents a decomposed Latin subtitle uses: grave, acute, circumflex, tilde, breve,
+/// diaeresis, hook above, ring, caron, horn and dot below.
+const ACCENTS: [u32; 11] = [
+    0x300, 0x301, 0x302, 0x303, 0x306, 0x308, 0x309, 0x30a, 0x30c, 0x31b, 0x323,
+];
+
+fn combining(c: char) -> bool {
+    ACCENTS.contains(&u32::from(c))
 }
 
 fn two_byte(c: char) -> bool {
@@ -329,6 +344,33 @@ mod tests {
         assert_eq!(sanitize_cue("nul\0l\u{7}ed").as_deref(), Some("nulled"));
         assert_eq!(sanitize_cue("  \n ").as_deref(), None);
         assert_eq!(sanitize_cue("<b>kept</b>").as_deref(), Some("<b>kept</b>"));
+    }
+
+    #[test]
+    fn misread_persian_urdu_hebrew_and_vietnamese_are_repaired() {
+        for text in [
+            // Persian and Urdu letters and Arabic-Indic and Persian digits.
+            "این یک فیلم است ۱۳۹۹",
+            "پچگژک",
+            "یہ ٹھیک ہے",
+            "الساعة ٣:٣٠",
+            // Hebrew with gershayim and maqaf, and with points.
+            "צה״ל בתל־אביב",
+            "שָׁלוֹם",
+            // Vietnamese decomposed, as Windows-1258 gives it.
+            "Vie\u{0302}\u{0323}t Nam",
+            // Ukrainian apostrophe and Azerbaijani schwa.
+            "Мʼята",
+            "Gəncə",
+        ] {
+            for windows in [true, false] {
+                assert_eq!(
+                    sanitize_cue(&misread(text, windows)).as_deref(),
+                    Some(text),
+                    "{text}"
+                );
+            }
+        }
     }
 
     #[test]
