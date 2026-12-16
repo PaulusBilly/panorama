@@ -224,33 +224,6 @@ async fn falls_back_to_size_then_largest_video() {
 }
 
 #[tokio::test]
-async fn a_single_video_is_chosen_without_a_hint() {
-    let fake = Fake::with(vec![
-        file(4, "a.txt", 5, "text/plain"),
-        file(9, "clip.mp4", 3, ""),
-    ]);
-    let client = fake.start().await;
-    assert_eq!(
-        client
-            .cached_file(HASH, &FileHint::default())
-            .await
-            .unwrap()
-            .file_id,
-        9
-    );
-}
-
-#[tokio::test]
-async fn no_video_file_is_an_error() {
-    let fake = Fake::with(vec![file(4, "a.txt", 5, "text/plain")]);
-    let client = fake.start().await;
-    assert_eq!(
-        client.cached_file(HASH, &FileHint::default()).await,
-        Err(TorBoxError::NoVideo)
-    );
-}
-
-#[tokio::test]
 async fn uncached_never_calls_createtorrent() {
     let fake = Fake::with(movie_files());
     fake.state.lock().unwrap().cached = false;

@@ -1,45 +1,6 @@
 use super::*;
 
 #[test]
-fn address_classifier_blocks_local_destinations_and_preserves_lan_servers() {
-    for address in [
-        "127.0.0.1",
-        "127.255.255.255",
-        "0.0.0.0",
-        "169.254.0.1",
-        "169.254.169.254",
-        "169.254.255.255",
-        "::1",
-        "::",
-        "fe80::1",
-        "febf:ffff::1",
-        "::ffff:127.0.0.1",
-        "::ffff:127.9.8.7",
-        "::ffff:0.0.0.0",
-        "::ffff:169.254.169.254",
-    ] {
-        assert!(forbidden_address(address.parse().unwrap()), "{address}");
-    }
-    for address in [
-        "10.0.0.1",
-        "172.16.0.1",
-        "192.168.1.1",
-        "126.255.255.255",
-        "128.0.0.1",
-        "169.253.255.255",
-        "169.255.0.0",
-        "8.8.8.8",
-        "2001:db8::1",
-        "fc00::1",
-        "fe7f::1",
-        "fec0::1",
-        "::ffff:192.168.1.1",
-    ] {
-        assert!(!forbidden_address(address.parse().unwrap()), "{address}");
-    }
-}
-
-#[test]
 fn literal_ip_sources_reject_forbidden_destinations_without_exposing_urls() {
     for host in [
         "127.0.0.1",
@@ -283,38 +244,4 @@ fn addon_headers_are_bounded() {
     assert!(!source.has_headers());
     // Headers never make an invalid destination valid.
     assert!(MediaSource::with_headers("ftp://media.invalid/film", [("referer", "x")]).is_err());
-}
-
-use proptest::prelude::*;
-
-/// Any IPv4 address, with the blocked and private ranges drawn often enough to matter.
-fn ipv4() -> impl Strategy<Value = std::net::Ipv4Addr> {
-    let within = |first: u32, size: u32| (0..size).prop_map(move |rest| first + rest);
-    prop_oneof![
-        4 => any::<u32>(),
-        2 => within(0x7f00_0000, 1 << 24),
-        2 => within(0xa9fe_0000, 1 << 16),
-        1 => Just(0),
-        1 => within(0x0a00_0000, 1 << 24),
-        1 => within(0xc0a8_0000, 1 << 16),
-    ]
-    .prop_map(std::net::Ipv4Addr::from)
-}
-
-proptest! {
-    #![proptest_config(ProptestConfig {
-        failure_persistence: None,
-        ..ProptestConfig::default()
-    })]
-
-    /// Guards an IPv4 address written as IPv6 getting past the filter (0e45388af).
-    #[test]
-    fn an_ipv4_mapped_address_is_blocked_exactly_when_the_ipv4_one_is(address in ipv4()) {
-        prop_assert_eq!(
-            forbidden_address(address.to_ipv6_mapped().into()),
-            forbidden_address(address.into()),
-            "{}",
-            address
-        );
-    }
 }

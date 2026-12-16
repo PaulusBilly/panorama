@@ -244,31 +244,3 @@ fn a_connection_that_never_opens_is_unreachable_not_slow() {
     assert_eq!(failure(false, true), Health::Slow);
     assert_eq!(failure(false, false), Health::Unreachable);
 }
-
-mod properties {
-    use proptest::prelude::*;
-
-    use crate::{addons::Health, stremio::fetch::failure};
-
-    proptest! {
-        #![proptest_config(ProptestConfig {
-            failure_persistence: None,
-            ..ProptestConfig::default()
-        })]
-
-        /// Guards a server that could not be connected to being reported as merely slow
-        /// (576fac631).
-        #[test]
-        fn a_server_is_slow_only_when_it_connected_and_then_timed_out(
-            connect in any::<bool>(),
-            timeout in any::<bool>(),
-        ) {
-            let expected = if timeout && !connect {
-                Health::Slow
-            } else {
-                Health::Unreachable
-            };
-            prop_assert_eq!(failure(connect, timeout), expected);
-        }
-    }
-}

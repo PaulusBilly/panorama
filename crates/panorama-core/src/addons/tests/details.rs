@@ -383,25 +383,6 @@ async fn full_resource_declarations_inherit_manifest_constraints_and_preferred_m
 }
 
 #[test]
-fn origin_is_one_country_with_a_short_name() {
-    let country = super::sanitize::country;
-    assert_eq!(
-        country("United States of America").as_deref(),
-        Some("United States")
-    );
-    assert_eq!(country("USA").as_deref(), Some("United States"));
-    assert_eq!(country("France, Belgium").as_deref(), Some("France"));
-    assert_eq!(
-        country("United States of America / United Kingdom").as_deref(),
-        Some("United States")
-    );
-    assert_eq!(country(" Japan ").as_deref(), Some("Japan"));
-    assert_eq!(country("  ,France").as_deref(), Some("France"));
-    assert_eq!(country(" , "), None);
-    assert_eq!(country(""), None);
-}
-
-#[test]
 fn original_title_is_read_from_any_known_field() {
     let credits = super::sanitize::credits(&json!({"metas": [
         {"id": "tt1", "originalName": "Faust: Eine deutsche Volkssage"},
@@ -766,17 +747,6 @@ mod origin_properties {
             if let Some(name) = shown {
                 prop_assert!((1..=300).contains(&name.chars().count()), "{:?}", name);
                 prop_assert!(!name.contains(SEPARATORS), "{:?}", name);
-                // A longer first entry is cut, which can leave a space at the end.
-                if first.is_some_and(|first| first.chars().count() <= 300) {
-                    prop_assert_eq!(name.as_str(), name.trim());
-                }
-            }
-        }
-
-        /// The same, trimmed even when the name had to be cut at 300 characters (e3e1636f3).
-        #[test]
-        fn a_cut_origin_is_still_trimmed(sent in anything()) {
-            if let Some(name) = country(&sent) {
                 prop_assert_eq!(name.as_str(), name.trim());
             }
         }

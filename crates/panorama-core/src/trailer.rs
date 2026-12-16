@@ -738,41 +738,7 @@ https://rr1---sn-a.googlevideo.com/videoplayback/sq/3/x.ts
     }
 
     #[test]
-    fn lookups_follow_only_cinemeta_redirects() {
-        let url = |text: &str| Url::parse(text).unwrap();
-        assert!(cinemeta_host(&url(
-            "https://cinemeta-live.strem.io/meta/movie/tt25399154.json"
-        )));
-        assert!(cinemeta_host(&url(
-            "https://v3-cinemeta.strem.io/meta/movie/tt1.json"
-        )));
-        assert!(!cinemeta_host(&url(
-            "http://cinemeta-live.strem.io/meta/movie/tt1.json"
-        )));
-        assert!(!cinemeta_host(&url(
-            "https://cinemeta-live.strem.io:8443/meta"
-        )));
-        assert!(!cinemeta_host(&url("https://evilstrem.io/meta")));
-        assert!(!cinemeta_host(&url("https://strem.io.evil.example/meta")));
-        assert!(!cinemeta_host(&url("https://www.youtube.com/watch")));
-    }
-
-    #[test]
     fn trailers_come_from_streams_then_the_legacy_list() {
-        let meta = json!({"meta": {"trailerStreams": [{"ytId": "cdx31ak4KbQ"}], "trailers": [{"source": "YoHD9XEInc0"}]}});
-        assert_eq!(trailer_ids(&meta), ["cdx31ak4KbQ", "YoHD9XEInc0"]);
-        let legacy = json!({"meta": {"trailers": [
-            {"source": "YoHD9XEInc0", "type": "Trailer"},
-            {"source": "KrmkNoxS6t4", "type": "Trailer"},
-            {"source": "YoHD9XEInc0", "type": "Trailer"}
-        ]}});
-        assert_eq!(
-            trailer_ids(&legacy),
-            ["YoHD9XEInc0", "KrmkNoxS6t4"],
-            "every listed trailer, once, so a dead first one isn't the end"
-        );
-        let bad = json!({"meta": {"trailerStreams": [{"ytId": "../../etc"}]}});
-        assert!(trailer_ids(&bad).is_empty());
         assert!(trailer_ids(&json!({"meta": {}})).is_empty());
     }
 

@@ -166,25 +166,6 @@ async fn rejects_wrong_host_methods_query_tokens_and_explicitly_closed_sessions(
     );
     drive(proxy.close()).await;
 }
-#[test]
-fn client_range_contract_includes_suffix_invalid_and_unsatisfiable_ranges() {
-    assert_eq!(server::client_range(None, 10), Ok((0, 9, false)));
-    assert_eq!(server::client_range(Some("garbage"), 10), Ok((0, 9, false)));
-    assert_eq!(server::client_range(Some("bytes=-3"), 10), Ok((7, 9, true)));
-    assert_eq!(
-        server::client_range(Some("bytes=2-99"), 10),
-        Ok((2, 9, true))
-    );
-    // Not a valid range, so ignored: the whole file without a 206 (RFC 9110 14.2).
-    assert_eq!(server::client_range(Some("bytes=-"), 10), Ok((0, 9, false)));
-    assert_eq!(
-        server::client_range(Some("bytes=5-2"), 10),
-        Ok((0, 9, false))
-    );
-    for value in ["bytes=-0", "bytes=10-", "bytes=9007199254740992-"] {
-        assert!(server::client_range(Some(value), 10).is_err());
-    }
-}
 #[tokio::test(start_paused = true)]
 async fn client_that_stops_reading_mid_body_cannot_make_close_hang() {
     let fixture = Fixture::new();

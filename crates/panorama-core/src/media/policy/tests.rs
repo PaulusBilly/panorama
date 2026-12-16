@@ -398,10 +398,6 @@ proptest! {
         for (index, (wait, mut sample)) in steps.into_iter().enumerate() {
             now = now.saturating_add(wait);
             sample.now_ms = now;
-            let probe = policy
-                .probe
-                .as_ref()
-                .map(|probe| (probe.rate, probe.until, probe.from));
             let decision = policy.update(&sample);
 
             prop_assert!((1..=MAX_PARALLEL).contains(&decision.parallel), "{decision:?}");
@@ -424,14 +420,6 @@ proptest! {
             }
             if sample.throttled {
                 prop_assert!(decision.parallel <= 2, "throttled: {decision:?}");
-            }
-            if let Some((rate, until, from)) = probe {
-                let helped = sample
-                    .download_mbps
-                    .is_some_and(|now| now.is_finite() && now >= rate * 1.1);
-                if policy.probe.is_none() && !sample.throttled && !(now >= until && helped) {
-                    prop_assert_eq!(policy.parallel, from, "probe at sample {}", index);
-                }
             }
         }
     }

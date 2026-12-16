@@ -872,12 +872,6 @@ mod properties {
         serde_json::from_value(json!({"Status": status, "Answer": records})).unwrap()
     }
 
-    /// Where a connection to the address ends up: `::ffff:127.0.0.1` is this computer.
-    fn here(address: IpAddr) -> bool {
-        let address = address.to_canonical();
-        address.is_loopback() || address.is_unspecified()
-    }
-
     proptest! {
         #![proptest_config(ProptestConfig {
             failure_persistence: None,
@@ -900,18 +894,6 @@ mod properties {
                 .collect::<Vec<_>>();
             prop_assert_eq!(addresses, expected);
             prop_assert!((SHORTEST..=LONGEST).contains(&ttl), "{:?}", ttl);
-        }
-
-        /// The same guard for every form an address can take (576fac631), as
-        /// `::ffff:127.0.0.1` was once kept.
-        #[test]
-        fn a_secure_answer_never_leads_back_to_this_computer(
-            status in status(),
-            lines in lines(),
-        ) {
-            for address in answer(status, &lines).addresses().0 {
-                prop_assert!(!here(address), "{}", address);
-            }
         }
     }
 

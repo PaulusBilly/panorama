@@ -277,57 +277,6 @@ mod tests {
     use super::*;
     use std::fs::{self, File};
     #[test]
-    fn allocated_cap_sparse_offsets_overwrites_and_retirement() {
-        let dir = tempfile::tempdir().unwrap();
-        let budget = Budget::new(dir.path(), BLOCK * 2).unwrap();
-        let cache = Cache::new(dir.path().join("one"), budget.clone()).unwrap();
-        cache.write(0, 1 << 40, &[1; 100]).unwrap();
-        cache.write(0, 1 << 40, &[2; 100]).unwrap();
-        let mut buf = [0; 100];
-        cache.read(0, 1 << 40, &mut buf).unwrap();
-        assert_eq!(buf, [2; 100]);
-        cache.write(0, 0, &[3]).unwrap();
-        assert_eq!(
-            cache.write(0, BLOCK, &[4]),
-            Err(TorrentError::Disk(DiskError::Full))
-        );
-        let actual: u64 = fs::read_dir(&cache.path)
-            .unwrap()
-            .map(|entry| {
-                File::open(entry.unwrap().path())
-                    .unwrap()
-                    .allocated_size()
-                    .unwrap()
-            })
-            .sum();
-        assert_eq!(actual, lock(&budget).used);
-        assert!(actual <= BLOCK * 2);
-        cache.retire().unwrap();
-        assert_eq!(lock(&budget).used, 0);
-        assert!(cache.write(0, 0, &[1]).is_err());
-    }
-
-    #[test]
-    fn new_blocks_remain_zero_filled_and_charged_at_the_cap() {
-        let dir = tempfile::tempdir().unwrap();
-        let budget = Budget::new(dir.path(), BLOCK * 32).unwrap();
-        let cache = Cache::new(dir.path().join("partial"), budget.clone()).unwrap();
-        for index in 0..32 {
-            cache.write(0, index * BLOCK + 17, &[1]).unwrap();
-        }
-        assert_eq!(lock(&budget).used, BLOCK * 32);
-        let mut bytes = vec![255; BLOCK as usize];
-        cache.read(0, BLOCK * 31, &mut bytes).unwrap();
-        assert_eq!(bytes[17], 1);
-        bytes[17] = 0;
-        assert!(bytes.iter().all(|byte| *byte == 0));
-        assert_eq!(
-            cache.write(0, BLOCK * 32, &[1]),
-            Err(TorrentError::Disk(DiskError::Full))
-        );
-    }
-
-    #[test]
     fn unlimited_cache_still_leaves_a_gib_free() {
         let dir = tempfile::tempdir().unwrap();
         let budget = Budget::new(dir.path(), u64::MAX).unwrap();

@@ -67,6 +67,11 @@ mod tests {
             "64:ff9b::a9fe:1",
             "2002:7f00:1::",
             "2002:a9fe:a9fe::1",
+            "127.255.255.255",
+            "169.254.0.1",
+            "169.254.255.255",
+            "febf:ffff::1",
+            "::ffff:169.254.169.254",
         ] {
             assert!(forbidden(text), "{text}");
         }
@@ -87,9 +92,30 @@ mod tests {
             "::ffff:0:8.8.8.8",
             "64:ff9b::808:808",
             "2002:808:808::",
+            "126.255.255.255",
+            "128.0.0.1",
+            "169.253.255.255",
+            "169.255.0.0",
+            "2001:db8::1",
+            "fe7f::1",
+            "::ffff:192.168.1.1",
         ] {
             assert!(!forbidden(text), "{text}");
         }
+    }
+
+    /// Any IPv4 address, with the blocked and private ranges drawn often enough to matter.
+    fn ipv4() -> impl Strategy<Value = Ipv4Addr> {
+        let within = |first: u32, size: u32| (0..size).prop_map(move |rest| first + rest);
+        prop_oneof![
+            4 => any::<u32>(),
+            2 => within(0x7f00_0000, 1 << 24),
+            2 => within(0xa9fe_0000, 1 << 16),
+            1 => Just(0),
+            1 => within(0x0a00_0000, 1 << 24),
+            1 => within(0xc0a8_0000, 1 << 16),
+        ]
+        .prop_map(Ipv4Addr::from)
     }
 
     proptest! {
@@ -100,8 +126,7 @@ mod tests {
 
         /// Every IPv6 spelling of an IPv4 address is judged as that address.
         #[test]
-        fn an_embedded_ipv4_address_is_judged_as_itself(v4 in any::<u32>()) {
-            let v4 = Ipv4Addr::from(v4);
+        fn an_embedded_ipv4_address_is_judged_as_itself(v4 in ipv4()) {
             let [a, b, c, d] = v4.octets();
             let high = u16::from_be_bytes([a, b]);
             let low = u16::from_be_bytes([c, d]);

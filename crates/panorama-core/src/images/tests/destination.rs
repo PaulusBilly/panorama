@@ -100,28 +100,3 @@ fn tmdb_originals_are_sized_to_their_slot_and_other_images_left_alone() {
     let other = url("https://images.test/t/p/original/a.jpg");
     assert_eq!(other.sized_for(768), other);
 }
-
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config {
-        failure_persistence: None,
-        ..Default::default()
-    })]
-
-    /// Guards artwork's copy of the address filter letting a mapped address past (0e45388af).
-    #[test]
-    fn a_mapped_artwork_address_is_blocked_exactly_when_the_ipv4_one_is(
-        bits in proptest::prop_oneof![
-            proptest::prelude::any::<u32>(),
-            0x7f00_0000u32..0x8000_0000,
-            0xa9fe_0000u32..0xa9ff_0000,
-            proptest::prelude::Just(0u32),
-        ],
-    ) {
-        use super::super::destination::forbidden_address;
-        let address = std::net::Ipv4Addr::from(bits);
-        proptest::prop_assert_eq!(
-            forbidden_address(address.to_ipv6_mapped().into()),
-            forbidden_address(address.into())
-        );
-    }
-}

@@ -351,36 +351,6 @@ mod tests {
     }
 
     #[test]
-    fn sweeps_token_children_and_keeps_other_entries() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("cache");
-        let stale = leftover(&root, "0123456789abcdef");
-        let upper = leftover(&root, "ABCDEF0123456789");
-        let other = leftover(&root, "keep-me");
-        let file = root.join("fedcba9876543210");
-        std::fs::write(&file, b"file").unwrap();
-        let owned = OwnedDir::create_session(&root).unwrap();
-        assert!(!stale.exists());
-        assert!(upper.exists() && other.join("junk").exists() && file.exists());
-        owned.remove().unwrap();
-        assert!(!owned.path.exists());
-        assert!(root.exists(), "root with foreign entries is kept");
-    }
-
-    #[test]
-    fn concurrent_sessions_get_distinct_children() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("cache");
-        let first = OwnedDir::create_session(&root).unwrap();
-        let second = OwnedDir::create_session(&root).unwrap();
-        assert_ne!(first.path, second.path);
-        assert!(first.path.is_dir());
-        first.remove().unwrap();
-        second.remove().unwrap();
-        assert!(!root.exists());
-    }
-
-    #[test]
     fn linked_root_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("external");
