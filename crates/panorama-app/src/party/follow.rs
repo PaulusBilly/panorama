@@ -166,7 +166,7 @@ fn best(tracks: &[Track], key: &TrackKey) -> Option<(u8, i64)> {
 
 /// How well `track` matches `key`, or `None` when it is a different language. The same file
 /// outranks where the track comes from, which outranks its title, then its codec.
-fn fit(track: &Track, key: &TrackKey) -> Option<u8> {
+pub(super) fn fit(track: &Track, key: &TrackKey) -> Option<u8> {
     let mine = key_of(track).bounded();
     // The very file outranks all else: an addon names many of its files alike, and may not
     // tag each one's language the same way.

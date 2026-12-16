@@ -2,7 +2,7 @@ use super::*;
 use crate::playback::traits::Traits;
 
 /// Automatic source changes allowed in one play before its failure is shown.
-const MAX_FALLBACKS: u8 = 3;
+pub(super) const MAX_FALLBACKS: u8 = 3;
 /// How long a source may go without a first frame before the next one is tried.
 pub(super) const STUCK_AFTER: Duration = Duration::from_secs(45);
 
@@ -10,7 +10,7 @@ pub(super) const STUCK_AFTER: Duration = Duration::from_secs(45);
 const MEMORY_EVERY: Duration = Duration::from_secs(10);
 
 /// The furthest one position report may move past the last one without a seek.
-const MAX_LEAP: f64 = 30.0;
+pub(super) const MAX_LEAP: f64 = 30.0;
 
 impl Runner {
     pub(super) async fn player_command(&mut self, command: Command) {

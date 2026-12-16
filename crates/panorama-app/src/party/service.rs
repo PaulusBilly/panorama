@@ -48,8 +48,8 @@ const KEY: &str = "party.key";
 const QUEUE: usize = 256;
 /// Lines a second a member may send, after a burst of [`BURST`]: a ping every 2 s and a report
 /// a second leave room for the fastest key repeat on seek.
-const RATE: f64 = 30.0;
-const BURST: f64 = 60.0;
+pub(super) const RATE: f64 = 30.0;
+pub(super) const BURST: f64 = 60.0;
 /// Connections the host holds at once, joined, knocking or still shaking hands.
 const MAX_PEERS: usize = MAX_MEMBERS * 2;
 /// How long someone turned away at the door waits before knocking again.

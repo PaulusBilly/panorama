@@ -600,3 +600,7 @@ mod tests;
 #[cfg(test)]
 #[path = "model_torrent_tests.rs"]
 mod torrent_tests;
+
+#[cfg(test)]
+#[path = "model_property_tests.rs"]
+pub(crate) mod property_tests;
