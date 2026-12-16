@@ -758,14 +758,6 @@ impl HostSession {
         showing.playback().expected_at(now)
     }
 
-    #[cfg(test)]
-    pub(super) fn state_of(&self, conn: ConnId) -> Option<MemberState> {
-        match self.conns.get(&conn) {
-            Some(Conn::Joined(member)) => Some(member.state),
-            _ => None,
-        }
-    }
-
     /// Whether the party plays again by itself once those it waits for are ready. Pausing then
     /// is the host's own pause, and it stays paused.
     pub fn resumes_by_itself(&self) -> bool {

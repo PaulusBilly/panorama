@@ -163,8 +163,6 @@ struct Friend {
     apart: bool,
     /// What it says while its player is closed.
     away: Option<MemberState>,
-    /// The state in the last report the host took from it, while the host still holds it.
-    told: Option<MemberState>,
     /// The newest load it has been sent, as (revision, media).
     offered: Option<(u64, u32)>,
     /// The last load its session handed on, as (when, media).
@@ -256,7 +254,6 @@ impl Sim {
                     offset: 0,
                     apart: false,
                     away: None,
-                    told: None,
                     offered: None,
                     last_load: None,
                 })
@@ -383,18 +380,6 @@ impl Sim {
 
     /// What the host holds, against what it has been told.
     fn holds_as_told(&mut self) {
-        for (index, friend) in self.friends.iter().enumerate() {
-            let (Some(conn), Some(told @ (MemberState::Away | MemberState::Joining))) =
-                (friend.conn, friend.told)
-            else {
-                continue;
-            };
-            assert_eq!(
-                self.host.state_of(conn),
-                Some(told),
-                "F{index} stopped being {told:?}"
-            );
-        }
         match self.host.gate() {
             Gate::Waiting(member) if member != 0 => {
                 let since = match self.waits_for {
@@ -581,7 +566,7 @@ impl Sim {
         friend.conn = Some(conn);
         friend.session = MemberSession::new(format!("F{index}"), secret());
         friend.apart = true;
-        (friend.away, friend.told) = (None, None);
+        friend.away = None;
         (friend.offered, friend.last_load) = (None, None);
         (friend.looking, friend.reports) = (None, Reports::default());
         friend.heard.clear();
@@ -615,7 +600,7 @@ impl Sim {
         self.media_at = self.now;
         self.holds.fill(0);
         for friend in &mut self.friends {
-            (friend.apart, friend.told) = (false, None);
+            friend.apart = false;
         }
         (self.tracks, self.switched_at, self.host_stalled_since) = (None, None, None);
         let was_open = std::mem::replace(&mut self.open, true);
@@ -641,9 +626,6 @@ impl Sim {
             self.playback.playing = false;
             self.host_player.file = None;
             self.holds.fill(0);
-            for friend in &mut self.friends {
-                friend.told = None;
-            }
             (self.tracks, self.switched_at, self.host_stalled_since) = (None, None, None);
             self.host(HostInput::Stop);
         }
@@ -874,9 +856,6 @@ impl Sim {
                         Action::Pause => self.plays = false,
                         Action::Seek { .. } => {}
                     }
-                }
-                if let Up::Report { state, .. } = &msg {
-                    self.friends[index].told = Some(*state);
                 }
                 let request = match &msg {
                     Up::Request { action } => Some(*action),

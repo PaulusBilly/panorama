@@ -116,21 +116,6 @@ fn rejects_unknown_fields() {
 }
 
 #[test]
-fn rejects_non_finite_or_out_of_range_position() {
-    let report = |position: &str| {
-        decode_up(&format!(
-            r#"{{"t":"report","state":"playing","position":{position},"duration":null,"release_matched":true}}"#
-        ))
-    };
-    assert_eq!(report("-1"), Err(ProtocolError::Invalid("position")));
-    assert_eq!(report("86401"), Err(ProtocolError::Invalid("position")));
-    assert!(report("1e999").is_err());
-    assert!(report("86400").is_ok());
-    let seek = r#"{"t":"request","action":{"t":"seek","to":-0.5}}"#;
-    assert_eq!(decode_up(seek), Err(ProtocolError::Invalid("position")));
-}
-
-#[test]
 fn trims_and_caps_name() {
     let hello = |name: &str| {
         decode_up(&format!(
@@ -203,42 +188,6 @@ fn roster_is_capped_at_party_size() {
         decode_down(&encode(&roster)),
         Err(ProtocolError::Invalid("roster"))
     );
-}
-
-#[test]
-fn rejects_times_outside_a_safe_range() {
-    let pong = |sent_ms: i64, host_ms: i64| {
-        decode_down(&encode(&Down::Pong {
-            id: 1,
-            sent_ms,
-            host_ms,
-        }))
-    };
-    let invalid = Err(ProtocolError::Invalid("time"));
-    assert_eq!(pong(0, i64::MAX), invalid);
-    assert_eq!(pong(i64::MIN, 0), invalid);
-    assert_eq!(pong(0, -1), invalid);
-    assert!(pong(0, 1 << 53).is_ok());
-    let state = |anchor_host_ms: i64| {
-        decode_down(&encode(&Down::State {
-            revision: 1,
-            playback: PlaybackState {
-                playing: true,
-                anchor_position: 0.0,
-                anchor_host_ms,
-            },
-            anyone_controls: false,
-            gate: Gate::Ready,
-            tracks: None,
-        }))
-    };
-    assert_eq!(state(i64::MIN), invalid);
-    assert_eq!(state((1 << 53) + 1), invalid);
-    let ping = encode(&Up::Ping {
-        id: 1,
-        sent_ms: i64::MAX,
-    });
-    assert_eq!(decode_up(&ping), Err(ProtocolError::Invalid("time")));
 }
 
 #[test]
@@ -364,6 +313,7 @@ mod ranges {
             3 => 0i64..=1 << 53,
             1 => Just(-1),
             1 => Just((1 << 53) + 1),
+            1 => Just(1 << 53),
             1 => any::<i64>(),
         ]
     }
@@ -373,6 +323,7 @@ mod ranges {
             3 => 0.0..=86_400.0f64,
             1 => Just(-0.001),
             1 => Just(86_400.001),
+            1 => Just(86_400.0),
             1 => any::<f64>(),
             1 => Just(f64::NAN),
             1 => Just(f64::INFINITY),

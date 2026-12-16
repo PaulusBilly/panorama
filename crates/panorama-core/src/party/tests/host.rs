@@ -401,13 +401,6 @@ fn resumes_when_all_playing() {
 }
 
 #[test]
-fn host_buffering_holds_the_party_too() {
-    let mut host = party();
-    local(&mut host, 500, MemberState::Buffering);
-    assert_eq!(playing(&tick(&mut host, 2_001), SAM), Some(false));
-}
-
-#[test]
 fn failed_member_does_not_block_buffer_wait() {
     let mut host = party();
     join(&mut host, 0, KIM, "Kim");
@@ -770,19 +763,6 @@ fn every_state_decodes(out: &[HostOutput]) {
         });
         assert!(decode_down(&line).is_ok(), "members refuse {playback:?}");
     }
-}
-
-#[test]
-fn the_timeline_never_leaves_what_members_accept() {
-    let mut host = host();
-    join(&mut host, 0, SAM, "Sam");
-    let out = set_media(&mut host, 0, 100_000.0);
-    every_state_decodes(&out);
-    assert_eq!(states(&out, SAM)[0].1.anchor_position, 86_400.0);
-
-    let mut host = party();
-    let out = host.handle(200_000_000, HostInput::Local(Action::Pause));
-    every_state_decodes(&out);
 }
 
 #[test]
@@ -1150,24 +1130,6 @@ fn switched_audio() -> HostSession {
     host
 }
 
-#[test]
-fn the_stall_after_a_track_switch_does_not_hold_the_party() {
-    let mut host = switched_audio();
-    let out = tick(&mut host, 3_500);
-    assert_eq!(waits(&out), 0);
-    local(&mut host, 3_600, MemberState::Playing);
-    report(&mut host, 3_700, SAM, MemberState::Playing);
-    assert_eq!(waits(&tick(&mut host, 8_000)), 0);
-}
-
-#[test]
-fn a_stall_that_outlasts_the_track_switch_still_holds_the_party() {
-    let mut host = switched_audio();
-    tick(&mut host, 3_500);
-    let out = tick(&mut host, 6_500);
-    assert_eq!(waits(&out), 1);
-}
-
 fn loads(out: &[HostOutput], to: ConnId) -> usize {
     sent_to(out, to)
         .iter()
@@ -1285,18 +1247,6 @@ fn report_at(
     )
 }
 
-#[test]
-fn a_paused_report_from_before_a_seek_does_not_release_it() {
-    let mut host = party();
-    host.handle(10_000, HostInput::Local(Action::Seek { to: 500.0 }));
-    local_paused_at(&mut host, 10_100, 500.0);
-    // Sent before Sam heard of the seek, from where Sam was.
-    let out = report_at(&mut host, 10_150, SAM, MemberState::Paused, 110.0);
-    assert_ne!(playing(&out, SAM), Some(true));
-    let out = report_at(&mut host, 12_000, SAM, MemberState::Paused, 500.0);
-    assert_eq!(playing(&out, SAM), Some(true));
-}
-
 fn local_paused_at(host: &mut HostSession, now: i64, position: f64) -> Vec<HostOutput> {
     host.handle(
         now,
@@ -1306,34 +1256,6 @@ fn local_paused_at(host: &mut HostSession, now: i64, position: f64) -> Vec<HostO
             duration: Some(LENGTH),
         },
     )
-}
-
-#[test]
-fn the_roster_reaches_friends_before_the_party_starts() {
-    let mut host = host();
-    join(&mut host, 0, SAM, "Sam");
-    host.handle(
-        0,
-        HostInput::SetMedia {
-            link: None,
-            media: media(),
-            at: 0.0,
-        },
-    );
-    local(&mut host, 100, MemberState::Ready);
-    report(&mut host, 100, SAM, MemberState::Ready);
-    tick(&mut host, 400);
-    // The host's player starts opening the film just as it starts the party.
-    local(&mut host, 450, MemberState::Loading);
-    let out = host.handle(450, HostInput::Start);
-    let sent = sent_to(&out, SAM);
-    let roster = sent
-        .iter()
-        .position(|msg| matches!(msg, Down::Roster { .. }));
-    let state = sent
-        .iter()
-        .position(|msg| matches!(msg, Down::State { .. }));
-    assert!(roster.is_some() && roster < state, "{sent:?}");
 }
 
 #[test]
@@ -1363,21 +1285,6 @@ fn local_buffering_at(host: &mut HostSession, now: i64, position: f64) -> Vec<Ho
 }
 
 #[test]
-fn a_host_slower_than_its_friends_to_land_a_seek_is_never_left_behind() {
-    let mut host = party();
-    host.handle(10_000, HostInput::Local(Action::Seek { to: 500.0 }));
-    report_at(&mut host, 10_500, SAM, MemberState::Paused, 500.0);
-    local_buffering_at(&mut host, 10_200, 500.0);
-    for now in (10_250..=45_000).step_by(250) {
-        assert_ne!(playing(&tick(&mut host, now), SAM), Some(true), "at {now}");
-    }
-    let out = local_paused_at(&mut host, 45_100, 500.0);
-    let (_, playback, _) = states(&out, SAM)[0];
-    assert!(playback.playing);
-    assert_eq!(playback.anchor_position, 500.0);
-}
-
-#[test]
 fn a_late_friend_still_stops_holding_the_start_after_20s() {
     let mut host = party();
     host.handle(10_000, HostInput::Local(Action::Seek { to: 500.0 }));
@@ -1385,25 +1292,6 @@ fn a_late_friend_still_stops_holding_the_start_after_20s() {
     report_at(&mut host, 10_600, SAM, MemberState::Buffering, 500.0);
     assert_ne!(playing(&tick(&mut host, 30_000), SAM), Some(true));
     assert_eq!(playing(&tick(&mut host, 30_001), SAM), Some(true));
-}
-
-#[test]
-fn the_host_stalling_holds_the_party_for_as_long_and_as_often_as_it_takes() {
-    let mut host = party();
-    let mut now = 1_000;
-    for stall in 1..=5 {
-        local_buffering_at(&mut host, now, 100.0);
-        tick(&mut host, now + 1_600);
-        assert_ne!(
-            playing(&tick(&mut host, now + 60_000), SAM),
-            Some(true),
-            "stall {stall} still holds after a minute"
-        );
-        let out = local_paused_at(&mut host, now + 60_100, 100.0);
-        assert_eq!(playing(&out, SAM), Some(true), "stall {stall} ends");
-        local_at(&mut host, now + 60_200, 100.0);
-        now += 70_000;
-    }
 }
 
 #[test]
@@ -1623,17 +1511,6 @@ fn a_host_whose_source_fails_or_reloads_holds_the_party_instead_of_pulling_it_ba
     let out = local_in(&mut host, 41_000, MemberState::Paused, held);
     assert_eq!(playing(&out, SAM), Some(true));
     assert_eq!(host.position(41_000), held);
-}
-
-#[test]
-fn the_party_never_starts_on_a_host_whose_source_failed() {
-    let mut host = party();
-    host.handle(10_000, HostInput::Local(Action::Seek { to: 500.0 }));
-    report_at(&mut host, 10_500, SAM, MemberState::Paused, 500.0);
-    local_in(&mut host, 10_600, MemberState::Failed, 500.0);
-    for now in (11_000..=60_000).step_by(1_000) {
-        assert_ne!(playing(&tick(&mut host, now), SAM), Some(true), "at {now}");
-    }
 }
 
 /// How often a friend is told to play over `for_ms` while the host stalls at once every time

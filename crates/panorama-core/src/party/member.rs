@@ -220,7 +220,7 @@ struct Opener {
 }
 
 /// What [`Opener::due`] decided.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 enum Due {
     Load(PartyMedia),
     /// Media came back to what the player was last handed, so nothing loads.
