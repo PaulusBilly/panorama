@@ -169,9 +169,6 @@ struct Friend {
     offered: Option<(u64, u32)>,
     /// The last load its session handed on, as (when, media).
     last_load: Option<(i64, u32)>,
-    /// Sent back to the copy it has open while the one between was still waiting to load: the
-    /// session then never asks for a reopen (see the ignored case in `found`).
-    stranded: bool,
 }
 
 struct Sim {
@@ -206,8 +203,6 @@ struct Sim {
     was_paused: bool,
     /// When the latest seek or play was asked for, until something else can release the party.
     asked: Option<i64>,
-    /// Holds the party to what the ignored cases in `found` show it does not do yet.
-    strict: bool,
 }
 
 fn numbered(number: u32) -> PartyMedia {
@@ -264,7 +259,6 @@ impl Sim {
                     told: None,
                     offered: None,
                     last_load: None,
-                    stranded: false,
                 })
                 .collect(),
             media: 0,
@@ -290,7 +284,6 @@ impl Sim {
             roster_sent: BTreeMap::new(),
             was_paused: false,
             asked: None,
-            strict: false,
         };
         for index in 0..friends.len() {
             sim.join(index);
@@ -448,11 +441,8 @@ impl Sim {
             );
             if self.wait {
                 let told = self.host_reports.0.map(|report| report.0);
-                // Play from paused waits for a host that loads or buffers, not yet for one
-                // whose player failed: the buffer grace catches that a moment later.
-                let known = !self.strict && self.was_paused && told == Some(MemberState::Failed);
                 assert!(
-                    known || !told.is_some_and(stands_still),
+                    !told.is_some_and(stands_still),
                     "the party plays while its host is {told:?}"
                 );
             }
@@ -488,7 +478,7 @@ impl Sim {
             return;
         }
         for (index, friend) in self.friends.iter().enumerate() {
-            if friend.conn.is_none() || friend.away.is_some() || friend.apart || friend.stranded {
+            if friend.conn.is_none() || friend.away.is_some() || friend.apart {
                 continue;
             }
             let wanted = playback.anchor_position + f64::from(friend.offset) / 1_000.0;
@@ -541,7 +531,6 @@ impl Sim {
                         "F{index} loaded older media"
                     );
                     friend.last_load = Some((now, number));
-                    friend.stranded = false;
                     friend.loaded = Some(number);
                     friend.offset = 0;
                     if friend.away.is_some() {
@@ -555,7 +544,7 @@ impl Sim {
                 }
                 MemberOutput::Stop => {
                     (friend.looking, friend.loaded) = (None, None);
-                    (friend.last_load, friend.stranded) = (None, false);
+                    friend.last_load = None;
                     friend.player.file = None;
                 }
                 command @ (MemberOutput::Seek(_)
@@ -593,7 +582,7 @@ impl Sim {
         friend.session = MemberSession::new(format!("F{index}"), secret());
         friend.apart = true;
         (friend.away, friend.told) = (None, None);
-        (friend.offered, friend.last_load, friend.stranded) = (None, None, false);
+        (friend.offered, friend.last_load) = (None, None);
         (friend.looking, friend.reports) = (None, Reports::default());
         friend.heard.clear();
         self.host(HostInput::Connected { conn });
@@ -857,11 +846,6 @@ impl Sim {
                     let friend = &mut self.friends[index];
                     let number = numbered_as(media);
                     if friend.offered.is_none_or(|(held, _)| *revision >= held) {
-                        // Back to the copy loaded last, with another still waiting its turn.
-                        friend.stranded |= friend.last_load.is_some_and(|(_, last)| {
-                            last == number
-                                && friend.offered.is_some_and(|(_, media)| media != number)
-                        });
                         friend.offered = Some((*revision, number));
                     }
                 }
@@ -978,7 +962,7 @@ impl Sim {
         let party = self.playback.expected_at(self.now);
         assert!((self.host_player.position - party).abs() < 1.0);
         for (index, friend) in self.friends.iter().enumerate() {
-            if friend.conn.is_none() || friend.away.is_some() || (friend.stranded && !self.strict) {
+            if friend.conn.is_none() || friend.away.is_some() {
                 continue;
             }
             assert_eq!(friend.player.file, Some(self.media), "F{index}");
@@ -1178,26 +1162,14 @@ mod found {
     const QUICK: (i64, i64, i64) = (0, 200, 100);
     const FAR: (i64, i64, i64) = (200, 200, 100);
 
-    fn play_out_strictly(friends: &[(i64, i64, i64)], ops: Vec<Op>) {
-        let mut sim = Sim::new(friends);
-        sim.strict = true;
-        for op in ops {
-            sim.act(op);
-            sim.run(STEP);
-        }
-        sim.settles();
-    }
-
     #[test]
-    #[ignore = "fails at HEAD: Play from paused starts while the host's player has just failed"]
     fn play_does_not_start_while_the_hosts_player_has_failed() {
-        play_out_strictly(&[QUICK], vec![Wait(900), Pause, HostFails(500), Play]);
+        play_out(&[QUICK], vec![Wait(900), Pause, HostFails(500), Play]);
     }
 
     #[test]
-    #[ignore = "fails at HEAD: back to the loaded copy inside the load throttle never reopens it"]
     fn a_friend_sent_back_to_the_copy_it_has_open_stays_with_the_party() {
-        play_out_strictly(
+        play_out(
             &[QUICK],
             vec![Wait(10_000), Source, Wait(1_500), Source, SourceBack],
         );

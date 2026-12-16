@@ -1037,10 +1037,14 @@ impl HostSession {
     }
 
     fn apply(&mut self, now: i64, action: Action, by: String, out: &mut Vec<HostOutput>) {
-        // Still opening or filling its cache: resuming now would only stop again for them.
-        let unready = std::iter::once(&self.host).chain(self.joined()).any(|p| {
-            p.aside.is_none() && matches!(p.state, MemberState::Loading | MemberState::Buffering)
-        });
+        // Still opening or filling its cache: resuming now would only stop again for them. A
+        // host whose player failed has no picture to play either; a failed friend does not
+        // hold the rest.
+        let unready = self.host.state == MemberState::Failed
+            || std::iter::once(&self.host).chain(self.joined()).any(|p| {
+                p.aside.is_none()
+                    && matches!(p.state, MemberState::Loading | MemberState::Buffering)
+            });
         let Some(showing) = &mut self.showing else {
             return;
         };
