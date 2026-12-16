@@ -1046,6 +1046,8 @@ proptest! {
         ..ProptestConfig::default()
     })]
 
+    /// The sim's checks on the way guard holds, message order and the load and roster throttles
+    /// (21e562581, 1ff8d3bf2, 7c2c62b33, 69224dd46, fa571d052).
     #[test]
     fn any_sequence_ends_with_everyone_in_step(
         friends in friends(),
