@@ -253,7 +253,7 @@ fn insert(response: &mut Response<Body>, name: header::HeaderName, value: String
     }
 }
 
-pub(super) fn client_range(value: Option<&str>, size: u64) -> Result<(u64, u64, bool), ()> {
+pub(crate) fn client_range(value: Option<&str>, size: u64) -> Result<(u64, u64, bool), ()> {
     let Some(value) = value.and_then(|value| value.strip_prefix("bytes=")) else {
         return Ok((0, size, false));
     };
