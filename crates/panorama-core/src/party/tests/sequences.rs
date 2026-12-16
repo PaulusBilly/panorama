@@ -1055,6 +1055,23 @@ proptest! {
         ..ProptestConfig::default()
     })]
 
+    /// Guards the party playing on past a host that has stalled more often than a friend may
+    /// hold it (21e562581, b41fed64a).
+    #[test]
+    fn the_party_waits_for_its_host_however_often_it_stalls(
+        friends in friends(),
+        stalls in proptest::collection::vec((2_000i64..45_000, 500i64..40_000, any::<bool>()), 4..8),
+    ) {
+        let mut sim = Sim::new(&friends);
+        sim.run(30_000);
+        for (ms, gap, failed) in stalls {
+            sim.act(if failed { Op::HostFails(ms) } else { Op::StallHost(ms) });
+            // Every step holds the sim to its host: no play while it stands still.
+            sim.run(ms + gap);
+        }
+        sim.settles();
+    }
+
     /// Guards the reload a track switch causes from pausing everyone, without letting it hide
     /// a stall that goes on (1bb3204f9, 6878e2e1f).
     #[test]
