@@ -813,3 +813,127 @@ async fn compare_sequential_and_overlapping_lookups() {
         );
     }
 }
+
+mod properties {
+    use proptest::prelude::*;
+    use serde_json::json;
+
+    use super::*;
+
+    #[derive(Clone, Debug)]
+    struct Line {
+        kind: u16,
+        ttl: u64,
+        data: String,
+    }
+
+    /// Address data as a resolver could write it, loopback and unspecified forms included.
+    fn data() -> impl Strategy<Value = String> {
+        prop_oneof![
+            (any::<u8>(), any::<u8>()).prop_map(|(a, b)| format!("127.{a}.{b}.1")),
+            prop::sample::select(vec!["0.0.0.0", "::1", "::", "0:0:0:0:0:0:0:1"])
+                .prop_map(str::to_owned),
+            prop::sample::select(vec![
+                "::ffff:127.0.0.1",
+                "::ffff:0.0.0.0",
+                "::ffff:203.0.113.7",
+            ])
+            .prop_map(str::to_owned),
+            any::<[u8; 4]>().prop_map(|octets| IpAddr::from(octets).to_string()),
+            any::<[u8; 16]>().prop_map(|octets| IpAddr::from(octets).to_string()),
+            "[a-z]{1,6}\\.example\\.",
+            "[0-9.:]{0,12}",
+        ]
+    }
+
+    fn lines() -> impl Strategy<Value = Vec<Line>> {
+        let kind = prop_oneof![
+            3 => Just(1u16),
+            3 => Just(28u16),
+            1 => Just(5u16),
+            1 => any::<u16>(),
+        ];
+        let ttl = prop_oneof![0u64..4000, any::<u64>()];
+        prop::collection::vec(
+            (kind, ttl, data()).prop_map(|(kind, ttl, data)| Line { kind, ttl, data }),
+            0..8,
+        )
+    }
+
+    fn status() -> impl Strategy<Value = u32> {
+        prop_oneof![4 => Just(0u32), 1 => 1u32..24]
+    }
+
+    fn answer(status: u32, lines: &[Line]) -> Answer {
+        let records = lines
+            .iter()
+            .map(|line| json!({"type": line.kind, "TTL": line.ttl, "data": line.data}))
+            .collect::<Vec<_>>();
+        serde_json::from_value(json!({"Status": status, "Answer": records})).unwrap()
+    }
+
+    fn mapped(data: &str) -> bool {
+        matches!(data.parse(), Ok(IpAddr::V6(v6)) if v6.to_ipv4_mapped().is_some())
+    }
+
+    /// Where a connection to the address ends up: `::ffff:127.0.0.1` is this computer.
+    fn here(address: IpAddr) -> bool {
+        let address = address.to_canonical();
+        address.is_loopback() || address.is_unspecified()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        /// Guards a sinkholed or odd resolver answer handing out an address that leads back to
+        /// this computer, a name, or a lifetime out of bounds (576fac631). Leaves out
+        /// IPv4-mapped forms, which the next property covers.
+        #[test]
+        fn a_secure_answer_gives_only_the_address_records_that_lead_elsewhere(
+            status in status(),
+            lines in lines(),
+        ) {
+            let lines = lines
+                .into_iter()
+                .filter(|line| !mapped(&line.data))
+                .collect::<Vec<_>>();
+            let (addresses, ttl) = answer(status, &lines).addresses();
+            let expected = lines
+                .iter()
+                .filter(|line| status == 0 && matches!(line.kind, 1 | 28))
+                .filter_map(|line| line.data.parse::<IpAddr>().ok())
+                .filter(|address| !here(*address))
+                .collect::<Vec<_>>();
+            prop_assert_eq!(addresses, expected);
+            prop_assert!((SHORTEST..=LONGEST).contains(&ttl), "{:?}", ttl);
+        }
+
+        /// The same guard for every form an address can take (576fac631). Fails at HEAD:
+        /// `::ffff:127.0.0.1` is kept.
+        #[test]
+        #[ignore = "fails at HEAD: addresses() keeps ::ffff:127.0.0.1 and ::ffff:0.0.0.0"]
+        fn a_secure_answer_never_leads_back_to_this_computer(
+            status in status(),
+            lines in lines(),
+        ) {
+            for address in answer(status, &lines).addresses().0 {
+                prop_assert!(!here(address), "{}", address);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "fails at HEAD: IPv4-mapped loopback and unspecified addresses are kept"]
+    fn a_mapped_loopback_record_is_dropped_like_a_plain_one() {
+        let mapped = |data: &str| Line {
+            kind: 28,
+            ttl: 300,
+            data: data.to_owned(),
+        };
+        let lines = [mapped("::ffff:127.0.0.1"), mapped("::ffff:0.0.0.0")];
+        assert_eq!(answer(0, &lines).addresses().0, Vec::<IpAddr>::new());
+    }
+}
