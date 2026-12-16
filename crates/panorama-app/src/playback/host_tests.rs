@@ -419,6 +419,9 @@ async fn only_a_play_that_ran_out_of_sources_is_sent_as_an_error() {
 #[path = "host_regression_tests.rs"]
 mod regression;
 
+#[path = "host_property_tests.rs"]
+mod property;
+
 #[path = "host_torrent_tests.rs"]
 mod torrent;
 
