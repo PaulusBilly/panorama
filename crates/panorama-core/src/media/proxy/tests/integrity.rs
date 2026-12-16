@@ -177,12 +177,11 @@ fn client_range_contract_includes_suffix_invalid_and_unsatisfiable_ranges() {
     );
     // Not a valid range, so ignored: the whole file without a 206 (RFC 9110 14.2).
     assert_eq!(server::client_range(Some("bytes=-"), 10), Ok((0, 9, false)));
-    assert_eq!(server::client_range(Some("bytes=5-2"), 10), Ok((0, 9, false)));
-    for value in [
-        "bytes=-0",
-        "bytes=10-",
-        "bytes=9007199254740992-",
-    ] {
+    assert_eq!(
+        server::client_range(Some("bytes=5-2"), 10),
+        Ok((0, 9, false))
+    );
+    for value in ["bytes=-0", "bytes=10-", "bytes=9007199254740992-"] {
         assert!(server::client_range(Some(value), 10).is_err());
     }
 }
