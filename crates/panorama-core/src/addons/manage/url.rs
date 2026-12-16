@@ -66,15 +66,8 @@ impl AddonUrl {
 
 pub(crate) fn forbidden_host(url: &Url) -> bool {
     match url.host() {
-        Some(Host::Ipv4(ip)) => ip.is_loopback() || ip.is_link_local() || ip.is_unspecified(),
-        Some(Host::Ipv6(ip)) => {
-            ip.is_loopback()
-                || ip.is_unicast_link_local()
-                || ip.is_unspecified()
-                || ip
-                    .to_ipv4_mapped()
-                    .is_some_and(|ip| ip.is_loopback() || ip.is_link_local() || ip.is_unspecified())
-        }
+        Some(Host::Ipv4(ip)) => crate::destination::forbidden_address(ip.into()),
+        Some(Host::Ipv6(ip)) => crate::destination::forbidden_address(ip.into()),
         Some(Host::Domain(_)) => false,
         None => true,
     }

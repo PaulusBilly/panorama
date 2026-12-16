@@ -872,10 +872,6 @@ mod properties {
         serde_json::from_value(json!({"Status": status, "Answer": records})).unwrap()
     }
 
-    fn mapped(data: &str) -> bool {
-        matches!(data.parse(), Ok(IpAddr::V6(v6)) if v6.to_ipv4_mapped().is_some())
-    }
-
     /// Where a connection to the address ends up: `::ffff:127.0.0.1` is this computer.
     fn here(address: IpAddr) -> bool {
         let address = address.to_canonical();
@@ -889,32 +885,26 @@ mod properties {
         })]
 
         /// Guards a sinkholed or odd resolver answer handing out an address that leads back to
-        /// this computer, a name, or a lifetime out of bounds (576fac631). Leaves out
-        /// IPv4-mapped forms, which the next property covers.
+        /// this computer or its link, a name, or a lifetime out of bounds (576fac631).
         #[test]
         fn a_secure_answer_gives_only_the_address_records_that_lead_elsewhere(
             status in status(),
             lines in lines(),
         ) {
-            let lines = lines
-                .into_iter()
-                .filter(|line| !mapped(&line.data))
-                .collect::<Vec<_>>();
             let (addresses, ttl) = answer(status, &lines).addresses();
             let expected = lines
                 .iter()
                 .filter(|line| status == 0 && matches!(line.kind, 1 | 28))
                 .filter_map(|line| line.data.parse::<IpAddr>().ok())
-                .filter(|address| !here(*address))
+                .filter(|address| !crate::destination::forbidden_address(*address))
                 .collect::<Vec<_>>();
             prop_assert_eq!(addresses, expected);
             prop_assert!((SHORTEST..=LONGEST).contains(&ttl), "{:?}", ttl);
         }
 
-        /// The same guard for every form an address can take (576fac631). Fails at HEAD:
-        /// `::ffff:127.0.0.1` is kept.
+        /// The same guard for every form an address can take (576fac631), as
+        /// `::ffff:127.0.0.1` was once kept.
         #[test]
-        #[ignore = "fails at HEAD: addresses() keeps ::ffff:127.0.0.1 and ::ffff:0.0.0.0"]
         fn a_secure_answer_never_leads_back_to_this_computer(
             status in status(),
             lines in lines(),
@@ -926,7 +916,6 @@ mod properties {
     }
 
     #[test]
-    #[ignore = "fails at HEAD: IPv4-mapped loopback and unspecified addresses are kept"]
     fn a_mapped_loopback_record_is_dropped_like_a_plain_one() {
         let mapped = |data: &str| Line {
             kind: 28,
