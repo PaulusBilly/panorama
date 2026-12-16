@@ -959,9 +959,17 @@ mod properties {
     /// unrelated ids would almost never meet.
     fn pair() -> impl Strategy<Value = (Family, String, Family, String)> {
         let family = || prop::sample::select(FAMILIES.to_vec());
-        (family(), film_id(), family(), film_id(), 0u8..4, 0usize..5).prop_map(
+        (family(), film_id(), family(), film_id(), 0u8..4, 0usize..7).prop_map(
             |(f1, a, f2, other, how, prefix)| {
-                let prefix = ["awards|", "foreign|", "tmdb3|", "tmdbeps2|", "source|"][prefix];
+                let prefix = [
+                    "awards|",
+                    "foreign|",
+                    "tmdb3|",
+                    "tmdbeps2|",
+                    "source|",
+                    "series|",
+                    "series:",
+                ][prefix];
                 let b = match how {
                     0 => other,
                     1 => a.clone(),
