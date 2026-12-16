@@ -21,14 +21,16 @@ fn forbidden_v4(address: Ipv4Addr) -> bool {
     address.is_loopback() || address.octets()[0] == 0 || address.is_link_local()
 }
 
-/// The IPv4 address an IPv6 address carries: mapped (`::ffff:a.b.c.d`), compatible
-/// (`::a.b.c.d`), NAT64 (`64:ff9b::a.b.c.d`) or 6to4 (`2002:aabb:ccdd::`).
+/// The IPv4 address an IPv6 address carries: mapped (`::ffff:a.b.c.d`), translated
+/// (`::ffff:0:a.b.c.d`), compatible (`::a.b.c.d`), NAT64 (`64:ff9b::a.b.c.d`) or 6to4 (`2002:aabb:ccdd::`).
 fn embedded_v4(address: Ipv6Addr) -> Option<Ipv4Addr> {
     let segments = address.segments();
     let [.., high, low] = segments;
     let tail = Ipv4Addr::from((u32::from(high) << 16) | u32::from(low));
     match segments {
-        [0, 0, 0, 0, 0, 0xffff, ..] | [0, 0, 0, 0, 0, 0, ..] => Some(tail),
+        [0, 0, 0, 0, 0, 0xffff, ..] | [0, 0, 0, 0, 0xffff, 0, ..] | [0, 0, 0, 0, 0, 0, ..] => {
+            Some(tail)
+        }
         [0x64, 0xff9b, 0, 0, 0, 0, ..] => Some(tail),
         [0x2002, high, low, ..] => Some(Ipv4Addr::from((u32::from(high) << 16) | u32::from(low))),
         _ => None,
@@ -57,6 +59,8 @@ mod tests {
             "fe80::1",
             "::ffff:127.0.0.1",
             "::ffff:0.0.0.0",
+            "::ffff:0:127.0.0.1",
+            "::ffff:0:a9fe:a9fe",
             "::127.0.0.1",
             "::a9fe:a9fe",
             "64:ff9b::7f00:1",
@@ -80,6 +84,7 @@ mod tests {
             "fd12::1",
             "fec0::1",
             "::ffff:8.8.8.8",
+            "::ffff:0:8.8.8.8",
             "64:ff9b::808:808",
             "2002:808:808::",
         ] {
@@ -103,6 +108,7 @@ mod tests {
             let expected = forbidden_address(v4.into());
             for v6 in [
                 v4.to_ipv6_mapped(),
+                Ipv6Addr::new(0, 0, 0, 0, 0xffff, 0, high, low),
                 Ipv6Addr::new(0x64, 0xff9b, 0, 0, 0, 0, high, low),
                 Ipv6Addr::new(0x2002, high, low, 0, 0, 0, 0, 1),
             ] {
