@@ -413,6 +413,19 @@ player's source and track lists, the addon details source.
 | States | Rest: `input_border` edge. Hover: `ink_muted`. Focused: `ink`, for mouse and keyboard alike, since typing needs to show where the caret is. Error: `danger`, over every other state |
 | Caller owns | Width, placeholder, content type, aria label, what submit does |
 
+**`ui::badge(text)`**. A small fact beside content: a source's `4K` and `5.1`, an addon that
+is `Built in`. 18 high, `XS` horizontal padding, 1px `input_border` edge, `caption` text in
+`ink_muted`. Square, because full radius marks what can be pressed. Never coloured: a state
+with a colour is a `status`.
+
+**`ui::status`**. A state in a word, marked by an 8px dot: addon health, a friend who is ready.
+
+| | |
+| --- | --- |
+| `status(tone, word)` | Dot plus `body` word, `SM` apart. The word is `ink_muted`, or `ink` when the tone asks for attention |
+| `dot(tone)` | The dot alone, for a marker lane whose word sits elsewhere in the row |
+| Tones | `Neutral` (`ink_muted`: not checked yet), `Positive`, `Caution`, `Danger`. Colour never stands alone |
+
 **`ui::film_title(name)`**. The only source of capitals in the interface. Returns the title
 uppercased; style it with `display` (hero) or `title` (cards).
 
@@ -422,8 +435,6 @@ Specced here so they're built once. Each replaces the patterns listed against it
 
 | Component | Replaces | Spec |
 | --- | --- | --- |
-| `Badge` | Outlined HD, filled player chips, plain "Built in" | One style: `caption` `ink_muted` text, 1px `input_border` ring, full radius, `XS`/`SM` padding. Never coloured; status uses `Status` |
-| `Status` | Ad-hoc coloured text and dots ("Reachable", "Ready", addon trouble) | A dot or icon plus a word, in `positive`, `caution` or `danger` for the dot and `body` `ink_muted` for the word. Never colour alone |
 | `SectionHeader` | Overline caps labels ("AUDIO"), settings section titles | `heading` in `ink`, sentence case, `XL` above, `MD` below; optional `body` `ink_muted` line under it |
 | `Menu` | Account, join and catalog menus | `surface`, `menu_shadow`, rows of `label` text at `MD`/`LG` padding with `hover` wash, `selected` wash plus a check for the current choice. Esc closes and returns focus. Only one open at a time, and it closes any hover card |
 | `EmptyState` | Search's table-row empty state, ad-hoc empty lines | One `body` `ink_muted` sentence plus the next action as a `glass` button, aligned to the column's leading edge |
@@ -440,10 +451,10 @@ counts its violations outside `theme/` against a **ceiling** checked into the te
 | Rule | What it flags | Ceiling |
 | --- | --- | --- |
 | Raw palette in a screen | `palette::` outside `theme/` and `ui/` | 0 |
-| Raw text size | `text_size(px(..))` | 34 |
+| Raw text size | `text_size(px(..))` | 33 |
 | Local type style | `TypeStyle {` outside `theme/typography.rs` | 11 |
 | Colour literal | `hex(0x`, `rgb(0x`, `rgba(0x`, `oklch(`, `hsla(`, `black()`, `white()` | 3 |
-| Raw spacing | `px(..)` passed to padding, margin or gap | 221 |
+| Raw spacing | `px(..)` passed to padding, margin or gap | 220 |
 | Custom radius | `rounded(px(..))` | 0 |
 | Title case | `title_case(` | 0 |
 | Uppercase on screen | `.child(..to_uppercase()..)`; only `ui::film_title` sets capitals | 0 |
@@ -504,17 +515,18 @@ Done:
   panel inset moved from 20 to `space::LG`.
 - `ui::field` replaced four input looks: login's and join's underlines, the addon box and the
   TorBox key's library default. Errors sit under the field in `body` `danger`.
+- `ui::badge` replaced the 11px quality badges and the plain "Built in"; `ui::status` replaced
+  addon health's dot and coloured word and the party's 7px markers.
 
 Still to do, screen by screen:
 
 | Today | Becomes |
 | --- | --- |
 | Off-scale spacing (20, 6, 10, 28, 18, 14) | The nearest step, chosen per screen by eye |
-| 34 raw `text_size(px(..))`, mostly in the player | A type role |
+| 33 raw `text_size(px(..))`, mostly in the player | A type role |
 | 11 local `TypeStyle`s (party lobby, update dialog, person, hero) | The nearest role, or a new row in the type table |
 | Hero `title_style` (3.2% of width, 32 up) beside `display` (5%, 36–52) | One display rule |
 | Sidebar: an open popup's trigger (glass) looks like the current page (`selected`) | Open trigger keeps its glyph `ink` with no fill, or the current page gets a stronger mark |
-| Three badge styles | `ui::Badge` |
 | Lobby source rows sit `MD` in from the list's own labels | Rows and labels share one leading edge |
 | Player "choose a copy" screen: square buttons, white fill and outline | `Button` pills; one primary |
 | Player panels inset 20 in 27 places | One panel inset token |

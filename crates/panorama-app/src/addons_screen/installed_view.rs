@@ -6,6 +6,7 @@ use super::{
     widgets::{View, logo, panel, section_title, spinner, tnum},
 };
 use crate::theme::space;
+use crate::ui;
 use crate::{
     a11y,
     alert_row::AlertRow,
@@ -240,28 +241,17 @@ impl Addons {
                 ("Not checked", false)
             }
         });
-        let dot = if trouble {
-            theme.danger
+        let tone = if trouble {
+            ui::status::Tone::Danger
         } else if health.is_some() {
-            theme.positive
+            ui::status::Tone::Positive
         } else {
-            theme.ink_muted
+            ui::status::Tone::Neutral
         };
-        let status = div()
+        let status = ui::status::status(tone, text)
             .id(("row-health", index))
             .flex_none()
-            .w(px(132.))
-            .flex()
-            .items_center()
-            .gap(space::SM)
-            .label()
-            .text_color(if trouble {
-                theme.danger
-            } else {
-                theme.ink.opacity(0.82)
-            })
-            .child(div().size(px(8.)).rounded_full().bg(dot))
-            .child(text);
+            .w(px(132.));
         if let RowPending::Error(error) = row.pending {
             column = column.child(
                 div()
@@ -416,7 +406,7 @@ impl Addons {
                     );
                 }
                 if row.protected {
-                    strip.child(div().label().text_color(theme.ink_muted).child("Built in"))
+                    strip.child(ui::badge::badge("Built in"))
                 } else {
                     let focus = self.handle(Slot::Remove(key.clone()), cx);
                     let remove = div()

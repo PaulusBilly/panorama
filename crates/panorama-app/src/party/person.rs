@@ -5,6 +5,7 @@ use crate::theme::{
     Theme,
     typography::{LABEL, TypeStyle},
 };
+use crate::ui;
 use gpui::{Animation, AnimationExt, AnyElement, Div, Transformation, div, prelude::*, px, svg};
 use panorama_core::party::{Aside, MemberState, Problem};
 use std::time::Duration;
@@ -107,8 +108,8 @@ pub fn row(row: &RosterRow, view: &PartyView, playing: bool, theme: Theme, reduc
         .flat_map(char::to_uppercase)
         .collect();
     let marker = match status.marker {
-        Marker::On => dot(theme.positive).into_any_element(),
-        Marker::Still => dot(theme.ink_muted).into_any_element(),
+        Marker::On => ui::status::dot(ui::status::Tone::Positive).into_any_element(),
+        Marker::Still => ui::status::dot(ui::status::Tone::Neutral).into_any_element(),
         Marker::Ring => div()
             .size(px(7.0))
             .rounded_full()
@@ -209,10 +210,6 @@ pub fn row(row: &RosterRow, view: &PartyView, playing: bool, theme: Theme, reduc
                 )
                 .child(status.label),
         )
-}
-
-fn dot(color: gpui::Rgba) -> Div {
-    div().size(px(7.0)).rounded_full().bg(color)
 }
 
 pub fn spinner(id: u32, theme: Theme, reduced: bool) -> AnyElement {

@@ -197,7 +197,7 @@ pub fn fields(film: &FilmDetails, quality: SourceQuality, instant: bool, theme: 
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .children(quality.badges(theme.ink_muted)),
+                    .children(quality.badges()),
                 theme,
             );
             if instant {

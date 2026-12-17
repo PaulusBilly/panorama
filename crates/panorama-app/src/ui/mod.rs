@@ -2,12 +2,14 @@
 //! wants (`progress::card_edge(0.4)`) and never how it looks. Components may read
 //! `theme::palette`; screens may not. See crates/panorama-app/DESIGN.md.
 pub mod arrow;
+pub mod badge;
 pub mod choice_row;
 pub mod field;
 pub mod film_title;
 pub mod progress;
 pub mod segmented;
 pub mod setting_row;
+pub mod status;
 pub mod switch;
 
 pub use film_title::film_title;

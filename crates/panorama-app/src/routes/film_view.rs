@@ -31,7 +31,7 @@ const SYNOPSIS_WIDTH: f32 = 620.0;
 const REVEAL_LIMIT: Duration = Duration::from_secs(4);
 /// A text title wraps here. On wide windows it has its own row, so it never moves the synopsis.
 const TITLE_WIDTH: f32 = 560.0;
-use film_display::BADGE;
+use crate::ui::badge::HEIGHT as BADGE;
 /// The clock glyph's disc is 20 of the icon's 24 units, so the icon is drawn this much larger.
 const CLOCK_INSET: f32 = 24.0 / 20.0;
 
@@ -113,7 +113,7 @@ impl Film {
                 ("kern".into(), 1),
             ])));
         let mut any = false;
-        for badge in quality.badges(theme.ink_muted) {
+        for badge in quality.badges() {
             any = true;
             facts = facts.child(badge);
         }
