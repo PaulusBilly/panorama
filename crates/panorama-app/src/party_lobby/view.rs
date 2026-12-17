@@ -760,6 +760,8 @@ impl PartyLobby {
             choice.selected,
             enabled,
         )
+        // Text on the list's own leading edge; the wash reaches past it.
+        .mx(-space::MD)
         .px(space::MD)
         .when(choice.disabled, |row| row.opacity(0.5))
         .when(enabled, |row| {

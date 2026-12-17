@@ -511,6 +511,8 @@ Done:
 - Settings' controls hover by their surface, not by fading to 80%: glass pills step up to
   `glass_hover`, steppers on their track take the `hover` wash, swatches gain an
   `input_border` edge, and the switch, segments and a selected choice keep their own state.
+- Lobby source rows pull out by their own padding (`mx(-MD)`), so their text shares the list
+  labels' leading edge and the wash reaches past it.
 - Accent decoration removed: card preview values are `ink`, its quality badges `ink_muted`, the
   update dot `ink`, the addon source radio `selected_solid`, the focused addon field `ink` (rest
   edge `input_border`).
@@ -539,4 +541,3 @@ Still to do, screen by screen:
 | Today | Becomes |
 | --- | --- |
 | Off-scale spacing (20, 6, 10, 28, 18, 14) | The nearest step, chosen per screen by eye |
-| Lobby source rows sit `MD` in from the list's own labels | Rows and labels share one leading edge |
