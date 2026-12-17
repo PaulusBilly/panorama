@@ -1,5 +1,6 @@
 use super::*;
 use crate::theme::space;
+use crate::ui;
 use crate::{
     addons_screen::model::{CatalogGroup, NAME_CAP, display_text},
     assets::Weighted,
@@ -179,7 +180,6 @@ impl Home {
         view: ViewSettings,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        let theme = view.theme;
         let scale = if view.reduced {
             1.0
         } else {
@@ -192,7 +192,7 @@ impl Home {
         };
         let flat = flatten(groups);
         let count = flat.len();
-        let mut panel = div()
+        let mut panel = ui::menu::panel()
             .id("catalog-menu")
             .role(gpui::Role::Menu)
             .aria_label("Catalogs")
@@ -202,11 +202,7 @@ impl Home {
             .w(px(320.0 * scale))
             .max_h(px(420.0))
             .overflow_y_scroll()
-            .bg(theme.canvas)
-            .text_color(theme.ink)
             .opacity(progress)
-            .occlude()
-            .shadow(crate::theme::elevation::menu_shadow(theme))
             .track_focus(&self.switcher.menu)
             .on_mouse_down_out(cx.listener(|home, _, _, cx| {
                 home.switcher.set_open(false);
@@ -230,56 +226,27 @@ impl Home {
             }));
         let mut index = 0;
         for group in groups {
-            panel = panel.child(
-                div()
-                    .caption()
-                    .text_color(theme.ink_muted)
-                    .px(space::LG)
-                    .pt(space::MD)
-                    .pb(space::XS)
-                    .truncate()
-                    .child(group.addon.clone()),
-            );
+            panel = panel.child(ui::menu::group(group.addon.clone()));
             for catalog in &group.catalogs {
                 let chosen = is_current(catalog);
                 let active = self.switcher.active == index && index < count;
                 let target = catalog.clone();
                 let label = display_text(&catalog.name, NAME_CAP);
-                panel = panel.child(
-                    div()
-                        .id(("catalog-option", index))
-                        .role(gpui::Role::MenuItem)
-                        .aria_label(label.clone())
-                        .min_h(px(40.0))
-                        .px(space::LG)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(space::MD)
-                        .label()
-                        .cursor_pointer()
-                        .bg(if chosen {
-                            theme.selected
-                        } else if active {
-                            theme.hover
-                        } else {
-                            theme.canvas.opacity(0.0)
-                        })
-                        .hover(|style| style.bg(if chosen { theme.selected } else { theme.hover }))
-                        .on_click(cx.listener(move |home, _, window, cx| {
-                            home.pick(target.clone(), window, cx)
-                        }))
-                        .child(div().min_w_0().truncate().child(label))
-                        .when(chosen, |row| {
-                            row.child(
-                                svg()
-                                    .path("check.svg")
-                                    .size(px(16.0))
-                                    .flex_shrink_0()
-                                    .text_color(theme.ink),
-                            )
-                        }),
-                );
+                panel =
+                    panel.child(
+                        ui::menu::item(
+                            div()
+                                .id(("catalog-option", index))
+                                .role(gpui::Role::MenuItem)
+                                .aria_label(label.clone()),
+                            label,
+                            chosen,
+                            active,
+                        )
+                        .on_click(cx.listener(
+                            move |home, _, window, cx| home.pick(target.clone(), window, cx),
+                        )),
+                    );
                 index += 1;
             }
         }

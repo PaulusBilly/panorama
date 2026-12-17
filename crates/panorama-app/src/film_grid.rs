@@ -93,6 +93,10 @@ pub trait GridHost: Sized + 'static {
     );
     /// The pointer entered card `index`.
     fn hover_card(&mut self, _index: usize, _window: &Window, _cx: &mut Context<Self>) {}
+    /// A menu is open, so hovering a card opens no preview over it.
+    fn previews_blocked(&self) -> bool {
+        false
+    }
     fn open_film(&mut self, film: FilmDetails, window: &mut Window, cx: &mut Context<Self>);
     /// Open from a clicked preview, for hosts that can hold still while its artwork grows.
     fn zoom_film(

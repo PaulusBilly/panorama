@@ -126,8 +126,7 @@ impl AccountMenu {
         };
         let entry = entry(matches!(account, Account::SignedIn(_)));
         let label = entry.label();
-        let shadow = crate::theme::elevation::menu_shadow(theme);
-        div()
+        crate::ui::menu::panel()
             .id("account-menu")
             .role(gpui::Role::Menu)
             .aria_label("Account")
@@ -135,12 +134,7 @@ impl AccountMenu {
             .left(px(SIDEBAR_WIDTH + 8.0))
             .bottom(viewport.height - anchor.bottom() - px(rise))
             .w(px(WIDTH))
-            .p(space::XS)
-            .bg(theme.surface)
-            .text_color(theme.ink)
             .opacity(progress)
-            .occlude()
-            .shadow(shadow)
             .when_some(email, |menu, email| {
                 menu.child(
                     div()
@@ -160,30 +154,25 @@ impl AccountMenu {
                 )
             })
             .child(focus_ring(
-                div()
-                    .id(("account-entry", entry as usize))
-                    .w_full()
-                    .min_h(px(40.0))
-                    .px(space::MD)
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover))
-                    .role(gpui::Role::MenuItem)
-                    .aria_label(label)
-                    .on_click(cx.listener(move |shell, _, window, cx| {
-                        shell.menu.set_open(false);
-                        match entry {
-                            MenuEntry::LogOut => {
-                                shell.state.update(cx, |state, cx| state.sign_out(cx));
-                                shell.sidebar.account.focus(window, cx);
-                            }
-                            MenuEntry::LogIn => shell.open_login(window, cx),
+                crate::ui::menu::item(
+                    div().id(("account-entry", entry as usize)).w_full(),
+                    label,
+                    false,
+                    false,
+                )
+                .role(gpui::Role::MenuItem)
+                .aria_label(label)
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    shell.menu.set_open(false);
+                    match entry {
+                        MenuEntry::LogOut => {
+                            shell.state.update(cx, |state, cx| state.sign_out(cx));
+                            shell.sidebar.account.focus(window, cx);
                         }
-                        cx.notify();
-                    }))
-                    .child(div().label().child(label)),
+                        MenuEntry::LogIn => shell.open_login(window, cx),
+                    }
+                    cx.notify();
+                })),
                 &self.focus,
                 theme,
                 self.open,

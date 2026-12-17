@@ -426,6 +426,16 @@ with a colour is a `status`.
 | `dot(tone)` | The dot alone, for a marker lane whose word sits elsewhere in the row |
 | Tones | `Neutral` (`ink_muted`: not checked yet), `Positive`, `Caution`, `Danger`. Colour never stands alone |
 
+**`ui::menu`**. A list of choices above the page: the account menu and the catalog menu.
+
+| | |
+| --- | --- |
+| `panel()` | `surface` fill, `menu_shadow`, `XS` inset so row washes never touch its edge |
+| `group(name)` | `caption` `ink_muted` name over the rows it heads, `MD` in |
+| `item(el, label, selected, active)` | At least 40 high, `MD` padding, `label` text. `hover` wash on hover and on the arrow-key row; the current choice gets the `selected` wash and a check in a fixed trailing lane |
+| Caller owns | Position, open and close, focus, Esc (closes and returns focus), arrow keys, what a row does |
+| Rules | Only one menu open at a time. While the catalog menu is open, film cards open no preview over it |
+
 **`ui::film_title(name)`**. The only source of capitals in the interface. Returns the title
 uppercased; style it with `display` (hero) or `title` (cards).
 
@@ -436,7 +446,6 @@ Specced here so they're built once. Each replaces the patterns listed against it
 | Component | Replaces | Spec |
 | --- | --- | --- |
 | `SectionHeader` | Overline caps labels ("AUDIO"), settings section titles | `heading` in `ink`, sentence case, `XL` above, `MD` below; optional `body` `ink_muted` line under it |
-| `Menu` | Account, join and catalog menus | `surface`, `menu_shadow`, rows of `label` text at `MD`/`LG` padding with `hover` wash, `selected` wash plus a check for the current choice. Esc closes and returns focus. Only one open at a time, and it closes any hover card |
 | `EmptyState` | Search's table-row empty state, ad-hoc empty lines | One `body` `ink_muted` sentence plus the next action as a `glass` button, aligned to the column's leading edge |
 
 ## Enforcement
@@ -514,8 +523,11 @@ Done:
   `input_border` edge, and the switch, segments and a selected choice keep their own state.
 - Lobby source rows pull out by their own padding (`mx(-MD)`), so their text shares the list
   labels' leading edge and the wash reaches past it.
+- `ui::menu` replaced the account and catalog menus' own panels and rows (the catalog menu was
+  `canvas` with `LG` rows; both are `surface` with `MD` rows now). Film cards open no preview
+  while the catalog menu is open.
 - Off-scale spacing literals snapped to the scale (`spacing-codemod.py --snap`): 20 and 18 to
-  `LG`, 6, 9 and 10 to `SM`, 14 to `MD`, 22 to 28 to `XL`, 3 and 5 to `XS`.
+  `LG`, 6, 9 and 10 to `SM`, 14 to `MD`, 22, 26 and 28 to `XL`, 3 and 5 to `XS`.
 - Accent decoration removed: card preview values are `ink`, its quality badges `ink_muted`, the
   update dot `ink`, the addon source radio `selected_solid`, the focused addon field `ink` (rest
   edge `input_border`).
