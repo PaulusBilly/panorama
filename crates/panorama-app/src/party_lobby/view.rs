@@ -639,20 +639,7 @@ impl PartyLobby {
             .bg(theme.canvas)
             .when_some(
                 current.as_ref().and_then(|c| c.quality.clone()),
-                |row, q| {
-                    row.child(
-                        LABEL
-                            .apply(div())
-                            .text_size(px(12.0))
-                            .line_height(relative(1.0))
-                            .px(px(7.0))
-                            .py(px(3.0))
-                            .border_1()
-                            .border_color(theme.rule)
-                            .flex_shrink_0()
-                            .child(q),
-                    )
-                },
+                |row, q| row.child(crate::ui::badge::badge(q)),
             )
             .child(
                 div()

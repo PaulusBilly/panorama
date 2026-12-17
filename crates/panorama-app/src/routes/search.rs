@@ -393,6 +393,7 @@ impl Render for Search {
                     .map(|input| gpui::Styled::h(input, px(size * 1.2)))
                     .flex_1()
                     .p_0()
+                    // design-system: the search field's text scales with the window.
                     .text_size(px(size))
                     .weight(FontWeight::MEDIUM)
                     .line_height(relative(1.2))

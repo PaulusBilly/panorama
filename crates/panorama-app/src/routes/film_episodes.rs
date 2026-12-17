@@ -3,7 +3,6 @@ use super::{
     credits::{heading, rail},
     *,
 };
-use crate::assets::Weighted;
 use crate::theme::space;
 use crate::{
     button::Icon,
@@ -17,7 +16,7 @@ use crate::{
     theme::{DURATION_STANDARD, EASE_EDITORIAL},
     transition::bezier,
 };
-use gpui::{Animation, AnimationExt, Div, FontWeight, div, prelude::*, px, relative, svg};
+use gpui::{Animation, AnimationExt, Div, div, prelude::*, px, relative, svg};
 use panorama_core::addons::{Episode, next_after, today};
 use std::{collections::HashSet, ops::Range};
 
@@ -487,18 +486,14 @@ impl Film {
             .text_color(theme.ink)
             .child(
                 div()
-                    .text_size(px(14.0))
-                    .weight(FontWeight::NORMAL)
-                    .line_height(relative(1.15))
+                    .body()
                     .text_color(theme.ink.opacity(0.82))
                     .truncate()
                     .child(eyebrow.clone()),
             )
             .child(
                 div()
-                    .text_size(px(22.0))
-                    .weight(FontWeight::MEDIUM)
-                    .line_height(relative(1.05))
+                    .title()
                     .mt(space::XXS)
                     .truncate()
                     .child(crate::ui::film_title(&episode.title)),

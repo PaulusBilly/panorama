@@ -137,16 +137,12 @@ impl Film {
         if any || self.sources_loading {
             column = column.child(facts.min_h(px(BADGE)).mt(px(GENRE_GAP)));
         }
-        let synopsis = PROSE
-            .apply(div())
-            .text_size(px(15.0))
-            .text_color(theme.ink)
-            .child(
-                meta.description
-                    .clone()
-                    .filter(|text| !text.trim().is_empty())
-                    .unwrap_or_else(|| "No synopsis is available for this film.".into()),
-            );
+        let synopsis = PROSE.apply(div()).text_color(theme.ink).child(
+            meta.description
+                .clone()
+                .filter(|text| !text.trim().is_empty())
+                .unwrap_or_else(|| "No synopsis is available for this film.".into()),
+        );
         if !split {
             column = column.child(synopsis.mt(px(20.0)));
             return self.finish_column(column, view, cx);

@@ -2,7 +2,7 @@
 use super::{PartyView, RosterRow};
 use crate::theme::space;
 use crate::theme::{
-    Theme,
+    Theme, Typography,
     typography::{LABEL, TypeStyle},
 };
 use crate::ui;
@@ -181,7 +181,7 @@ pub fn row(row: &RosterRow, view: &PartyView, playing: bool, theme: Theme, reduc
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(12.0))
+                .caption()
                 .child(initial),
         )
         .child(name)
@@ -248,7 +248,7 @@ pub fn outside(name: &str, theme: Theme) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(12.0))
+        .caption()
         .text_color(theme.ink.opacity(0.72))
         .child(initial)
 }

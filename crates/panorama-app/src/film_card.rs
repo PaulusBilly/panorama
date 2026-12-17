@@ -5,7 +5,7 @@ use crate::{
     hero,
     home_layout::{Grid, ViewSettings},
     image_cache::CachedImage,
-    theme::{Theme, focus_ring},
+    theme::{Theme, Typography, focus_ring},
     transition::bezier,
     zoom::CardArt,
 };
@@ -204,8 +204,7 @@ pub fn caption(film: &FilmDetails, note: Option<&str>, shown: f32, theme: Theme)
         .flex()
         .min_w_0()
         .gap(space::XS)
-        .text_size(px(12.0))
-        .line_height(relative(1.25))
+        .caption()
         .when_some(crate::series_directors::names(film), |row, names| {
             row.child(
                 div()
@@ -257,20 +256,11 @@ pub fn caption(film: &FilmDetails, note: Option<&str>, shown: f32, theme: Theme)
         .gap(space::XXS)
         .text_color(theme.ink)
         .when_some(note, |caption, note| {
-            caption.child(
-                div()
-                    .text_size(px(14.0))
-                    .weight(FontWeight::SEMIBOLD)
-                    .line_height(relative(1.15))
-                    .truncate()
-                    .child(note.to_string()),
-            )
+            caption.child(div().label().truncate().child(note.to_string()))
         })
         .child(
             div()
-                .text_size(px(22.0))
-                .weight(FontWeight::MEDIUM)
-                .line_height(relative(1.05))
+                .title()
                 .line_clamp(2)
                 .child(crate::ui::film_title(&film.name)),
         )

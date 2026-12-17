@@ -345,7 +345,6 @@ impl Film {
                 .child(
                     SUBHEADING
                         .apply(div())
-                        .text_size(px(15.0))
                         .text_color(theme.ink)
                         .line_clamp(2)
                         .child(person.name.clone()),

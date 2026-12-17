@@ -55,6 +55,7 @@ pub(crate) fn styled_cue(text: &str, look: &Appearance) -> Div {
         .rounded(px(look.radius))
         .bg(with_alpha(look.box_color, look.background_alpha))
         .text_color(with_alpha(look.text.0, look.text.1))
+        // design-system: the viewer's own subtitle size.
         .text_size(px(look.font_px))
         .weight(FontWeight(look.weight))
         .line_height(relative(look.line_height))

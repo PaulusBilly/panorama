@@ -37,11 +37,7 @@ pub fn spinner(size: f32, color: Rgba, view: View) -> Svg {
 }
 
 pub fn section_title(theme: Theme, text: &'static str) -> Div {
-    div()
-        .title()
-        .text_size(px(21.))
-        .text_color(theme.ink)
-        .child(text)
+    div().heading().text_color(theme.ink).child(text)
 }
 
 pub fn section(view: View, heading: &'static str, trailing: Option<String>) -> Div {

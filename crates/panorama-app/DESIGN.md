@@ -451,10 +451,10 @@ counts its violations outside `theme/` against a **ceiling** checked into the te
 | Rule | What it flags | Ceiling |
 | --- | --- | --- |
 | Raw palette in a screen | `palette::` outside `theme/` and `ui/` | 0 |
-| Raw text size | `text_size(px(..))` | 16 |
+| Raw text size | `text_size(px(..))` | 0 |
 | Local type style | `TypeStyle {` outside `theme/typography.rs` | 11 |
 | Colour literal | `hex(0x`, `rgb(0x`, `rgba(0x`, `oklch(`, `hsla(`, `black()`, `white()` | 3 |
-| Raw spacing | `px(..)` passed to padding, margin or gap | 193 |
+| Raw spacing | `px(..)` passed to padding, margin or gap | 191 |
 | Custom radius | `rounded(px(..))` | 0 |
 | Title case | `title_case(` | 0 |
 | Uppercase on screen | `.child(..to_uppercase()..)`; only `ui::film_title` sets capitals | 0 |
@@ -520,13 +520,16 @@ Done:
 - Player panels: one inset, `panel_widgets::INSET` (`LG`), in place of 20 in 22 places; every
   panel text is a role (`body` for rows and notes, `caption` for group names and hints). The
   "choose a copy", error and ended screens use `Button` pills with one primary.
+- No raw text size is left. Card titles are `title`, card credits `caption`, ticket fields
+  `caption` over `body` (its height is measured from those roles), the synopsis `prose`,
+  credited names `subheading`, addons section titles `heading`. The two exceptions are the
+  viewer's subtitle size and the search field, which scales with the window.
 
 Still to do, screen by screen:
 
 | Today | Becomes |
 | --- | --- |
 | Off-scale spacing (20, 6, 10, 28, 18, 14) | The nearest step, chosen per screen by eye |
-| 16 raw `text_size(px(..))` (cards, ticket, party, film pages) | A type role |
 | 11 local `TypeStyle`s (party lobby, update dialog, person, hero) | The nearest role, or a new row in the type table |
 | Hero `title_style` (3.2% of width, 32 up) beside `display` (5%, 36–52) | One display rule |
 | Sidebar: an open popup's trigger (glass) looks like the current page (`selected`) | Open trigger keeps its glyph `ink` with no fill, or the current page gets a stronger mark |

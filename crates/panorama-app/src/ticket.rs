@@ -1,21 +1,20 @@
 //! The hover preview's details, set like an admission ticket: labelled fields in two rows over
 //! the perforation, then the stub with Watch and the synopsis as its fine print.
 use crate::{
-    assets::Weighted,
     film_display::Quality,
     source_lookup::SourceLookup,
-    theme::{DURATION_DELIBERATE, Theme, Typography, motion::EASE_OUT},
+    theme::{DURATION_DELIBERATE, Theme, Typography, motion::EASE_OUT, typography},
     transition::bezier,
 };
-use gpui::{Animation, AnimationExt, AnyElement, Div, FontWeight, div, prelude::*, px, relative};
+use gpui::{Animation, AnimationExt, AnyElement, Div, div, prelude::*, px};
 use panorama_core::addons::FilmDetails;
 
-/// Field label: small capitals over each value.
-const LABEL_SIZE: f32 = 11.0;
-const LABEL_LINE: f32 = 1.4;
-/// Field value.
-const VALUE_SIZE: f32 = 15.0;
-const VALUE_LINE: f32 = 1.35;
+/// Field label over each value, and the value: the caption and body roles, whose sizes the
+/// heights below are measured from.
+const LABEL: typography::TypeStyle = typography::CAPTION;
+const VALUE: typography::TypeStyle = typography::BODY;
+/// One label line.
+const LABEL_HEIGHT: f32 = LABEL.size * LABEL.line_height;
 /// Space between a label and its value.
 const LABEL_GAP: f32 = 4.0;
 /// Space between the two rows of fields.
@@ -30,7 +29,7 @@ const COLUMN_GAP: f32 = 40.0;
 const QUALITY_WIDTH: f32 = 96.0;
 
 /// One value line.
-const VALUE_HEIGHT: f32 = VALUE_SIZE * VALUE_LINE;
+const VALUE_HEIGHT: f32 = VALUE.size * VALUE.line_height;
 
 /// The directors, one to a line: two at most, the second counting any more as `+N`.
 fn directors(film: &FilmDetails) -> Vec<String> {
@@ -45,13 +44,13 @@ fn directors(film: &FilmDetails) -> Vec<String> {
 
 /// Height of the first row: a label over as many lines as there are directors.
 fn first_row(film: &FilmDetails) -> f32 {
-    LABEL_SIZE * LABEL_LINE + LABEL_GAP + directors(film).len().max(1) as f32 * VALUE_HEIGHT
+    LABEL_HEIGHT + LABEL_GAP + directors(film).len().max(1) as f32 * VALUE_HEIGHT
 }
 
 /// Height of the fields block, from the artwork's bottom edge to the perforation. Known before
 /// text is laid out, as every value holds to its lines, so the perforation can be drawn with it.
 pub fn fields_height(film: &FilmDetails) -> f32 {
-    TOP + first_row(film) + ROW_GAP + LABEL_SIZE * LABEL_LINE + LABEL_GAP + VALUE_HEIGHT + BOTTOM
+    TOP + first_row(film) + ROW_GAP + LABEL_HEIGHT + LABEL_GAP + VALUE_HEIGHT + BOTTOM
 }
 
 /// What the source lookup has said about a film's best quality.
@@ -148,15 +147,14 @@ fn text(value: Option<String>, theme: Theme) -> Div {
         Some(value) => (value, theme.ink),
         None => ("—".to_owned(), theme.ink_muted),
     };
-    div()
-        .text_size(px(VALUE_SIZE))
-        .line_height(relative(VALUE_LINE))
+    VALUE
+        .apply(div())
         .text_color(ink)
         .whitespace_nowrap()
         .child(text)
 }
 
-/// One field: its label in small capitals over a single-line value.
+/// One field: its label over a single-line value.
 fn field(label: &str, value: Div, theme: Theme) -> Div {
     div()
         .min_w_0()
@@ -164,10 +162,8 @@ fn field(label: &str, value: Div, theme: Theme) -> Div {
         .flex_col()
         .gap(px(LABEL_GAP))
         .child(
-            div()
-                .text_size(px(LABEL_SIZE))
-                .line_height(relative(LABEL_LINE))
-                .weight(FontWeight::MEDIUM)
+            LABEL
+                .apply(div())
                 .text_color(theme.ink_muted)
                 .whitespace_nowrap()
                 .child(label.to_string()),
@@ -263,8 +259,6 @@ pub fn fine_print(film: &FilmDetails, theme: Theme) -> Option<Div> {
             .flex_1()
             .min_w_0()
             .caption()
-            .text_size(px(12.0))
-            .line_height(relative(1.45))
             .text_color(theme.ink_muted)
             .line_clamp(4)
             .child(text)
