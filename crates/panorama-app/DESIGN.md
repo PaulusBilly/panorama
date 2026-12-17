@@ -505,7 +505,9 @@ Done:
   `heading` section titles.
 - Party "ready" dots use `positive`, not the accent.
 - Shadows and dim levels come from `theme::elevation`; the stray green is `positive`.
-- Sidebar: the current page is a `selected` wash on its circle; the blue edge bar is gone.
+- Sidebar: the current page is a `selected_solid` circle with an `on_selected_solid` glyph and
+  no hover; an open popup's trigger keeps the `glass` circle, so the two never look alike. The
+  blue edge bar is gone.
 - Accent decoration removed: card preview values are `ink`, its quality badges `ink_muted`, the
   update dot `ink`, the addon source radio `selected_solid`, the focused addon field `ink` (rest
   edge `input_border`).
@@ -534,6 +536,5 @@ Still to do, screen by screen:
 | Today | Becomes |
 | --- | --- |
 | Off-scale spacing (20, 6, 10, 28, 18, 14) | The nearest step, chosen per screen by eye |
-| Sidebar: an open popup's trigger (glass) looks like the current page (`selected`) | Open trigger keeps its glyph `ink` with no fill, or the current page gets a stronger mark |
 | Lobby source rows sit `MD` in from the list's own labels | Rows and labels share one leading edge |
 | Settings `click`'s hover (fade to 80% opacity) | A state token per control: `glass_hover` for glass pills |

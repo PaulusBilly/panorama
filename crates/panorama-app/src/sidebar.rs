@@ -103,7 +103,9 @@ impl Sidebar {
 
     /// No fill on any route; routes that draw media start their left scrim at x = 0.
     /// Logo at top = SAFE_TOP + 14; items centred; avatar at `avatar_bounds`.
-    /// Active: ink glyph on a `selected` circle; inactive: ink_muted; hover: glass circle.
+    /// Current page: `on_selected_solid` glyph on a `selected_solid` circle. Others: `ink_muted`,
+    /// with a glass circle on hover. A popup's trigger keeps the glass circle while it is open, so
+    /// it never reads as the page you are on.
     pub fn render(
         &self,
         active: Option<Destination>,
@@ -152,12 +154,13 @@ impl Sidebar {
                                 item.aria_description("A streaming addon can't be reached")
                             })
                             .when(current, |item| {
-                                item.bg(theme.selected).aria_description("Current page")
+                                item.bg(theme.selected_solid)
+                                    .aria_description("Current page")
                             })
                             .when(destination == Destination::Search, |item| {
                                 item.aria_keyshortcuts("/")
                             })
-                            .hover(|style| style.bg(theme.glass))
+                            .when(!current, |item| item.hover(|style| style.bg(theme.glass)))
                             .on_click(cx.listener(move |shell, _, window, cx| {
                                 shell.go(destination, window, cx)
                             }))
@@ -166,7 +169,11 @@ impl Sidebar {
                                 svg()
                                     .path(destination.icon().path())
                                     .size(px(GLYPH))
-                                    .text_color(if current { theme.ink } else { theme.ink_muted }),
+                                    .text_color(if current {
+                                        theme.on_selected_solid
+                                    } else {
+                                        theme.ink_muted
+                                    }),
                             )
                             .when(trouble(destination), |item| {
                                 item.child(
