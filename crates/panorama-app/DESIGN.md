@@ -445,16 +445,14 @@ overline.
 | `group(title, aside)` | A group inside a panel: `caption` `ink_muted`, `aside` in `caption` `ink`. The lobby and the player panels |
 | Caller owns | Space below, and any rule above a group |
 
+**`ui::empty_state`**. What a view shows when it has nothing to list or its data failed: one
+`body` sentence that says what happened, with the next action as a compact `glass` button under
+it, `MD` apart, `XXL` below what came before, on the column's leading edge. No rules around it.
+`notice` is the sentence alone, for a problem no button can fix. Search, Home, the festival
+page and Addons use it.
+
 **`ui::film_title(name)`**. The only source of capitals in the interface. Returns the title
 uppercased; style it with `display` (hero) or `title` (cards).
-
-### Planned
-
-Specced here so they're built once. Each replaces the patterns listed against it.
-
-| Component | Replaces | Spec |
-| --- | --- | --- |
-| `EmptyState` | Search's table-row empty state, ad-hoc empty lines | One `body` `ink_muted` sentence plus the next action as a `glass` button, aligned to the column's leading edge |
 
 ## Enforcement
 
@@ -534,6 +532,8 @@ Done:
 - `ui::menu` replaced the account and catalog menus' own panels and rows (the catalog menu was
   `canvas` with `LG` rows; both are `surface` with `MD` rows now). Film cards open no preview
   while the catalog menu is open.
+- `ui::empty_state` (was `alert_row`) dropped the rules and the far-edge button: the sentence
+  and its action sit together on the column's leading edge.
 - `ui::section_header` replaced Settings', Addons', the lobby's and the player panels' own
   section and group titles.
 - Off-scale spacing literals snapped to the scale (`spacing-codemod.py --snap`): 20 and 18 to

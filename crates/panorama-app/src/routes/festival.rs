@@ -3,7 +3,6 @@
 //! the addons for it by title and year, and falls back to Search with the title typed in.
 use crate::theme::space;
 use crate::{
-    alert_row::AlertRow,
     app::AppShell,
     app_state::AppState,
     args::Args,
@@ -18,6 +17,7 @@ use crate::{
         scrim::{Edge, scrim},
         typography::TITLE,
     },
+    ui::empty_state::EmptyState,
     zoom::CardArt,
 };
 use futures::StreamExt;
@@ -803,11 +803,10 @@ impl Render for Festival {
             );
         if let Some(message) = self.error {
             section = section.child(
-                AlertRow {
+                EmptyState {
                     message: message.into(),
                     label: "Try Again",
                     theme,
-                    width: view.width,
                     focus: &self.retry,
                     active: view.active,
                     keyboard: view.keyboard,

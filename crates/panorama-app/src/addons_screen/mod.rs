@@ -18,13 +18,13 @@ mod widgets;
 
 use crate::theme::space;
 use crate::{
-    alert_row::AlertRow,
     app::AppShell,
     app_state::{Account, AppState},
     args::Args,
     image_cache::ImageCache,
     theme::{Column, Typography},
     transition::Tween,
+    ui::empty_state::EmptyState,
 };
 use backend::{Backend, Token};
 use gpui::{
@@ -329,11 +329,10 @@ impl Render for Addons {
             let focus = self.handle(Slot::Retry, cx);
             page =
                 page.child(
-                    AlertRow {
+                    EmptyState {
                         message,
                         label: "Reload Panorama",
                         theme,
-                        width: view.width,
                         focus: &focus,
                         active: view.active,
                         keyboard: view.keyboard,
@@ -346,11 +345,10 @@ impl Render for Addons {
             let focus = self.handle(Slot::SignIn, cx);
             page = page.child(
                 div().mt(space::XL).child(
-                    AlertRow {
+                    EmptyState {
                         message: "Sign in to manage addons.".into(),
                         label: "Sign in",
                         theme,
-                        width: view.width,
                         focus: &focus,
                         active: view.active,
                         keyboard: view.keyboard,

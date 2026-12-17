@@ -218,10 +218,13 @@ impl Render for Home {
             section = section.child(self.catalog_row(view, window, cx));
         }
         if storage_reset {
-            section = section.child(crate::alert_row::notice(STORAGE_RESET, view.theme));
+            section = section.child(crate::ui::empty_state::notice(STORAGE_RESET, view.theme));
         }
         if let Some(problem) = runtime_problem {
-            section = section.child(crate::alert_row::notice(problem.message(), view.theme));
+            section = section.child(crate::ui::empty_state::notice(
+                problem.message(),
+                view.theme,
+            ));
         }
         if let Some(message) = runtime_error {
             section = section.child(self.alert(message, "Reload Panorama", view));

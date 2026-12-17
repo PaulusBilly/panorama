@@ -1,6 +1,5 @@
 use crate::theme::space;
 use crate::{
-    alert_row::AlertRow,
     app::AppShell,
     app_state::{Account, AppState},
     args::Args,
@@ -10,6 +9,7 @@ use crate::{
     image_cache::ImageCache,
     router::Route,
     theme::Typography,
+    ui::empty_state::EmptyState,
 };
 use futures::StreamExt;
 use gpui::{
@@ -514,11 +514,10 @@ impl Search {
         view: ViewSettings,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        AlertRow {
+        EmptyState {
             message,
             label,
             theme: view.theme,
-            width: view.width,
             focus: &self.retry,
             active: view.active,
             keyboard: view.keyboard,

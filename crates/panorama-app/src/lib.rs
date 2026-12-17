@@ -2,7 +2,6 @@
 pub mod a11y;
 pub mod account_menu;
 pub mod addons_screen;
-pub mod alert_row;
 pub mod app;
 pub mod app_menu;
 pub mod app_state;

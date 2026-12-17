@@ -9,9 +9,9 @@ use crate::theme::space;
 use crate::ui;
 use crate::{
     a11y,
-    alert_row::AlertRow,
     button::{Button, Icon},
     theme::{Typography, focus_ring},
+    ui::empty_state::EmptyState,
 };
 use gpui::{Context, Div, KeyDownEvent, Window, div, prelude::*, px};
 use panorama_core::addons::Health;
@@ -106,12 +106,11 @@ impl Addons {
             Screen::Failed => {
                 let focus = self.handle(Slot::Retry, cx);
                 section.child(
-                    AlertRow {
+                    EmptyState {
                         message: "Couldn't load your addons. Check your connection and try again."
                             .into(),
                         label: "Try again",
                         theme,
-                        width: view.width,
                         focus: &focus,
                         active: view.active,
                         keyboard: view.keyboard,
