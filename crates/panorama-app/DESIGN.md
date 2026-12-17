@@ -508,6 +508,9 @@ Done:
 - Sidebar: the current page is a `selected_solid` circle with an `on_selected_solid` glyph and
   no hover; an open popup's trigger keeps the `glass` circle, so the two never look alike. The
   blue edge bar is gone.
+- Settings' controls hover by their surface, not by fading to 80%: glass pills step up to
+  `glass_hover`, steppers on their track take the `hover` wash, swatches gain an
+  `input_border` edge, and the switch, segments and a selected choice keep their own state.
 - Accent decoration removed: card preview values are `ink`, its quality badges `ink_muted`, the
   update dot `ink`, the addon source radio `selected_solid`, the focused addon field `ink` (rest
   edge `input_border`).
@@ -537,4 +540,3 @@ Still to do, screen by screen:
 | --- | --- |
 | Off-scale spacing (20, 6, 10, 28, 18, 14) | The nearest step, chosen per screen by eye |
 | Lobby source rows sit `MD` in from the list's own labels | Rows and labels share one leading edge |
-| Settings `click`'s hover (fade to 80% opacity) | A state token per control: `glass_hover` for glass pills |

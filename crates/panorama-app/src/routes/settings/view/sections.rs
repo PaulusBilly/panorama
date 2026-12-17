@@ -20,7 +20,7 @@ impl Controls<'_, '_> {
                 format!("{title}, {value}"),
                 Action::Expand(title),
                 false,
-                Hover::Fade,
+                Hover::Glass,
             )
             .aria_expanded(open)
             .bg(t.glass)
@@ -57,7 +57,7 @@ impl Controls<'_, '_> {
                             label.clone(),
                             action,
                             false,
-                            Hover::Fade,
+                            if selected { Hover::Own } else { Hover::Glass },
                         )
                         .aria_selected(selected)
                         .px(px(14.))
@@ -444,11 +444,14 @@ impl Controls<'_, '_> {
                     format!("{title}, {name}"),
                     Action::Subtitle(change(rgb)),
                     false,
-                    Hover::Fade,
+                    Hover::Own,
                 )
                 .aria_selected(selected)
                 .w(px(36.))
                 .when(selected, |b| b.border_2().border_color(t.ink))
+                .when(!selected, |b| {
+                    b.hover(|s| s.border_2().border_color(t.input_border))
+                })
                 .child(
                     div()
                         .flex()

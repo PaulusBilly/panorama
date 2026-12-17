@@ -46,7 +46,11 @@ impl Controls<'_, '_> {
             .label()
             .when(enabled, |b| {
                 b.cursor_pointer()
-                    .when(hover == Hover::Fade, |b| b.hover(|s| s.opacity(0.8)))
+                    .map(|b| match hover {
+                        Hover::Glass => b.hover(|s| s.bg(view.theme.glass_hover)),
+                        Hover::Wash => b.hover(|s| s.bg(view.theme.hover)),
+                        Hover::Own => b,
+                    })
                     .on_click(self.cx.listener(move |page, _, window, cx| match action {
                         Action::Updates => page.updates(window, cx),
                         action => page.act(action, cx),
@@ -72,7 +76,7 @@ impl Controls<'_, '_> {
         disabled: bool,
     ) -> Stateful<Div> {
         let t = self.view.theme;
-        self.click(id, label, action, disabled, Hover::Fade)
+        self.click(id, label, action, disabled, Hover::Glass)
             .px(space::LG)
             .bg(t.glass)
             .child(label)
@@ -96,7 +100,7 @@ impl Controls<'_, '_> {
         on: bool,
         action: Action,
     ) -> Stateful<Div> {
-        self.click(id, label, action, !enabled, Hover::Fade)
+        self.click(id, label, action, !enabled, Hover::Own)
             .role(gpui::Role::Switch)
             .aria_toggled(if on {
                 gpui::accesskit::Toggled::True
@@ -137,7 +141,7 @@ impl Controls<'_, '_> {
                 field.action_label(dir > 0),
                 Action::Subtitle(Sub::Step(field, dir)),
                 disabled,
-                Hover::Fade,
+                Hover::Wash,
             )
             .w(px(36.))
             .heading()
@@ -1090,11 +1094,14 @@ fn preview_footer(
         )
 }
 
-/// Who styles a pressable's hover: the generic fade, or the component it becomes, which sets its
-/// own (GPUI allows one hover style per element).
+/// A pressable's hover, by the surface it sits on. GPUI allows one hover style per element, so a
+/// control that styles its own (`Own`) gets none from [`Controls::click`].
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Hover {
-    Fade,
+    /// A glass pill goes one step up, to `glass_hover`.
+    Glass,
+    /// A control on a filled track takes the `hover` wash.
+    Wash,
     Own,
 }
 
