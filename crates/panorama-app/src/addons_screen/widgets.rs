@@ -97,21 +97,3 @@ pub fn logo(size: f32, name: &str, image: Option<CachedImage>, large: bool, them
             .border_color(theme.image_outline),
     )
 }
-
-pub fn field(theme: Theme, focused: bool) -> Div {
-    div()
-        .relative()
-        .w_full()
-        .h(px(56.))
-        .px(space::LG)
-        .bg(theme.surface)
-        .border_1()
-        .border_color(if focused {
-            theme.ink
-        } else {
-            theme.input_border
-        })
-        .flex()
-        .items_center()
-        .gap(space::MD)
-}

@@ -1,6 +1,7 @@
 use super::*;
 use crate::playback::subtitle_render::{Appearance, bottom_inset};
 use crate::theme::space;
+use crate::ui;
 
 impl Controls<'_, '_> {
     pub(super) fn picker(
@@ -216,13 +217,19 @@ impl Controls<'_, '_> {
                 .flex()
                 .items_center()
                 .gap(space::SM)
-                .child(
+                .child({
+                    let focused =
+                        gpui::Focusable::focus_handle(input, self.cx).is_focused(self.window);
+                    // design-system: the key is 32 characters; the field fits it at body size.
                     div().w(px(240.)).child(
-                        gpui_component::input::Input::new(input)
-                            .content_type(gpui_component::input::InputContentType::Password)
-                            .mask_toggle(),
-                    ),
-                )
+                        ui::field::frame(focused, false).child(ui::field::input(
+                            gpui_component::input::Input::new(input)
+                                .content_type(gpui_component::input::InputContentType::Password)
+                                .mask_toggle()
+                                .aria_label("TorBox API key"),
+                        )),
+                    )
+                })
                 .child(save)
                 .child(cancel)
         } else if state.saved {

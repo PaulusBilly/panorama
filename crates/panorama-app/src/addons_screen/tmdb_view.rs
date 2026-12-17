@@ -2,10 +2,10 @@
 //! English and original titles on film pages.
 use super::{
     Addons, Slot,
-    widgets::{View, field, section},
+    widgets::{View, section},
 };
 use crate::theme::space;
-use crate::{button::Button, theme::Typography};
+use crate::{button::Button, theme::Typography, ui};
 use gpui::{Context, Div, Entity, Window, div, prelude::*, px};
 use gpui_component::input::{Input, InputState};
 use panorama_core::tmdb::TmdbError;
@@ -150,21 +150,11 @@ impl Addons {
                 let input_focus = gpui::Focusable::focus_handle(&self.tmdb.input, cx);
                 let focused = input_focus.is_focused(window);
                 section.child(
-                    field(theme, focused)
+                    ui::field::frame(focused, false)
                         .mt(space::LG)
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Input::new(&self.tmdb.input)
-                                    .appearance(false)
-                                    .bordered(false)
-                                    .focus_bordered(false)
-                                    .aria_label("TMDB API key")
-                                    .map(|input| gpui::Styled::h(input, px(28.)))
-                                    .p_0()
-                                    .body()
-                                    .text_color(theme.ink),
-                            ),
-                        )
+                        .child(div().flex_1().min_w_0().child(ui::field::input(
+                            Input::new(&self.tmdb.input).aria_label("TMDB API key"),
+                        )))
                         .child(
                             Button::glass("tmdb-save", if busy { "Checking" } else { "Save" })
                                 .compact()

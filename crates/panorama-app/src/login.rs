@@ -5,10 +5,11 @@ use crate::{
     button::{Button, Icon},
     theme::{Theme, Typography, motion::*},
     transition::Tween,
+    ui,
 };
 use gpui::{
     Context, Entity, FocusHandle, Focusable, Render, Subscription, WeakEntity, Window, div,
-    prelude::*, px, relative,
+    prelude::*, px,
 };
 use gpui_component::input::{Input, InputContentType, InputState};
 use std::time::Instant;
@@ -125,43 +126,22 @@ impl LoginDialog {
         &self,
         label: &'static str,
         input: &Entity<InputState>,
-        short: bool,
-        theme: Theme,
         window: &Window,
         cx: &Context<Self>,
     ) -> gpui::Div {
         let focused = input.focus_handle(cx).is_focused(window);
-        div()
-            .flex()
-            .flex_col()
-            .gap(space::SM)
-            .text_size(px(13.0))
-            .line_height(relative(1.4))
-            .text_color(theme.ink_muted)
-            .child(label)
-            .child(
-                div()
-                    .border_b(px(if focused { 2.0 } else { 1.0 }))
-                    .border_color(theme.ink)
-                    .py(px(if short { 8.0 } else { 11.0 }))
-                    .child(
-                        Input::new(input)
-                            .appearance(false)
-                            .bordered(false)
-                            .focus_bordered(false)
-                            .content_type(if label == "Email" {
-                                InputContentType::EmailAddress
-                            } else {
-                                InputContentType::Password
-                            })
-                            .aria_label(label)
-                            .map(|input| gpui::Styled::h(input, px(24.0)))
-                            .p_0()
-                            .text_size(px(16.0))
-                            .line_height(relative(1.5))
-                            .text_color(theme.ink),
-                    ),
-            )
+        ui::field::labelled(
+            label,
+            ui::field::frame(focused, false).child(ui::field::input(
+                Input::new(input)
+                    .content_type(if label == "Email" {
+                        InputContentType::EmailAddress
+                    } else {
+                        InputContentType::Password
+                    })
+                    .aria_label(label),
+            )),
+        )
     }
 }
 impl Render for LoginDialog {
@@ -242,8 +222,8 @@ impl Render for LoginDialog {
                             ),
                     ),
             )
-            .child(self.field("Email", &self.email, short, theme, window, cx))
-            .child(self.field("Password", &self.password, short, theme, window, cx))
+            .child(self.field("Email", &self.email, window, cx))
+            .child(self.field("Password", &self.password, window, cx))
             .when_some(error, |panel, error| {
                 panel.child(
                     div()

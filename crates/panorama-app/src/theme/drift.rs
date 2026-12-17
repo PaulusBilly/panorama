@@ -33,7 +33,7 @@ const RULES: &[Rule] = &[
     },
     Rule {
         name: "raw text size",
-        ceiling: 37,
+        ceiling: 34,
         instead: "a type role from theme::typography",
         components_may: false,
         count: |line| occurrences(line, &["text_size(px("]),
@@ -61,7 +61,7 @@ const RULES: &[Rule] = &[
     },
     Rule {
         name: "raw spacing",
-        ceiling: 223,
+        ceiling: 221,
         instead: "a step from theme::space",
         components_may: false,
         count: |line| {

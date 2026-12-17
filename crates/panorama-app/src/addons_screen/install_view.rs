@@ -2,7 +2,7 @@
 use super::{
     Addons, Slot,
     model::{InstallFlow, PreviewCard, error_copy},
-    widgets::{View, field, logo, tnum},
+    widgets::{View, logo, tnum},
 };
 use crate::theme::space;
 
@@ -11,6 +11,7 @@ use crate::{
     button::Button,
     image_cache::CachedImage,
     theme::{Typography, motion::*},
+    ui,
 };
 use gpui::{Context, Div, Window, canvas, div, prelude::*, px, svg};
 use gpui_component::input::Input;
@@ -72,7 +73,8 @@ impl Addons {
         .focus(&preview_focus, view.keyboard)
         .tab_stop(view.active)
         .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)));
-        let input = field(theme, focused)
+        let failed = matches!(self.flow, InstallFlow::Failed(_));
+        let input = ui::field::frame(focused, failed)
             .child(
                 svg()
                     .path("link.svg")
@@ -80,31 +82,13 @@ impl Addons {
                     .flex_none()
                     .text_color(theme.ink_muted),
             )
-            .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(&self.input)
-                        .appearance(false)
-                        .bordered(false)
-                        .focus_bordered(false)
-                        .aria_label("Addon link")
-                        .map(|input| gpui::Styled::h(input, px(28.)))
-                        .p_0()
-                        .body()
-                        .text_color(theme.ink),
-                ),
-            )
+            .child(div().flex_1().min_w_0().child(ui::field::input(
+                Input::new(&self.input).aria_label("Addon link"),
+            )))
             .child(trigger);
         let mut section = div().mt(space::XL).child(input);
         if let InstallFlow::Failed(error) = &self.flow {
-            section = section.child(
-                div()
-                    .id("addon-error")
-                    .mt(space::SM)
-                    .label()
-                    .text_color(theme.danger)
-                    .role(gpui::Role::Alert)
-                    .child(error_copy(error)),
-            );
+            section = section.child(ui::field::error("addon-error", error_copy(error)));
         }
         if let Some(text) = self.notice.clone() {
             section = section

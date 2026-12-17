@@ -3,6 +3,7 @@
 //! `theme::palette`; screens may not. See crates/panorama-app/DESIGN.md.
 pub mod arrow;
 pub mod choice_row;
+pub mod field;
 pub mod film_title;
 pub mod progress;
 pub mod segmented;

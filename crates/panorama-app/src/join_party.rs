@@ -8,10 +8,11 @@ use crate::{
     sidebar::{SIDEBAR_WIDTH, join_bounds},
     theme::{Typography, motion::*},
     transition::Tween,
+    ui,
 };
 use gpui::{
     Context, Div, Entity, FocusHandle, Focusable, FontWeight, MouseDownEvent, ScrollWheelEvent,
-    Stateful, Subscription, Window, div, prelude::*, px, relative,
+    Stateful, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use panorama_core::party::{
@@ -245,38 +246,14 @@ impl AppShell {
         let focused = input.focus_handle(cx).is_focused(window);
         popover
             .child(
-                div()
+                ui::field::frame(focused, self.join.problem.is_some())
                     .mt(space::LG)
-                    .pb(px(if focused { 7.0 } else { 8.0 }))
-                    .border_b(px(if focused { 2.0 } else { 1.0 }))
-                    .border_color(if self.join.problem.is_some() {
-                        theme.danger
-                    } else {
-                        theme.ink
-                    })
-                    .child(
-                        Input::new(&input)
-                            .appearance(false)
-                            .bordered(false)
-                            .focus_bordered(false)
-                            .aria_label("Room code or invite link")
-                            .map(|input| gpui::Styled::h(input, px(24.0)))
-                            .p_0()
-                            .text_size(px(14.0))
-                            .line_height(relative(1.5))
-                            .text_color(theme.ink),
-                    ),
+                    .child(ui::field::input(
+                        Input::new(&input).aria_label("Room code or invite link"),
+                    )),
             )
             .when_some(self.join.problem, |popover, problem| {
-                popover.child(
-                    div()
-                        .id("join-party-problem")
-                        .mt(space::SM)
-                        .caption()
-                        .text_color(theme.danger)
-                        .role(gpui::Role::Alert)
-                        .child(problem.text()),
-                )
+                popover.child(ui::field::error("join-party-problem", problem.text()))
             })
             .child(
                 div().mt(space::LG).flex().justify_end().child(
