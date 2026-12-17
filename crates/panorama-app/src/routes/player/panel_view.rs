@@ -237,7 +237,7 @@ impl Player {
             .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
             .flex()
             .flex_col()
-            .px(px(0.0))
+            .px_0()
             .pt(space::XS)
             .pb(space::SM);
         for (index, item) in items.iter().enumerate() {
@@ -497,7 +497,7 @@ fn sticky_overlay(
             .left_0()
             .right_0()
             .top(px(HEADER + y))
-            .px(px(0.0))
+            .px_0()
             .bg(theme.player_canvas)
             .child(section_label(text, theme)),
     )

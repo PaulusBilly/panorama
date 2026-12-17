@@ -94,6 +94,12 @@ player-party-reconnecting|--player-state ready --party-preview reconnecting --sc
 EOF
 )
 
+# A locked or sleeping display draws no frames, so every capture would time out.
+if [[ "$(ioreg -n Root -d1 2>/dev/null)" == *'"CGSSessionScreenIsLocked"=Yes'* ]]; then
+  echo "the screen is locked; unlock it first, captures need frames from an awake display" >&2
+  exit 1
+fi
+
 free=$(memory_pressure 2>/dev/null | awk -F': ' '/free percentage/ {gsub("%","",$2); print $2}')
 if [[ -n "$free" && "$free" -lt 20 ]]; then
   echo "memory is tight (${free}% free); close something first or narrow with --only" >&2

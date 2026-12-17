@@ -21,6 +21,12 @@ pub const X3L: Rems = rems(3.0);
 /// 64px: page edges at large sizes.
 pub const X4L: Rems = rems(4.0);
 
+/// A step in logical pixels, for layout arithmetic that has to agree with the elements it
+/// places. 1rem is the gpui-component theme's 16px font size (theme/component.rs).
+pub const fn px(step: Rems) -> f32 {
+    step.0 * 16.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

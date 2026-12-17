@@ -257,8 +257,13 @@ impl RenderOnce for Button {
                 .child(spinner.unwrap_or_else(|| glyph(icon.path(), icon_size).into_any_element())),
             Face::Label { leading } => LABEL
                 .apply(button)
+                // design-system: padding in proportion to the button's height, 44 or 36
                 .px(px(if regular { 26.0 } else { 20.0 }))
-                .gap(px(if regular { 8.0 } else { 6.0 }))
+                .gap(if regular {
+                    crate::theme::space::SM
+                } else {
+                    crate::theme::space::XS
+                })
                 .children(spinner.or_else(|| {
                     leading.map(|icon| glyph(icon.path(), icon_size).into_any_element())
                 }))

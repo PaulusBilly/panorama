@@ -19,13 +19,14 @@ use gpui::{
 use std::sync::Arc;
 
 const TOP: f32 = 72.0;
-const ORIGINAL_GAP: f32 = 6.0;
-const CREDITS_GAP: f32 = 16.0;
+const ORIGINAL_GAP: f32 = space::px(space::SM);
+const CREDITS_GAP: f32 = space::px(space::LG);
 /// The credits' gap under a foreign title, which belongs with them more than the title does.
-const CREDITS_GAP_AFTER_ORIGINAL: f32 = 8.0;
-const PLACE_GAP: f32 = 2.0;
-const ACTIONS_GAP: f32 = 28.0;
-pub const ROW_GAP: f32 = 56.0;
+const CREDITS_GAP_AFTER_ORIGINAL: f32 = space::px(space::SM);
+const PLACE_GAP: f32 = space::px(space::XXS);
+const ACTIONS_GAP: f32 = space::px(space::XL);
+/// The band between the hero and the first row.
+pub const ROW_GAP: f32 = space::px(space::X3L);
 /// How fast a hero's image scrolls against the page: half, so it falls behind the words.
 const PARALLAX: f32 = 0.5;
 
@@ -316,6 +317,7 @@ pub fn credits(film: &panorama_core::addons::FilmDetails, gap: f32) -> Div {
         ])))
         .child(
             div()
+                // design-system: CREDITS_GAP or CREDITS_GAP_AFTER_ORIGINAL, both steps
                 .mt(px(gap))
                 .min_h(line(SUBHEADING))
                 .flex()

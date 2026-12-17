@@ -1,3 +1,4 @@
+use crate::theme::Place;
 use crate::theme::space;
 use crate::{
     button::{Button, Icon},
@@ -326,7 +327,7 @@ impl FilmGrid {
                 .w_full()
                 .h(px(grid.height()))
                 .flex()
-                .gap(px(grid.gap));
+                .card_gap();
             for index in row * grid.columns..((row + 1) * grid.columns).min(count) {
                 let film = films.get(index);
                 if visible && let Some(film) = film {
@@ -601,6 +602,7 @@ impl FilmGrid {
         // synopsis as the fine print beside it.
         let details = div()
             .w(px(full))
+            // design-system: centres the wider ticket on the card it grows from
             .ml(px(-(full - width) / 2.0))
             .px(px(INSET))
             .flex()
@@ -615,7 +617,8 @@ impl FilmGrid {
             ))
             .child(
                 div()
-                    .pt(px(STUB_TOP))
+                    .pt(space::XL)
+                    // design-system: clears the stub's wavy edge, which deepens with the width
                     .pb(px(INSET + full * WAVE_DEPTH))
                     .flex()
                     .items_start()
@@ -649,13 +652,7 @@ impl FilmGrid {
             .top(px(y))
             .w(px(width))
             .overflow_hidden()
-            .shadow(vec![gpui::BoxShadow {
-                color: gpui::black().opacity(0.7 * lift),
-                offset: point(px(0.0), px(0.0)),
-                blur_radius: px(40.0),
-                spread_radius: px(4.0),
-                inset: false,
-            }])
+            .shadow(crate::theme::elevation::preview_shadow(lift))
             .when(live, |preview| {
                 // Clicks stop here so the cards beneath stay quiet; the wheel still scrolls the page.
                 preview.block_mouse_except_scroll().on_hover(cx.listener(
@@ -739,9 +736,7 @@ const BITES: usize = 20;
 const BITE_CHORD: f32 = 0.78;
 
 /// Left and right inset of the details, matching the title's on the artwork above.
-const INSET: f32 = 20.0;
-/// From the perforation down to the stub's Watch and fine print.
-const STUB_TOP: f32 = 24.0;
+const INSET: f32 = space::px(space::LG);
 
 /// The details panel drawn as a ticket stub under the artwork: side notches on a dashed
 /// perforation, bottom corners notched to the same radius, and a bitten bottom edge between them,

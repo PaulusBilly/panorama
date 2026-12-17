@@ -12,9 +12,9 @@ pub mod space;
 pub mod typography;
 
 pub use color::{hex, oklch};
-pub use focus::focus_ring;
+pub use focus::{RING_ROOM, focus_ring};
 use gpui::Rgba;
-pub use layout::{Column, SIDEBAR_WIDTH};
+pub use layout::{Column, Place, SIDEBAR_WIDTH};
 pub use motion::{DURATION_DELIBERATE, DURATION_FAST, DURATION_STANDARD, EASE_EDITORIAL};
 use palette::{COBALT, COBALT_DARK, COBALT_LIGHT, GREEN, amber, cobalt_text, grey, red, white};
 use std::sync::OnceLock;

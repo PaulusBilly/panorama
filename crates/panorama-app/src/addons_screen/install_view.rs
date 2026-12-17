@@ -217,6 +217,7 @@ impl Addons {
         let measured = self.measured.clone();
         let natural = measured.get();
         div()
+            // design-system: the room opens as the row fades in
             .mt(px(10.0 * progress))
             .overflow_hidden()
             .opacity(progress)

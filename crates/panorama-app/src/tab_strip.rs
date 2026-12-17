@@ -1,4 +1,5 @@
 //! A row of text tabs, as MUBI sets a show's seasons: festival editions, a show's seasons.
+use crate::theme::space;
 use crate::{
     home_layout::ViewSettings,
     theme::{
@@ -18,8 +19,6 @@ use std::{
 
 /// One tab: its label, the space under it, and its bar.
 const ROW: f32 = 44.0;
-/// Between labels.
-const GAP: f32 = 36.0;
 /// The selected tab's bar, which sits on the strip's hairline.
 const BAR: f32 = 3.0;
 /// The buttons that page a row longer than the column.
@@ -27,7 +26,7 @@ const PAGER: f32 = 28.0;
 /// Between the column's edge and a paging button in the margin.
 const PAGER_GAP: f32 = 16.0;
 /// Under a label: the space down to its bar, then the bar.
-const UNDER: f32 = 12.0 + BAR;
+const UNDER: f32 = space::px(space::MD) + BAR;
 /// Where a label's line of text centres down a tab, so the paging buttons sit level with it.
 const LABEL_MIDDLE: f32 = ROW - UNDER - HEADING.size * HEADING.line_height / 2.0;
 
@@ -197,7 +196,7 @@ pub fn strip(
         .overflow_x_scroll()
         .track_scroll(&scroll)
         .flex()
-        .gap(px(GAP))
+        .gap(space::XXL)
         // Only sideways gestures move the row, so scrolling down over it moves the page.
         .restrict_scroll_to_axis()
         .on_scroll_wheel(move |_: &ScrollWheelEvent, window, _| {

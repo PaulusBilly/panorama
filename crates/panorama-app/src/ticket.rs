@@ -17,15 +17,13 @@ const VALUE: typography::TypeStyle = typography::BODY;
 /// One label line.
 const LABEL_HEIGHT: f32 = LABEL.size * LABEL.line_height;
 /// Space between a label and its value.
-const LABEL_GAP: f32 = 4.0;
+const LABEL_GAP: f32 = space::px(space::XS);
 /// Space between the two rows of fields.
-const ROW_GAP: f32 = 18.0;
-/// Above the first row: none, as the title's caption already pads the artwork's bottom edge.
-const TOP: f32 = 0.0;
+const ROW_GAP: f32 = space::px(space::LG);
 /// Below the second row, down to the perforation.
-const BOTTOM: f32 = 24.0;
+const BOTTOM: f32 = space::px(space::XL);
 /// Space between columns.
-const COLUMN_GAP: f32 = 40.0;
+const COLUMN_GAP: f32 = space::px(space::XXL);
 /// The narrowest the date column gets: both quality badges and the space between them.
 const QUALITY_WIDTH: f32 = 96.0;
 
@@ -51,7 +49,7 @@ fn first_row(film: &FilmDetails) -> f32 {
 /// Height of the fields block, from the artwork's bottom edge to the perforation. Known before
 /// text is laid out, as every value holds to its lines, so the perforation can be drawn with it.
 pub fn fields_height(film: &FilmDetails) -> f32 {
-    TOP + first_row(film) + ROW_GAP + LABEL_HEIGHT + LABEL_GAP + VALUE_HEIGHT + BOTTOM
+    first_row(film) + ROW_GAP + LABEL_HEIGHT + LABEL_GAP + VALUE_HEIGHT + BOTTOM
 }
 
 /// What the source lookup has said about a film's best quality.
@@ -228,8 +226,8 @@ pub fn fields(film: &FilmDetails, quality: SourceQuality, instant: bool, theme: 
         )
     };
     div()
+        // Nothing above the first row: the title's caption already pads the artwork's edge.
         .h(px(fields_height(film)))
-        .pt(px(TOP))
         .flex()
         .gap(px(COLUMN_GAP))
         .child(

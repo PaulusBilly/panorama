@@ -2,6 +2,7 @@ use super::{
     Command, PartyLobby, Readiness, Side, invite,
     source_rows::{self, Choice},
 };
+use crate::theme::Place;
 use crate::theme::space;
 use crate::ui::choice_row;
 use crate::{
@@ -21,7 +22,6 @@ use panorama_core::{addons::FilmDetails, party::Gate};
 use std::time::{Duration, Instant};
 
 const WIDTH: f32 = 420.0;
-const GUTTER: f32 = 28.0;
 /// The waiting room's title needs this much room beside the panel.
 const TITLE_ROOM: f32 = 360.0;
 const ROW: f32 = 44.0;
@@ -131,7 +131,7 @@ impl Render for PartyLobby {
                 .flex()
                 .items_center()
                 .gap(space::MD)
-                .px(px(GUTTER))
+                .px(space::XL)
                 .py(space::LG)
                 .child(
                     Button::round("party-source-back", Icon::ArrowLeft, "Back to watch party")
@@ -146,7 +146,7 @@ impl Render for PartyLobby {
         } else {
             head(title.as_deref().filter(|_| !room_title), close, look.theme)
         };
-        let mut body = div().px(px(GUTTER)).flex().flex_col();
+        let mut body = div().px(space::XL).flex().flex_col();
         if finished {
             if let Some(reason) = party.as_ref().and_then(|p| p.ended()) {
                 body = body.child(
@@ -195,11 +195,7 @@ impl Render for PartyLobby {
             .right(px(-shift))
             .w(px(width))
             // Only Windows has caption buttons on this side of the window.
-            .pt(px(if cfg!(target_os = "macos") {
-                0.0
-            } else {
-                crate::titlebar::SAFE_TOP
-            }))
+            .when(!cfg!(target_os = "macos"), |panel| panel.below_titlebar())
             .flex()
             .flex_col()
             .bg(look.theme.surface)
@@ -294,13 +290,14 @@ fn head(title: Option<&str>, close: Option<Button>, theme: Theme) -> Div {
             )
         });
     div()
-        .px(px(GUTTER))
+        .px(space::XL)
         .pt(space::LG)
         .pb(space::SM)
         .flex()
         .items_start()
         .gap(space::MD)
         .child(name)
+        // design-system: the close button's own padding, taken back so its glyph meets the corner
         .children(close.map(|close| div().mt(px(-6.0)).mr(px(-8.0)).child(close)))
 }
 
@@ -688,7 +685,7 @@ impl PartyLobby {
         let theme = look.theme;
         let choices = source_rows::choices(selection);
         self.selected_slot = 0;
-        let mut list = div().px(px(GUTTER)).pb(space::LG).child(
+        let mut list = div().px(space::XL).pb(space::LG).child(
             LABEL
                 .apply(div())
                 .text_color(theme.ink_muted)
@@ -941,7 +938,7 @@ impl PartyLobby {
                 .flex_none()
                 .justify_end()
                 .gap(space::SM)
-                .px(px(GUTTER))
+                .px(space::XL)
                 .py(space::LG)
                 .border_t_1()
                 .border_color(theme.rule)
@@ -1116,7 +1113,7 @@ impl PartyLobby {
             .when(stacked, |footer| footer.flex_col())
             .when(!stacked, |footer| footer.items_center())
             .gap(space::MD)
-            .px(px(GUTTER))
+            .px(space::XL)
             .py(space::LG)
             .border_t_1()
             .border_color(theme.rule)

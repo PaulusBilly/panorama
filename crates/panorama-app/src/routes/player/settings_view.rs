@@ -599,6 +599,7 @@ impl Player {
         div()
             .absolute()
             .size(px(THUMB))
+            // design-system: centres the thumb on its point
             .ml(px(-THUMB / 2.0))
             .rounded_full()
             .border_2()
@@ -654,6 +655,7 @@ impl Player {
                 Self::picker_thumb(color(hsv.to_rgb()))
                     .left(relative(hsv.s))
                     .top(relative(1.0 - hsv.v))
+                    // design-system: centres the thumb on its point
                     .mt(px(-THUMB / 2.0)),
             )
     }

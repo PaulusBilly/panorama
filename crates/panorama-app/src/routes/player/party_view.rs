@@ -417,7 +417,7 @@ impl Player {
             .justify_between()
             .gap(space::MD)
             .px(INSET)
-            .pt(px(if compact { 8. } else { 14. }))
+            .pt(if compact { space::SM } else { space::MD })
             .pb(space::SM)
             .child(
                 div()
@@ -624,7 +624,7 @@ impl Player {
                 row.flex_none()
                     .border_t_1()
                     .border_color(theme.ink.opacity(0.13))
-                    .py(px(if compact { 8. } else { 12. }))
+                    .py(if compact { space::SM } else { space::MD })
                     .when(host, |b| b.justify_between())
                     .when(!host, |b| b.justify_end()),
             )

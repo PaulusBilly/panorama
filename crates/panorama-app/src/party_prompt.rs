@@ -1,4 +1,5 @@
 //! The one question a watch party asks before an action would change it for someone.
+use crate::theme::Place;
 use crate::theme::space;
 use crate::{
     app::AppShell,
@@ -362,7 +363,7 @@ impl Render for PartyPrompt {
                 div()
                     .relative()
                     .size_full()
-                    .pt(px(crate::titlebar::SAFE_TOP))
+                    .below_titlebar()
                     .flex()
                     .items_center()
                     .justify_center()

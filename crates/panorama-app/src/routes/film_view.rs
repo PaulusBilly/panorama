@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::Place;
 use crate::theme::space;
 use crate::{
     film_card,
@@ -15,10 +16,9 @@ use crate::{
 use gpui::{Div, Render, div, img, point, prelude::*, px, relative, svg};
 
 /// Space above and below the genre line, so it sits centred between origin and quality.
-const GENRE_GAP: f32 = 12.0;
+const GENRE_GAP: gpui::Rems = space::MD;
 /// Windows wider than this split the synopsis into its own column, as MUBI does.
 const SPLIT_MIN: f32 = 960.0;
-const SPLIT_GAP: f32 = 64.0;
 use crate::hero::FILM_LOGO;
 use std::time::Duration;
 /// Width of the left column when the synopsis is split out.
@@ -95,7 +95,7 @@ impl Film {
             .when(!meta.genres.is_empty(), |column| {
                 column.child(
                     BODY.apply(div())
-                        .mt(px(GENRE_GAP))
+                        .mt(GENRE_GAP)
                         .text_color(theme.ink_muted)
                         .child(meta.genres.join(", ")),
                 )
@@ -135,7 +135,7 @@ impl Film {
         }
         // The row holds its height for quality badges, so late sources never move the title.
         if any || self.sources_loading {
-            column = column.child(facts.min_h(px(BADGE)).mt(px(GENRE_GAP)));
+            column = column.child(facts.min_h(px(BADGE)).mt(GENRE_GAP));
         }
         let synopsis = PROSE.apply(div()).text_color(theme.ink).child(
             meta.description
@@ -153,7 +153,7 @@ impl Film {
                 .w_full()
                 .flex()
                 .items_end()
-                .gap(px(SPLIT_GAP))
+                .gap(space::X4L)
                 .child(column.flex_none().w(px(info_width(view))))
                 .child(synopsis.flex_1().max_w(px(SYNOPSIS_WIDTH))),
         )
@@ -323,9 +323,9 @@ impl Render for Film {
         let metadata = self.metadata.clone();
         let mut content = div()
             .relative()
-            .w(px(col.width))
-            .ml(px(col.left))
+            .in_column(col)
             .min_h(px(view.height))
+            // design-system: level with the hero's title on Home, below the title bar
             .pt(px(SAFE_TOP + 72.0))
             // The actions sit level with the avatar, as the back button sits level with the logo.
             .pb(px(crate::sidebar::AVATAR_INSET))

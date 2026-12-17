@@ -38,6 +38,18 @@ pub fn dialog_shadow(theme: Theme) -> Vec<BoxShadow> {
     vec![shadow(theme.shadow, 0.0, 24.0, 80.0, 0.0)]
 }
 
+/// A card's preview as it lifts off the grid: an even halo, no direction, that deepens with
+/// `lift` (0 to 1) so the preview separates from the cards it covers.
+pub fn preview_shadow(lift: f32) -> Vec<BoxShadow> {
+    let black = gpui::Rgba {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: 0.7 * lift,
+    };
+    vec![shadow(black, 0.0, 0.0, 40.0, 4.0)]
+}
+
 /// Sheets, which rise from the trailing edge: the shadow falls toward the page.
 pub fn sheet_shadow(theme: Theme) -> Vec<BoxShadow> {
     vec![shadow(theme.shadow, -12.0, 0.0, 48.0, 0.0)]

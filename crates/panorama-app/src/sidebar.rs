@@ -1,4 +1,5 @@
 pub use crate::theme::SIDEBAR_WIDTH;
+use crate::theme::space;
 use crate::{
     app::AppShell,
     app_state::Account,
@@ -394,7 +395,7 @@ impl Sidebar {
 }
 
 /// Gap between items in the list.
-const ITEM_GAP: f32 = 8.0;
+const ITEM_GAP: f32 = space::px(space::SM);
 /// Gap between the update item and the avatar under it.
 const UPDATE_GAP: f32 = 8.0;
 
@@ -429,7 +430,7 @@ pub fn update_bounds(viewport: Size<Pixels>) -> Bounds<Pixels> {
 }
 
 /// Gap between the avatar and the window's bottom edge.
-pub const AVATAR_INSET: f32 = 24.0;
+pub const AVATAR_INSET: f32 = space::px(space::XL);
 
 /// The one source of the avatar geometry. The sidebar paints the avatar here and the account
 /// menu anchors to it.

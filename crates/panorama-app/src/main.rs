@@ -229,8 +229,8 @@ impl gpui::Render for AlreadyRunning {
             .flex()
             .items_center()
             .justify_center()
-            .bg(gpui::white())
-            .text_color(gpui::black())
+            .bg(panorama_app::theme::Theme::default().canvas)
+            .text_color(panorama_app::theme::Theme::default().ink)
             .child("Panorama is already open.")
     }
 }

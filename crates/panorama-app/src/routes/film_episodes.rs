@@ -3,6 +3,7 @@ use super::{
     credits::{heading, rail},
     *,
 };
+use crate::theme::Place;
 use crate::theme::space;
 use crate::{
     button::Icon,
@@ -26,7 +27,6 @@ const TAB_LIMIT: usize = 100;
 const CARD_RATIO: f32 = 0.74;
 /// How dark the shade under the words gets at the bottom edge.
 const SHADE: f32 = 0.7;
-const COPY_PAD: f32 = 16.0;
 /// Room for the copy at its longest, so every card's eyebrow sits at the same height.
 const COPY_HEIGHT: f32 = 120.0;
 
@@ -274,8 +274,8 @@ impl Film {
                 .flex()
                 .flex_col()
                 .child(match strip {
-                    Some(strip) => div().ml(px(col.left)).mb(space::LG).child(strip),
-                    None => heading("Episodes", theme).ml(px(col.left)).w(px(col.width)),
+                    Some(strip) => div().at_column(col).mb(space::LG).child(strip),
+                    None => heading("Episodes", theme).in_column(col),
                 })
                 .child({
                     let row = rail(
@@ -479,7 +479,7 @@ impl Film {
             .bottom_0()
             // Set like a Home card's caption: the note over the name, both in capitals.
             .px(space::LG)
-            .pt(px(COPY_PAD))
+            .pt(space::LG)
             .pb(space::LG)
             .flex()
             .flex_col()

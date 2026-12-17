@@ -1,6 +1,9 @@
 use super::Theme;
 use gpui::{Div, FocusHandle, Stateful, Window, div, prelude::*, px};
 
+/// Room a clipping scroll area leaves around its items, so the outer ring stays visible.
+pub const RING_ROOM: f32 = 4.0;
+
 /// Apply the inset outline and outer keyboard focus ring to a control.
 ///
 /// The outline follows the control's own corner radius: 0 for cards and rows, h/2 for pills.

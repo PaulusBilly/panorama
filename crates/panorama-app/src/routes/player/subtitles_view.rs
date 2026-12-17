@@ -19,7 +19,6 @@ use gpui::{AnyElement, Div, FontWeight, Window, div, prelude::*, px, relative};
 use std::time::Instant;
 
 /// `p-2` around the page.
-const PAGE_PAD: f32 = 8.0;
 /// How far a page slides per tab it travels.
 const TAB_SLIDE: f32 = 16.0;
 
@@ -47,10 +46,12 @@ pub(crate) fn styled_cue(text: &str, look: &Appearance) -> Div {
             );
         }
     }
+    // The subtitle box's padding is the user's preference, not a step.
+    let (pad_x, pad_y) = (px(look.padding_x), px(look.padding_y));
     div()
         .max_w_full()
-        .px(px(look.padding_x))
-        .py(px(look.padding_y))
+        .px(pad_x)
+        .py(pad_y)
         // design-system: the subtitle box radius is the user's preference
         .rounded(px(look.radius))
         .bg(with_alpha(look.box_color, look.background_alpha))
@@ -243,7 +244,7 @@ impl Player {
             .min_h_0()
             .flex()
             .flex_col()
-            .px(px(0.0))
+            .px_0()
             .child(self.tab_row(at, theme, keyboard, window, cx))
             .child(
                 div()
@@ -252,7 +253,7 @@ impl Player {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&scroll)
-                    .pb(px(PAGE_PAD))
+                    .pb(space::SM)
                     .children(body.into_iter().map(|item| {
                         div()
                             .relative()

@@ -1,3 +1,4 @@
+use crate::theme::Place;
 use crate::theme::space;
 use crate::{
     app::AppShell,
@@ -182,8 +183,8 @@ impl Render for LoginDialog {
         let panel = div()
             .relative()
             .w(px((width - 40.0).min(520.0)))
-            .px(px(if width < 560.0 { 24.0 } else { 34.0 }))
-            .py(px(if short { 20.0 } else { 30.0 }))
+            .px(if width < 560.0 { space::XL } else { space::XXL })
+            .py(if short { space::LG } else { space::XXL })
             .bg(theme.surface)
             .text_color(theme.ink)
             .opacity(progress)
@@ -194,7 +195,7 @@ impl Render for LoginDialog {
             }))
             .flex()
             .flex_col()
-            .gap(px(if short { 16.0 } else { 24.0 }))
+            .gap(if short { space::LG } else { space::XL })
             .shadow(crate::theme::elevation::dialog_shadow(theme))
             .child(
                 div()
@@ -202,7 +203,7 @@ impl Render for LoginDialog {
                     .items_center()
                     .justify_between()
                     .gap(space::XL)
-                    .pb(px(if short { 16.0 } else { 24.0 }))
+                    .pb(if short { space::LG } else { space::XL })
                     .border_b_1()
                     .border_color(theme.rule)
                     .child(
@@ -280,7 +281,7 @@ impl Render for LoginDialog {
                 div()
                     .relative()
                     .size_full()
-                    .pt(px(crate::titlebar::SAFE_TOP))
+                    .below_titlebar()
                     .flex()
                     .items_center()
                     .justify_center()

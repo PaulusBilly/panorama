@@ -188,7 +188,7 @@ pub fn row(row: &RosterRow, view: &PartyView, playing: bool, theme: Theme, reduc
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .gap(px(7.0))
+                .gap(space::SM)
                 .text_color(if status.alert {
                     theme.danger
                 } else if prominent {

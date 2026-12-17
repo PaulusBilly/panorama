@@ -1,3 +1,4 @@
+use crate::theme::Place;
 mod sections;
 use super::*;
 use crate::theme::space;
@@ -421,10 +422,8 @@ impl Render for Page {
             );
         }
         let mut page = div()
-            .ml(px(col.left))
-            .w(px(col.width))
-            .pt(px(56.))
-            .pb(px(96.))
+            .in_column(col)
+            .page_ends()
             .text_color(theme.ink)
             .child(
                 div()
@@ -434,7 +433,7 @@ impl Render for Page {
                     .title()
                     .child("Settings"),
             )
-            .child(div().mt(px(30.)).child(tab_strip::strip(
+            .child(div().mt(space::XXL).child(tab_strip::strip(
                 "settings-tabs",
                 "Settings",
                 col.width,
@@ -549,9 +548,8 @@ impl Render for Page {
                             .track_scroll(&self.scroll)
                             .child(
                                 div()
-                                    .ml(px(col.left))
-                                    .w(px(col.width))
-                                    .pb(px(96.))
+                                    .in_column(col)
+                                    .pb(crate::theme::layout::PAGE_END)
                                     .text_color(theme.ink)
                                     .child(content),
                             ),

@@ -1,5 +1,6 @@
 //! The Addons screen: install from a link, reorder and remove, pick the film details source,
 //! and keep a TMDB key for film titles.
+use crate::theme::Place;
 mod actions;
 mod backend;
 mod choices;
@@ -310,21 +311,15 @@ impl Render for Addons {
         };
         let current = screen(is_signed_in, self.loading, self.load_failed);
         let col = Column::at(view.width);
-        let container = col.width;
-        let mut page = div()
-            .w(px(container))
-            .ml(px(col.left))
-            .pt(px(56.0))
-            .pb(px(112.0))
-            .child(
-                div()
-                    .id("addons-title")
-                    .title()
-                    .text_color(theme.ink)
-                    .role(gpui::Role::Heading)
-                    .aria_label("Addons")
-                    .child("Addons"),
-            );
+        let mut page = div().in_column(col).page_ends().child(
+            div()
+                .id("addons-title")
+                .title()
+                .text_color(theme.ink)
+                .role(gpui::Role::Heading)
+                .aria_label("Addons")
+                .child("Addons"),
+        );
         if let Some(message) = runtime_error {
             let focus = self.handle(Slot::Retry, cx);
             page =

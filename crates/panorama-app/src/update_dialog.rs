@@ -1,5 +1,6 @@
 //! What's new in a newer Panorama, and the one button that installs it. Opened from the sidebar's
 //! update item, Settings' Check for updates, and Panorama → Check for Updates… on the Mac.
+use crate::theme::Place;
 use crate::theme::space;
 use crate::{
     app::AppShell,
@@ -322,7 +323,11 @@ impl Render for UpdateDialog {
                     .flex_none()
                     .px(space::XL)
                     .pt(space::XL)
-                    .pb(px(if notes.is_some() { 18.0 } else { 4.0 }))
+                    .pb(if notes.is_some() {
+                        space::LG
+                    } else {
+                        space::XS
+                    })
                     .child(div().title().child(words.title.clone()))
                     .child(
                         div()
@@ -359,7 +364,7 @@ impl Render for UpdateDialog {
                 div()
                     .relative()
                     .size_full()
-                    .pt(px(crate::titlebar::SAFE_TOP))
+                    .below_titlebar()
                     .flex()
                     .items_center()
                     .justify_center()

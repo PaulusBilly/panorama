@@ -9,9 +9,8 @@ quiet, artwork first. The GPUI Kit design guides (`.claude/skills/gpui-kit-desig
 desktop conventions. Kumo sets the type sizes, spacing and density. Where they conflict, the
 product identity wins, and this file says why.
 
-Status: **foundations and components in code.** Every component has a spec under
-[Components](#components). A new pattern gets its spec there before its second use. What is
-left to move is under [Migration map](#migration-map).
+Status: **foundations and components in code; every drift ceiling at 0.** Every component has
+a spec under [Components](#components). A new pattern gets its spec there before its second use.
 
 ## Contents
 
@@ -315,6 +314,14 @@ table above during migration.
 - **Sidebar.** 80 wide, on every route except the player.
 - **Window sizes to verify:** 1440×900 (reference) and 1024×700 (small). The capture matrix runs
   both.
+- **Placing on the column** goes through `theme::Place`, not raw pixels:
+  `.in_column(col)` (its left edge and width), `.at_column(col)` (left edge only),
+  `.card_gap()` (the hairline between cards), `.page_ends()` (`PAGE_TOP` 56 above a scrolling
+  page, `PAGE_END` 112 below it), `.below_titlebar()` for a layer that covers the window, and
+  `.ring_room()` for a clipping rail that must show the outer focus ring.
+- **Layout arithmetic.** When code computes a position from a gap (a list's height, a ticket's
+  perforation), define the constant from the scale: `const ROW_GAP: f32 = space::px(space::LG)`.
+  The drift test accepts `px(ROW_GAP)` then, and the drawing and the arithmetic can't disagree.
 - `justify_between` only when two things really own opposite edges.
 - Trailing actions and statuses sit in fixed-width lanes, so rows scan as columns.
 
@@ -468,8 +475,8 @@ counts its violations outside `theme/` against a **ceiling** checked into the te
 | Raw palette in a screen | `palette::` outside `theme/` and `ui/` | 0 |
 | Raw text size | `text_size(px(..))` | 0 |
 | Local type style | `TypeStyle {` outside `theme/typography.rs` | 0 |
-| Colour literal | `hex(0x`, `rgb(0x`, `rgba(0x`, `oklch(`, `hsla(`, `black()`, `white()` | 3 |
-| Raw spacing | `px(..)` passed to padding, margin or gap | 99 |
+| Colour literal | `hex(0x`, `rgb(0x`, `rgba(0x`, `oklch(`, `hsla(`, `black()`, `white()` | 0 |
+| Raw spacing | `px(..)` passed to padding, margin or gap, unless the value is a constant defined from `space::` or carrying a note | 0 |
 | Custom radius | `rounded(px(..))` | 0 |
 | Title case | `title_case(` | 0 |
 | Uppercase on screen | `.child(..to_uppercase()..)`; only `ui::film_title` sets capitals | 0 |
@@ -477,7 +484,7 @@ counts its violations outside `theme/` against a **ceiling** checked into the te
 A value that is data rather than design is an audited exception. Examples are a colour picker's
 gradient and the user's own subtitle-box radius. Mark it with a comment on the line above:
 `// design-system: <why>`. The reason sits next to the code, and review sees every new one.
-When every ceiling reaches 0, drift is a build failure.
+Every ceiling is 0, so any drift fails the test suite.
 
 Run it with `cargo test -p panorama-app --lib theme::`. The failure message names the token to
 use instead, and every location.
@@ -552,7 +559,8 @@ Done:
 - Player panels: one inset, `panel_widgets::INSET` (`LG`), in place of 20 in 22 places; every
   panel text is a role (`body` for rows and notes, `caption` for group names and hints). The
   "choose a copy", error and ended screens use `Button` pills with one primary.
-- No raw text size is left. Card titles are `title`, card credits `caption`, ticket fields
+- No raw text size is left. Card titles are `title`, card credits `body` (text over artwork
+  stays at 14 or more), ticket fields
   `caption` over `body` (its height is measured from those roles), the synopsis `prose`,
   credited names `subheading`, addons section titles `heading`. The two exceptions are the
   viewer's subtitle size and the search field, which scales with the window.
@@ -561,11 +569,12 @@ Done:
   fit under the same 44 cap, in place of 56. The update dialog's 600-weight note headings are
   `label`.
 
-Still to do, screen by screen:
+- No raw spacing is left. Column placement goes through `theme::Place`; layout constants are
+  defined from the scale; the rest are snapped to steps (the lobby gutter 28 → `XL`, the hero's
+  band 56 → `X3L`, the ticket's gaps, login and party panel padding). About 15 measured values
+  carry a `// design-system:` note: centring offsets, the subtitle box, a focused field's
+  border pixel, the traffic lights' clearance.
+- No colour literal is left. The lifted preview's halo is `elevation::preview_shadow`, and the
+  "already open" window uses `canvas` and `ink`.
 
-| Today | Becomes |
-| --- | --- |
-| 99 raw spacings, almost all layout geometry (`col.left`, `GUTTER`, the titlebar's safe area, computed offsets) | Named layout tokens, or a `// design-system:` note where the value is measured |
-| 3 colour literals | A role, or a `// design-system:` note for data colours |
-| Card credits are `caption` (12) over artwork, against "text over artwork never drops below 14" | `body` credits, once the card's text block is re-measured |
-| Only the catalog menu holds back film previews; the account menu lives in the shell | One "a menu is open" flag the shell owns, read by every grid |
+Nothing is left to move. A new screen starts from the components and tokens above.

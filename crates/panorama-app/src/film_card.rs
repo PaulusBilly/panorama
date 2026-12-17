@@ -205,7 +205,7 @@ pub fn caption(film: &FilmDetails, note: Option<&str>, shown: f32, theme: Theme)
         .flex()
         .min_w_0()
         .gap(space::XS)
-        .caption()
+        .body()
         .when_some(crate::series_directors::names(film), |row, names| {
             row.child(
                 div()

@@ -1,3 +1,5 @@
+use crate::theme::Place;
+use crate::theme::space;
 use crate::{
     carousel::Carousel,
     continue_watching::ContinueCard,
@@ -17,9 +19,7 @@ use gpui::{
 };
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
-const HEADING_GAP: f32 = 14.0;
-/// Room around the cards inside the scroll area, which clips, for the outer focus ring.
-const RING: f32 = 4.0;
+const HEADING_GAP: f32 = space::px(space::LG);
 
 /// The main grid's tile, so both sit on the same columns.
 pub fn card_size(view: ViewSettings) -> (f32, f32) {
@@ -86,8 +86,8 @@ impl ContinueRow {
         let mut row = div()
             .id("continue-cards")
             .flex()
-            .gap(px(col.gap))
-            .py(px(RING))
+            .card_gap()
+            .ring_room()
             .w(px(view.width))
             .overflow_x_scroll()
             // Only sideways gestures move the row, so scrolling down over it moves the page.
@@ -132,24 +132,21 @@ impl ContinueRow {
             .child(
                 HEADING
                     .apply(div())
-                    .ml(px(col.left))
-                    .mb(px(HEADING_GAP - RING))
+                    .at_column(col)
+                    .mb(px(HEADING_GAP))
                     .text_color(theme.ink)
                     .child("Continue"),
             )
-            .child(
-                crate::carousel::controls(
-                    "continue-arrow",
-                    row,
-                    &self.rail,
-                    view.column(),
-                    view,
-                    None,
-                    |home: &mut Home| &mut home.row.rail,
-                    cx,
-                )
-                .mb(px(-RING)),
-            )
+            .child(crate::carousel::controls(
+                "continue-arrow",
+                row,
+                &self.rail,
+                view.column(),
+                view,
+                None,
+                |home: &mut Home| &mut home.row.rail,
+                cx,
+            ))
     }
 
     #[allow(clippy::too_many_arguments)]
