@@ -84,6 +84,8 @@ pub enum Route {
     Settings(SettingsTab),
     /// Addon management.
     Addons,
+    /// Every design-system component in each of its states. No sidebar item leads here.
+    Components,
 }
 
 impl Route {
@@ -100,6 +102,7 @@ impl Route {
             ("settings", Some("streaming" | "storage")) => Ok(Self::Settings(SettingsTab::Storage)),
             ("settings", Some("diagnostics")) => Ok(Self::Settings(SettingsTab::Diagnostics)),
             ("addons", None) => Ok(Self::Addons),
+            ("components", None) => Ok(Self::Components),
             ("search", query) => Ok(Self::Search {
                 query: query.unwrap_or_default().into(),
             }),
@@ -142,7 +145,9 @@ impl Route {
             Self::Search { .. } => Some(Destination::Search),
             Self::Addons => Some(Destination::Addons),
             Self::Settings(_) => Some(Destination::Settings),
-            Self::Film { .. } | Self::Festival { .. } | Self::Player { .. } => None,
+            Self::Film { .. } | Self::Festival { .. } | Self::Player { .. } | Self::Components => {
+                None
+            }
         }
     }
     /// The browsing routes draw the sidebar; the film page and the player are full bleed
@@ -442,6 +447,9 @@ mod tests {
         ] {
             assert!(Route::parse(value).is_ok(), "{value}");
         }
+        assert_eq!(Route::parse("components"), Ok(Route::Components));
+        assert_eq!(Route::Components.destination(), None);
+        assert!(Route::Components.has_sidebar());
         assert_eq!(
             Route::parse("film:a:b"),
             Ok(Route::Film {

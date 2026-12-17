@@ -348,6 +348,12 @@ line plus the next action), **partial** (what loaded stays usable), **failed or 
 
 ## Components
 
+**See them live:** `cargo run -p panorama-app -- --fixtures --route components` opens a page
+with every component below in each of its states, and a live copy that hovers, focuses and
+clicks. Its "Worst-case content" switch swaps in long labels and names (`--worst-case` starts
+with it on). The capture matrix shoots it as `components*`. A new component gets a section
+there in the same change.
+
 Each component owns its geometry and its component tokens. A screen passes it content and state,
 never sizes or colours. The states column uses the names from [States](#states); a state not
 listed doesn't apply.

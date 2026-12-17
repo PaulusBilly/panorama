@@ -68,6 +68,11 @@ settings-subtitles|--screenshot settings:subtitles
 settings-controls|--screenshot settings:controls
 settings-streaming|--screenshot settings:streaming
 settings-diagnostics|--screenshot settings:diagnostics
+components|--screenshot components
+components-lower|--scroll 1500 --screenshot components
+components-middle|--scroll 2400 --screenshot components
+components-lowest|--scroll 3200 --screenshot components
+components-worst|--worst-case --screenshot components
 settings-report|--open-report --screenshot settings:diagnostics
 settings-error-reporting|--error-reporting on --screenshot settings:diagnostics
 lobby-host|--open-party-lobby host --screenshot home
