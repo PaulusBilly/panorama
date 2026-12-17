@@ -221,6 +221,7 @@ struct Opener {
 
 /// What [`Opener::due`] decided.
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 enum Due {
     Load(PartyMedia),
     /// Media came back to what the player was last handed, so nothing loads.
