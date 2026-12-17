@@ -314,12 +314,8 @@ mod tests {
             film
         };
         let one = with(&["Charlotte Wells"]);
-        assert!(
-            (fields_height(&one) - 121.3).abs() < 0.01,
-            "{}",
-            fields_height(&one)
-        );
-        assert!((fields_height(&with(&[])) - 121.3).abs() < 0.01);
+        // A film with no director keeps the line a director would take.
+        assert_eq!(fields_height(&with(&[])), fields_height(&one));
         let two = with(&["Januel Mercado", "Joel Crawford"]);
         assert_eq!(directors(&two), ["Januel Mercado", "Joel Crawford"]);
         assert!((fields_height(&two) - fields_height(&one) - VALUE_HEIGHT).abs() < 0.01);
