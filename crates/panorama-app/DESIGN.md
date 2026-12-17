@@ -9,9 +9,9 @@ quiet, artwork first. The GPUI Kit design guides (`.claude/skills/gpui-kit-desig
 desktop conventions. Kumo sets the type sizes, spacing and density. Where they conflict, the
 product identity wins, and this file says why.
 
-Status: **foundations in code; components in progress.** Every component that exists has a spec
-under [Components](#components). Planned ones are specced there too, so whoever builds one
-starts from the same decisions.
+Status: **foundations and components in code.** Every component has a spec under
+[Components](#components). A new pattern gets its spec there before its second use. What is
+left to move is under [Migration map](#migration-map).
 
 ## Contents
 
@@ -566,3 +566,6 @@ Still to do, screen by screen:
 | Today | Becomes |
 | --- | --- |
 | 99 raw spacings, almost all layout geometry (`col.left`, `GUTTER`, the titlebar's safe area, computed offsets) | Named layout tokens, or a `// design-system:` note where the value is measured |
+| 3 colour literals | A role, or a `// design-system:` note for data colours |
+| Card credits are `caption` (12) over artwork, against "text over artwork never drops below 14" | `body` credits, once the card's text block is re-measured |
+| Only the catalog menu holds back film previews; the account menu lives in the shell | One "a menu is open" flag the shell owns, read by every grid |
