@@ -1,8 +1,9 @@
-use super::{panel::PanelId, widgets::focus_theme, *};
+use super::{panel::PanelId, *};
 use crate::theme::space;
 use crate::{
+    button::Button,
     playback::model::{Stage, Status},
-    theme::{Theme, Typography, focus_ring},
+    theme::{Theme, Typography},
 };
 use gpui::{Div, FocusHandle, Stateful, Transformation, div, prelude::*, px, svg};
 
@@ -111,7 +112,6 @@ impl Player {
         theme: Theme,
         reduced: bool,
         keyboard: bool,
-        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let center = div()
@@ -123,7 +123,7 @@ impl Player {
             .justify_center();
         match self.model.status {
             Status::Buffering if self.model.reconnecting => {
-                center.child(self.reconnecting(theme, reduced, keyboard, window, cx))
+                center.child(self.reconnecting(theme, reduced, keyboard, cx))
             }
             Status::Preparing(_) | Status::Buffering if self.model.slow => {
                 let caption = self.loading_caption().unwrap_or_else(|| SLOW_HINT.into());
@@ -163,7 +163,7 @@ impl Player {
                             .text_color(theme.ink.opacity(0.8))
                             .child(NO_PEERS_BODY),
                     )
-                    .child(self.no_peers_buttons(theme, keyboard, window, cx)),
+                    .child(self.no_peers_buttons(keyboard, cx)),
             ),
             Status::Error(PlaybackError::ChooseCopy)
                 if self.panels.active() == Some(PanelId::Sources) =>
@@ -186,7 +186,7 @@ impl Player {
                                 .child(self.choose_text(cx)),
                         )
                     })
-                    .child(self.buttons(false, theme, keyboard, window, cx)),
+                    .child(self.buttons(false, keyboard, cx)),
             ),
             // The Up Next card speaks for the end while it counts down.
             Status::Ended if self.counting_down() => div(),
@@ -194,7 +194,7 @@ impl Player {
                 div()
                     .text_center()
                     .child(div().title().child("Playback ended"))
-                    .child(self.buttons(true, theme, keyboard, window, cx)),
+                    .child(self.buttons(true, keyboard, cx)),
             ),
             _ => div(),
         }
@@ -207,7 +207,6 @@ impl Player {
         theme: Theme,
         reduced: bool,
         keyboard: bool,
-        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let pill = self.buffering_pill(
@@ -226,9 +225,7 @@ impl Player {
             .when(long, |column| {
                 column.child(div().mt(space::LG).child(self.text_button(
                     ("Choose another source", false, &self.focus.retry),
-                    theme,
                     keyboard,
-                    window,
                     |player, window, cx| player.show_panel(PanelId::Sources, window, cx),
                     cx,
                 )))
@@ -293,38 +290,17 @@ impl Player {
     fn text_button(
         &self,
         (label, primary, handle): (&'static str, bool, &FocusHandle),
-        theme: Theme,
         keyboard: bool,
-        window: &Window,
         on_click: impl Fn(&mut Player, &mut Window, &mut Context<Player>) + 'static,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        focus_ring(
-            div()
-                .id(label)
-                .role(gpui::Role::Button)
-                .aria_label(label)
-                .min_h(px(44.0))
-                .px(px(20.0))
-                .border_1()
-                .text_size(px(14.0))
-                .border_color(theme.ink.opacity(if primary { 1.0 } else { 0.6 }))
-                .when(primary, |button| {
-                    button.bg(theme.ink).text_color(theme.player_canvas)
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .on_click(cx.listener(move |player, _, window, cx| on_click(player, window, cx)))
-                .child(label),
-            handle,
-            focus_theme(theme),
-            true,
-            keyboard,
-            0.0,
-            window,
-        )
+    ) -> Button {
+        if primary {
+            Button::primary(label, label)
+        } else {
+            Button::glass(label, label)
+        }
+        .focus(handle, keyboard)
+        .on_click(cx.listener(move |player, _, window, cx| on_click(player, window, cx)))
     }
 
     fn loading_caption(&self) -> Option<String> {
@@ -370,26 +346,16 @@ impl Player {
         )
     }
 
-    fn no_peers_buttons(
-        &self,
-        theme: Theme,
-        keyboard: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn no_peers_buttons(&self, keyboard: bool, cx: &mut Context<Self>) -> Div {
         let choose = self.text_button(
             ("Choose another source", true, &self.focus.retry),
-            theme,
             keyboard,
-            window,
             |player, window, cx| player.show_panel(PanelId::Sources, window, cx),
             cx,
         );
         let wait = self.text_button(
             ("Keep waiting", false, &self.focus.back),
-            theme,
             keyboard,
-            window,
             |player, _, cx| player.send(Command::RetryTorrent, cx),
             cx,
         );
@@ -403,29 +369,18 @@ impl Player {
             .child(wait)
     }
 
-    fn buttons(
-        &self,
-        ended: bool,
-        theme: Theme,
-        keyboard: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn buttons(&self, ended: bool, keyboard: bool, cx: &mut Context<Self>) -> Div {
         let first = if ended && self.next.is_some() && self.up_next_allowed(cx) {
             self.text_button(
                 ("Next episode", true, &self.focus.retry),
-                theme,
                 keyboard,
-                window,
                 |player, _, cx| player.play_next(cx),
                 cx,
             )
         } else if ended {
             self.text_button(
                 ("Replay", true, &self.focus.retry),
-                theme,
                 keyboard,
-                window,
                 |player, _, cx| {
                     player.send(Command::Seek(0.0), cx);
                     player.send(Command::SetPaused(false), cx);
@@ -435,18 +390,14 @@ impl Player {
         } else if self.choosing(cx) {
             self.text_button(
                 ("Choose a copy", true, &self.focus.retry),
-                theme,
                 keyboard,
-                window,
                 |player, window, cx| player.show_panel(PanelId::Sources, window, cx),
                 cx,
             )
         } else {
             self.text_button(
                 ("Retry playback", true, &self.focus.retry),
-                theme,
                 keyboard,
-                window,
                 |player, _, cx| player.retry(cx),
                 cx,
             )
@@ -454,18 +405,14 @@ impl Player {
         let second = if ended || self.choosing(cx) {
             self.text_button(
                 ("Back to details", false, &self.focus.back),
-                theme,
                 keyboard,
-                window,
                 |player, window, cx| player.close(window, cx),
                 cx,
             )
         } else {
             self.text_button(
                 ("Back to sources", false, &self.focus.back),
-                theme,
                 keyboard,
-                window,
                 |player, window, cx| player.show_panel(PanelId::Sources, window, cx),
                 cx,
             )
@@ -497,17 +444,13 @@ impl Player {
         let copy = self.health.heavy_copy()?;
         let sources = self.text_button(
             ("Sources", true, &self.focus.notice_sources),
-            theme,
             keyboard,
-            window,
             |player, window, cx| player.show_panel(PanelId::Sources, window, cx),
             cx,
         );
         let dismiss = self.text_button(
             ("Dismiss", false, &self.focus.notice_dismiss),
-            theme,
             keyboard,
-            window,
             |player, _, cx| {
                 player.dismissed = Some(player.model.source);
                 cx.notify();

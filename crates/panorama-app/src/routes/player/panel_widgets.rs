@@ -7,9 +7,12 @@ use crate::{
     playback::subtitle_prefs::{FontWeight, Rgb},
     theme::{Theme, Typography, focus_ring},
 };
-use gpui::{Div, Stateful, Window, div, prelude::*, px, relative, rgb, svg};
+use gpui::{Div, Stateful, Window, div, prelude::*, px, rgb, svg};
 
 /// Slots of `Focuses::pool`: three per stepper, then the other controls.
+/// Horizontal inset of everything inside a player panel: titles, rows, notes and rules.
+pub(super) const INSET: gpui::Rems = space::LG;
+
 pub(super) mod slot {
     pub const STEPPERS: usize = 0;
     pub const SWATCHES: usize = 30;
@@ -341,22 +344,21 @@ impl Player {
 pub(super) fn group(title: &str, theme: Theme) -> Div {
     div()
         .flex_none()
-        .mx(px(20.))
-        .mt(px(10.))
+        .mx(INSET)
+        .mt(space::SM)
         .border_t_1()
         .border_color(theme.ink.opacity(0.13))
-        .pt(px(14.))
-        .pb(px(5.))
+        .pt(space::MD)
+        .pb(space::XS)
         .caption()
-        .text_color(theme.ink.opacity(0.72))
+        .text_color(theme.ink_muted)
         .child(title.to_string())
 }
 pub(super) fn detail(text: impl Into<gpui::SharedString>, theme: Theme) -> Div {
     note(text, theme, 0.72)
         .flex_none()
-        .text_size(px(13.))
-        .line_height(px(18.))
-        .px(px(20.))
+        .body()
+        .px(INSET)
         .pb(px(6.))
 }
 
@@ -370,9 +372,8 @@ pub(super) fn setting_row(id: impl Into<gpui::ElementId>, theme: Theme) -> State
         .gap(space::MD)
         .flex_none()
         .min_h(px(40.0))
-        .px(px(20.0))
-        .text_size(px(14.0))
-        .line_height(relative(1.43))
+        .px(INSET)
+        .body()
         .text_color(theme.ink)
 }
 

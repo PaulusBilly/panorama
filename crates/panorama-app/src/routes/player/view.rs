@@ -213,7 +213,7 @@ impl Render for Player {
                 let notice = self.heavy_notice(theme, keyboard, window, cx);
                 let root = root
                     .when_some(cue, |root, cue| root.child(cue))
-                    .child(self.overlays(theme, reduced, keyboard, window, cx))
+                    .child(self.overlays(theme, reduced, keyboard, cx))
                     .children(self.up_next_card(theme, cx))
                     .children(self.skip_button(cx))
                     .when_some(self.pause_flash(theme, reduced, now), |root, flash| {

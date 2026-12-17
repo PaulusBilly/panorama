@@ -3,7 +3,7 @@ use super::{
     Player,
     content::{Content, Section},
     panel_view::caption,
-    panel_widgets::{color, note},
+    panel_widgets::{INSET, color, note},
     subtitles::Tab,
 };
 use crate::assets::Weighted;
@@ -11,7 +11,7 @@ use crate::theme::space;
 use crate::{
     playback::{subtitle_prefs::Field, subtitle_render::Appearance},
     theme::{
-        Theme,
+        Theme, Typography,
         motion::{DURATION_STANDARD, EASE_EDITORIAL},
     },
 };
@@ -91,7 +91,7 @@ impl Player {
         if let Some(text) = note {
             list.push(
                 caption(&text.text, theme, false)
-                    .px(px(20.0))
+                    .px(INSET)
                     .py(space::MD)
                     .into_any_element(),
             );
@@ -113,7 +113,7 @@ impl Player {
             .flex()
             .flex_col()
             .gap(space::LG)
-            .px(px(20.0))
+            .px(INSET)
             .pb(space::SM)
             .pt(space::XS);
         if let Some(limitation) = limitation {
@@ -169,8 +169,7 @@ impl Player {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(14.0))
-                .line_height(relative(1.43))
+                .body()
                 .cursor_pointer()
                 .when(!active, |item| {
                     item.text_color(ink.opacity(0.55))
@@ -207,7 +206,7 @@ impl Player {
             .relative()
             .flex_shrink_0()
             .flex()
-            .mx(px(20.0))
+            .mx(INSET)
             .mb(space::MD)
             .child(rule)
             .children(items)

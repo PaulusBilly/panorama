@@ -2,7 +2,7 @@
 use super::{
     Player,
     measure::probe,
-    panel_widgets::{color, detail, group, note, slot},
+    panel_widgets::{INSET, color, detail, group, note, slot},
     picker::{Hsv, Part},
     prefs_ui::{SelectId, select_items},
     widgets::tabular,
@@ -211,9 +211,9 @@ impl Player {
                         .items_center()
                         .justify_between()
                         .gap(space::MD)
-                        .px(px(20.))
+                        .px(INSET)
                         .h(px(32.))
-                        .text_size(px(14.))
+                        .body()
                         .child(name)
                         .child(
                             div()
@@ -372,12 +372,12 @@ impl Player {
         }
         div()
             .flex_none()
-            .px(px(20.))
+            .px(INSET)
             .py(px(6.))
             .flex()
             .justify_between()
             .items_center()
-            .text_size(px(14.))
+            .body()
             .child(
                 div().child("Audio delay").child(
                     note(
@@ -389,7 +389,7 @@ impl Player {
                         theme,
                         0.72,
                     )
-                    .text_size(px(12.)),
+                    .caption(),
                 ),
             )
             .child(buttons)
@@ -448,8 +448,7 @@ impl Player {
                 .items_center()
                 .justify_between()
                 .gap(space::MD)
-                .text_size(px(14.0))
-                .line_height(relative(1.43))
+                .body()
                 .cursor_pointer()
                 .when(highlight == row, |row| row.bg(ink.opacity(0.1)))
                 .hover(move |style| style.bg(ink.opacity(0.1)))
@@ -567,7 +566,7 @@ impl Player {
                             .bg(theme.player_canvas)
                             .flex()
                             .items_center()
-                            .text_size(px(14.0))
+                            .body()
                             .font_features(tabular())
                             .child(probe(&self.measures, |measures, bounds| {
                                 measures.edit.set(Some(bounds));

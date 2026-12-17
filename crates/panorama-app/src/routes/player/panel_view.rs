@@ -5,7 +5,7 @@ use super::{
     measure::probe,
     panel::PanelId,
     panel_motion::{incoming, outgoing},
-    panel_widgets::slot,
+    panel_widgets::{INSET, slot},
     widgets::{ring, tabular},
 };
 use crate::theme::space;
@@ -16,7 +16,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, Context, Div, ScrollHandle, Stateful, Window, div, linear_color_stop,
-    linear_gradient, prelude::*, px, relative,
+    linear_gradient, prelude::*, px,
 };
 use std::time::Instant;
 
@@ -195,7 +195,7 @@ impl Player {
                 div()
                     .flex_shrink_0()
                     .h(px(HEADER))
-                    .px(px(20.0))
+                    .px(INSET)
                     .flex()
                     .items_center()
                     .bg(theme.player_canvas)
@@ -263,17 +263,17 @@ impl Player {
                 },
                 Item::Note(section) => match &content.sections[section].note {
                     Some(note) => caption(&note.text, theme, note.danger)
-                        .px(px(20.0))
+                        .px(INSET)
                         .py(space::SM)
                         .into_any_element(),
                     None => continue,
                 },
                 Item::Empty => caption(content.empty.unwrap_or(""), theme, false)
-                    .px(px(20.0))
+                    .px(INSET)
                     .pb(space::SM)
                     .into_any_element(),
                 Item::Error => caption(content.error.as_deref().unwrap_or(""), theme, true)
-                    .px(px(20.0))
+                    .px(INSET)
                     .pt(space::SM)
                     .pb(space::SM)
                     .into_any_element(),
@@ -316,7 +316,7 @@ impl Player {
             row.selected || row.confirm,
             !row.disabled,
         )
-        .px(px(20.0))
+        .px(INSET)
         .when(row.disabled && !ruled_out, |element| element.opacity(0.5))
         .when(!row.disabled, |element| {
             element.on_click(cx.listener(move |player, _, window, cx| {
@@ -377,7 +377,7 @@ impl Player {
         cx: &mut Context<Self>,
     ) -> Div {
         div()
-            .px(px(20.0))
+            .px(INSET)
             .pb(space::MD)
             .bg(theme.ink.opacity(0.1))
             .child(div().caption().text_color(theme.ink.opacity(0.85)).child(
@@ -416,7 +416,7 @@ impl Player {
 /// A row's label. Multiline labels break only at spaces, so a run of symbols such as an addon's
 /// `★★★★★` stays whole; GPUI would otherwise wrap between any two of them. Two lines at most.
 fn label_text(label: &str, multiline: bool) -> Div {
-    let text = div().text_size(px(14.0)).line_height(relative(1.43));
+    let text = div().body();
     if !multiline {
         return text.truncate().child(label.to_owned());
     }
@@ -467,7 +467,7 @@ pub(super) fn caption(text: &str, theme: Theme, danger: bool) -> Div {
 
 fn section_label(text: &str, theme: Theme) -> Div {
     caption(text, theme, false)
-        .px(px(20.0))
+        .px(INSET)
         .pt(space::MD)
         .pb(space::XS)
 }

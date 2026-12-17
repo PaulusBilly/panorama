@@ -9,7 +9,7 @@ use super::{
 use crate::theme::space;
 use crate::{
     playback::subtitle_prefs::Field,
-    theme::{Theme, focus_ring},
+    theme::{Theme, Typography, focus_ring},
 };
 use gpui::{AnyElement, Div, Stateful, Window, div, prelude::*, px, svg};
 
@@ -106,7 +106,7 @@ impl Player {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(14.0))
+                .body()
                 .font_features(tabular())
                 .child(
                     div()
@@ -143,7 +143,7 @@ impl Player {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(14.0))
+                .body()
                 .font_features(tabular())
                 .when(disabled, |value| value.opacity(0.4))
                 .when(!disabled, |value| {
@@ -161,7 +161,7 @@ impl Player {
                 .min_w_0()
                 .flex()
                 .justify_center()
-                .text_size(px(14.0))
+                .body()
                 .font_features(tabular())
                 .when(disabled, |value| value.opacity(0.4))
                 .child(field.text(value))

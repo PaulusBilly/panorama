@@ -1,7 +1,7 @@
 //! The watch party in the player: its panel page, and a toast for what others do.
 use super::{
     Player,
-    panel_widgets::{detail, group, slot},
+    panel_widgets::{INSET, detail, group, slot},
     time::format_time,
     widgets::{focus_theme, tabular},
 };
@@ -316,7 +316,7 @@ impl Player {
                 .and_then(|party| party.rejoin_invite().map(str::to_owned));
             let reconnecting = reason == EndReason::Reconnecting;
             let status = div()
-                .px(px(20.0))
+                .px(INSET)
                 .pt(space::LG)
                 .pb(space::SM)
                 .flex()
@@ -416,7 +416,7 @@ impl Player {
             .items_center()
             .justify_between()
             .gap(space::MD)
-            .px(px(20.))
+            .px(INSET)
             .pt(px(if compact { 8. } else { 14. }))
             .pb(px(6.))
             .child(
@@ -430,7 +430,7 @@ impl Player {
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(13.))
+                    .body()
                     .text_color(theme.ink.opacity(0.88))
                     .child(summary),
             );
@@ -448,7 +448,7 @@ impl Player {
             .pb_0()
             .children(door)
             .children(view.roster.iter().map(|person| {
-                div().flex_none().px(px(20.)).child(
+                div().flex_none().px(INSET).child(
                     crate::party::person::row(person, &view, true, theme, self.reduced)
                         .when(compact, |row| row.min_h(px(37.)).py(space::XXS)),
                 )
@@ -680,7 +680,7 @@ impl Player {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(13.))
+                    .label()
                     .font_features(tabular())
                     .bg(theme.ink.opacity(0.1))
                     .when(!enabled, |button| button.opacity(0.45))
@@ -711,7 +711,7 @@ impl Player {
             .flex_none()
             .child(
                 div()
-                    .px(px(20.))
+                    .px(INSET)
                     .flex()
                     .items_center()
                     .gap(space::XXS)
@@ -722,7 +722,7 @@ impl Player {
                             .aria_label(format!("Playback offset {}", offset_text(now)))
                             .w(px(68.))
                             .flex_none()
-                            .text_size(px(14.))
+                            .body()
                             .font_features(tabular())
                             .text_color(theme.ink)
                             .child(offset_text(now)),
@@ -789,7 +789,7 @@ impl Player {
                     .children(line.again.map(|label| {
                         div()
                             .flex_none()
-                            .pr(px(20.))
+                            .pr(INSET)
                             .pb(px(6.))
                             .child(self.party_button(
                                 Button::glass("party-sound-again", label),
@@ -864,7 +864,7 @@ impl Player {
         let name: SharedString = knock.name.clone().into();
         div()
             .flex_none()
-            .px(px(20.))
+            .px(INSET)
             .min_h(px(44.))
             .py(space::XS)
             .flex()
@@ -937,7 +937,7 @@ impl Player {
     ) -> Div {
         div()
             .flex_none()
-            .px(px(20.))
+            .px(INSET)
             .pb(space::XS)
             .flex()
             .items_center()
@@ -945,8 +945,7 @@ impl Player {
             .gap(space::MD)
             .child(
                 div()
-                    .text_size(px(16.))
-                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .subheading()
                     .font_features(tabular())
                     .text_color(theme.ink)
                     .child(code.display()),
@@ -1109,7 +1108,7 @@ fn host_sound_text(view: &PartyView, deaf: Option<SoundProblem>) -> Option<&'sta
 /// The page's row of buttons.
 fn actions() -> Div {
     div()
-        .px(px(20.0))
+        .px(INSET)
         .pt(space::XS)
         .pb(space::XS)
         .flex()

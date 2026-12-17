@@ -451,10 +451,10 @@ counts its violations outside `theme/` against a **ceiling** checked into the te
 | Rule | What it flags | Ceiling |
 | --- | --- | --- |
 | Raw palette in a screen | `palette::` outside `theme/` and `ui/` | 0 |
-| Raw text size | `text_size(px(..))` | 33 |
+| Raw text size | `text_size(px(..))` | 16 |
 | Local type style | `TypeStyle {` outside `theme/typography.rs` | 11 |
 | Colour literal | `hex(0x`, `rgb(0x`, `rgba(0x`, `oklch(`, `hsla(`, `black()`, `white()` | 3 |
-| Raw spacing | `px(..)` passed to padding, margin or gap | 220 |
+| Raw spacing | `px(..)` passed to padding, margin or gap | 193 |
 | Custom radius | `rounded(px(..))` | 0 |
 | Title case | `title_case(` | 0 |
 | Uppercase on screen | `.child(..to_uppercase()..)`; only `ui::film_title` sets capitals | 0 |
@@ -517,18 +517,18 @@ Done:
   TorBox key's library default. Errors sit under the field in `body` `danger`.
 - `ui::badge` replaced the 11px quality badges and the plain "Built in"; `ui::status` replaced
   addon health's dot and coloured word and the party's 7px markers.
+- Player panels: one inset, `panel_widgets::INSET` (`LG`), in place of 20 in 22 places; every
+  panel text is a role (`body` for rows and notes, `caption` for group names and hints). The
+  "choose a copy", error and ended screens use `Button` pills with one primary.
 
 Still to do, screen by screen:
 
 | Today | Becomes |
 | --- | --- |
 | Off-scale spacing (20, 6, 10, 28, 18, 14) | The nearest step, chosen per screen by eye |
-| 33 raw `text_size(px(..))`, mostly in the player | A type role |
+| 16 raw `text_size(px(..))` (cards, ticket, party, film pages) | A type role |
 | 11 local `TypeStyle`s (party lobby, update dialog, person, hero) | The nearest role, or a new row in the type table |
 | Hero `title_style` (3.2% of width, 32 up) beside `display` (5%, 36–52) | One display rule |
 | Sidebar: an open popup's trigger (glass) looks like the current page (`selected`) | Open trigger keeps its glyph `ink` with no fill, or the current page gets a stronger mark |
 | Lobby source rows sit `MD` in from the list's own labels | Rows and labels share one leading edge |
-| Player "choose a copy" screen: square buttons, white fill and outline | `Button` pills; one primary |
-| Player panels inset 20 in 27 places | One panel inset token |
 | Settings `click`'s hover (fade to 80% opacity) | A state token per control: `glass_hover` for glass pills |
-| Player panels: 11–12px text, overlines | `caption` 12 minimum, `label` for rows |
