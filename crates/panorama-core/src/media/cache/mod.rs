@@ -192,6 +192,19 @@ impl State {
         self.order.push_back(key.to_owned());
         Ok(())
     }
+    /// Forgets retired sessions with no reader or write still under way; anything else of
+    /// theirs is already gone, so only a late write could need refusing.
+    fn forget_retired(&mut self) {
+        let (pins, reservations) = (&self.pins, &self.reservations);
+        self.retired.retain(|prefix| {
+            pins.keys().any(|key| key.starts_with(prefix.as_str()))
+                || reservations.keys().any(|key| {
+                    key.strip_prefix("write:")
+                        .unwrap_or(key)
+                        .starts_with(prefix.as_str())
+                })
+        });
+    }
     fn close(&mut self) {
         self.closed = true;
         self.entries.clear();
@@ -301,6 +314,7 @@ impl MediaCache {
         state.pins.remove(key);
         if state.retired.iter().any(|prefix| key.starts_with(prefix)) {
             state.remove(key);
+            state.forget_retired();
         }
     }
     /// Reserves memory for one owner; None indicates temporary cache pressure.
@@ -327,6 +341,7 @@ impl MediaCache {
             for key in keys {
                 state.remove(&key);
             }
+            state.forget_retired();
         })
         .await;
     }

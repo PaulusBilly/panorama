@@ -279,6 +279,12 @@ pub(super) async fn open(
     })
 }
 
+/// Closed torrents kept paused for a quick reopen. Older ones are deleted as another opens, so
+/// films opened one after another do not each keep their engine state until the host idles.
+const KEEP_PAUSED: usize = 2;
+
+/// Deletes closed torrents beyond the latest [`KEEP_PAUSED`], then as many more, oldest first,
+/// as it takes to fit `size`.
 async fn make_room(shared: &Shared, state: &mut State, size: u64) -> Result<(), TorrentError> {
     let required = size
         .clamp(BLOCK, 32 * 1024 * 1024)
@@ -297,11 +303,14 @@ async fn make_room(shared: &Shared, state: &mut State, size: u64) -> Result<(), 
         })
         .collect();
     inactive.sort_by_key(|(_, last)| *last);
-    for (hash, _) in inactive {
-        match check_room(shared, required).await {
-            Ok(()) => break,
-            Err(TorrentError::Disk(DiskError::Full)) => {}
-            Err(error) => return Err(error),
+    let surplus = inactive.len().saturating_sub(KEEP_PAUSED);
+    for (oldest, (hash, _)) in inactive.into_iter().enumerate() {
+        if oldest >= surplus {
+            match check_room(shared, required).await {
+                Ok(()) => break,
+                Err(TorrentError::Disk(DiskError::Full)) => {}
+                Err(error) => return Err(error),
+            }
         }
         if let Some(entry) = state.torrents.remove(&hash) {
             session_delete(&entry).await?;

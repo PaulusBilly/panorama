@@ -11,6 +11,7 @@ use relay::{Lease, Relay};
 use serde_json::Value;
 use std::{
     collections::HashMap,
+    hash::Hash,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -32,6 +33,9 @@ const CLIENT_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) Apple
 const VISITOR_FOR: Duration = Duration::from_secs(60 * 60);
 /// Playlist links expire after about six hours.
 const PLAYLIST_FOR: Duration = Duration::from_secs(60 * 60);
+/// Films, videos and playlists each remembered at once. A session that previews hundreds of
+/// films keeps only the latest; a stream's playlist alone can run to hundreds of kilobytes.
+const REMEMBERED: usize = 32;
 /// Largest response read from any of these services.
 const MAX_BODY: usize = 2 * 1024 * 1024;
 /// Where a clip starts, as a share of the trailer: past the rating card and studio logos that
@@ -55,11 +59,11 @@ pub enum TrailerError {
 pub struct TrailerClient {
     http: reqwest::Client,
     visitor: Mutex<Option<(String, Instant)>>,
-    /// Film ID to YouTube video ID, `None` for a film without one.
-    videos: Mutex<HashMap<String, Vec<String>>>,
-    playlists: Mutex<HashMap<String, (Variant, Instant)>>,
+    /// Film ID to its YouTube video IDs, empty for a film without one.
+    videos: Mutex<Recent<String, Vec<String>>>,
+    playlists: Mutex<Recent<String, Variant>>,
     /// A stream's own playlist, by its link.
-    segments: Mutex<HashMap<Url, (String, Instant)>>,
+    segments: Mutex<Recent<Url, String>>,
     relay: tokio::sync::OnceCell<Option<Arc<Relay>>>,
     class: Class,
 }
@@ -82,9 +86,9 @@ impl TrailerClient {
         Ok(Self {
             http,
             visitor: Mutex::new(None),
-            videos: Mutex::new(HashMap::new()),
-            playlists: Mutex::new(HashMap::new()),
-            segments: Mutex::new(HashMap::new()),
+            videos: Mutex::new(Recent::default()),
+            playlists: Mutex::new(Recent::default()),
+            segments: Mutex::new(Recent::default()),
             relay: tokio::sync::OnceCell::new(),
             class: Class::default(),
         })
@@ -103,14 +107,13 @@ impl TrailerClient {
             .segments
             .lock()
             .ok()
-            .and_then(|cache| cache.get(&variant.url).cloned())
-            .filter(|(_, at)| at.elapsed() < PLAYLIST_FOR);
+            .and_then(|cache| cache.get(&variant.url));
         let media = match cached {
-            Some((media, _)) => media,
+            Some(media) => media,
             None => {
                 let media = self.text(self.http.get(variant.url.as_str())).await?;
                 if let Ok(mut cache) = self.segments.lock() {
-                    cache.insert(variant.url.clone(), (media.clone(), Instant::now()));
+                    cache.insert(variant.url.clone(), media.clone());
                 }
                 media
             }
@@ -150,12 +153,11 @@ impl TrailerClient {
 
     /// The video-only playlist of YouTube video `video` at its best quality.
     async fn video_playlist(&self, video: &str) -> Result<Variant, TrailerError> {
-        if let Some((variant, at)) = self
+        if let Some(variant) = self
             .playlists
             .lock()
             .ok()
-            .and_then(|cache| cache.get(video).cloned())
-            && at.elapsed() < PLAYLIST_FOR
+            .and_then(|cache| cache.get(video))
         {
             return Ok(variant);
         }
@@ -163,19 +165,14 @@ impl TrailerClient {
         let text = self.text(self.http.get(master.as_str())).await?;
         let variant = best_variant(&text).ok_or(TrailerError::Unavailable)?;
         if let Ok(mut cache) = self.playlists.lock() {
-            cache.insert(video.to_owned(), (variant.clone(), Instant::now()));
+            cache.insert(video.to_owned(), variant.clone());
         }
         Ok(variant)
     }
 
     /// The film's YouTube trailer IDs from Cinemeta, in its order, remembered for the session.
     async fn videos(&self, kind: &str, film_id: &str) -> Result<Vec<String>, TrailerError> {
-        if let Some(known) = self
-            .videos
-            .lock()
-            .ok()
-            .and_then(|cache| cache.get(film_id).cloned())
-        {
+        if let Some(known) = self.videos.lock().ok().and_then(|cache| cache.get(film_id)) {
             return Ok(known);
         }
         if !is_imdb_id(film_id) || !matches!(kind, "movie" | "series") {
@@ -513,6 +510,53 @@ fn attribute<'a>(attributes: &'a str, name: &str) -> Option<&'a str> {
         rest = next;
     }
     None
+}
+
+/// The latest [`REMEMBERED`] answers, each forgotten after [`PLAYLIST_FOR`].
+struct Recent<K, V> {
+    /// Each answer, when it arrived, and its place in arrival order.
+    entries: HashMap<K, (V, Instant, u64)>,
+    arrivals: u64,
+}
+
+impl<K, V> Default for Recent<K, V> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            arrivals: 0,
+        }
+    }
+}
+
+impl<K: Eq + Hash + Clone, V: Clone> Recent<K, V> {
+    fn get<Q>(&self, key: &Q) -> Option<V>
+    where
+        K: std::borrow::Borrow<Q>,
+        Q: Eq + Hash + ?Sized,
+    {
+        self.entries
+            .get(key)
+            .filter(|(_, at, _)| at.elapsed() < PLAYLIST_FOR)
+            .map(|(value, _, _)| value.clone())
+    }
+
+    fn insert(&mut self, key: K, value: V) {
+        self.entries
+            .retain(|_, (_, at, _)| at.elapsed() < PLAYLIST_FOR);
+        if !self.entries.contains_key(&key) && self.entries.len() >= REMEMBERED {
+            let oldest = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, _, arrival))| *arrival)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.arrivals += 1;
+        self.entries
+            .insert(key, (value, Instant::now(), self.arrivals));
+    }
 }
 
 #[cfg(test)]
@@ -892,5 +936,19 @@ https://rr1---sn-a.googlevideo.com/videoplayback/sq/3/x.ts
             assert_eq!(response.status(), 200, "{file}");
             assert!(response.bytes().await.unwrap().len() > 500, "{file}");
         }
+    }
+
+    #[test]
+    fn remembers_only_the_latest_answers() {
+        let mut recent = Recent::default();
+        for film in 0..REMEMBERED * 3 {
+            recent.insert(format!("tt{film}"), film);
+        }
+        assert_eq!(recent.entries.len(), REMEMBERED);
+        assert_eq!(recent.get("tt0"), None);
+        let last = REMEMBERED * 3 - 1;
+        assert_eq!(recent.get(format!("tt{last}").as_str()), Some(last));
+        recent.insert(format!("tt{last}"), 0);
+        assert_eq!(recent.entries.len(), REMEMBERED);
     }
 }

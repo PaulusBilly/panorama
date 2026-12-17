@@ -34,6 +34,10 @@ const SEGMENT_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_REDIRECTS: usize = 3;
 /// Segments kept behind the one asked for.
 const KEEP_BEHIND: usize = 3;
+/// Segments kept ahead of the one asked for: the next one, read ahead, and the one after, so
+/// libmpv's return to the first segment after probing keeps its read-ahead. A seek back further
+/// lets the rest go rather than holding every segment of the clip.
+const KEEP_AHEAD: usize = 2;
 
 type Fetch = Shared<BoxFuture<'static, Option<Bytes>>>;
 
@@ -186,12 +190,15 @@ impl Relay {
 
     /// Segment `index`'s download, started if it is not under way. Segments well behind are
     /// let go: playback has moved on. A few stay, since libmpv's HLS reader goes back to the
-    /// first segment after probing it to seek within it.
+    /// first segment after probing it to seek within it. Segments well ahead, left from before a
+    /// seek back, are let go too.
     fn fetch(&self, clip: &Clip, index: usize) -> Option<Fetch> {
         let url = clip.sources.get(index)?.clone();
         let mut fetches = lock(&clip.fetches);
-        for done in fetches.iter_mut().take(index.saturating_sub(KEEP_BEHIND)) {
-            *done = None;
+        for (slot, fetch) in fetches.iter_mut().enumerate() {
+            if !kept(index, slot) {
+                *fetch = None;
+            }
         }
         let download = fetches[index].get_or_insert_with(|| self.download(url));
         Some(download.fetch.clone())
@@ -265,6 +272,11 @@ impl Relay {
     }
 }
 
+/// Whether segment `slot` stays downloaded while segment `asked` is read.
+fn kept(asked: usize, slot: usize) -> bool {
+    slot + KEEP_BEHIND >= asked && slot <= asked + KEEP_AHEAD
+}
+
 pub(super) fn is_video_server(url: &Url) -> bool {
     url.scheme() == "https"
         && url
@@ -300,4 +312,23 @@ fn respond(status: StatusCode, kind: &str, body: Bytes) -> Response<Full<Bytes>>
         response.headers_mut().insert(header::CONTENT_TYPE, kind);
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_a_few_segments_either_side_of_the_one_read() {
+        let window = |asked| {
+            (0..20)
+                .filter(|&slot| kept(asked, slot))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(window(0), [0, 1, 2]);
+        assert_eq!(window(1), [0, 1, 2, 3]);
+        assert_eq!(window(10), [7, 8, 9, 10, 11, 12]);
+        // A seek back from segment 18 to 2 lets segment 18 and its read-ahead go.
+        assert!(!window(2).contains(&18));
+    }
 }

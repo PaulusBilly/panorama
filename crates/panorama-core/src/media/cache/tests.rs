@@ -77,6 +77,7 @@ async fn removes_a_retired_session_after_its_final_reader_releases_the_pin() {
     cache.remove_session("session:").await;
     assert!(!cache.has("session:a"));
     assert_eq!(cache.stats().memory_bytes, 0);
+    assert!(lock(&cache.state).retired.is_empty());
 }
 #[tokio::test]
 async fn caps_allocated_disk_bytes_and_removes_only_its_owned_directory() {

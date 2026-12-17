@@ -81,7 +81,9 @@ impl Session {
     /// Accounts for `bytes` just read from upstream.
     pub(super) fn received(&self, bytes: usize) {
         let mut state = lock(&self.state);
-        state.samples.push_back((Instant::now(), bytes));
+        let now = Instant::now();
+        state.forget_old_samples(now);
+        state.samples.push_back((now, bytes));
     }
 
     /// Whether `error` only pauses this session rather than ending it. Once the film has
