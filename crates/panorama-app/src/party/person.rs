@@ -1,5 +1,6 @@
 //! One person in the party, drawn the same way in the lobby and in the player's panel.
 use super::{PartyView, RosterRow};
+use crate::theme::space;
 use crate::theme::{
     Theme,
     typography::{LABEL, TypeStyle},
@@ -17,7 +18,7 @@ const SMALL: TypeStyle = TypeStyle {
 /// What sits before a person's status word.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Marker {
-    /// Filled in the accent: ready or watching.
+    /// Filled in `positive`: ready or watching.
     On,
     /// Filled, muted: there and paused.
     Still,
@@ -106,7 +107,7 @@ pub fn row(row: &RosterRow, view: &PartyView, playing: bool, theme: Theme, reduc
         .flat_map(char::to_uppercase)
         .collect();
     let marker = match status.marker {
-        Marker::On => dot(theme.accent).into_any_element(),
+        Marker::On => dot(theme.positive).into_any_element(),
         Marker::Still => dot(theme.ink_muted).into_any_element(),
         Marker::Ring => div()
             .size(px(7.0))
@@ -169,7 +170,7 @@ pub fn row(row: &RosterRow, view: &PartyView, playing: bool, theme: Theme, reduc
         .py(px(5.))
         .flex()
         .items_center()
-        .gap(px(12.0))
+        .gap(space::MD)
         .child(
             div()
                 .size(px(30.0))

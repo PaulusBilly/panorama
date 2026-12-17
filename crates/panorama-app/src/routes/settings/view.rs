@@ -1,9 +1,10 @@
 mod sections;
 use super::*;
+use crate::theme::space;
 use crate::{
     home_layout::ViewSettings,
     tab_strip,
-    theme::{Theme, Typography, caps, focus_ring},
+    theme::{Theme, Typography, focus_ring},
 };
 use gpui::{Div, Render, Stateful, Window, div, px};
 
@@ -23,6 +24,7 @@ impl Controls<'_, '_> {
         label: impl Into<gpui::SharedString>,
         action: Action,
         disabled: bool,
+        hover: Hover,
     ) -> Stateful<Div> {
         let view = self.view;
         let enabled = !disabled && !self.disabled;
@@ -44,7 +46,7 @@ impl Controls<'_, '_> {
             .label()
             .when(enabled, |b| {
                 b.cursor_pointer()
-                    .hover(|s| s.opacity(0.8))
+                    .when(hover == Hover::Fade, |b| b.hover(|s| s.opacity(0.8)))
                     .on_click(self.cx.listener(move |page, _, window, cx| match action {
                         Action::Updates => page.updates(window, cx),
                         action => page.act(action, cx),
@@ -70,8 +72,8 @@ impl Controls<'_, '_> {
         disabled: bool,
     ) -> Stateful<Div> {
         let t = self.view.theme;
-        self.click(id, label, action, disabled)
-            .px(px(16.))
+        self.click(id, label, action, disabled, Hover::Fade)
+            .px(space::LG)
             .bg(t.glass)
             .child(label)
     }
@@ -94,48 +96,30 @@ impl Controls<'_, '_> {
         on: bool,
         action: Action,
     ) -> Stateful<Div> {
-        let t = self.view.theme;
-        self.click(id, label, action, !enabled)
+        self.click(id, label, action, !enabled, Hover::Fade)
             .role(gpui::Role::Switch)
             .aria_toggled(if on {
                 gpui::accesskit::Toggled::True
             } else {
                 gpui::accesskit::Toggled::False
             })
-            .w(px(50.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .w(px(46.))
-                    .h(px(26.))
-                    .px(px(4.))
-                    .rounded_full()
-                    .bg(if on { t.accent } else { t.glass_hover })
-                    .when(on, |track| track.justify_end())
-                    .child(div().size(px(18.)).rounded_full().bg(t.ink)),
-            )
+            .child(crate::ui::switch(on))
     }
 
     fn options(
         &mut self,
         items: impl IntoIterator<Item = (&'static str, &'static str, bool, Action)>,
     ) -> Div {
-        let t = self.view.theme;
-        div()
-            .flex()
-            .flex_none()
-            .rounded_full()
-            .p(px(3.))
-            .bg(t.surface_strong)
-            .children(items.into_iter().map(|(id, label, selected, action)| {
-                self.click(id, label, action, false)
-                    .aria_selected(selected)
-                    .px(px(14.))
-                    .text_color(if selected { t.canvas } else { t.ink_muted })
-                    .when(selected, |b| b.bg(t.ink))
-                    .child(label)
-            }))
+        crate::ui::segmented::track().children(items.into_iter().map(
+            |(id, label, selected, action)| {
+                crate::ui::segmented::segment(
+                    self.click(id, label, action, false, Hover::Own),
+                    selected,
+                )
+                .aria_selected(selected)
+                .child(label)
+            },
+        ))
     }
 
     fn subtitle(
@@ -153,6 +137,7 @@ impl Controls<'_, '_> {
                 field.action_label(dir > 0),
                 Action::Subtitle(Sub::Step(field, dir)),
                 disabled,
+                Hover::Fade,
             )
             .w(px(36.))
             .heading()
@@ -177,11 +162,11 @@ impl Controls<'_, '_> {
 
 fn section(title: &'static str, t: Theme) -> Div {
     div()
-        .mt(px(32.))
-        .mb(px(12.))
-        .label()
-        .text_color(t.ink_muted)
-        .child(caps(title))
+        .mt(space::XXL)
+        .mb(space::MD)
+        .heading()
+        .text_color(t.ink)
+        .child(title)
 }
 
 /// Settings' Updates row: where this version stands.
@@ -209,46 +194,15 @@ impl UpdatesRow {
     }
 }
 
+/// A [`SettingRow`](crate::ui::SettingRow), stacked when the settings column is narrow.
 fn row(
     view: ViewSettings,
     title: &'static str,
     detail: impl Into<String>,
     control: impl IntoElement,
 ) -> Div {
-    let detail = detail.into();
-    let narrow = view.column().width < 560. && !detail.is_empty();
-    div()
-        .flex()
-        .when(narrow, |row| row.flex_col())
-        .when(!narrow, |row| row.items_center())
-        .justify_between()
-        .gap(px(if narrow { 12. } else { 24. }))
-        .py(px(18.))
-        .border_b_1()
-        .border_color(view.theme.rule)
-        .child(
-            div()
-                .min_w_0()
-                .child(div().heading().child(title))
-                .when(!detail.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .mt(px(5.))
-                            .body()
-                            .text_size(px(14.))
-                            .text_color(view.theme.ink_muted)
-                            .child(detail),
-                    )
-                }),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(10.))
-                .child(control),
-        )
+    let stacked = view.column().width < 560.;
+    div().child(crate::ui::SettingRow::new(title, detail.into(), control).stacked(stacked))
 }
 
 /// What the built-in player last reported, for Diagnostics.
@@ -478,8 +432,8 @@ impl Render for Page {
                     .id("settings-title")
                     .role(gpui::Role::Heading)
                     .aria_label("Settings")
-                    .display(view.width)
-                    .child(caps("Settings")),
+                    .title()
+                    .child("Settings"),
             )
             .child(div().mt(px(30.)).child(tab_strip::strip(
                 "settings-tabs",
@@ -541,7 +495,7 @@ impl Render for Page {
         let settings = &self.settings;
         if !self.ready {
             if self.error.is_none() {
-                page = page.child(div().mt(px(24.)).body().child("Loading settings…"));
+                page = page.child(div().mt(space::XL).body().child("Loading settings…"));
             }
         } else {
             if capture_end {
@@ -741,7 +695,7 @@ impl Controls<'_, '_> {
         };
         let config = div()
             .flex()
-            .gap(px(8.))
+            .gap(space::SM)
             .child(self.pill("mpv-reset", "Reset", Action::Device(reset), d == reset))
             .child(self.pill("mpv-import", "Import", Action::Import, false));
         let ahead = self.seconds(
@@ -1078,7 +1032,7 @@ fn preview_rows(
     rows.iter().map(move |(label, value)| {
         div()
             .flex()
-            .gap(px(16.))
+            .gap(space::LG)
             .py(px(3.))
             .child(
                 div()
@@ -1101,9 +1055,8 @@ fn preview_box(id: &'static str, label: &'static str, theme: Theme) -> Stateful<
         .overflow_y_scroll()
         .border_1()
         .border_color(theme.rule)
-        .p(px(16.))
+        .p(space::LG)
         .body()
-        .text_size(px(14.))
 }
 
 /// A preview over its note and buttons.
@@ -1124,18 +1077,25 @@ fn preview_footer(
                 .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(px(12.))
-                .mt(px(12.))
+                .gap(space::MD)
+                .mt(space::MD)
                 .child(
                     div()
                         .max_w_full()
                         .body()
-                        .text_size(px(14.))
                         .text_color(theme.ink_muted)
                         .child(note),
                 )
                 .child(div().flex().gap(px(10.)).children(buttons)),
         )
+}
+
+/// Who styles a pressable's hover: the generic fade, or the component it becomes, which sets its
+/// own (GPUI allows one hover style per element).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hover {
+    Fade,
+    Own,
 }
 
 #[cfg(test)]

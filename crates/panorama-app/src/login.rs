@@ -1,3 +1,4 @@
+use crate::theme::space;
 use crate::{
     app::AppShell,
     app_state::{Account, AppState},
@@ -6,8 +7,8 @@ use crate::{
     transition::Tween,
 };
 use gpui::{
-    BoxShadow, Context, Entity, FocusHandle, Focusable, Render, Subscription, WeakEntity, Window,
-    div, point, prelude::*, px, relative,
+    Context, Entity, FocusHandle, Focusable, Render, Subscription, WeakEntity, Window, div,
+    prelude::*, px, relative,
 };
 use gpui_component::input::{Input, InputContentType, InputState};
 use std::time::Instant;
@@ -133,7 +134,7 @@ impl LoginDialog {
         div()
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(space::SM)
             .text_size(px(13.0))
             .line_height(relative(1.4))
             .text_color(theme.ink_muted)
@@ -214,19 +215,13 @@ impl Render for LoginDialog {
             .flex()
             .flex_col()
             .gap(px(if short { 16.0 } else { 24.0 }))
-            .shadow(vec![BoxShadow {
-                inset: false,
-                color: theme.shadow.into(),
-                offset: point(px(0.0), px(24.0)),
-                blur_radius: px(80.0),
-                spread_radius: px(0.0),
-            }])
+            .shadow(crate::theme::elevation::dialog_shadow(theme))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(24.0))
+                    .gap(space::XL)
                     .pb(px(if short { 16.0 } else { 24.0 }))
                     .border_b_1()
                     .border_color(theme.rule)
@@ -298,7 +293,7 @@ impl Render for LoginDialog {
                 div()
                     .absolute()
                     .inset_0()
-                    .bg(theme.scrim.opacity(0.72))
+                    .bg(theme.scrim.opacity(crate::theme::elevation::DIM_DIALOG))
                     .opacity(scrim),
             )
             .child(

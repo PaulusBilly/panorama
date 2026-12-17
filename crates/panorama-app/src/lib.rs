@@ -56,6 +56,7 @@ pub mod titlebar;
 pub mod torbox_key;
 pub mod trailer_preview;
 pub mod transition;
+pub mod ui;
 pub mod update_dialog;
 pub mod updater;
 #[allow(unsafe_code)]

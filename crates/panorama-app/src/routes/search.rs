@@ -1,3 +1,4 @@
+use crate::theme::space;
 use crate::{
     alert_row::AlertRow,
     app::AppShell,
@@ -373,7 +374,7 @@ impl Render for Search {
             .border_color(if focused { theme.ink } else { theme.ink_muted })
             .flex()
             .items_center()
-            .gap(px(16.0))
+            .gap(space::LG)
             .child(
                 svg()
                     .path("search.svg")
@@ -419,7 +420,7 @@ impl Render for Search {
             .child(field)
             .child(
                 div()
-                    .mt(px(16.0))
+                    .mt(space::LG)
                     .h(px(20.0))
                     .label()
                     .text_color(theme.ink_muted)

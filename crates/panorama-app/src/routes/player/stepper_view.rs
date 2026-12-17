@@ -6,6 +6,7 @@ use super::{
     panel_widgets::{note, slot},
     widgets::{focus_theme, tabular},
 };
+use crate::theme::space;
 use crate::{
     playback::subtitle_prefs::Field,
     theme::{Theme, focus_ring},
@@ -119,7 +120,7 @@ impl Player {
                         .justify_center()
                         .w(px(64.0))
                         .min_h(px(32.0))
-                        .px(px(8.0))
+                        .px(space::SM)
                         .border_1()
                         .border_color(ink.opacity(0.25))
                         .bg(theme.player_canvas)
@@ -169,7 +170,7 @@ impl Player {
         div()
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(space::SM)
             .child(note(field.label(), theme, 0.55))
             .child(
                 div()

@@ -298,7 +298,10 @@ impl Render for AppShell {
                         .absolute()
                         .inset_0()
                         .occlude()
-                        .bg(self.theme.scrim.opacity(0.72))
+                        .bg(self
+                            .theme
+                            .scrim
+                            .opacity(crate::theme::elevation::DIM_DIALOG))
                         .flex()
                         .items_center()
                         .justify_center()

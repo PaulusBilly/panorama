@@ -5,6 +5,7 @@ use super::{
     model::{InstalledRow, RowPending, Screen, error_copy},
     widgets::{View, logo, panel, section_title, spinner, tnum},
 };
+use crate::theme::space;
 use crate::{
     a11y,
     alert_row::AlertRow,
@@ -92,7 +93,7 @@ impl Addons {
             }
         }
         let section = div()
-            .mt(px(32.))
+            .mt(space::XXL)
             .child(header)
             .when(self.reordering, |section| {
                 section.child(div().mt(px(10.)).body().text_color(theme.ink_muted).child(
@@ -157,9 +158,8 @@ impl Addons {
                     .when_some(help, |section, text| {
                         section.child(
                             div()
-                                .mt(px(12.))
+                                .mt(space::MD)
                                 .body()
-                                .text_size(px(14.))
                                 .text_color(theme.ink_muted)
                                 .child(text),
                         )
@@ -205,7 +205,7 @@ impl Addons {
                 div()
                     .flex()
                     .items_baseline()
-                    .gap(px(8.0))
+                    .gap(space::SM)
                     .child(
                         div()
                             .heading()
@@ -225,9 +225,8 @@ impl Addons {
             )
             .child(
                 div()
-                    .mt(px(4.))
+                    .mt(space::XS)
                     .body()
-                    .text_size(px(14.))
                     .text_color(theme.ink.opacity(0.76))
                     .truncate()
                     .child(capabilities),
@@ -244,7 +243,7 @@ impl Addons {
         let dot = if trouble {
             theme.danger
         } else if health.is_some() {
-            crate::theme::hex(0x62c99b)
+            theme.positive
         } else {
             theme.ink_muted
         };
@@ -254,9 +253,8 @@ impl Addons {
             .w(px(132.))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(space::SM)
             .label()
-            .text_size(px(14.))
             .text_color(if trouble {
                 theme.danger
             } else {
@@ -268,7 +266,7 @@ impl Addons {
             column = column.child(
                 div()
                     .id(("row-error", index))
-                    .mt(px(4.0))
+                    .mt(space::XS)
                     .label()
                     .text_color(theme.danger)
                     .role(gpui::Role::Alert)
@@ -288,13 +286,13 @@ impl Addons {
             .child(
                 div()
                     .min_h(px(ROW_STRIDE))
-                    .py(px(16.0))
+                    .py(space::LG)
                     .when(index != last, |row| {
                         row.border_b_1().border_color(theme.rule)
                     })
                     .flex()
                     .items_center()
-                    .gap(px(16.0))
+                    .gap(space::LG)
                     .child(logo(40.0, &row.name, image, false, theme))
                     .child(column)
                     .when(!matches!(row.pending, RowPending::ConfirmRemove), |r| {
@@ -323,7 +321,7 @@ impl Addons {
         let theme = view.theme;
         let key = row.key.clone();
         let name = row.name.clone();
-        let strip = div().flex().items_center().gap(px(8.0)).flex_shrink_0();
+        let strip = div().flex().items_center().gap(space::SM).flex_shrink_0();
         match row.pending {
             RowPending::ConfirmRemove => {
                 let confirm = self.handle(Slot::ConfirmRemove(key.clone()), cx);
@@ -427,7 +425,7 @@ impl Addons {
                         .aria_label(format!("Remove {name}"))
                         .cursor_pointer()
                         .h(px(32.))
-                        .px(px(12.))
+                        .px(space::MD)
                         .rounded_full()
                         .flex()
                         .items_center()
@@ -520,11 +518,11 @@ fn skeletons(view: View) -> gpui::Stateful<Div> {
         list = list.child(
             div()
                 .min_h(px(ROW_STRIDE))
-                .py(px(16.0))
+                .py(space::LG)
                 .when(index != 2, |row| row.border_b_1().border_color(theme.rule))
                 .flex()
                 .items_center()
-                .gap(px(16.0))
+                .gap(space::LG)
                 .child(bar(40.0, 40.0))
                 .child(
                     div()

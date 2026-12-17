@@ -8,6 +8,7 @@ use super::{
     panel_widgets::slot,
     widgets::{ring, tabular},
 };
+use crate::theme::space;
 use crate::{
     button::Button,
     theme::{Theme, Typography},
@@ -236,8 +237,8 @@ impl Player {
             .flex()
             .flex_col()
             .px(px(0.0))
-            .pt(px(4.0))
-            .pb(px(8.0));
+            .pt(space::XS)
+            .pb(space::SM);
         for (index, item) in items.iter().enumerate() {
             let element = match *item {
                 Item::Label(section) => {
@@ -262,18 +263,18 @@ impl Player {
                 Item::Note(section) => match &content.sections[section].note {
                     Some(note) => caption(&note.text, theme, note.danger)
                         .px(px(20.0))
-                        .py(px(8.0))
+                        .py(space::SM)
                         .into_any_element(),
                     None => continue,
                 },
                 Item::Empty => caption(content.empty.unwrap_or(""), theme, false)
                     .px(px(20.0))
-                    .pb(px(8.0))
+                    .pb(space::SM)
                     .into_any_element(),
                 Item::Error => caption(content.error.as_deref().unwrap_or(""), theme, true)
                     .px(px(20.0))
-                    .pt(px(8.0))
-                    .pb(px(8.0))
+                    .pt(space::SM)
+                    .pb(space::SM)
                     .into_any_element(),
             };
             list = list.child(div().flex_shrink_0().child(element));
@@ -312,10 +313,10 @@ impl Player {
             .relative()
             .flex()
             .items_center()
-            .gap(px(12.0))
+            .gap(space::MD)
             .min_h(px(44.0))
             .px(px(20.0))
-            .py(px(8.0))
+            .py(space::SM)
             .when(row.selected || row.confirm, |element| {
                 element.bg(ink.opacity(0.1))
             })
@@ -342,7 +343,7 @@ impl Player {
                     .when_some(row.reason.clone(), |column, reason| {
                         column.child(
                             div()
-                                .mt(px(2.0))
+                                .mt(space::XXS)
                                 .caption()
                                 .text_color(ink.opacity(0.85))
                                 .child(reason),
@@ -351,7 +352,7 @@ impl Player {
                     .when_some(row.description.clone(), |column, description| {
                         column.child(clamp(
                             div()
-                                .mt(px(2.0))
+                                .mt(space::XXS)
                                 .caption()
                                 .text_color(ink.opacity(0.55 * faded))
                                 .child(description),
@@ -359,7 +360,7 @@ impl Player {
                     }),
             )
             .when(!row.tags.is_empty(), |element| {
-                element.child(div().flex().flex_shrink_0().gap(px(4.0)).children(
+                element.child(div().flex().flex_shrink_0().gap(space::XS).children(
                     row.tags.iter().map(|tag| {
                         div()
                             .caption()
@@ -388,7 +389,7 @@ impl Player {
     ) -> Div {
         div()
             .px(px(20.0))
-            .pb(px(12.0))
+            .pb(space::MD)
             .bg(theme.ink.opacity(0.1))
             .child(div().caption().text_color(theme.ink.opacity(0.85)).child(
                 "It may run ahead of or behind the host. You can adjust Playback offset \
@@ -396,9 +397,9 @@ impl Player {
             ))
             .child(
                 div()
-                    .mt(px(8.0))
+                    .mt(space::SM)
                     .flex()
-                    .gap(px(8.0))
+                    .gap(space::SM)
                     .child(
                         Button::primary("copy-play", "Play this copy")
                             .compact()
@@ -432,7 +433,7 @@ fn label_text(label: &str, multiline: bool) -> Div {
     }
     text.flex()
         .flex_wrap()
-        .gap_x(px(4.0))
+        .gap_x(space::XS)
         .max_h(px(2.0 * LABEL_LINE))
         .overflow_hidden()
         .children(
@@ -478,8 +479,8 @@ pub(super) fn caption(text: &str, theme: Theme, danger: bool) -> Div {
 fn section_label(text: &str, theme: Theme) -> Div {
     caption(text, theme, false)
         .px(px(20.0))
-        .pt(px(12.0))
-        .pb(px(4.0))
+        .pt(space::MD)
+        .pb(space::XS)
 }
 
 fn sticky_overlay(

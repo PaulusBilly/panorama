@@ -2,18 +2,19 @@ use super::{
     Command, PartyLobby, Readiness, Side, invite,
     source_rows::{self, Choice},
 };
+use crate::theme::space;
 use crate::{
     button::{Button, Icon},
     party::{Blocked, Link, PartySync, PartyView},
     theme::typography::CAPTION,
     theme::{
-        Theme, caps, focus_ring,
-        typography::{BUTTON, LABEL, TypeStyle},
+        Theme, focus_ring,
+        typography::{LABEL, TypeStyle},
     },
 };
 use gpui::{
-    BoxShadow, ClipboardItem, Context, Div, FocusHandle, Render, SharedString, Stateful, Window,
-    div, linear_color_stop, linear_gradient, point, prelude::*, px, relative, svg,
+    ClipboardItem, Context, Div, FocusHandle, Render, SharedString, Stateful, Window, div,
+    linear_color_stop, linear_gradient, prelude::*, px, relative, svg,
 };
 use panorama_core::{addons::FilmDetails, party::Gate};
 use std::time::{Duration, Instant};
@@ -142,9 +143,9 @@ impl Render for PartyLobby {
             div()
                 .flex()
                 .items_center()
-                .gap(px(12.))
+                .gap(space::MD)
                 .px(px(GUTTER))
-                .py(px(16.))
+                .py(space::LG)
                 .child(
                     Button::round("party-source-back", Icon::ArrowLeft, "Back to watch party")
                         .compact()
@@ -212,13 +213,7 @@ impl Render for PartyLobby {
             .bg(look.theme.surface)
             .text_color(look.theme.ink)
             .opacity(progress)
-            .shadow(vec![BoxShadow {
-                inset: false,
-                color: look.theme.shadow.into(),
-                offset: point(px(-12.0), px(0.0)),
-                blur_radius: px(48.0),
-                spread_radius: px(0.0),
-            }])
+            .shadow(crate::theme::elevation::sheet_shadow(look.theme))
             .child(head.flex_none())
             .child(
                 body.id("party-lobby-scroll")
@@ -270,7 +265,7 @@ impl Render for PartyLobby {
                         .id("party-lobby-scrim")
                         .absolute()
                         .inset_0()
-                        .bg(look.theme.scrim.opacity(0.4))
+                        .bg(look.theme.scrim.opacity(crate::theme::elevation::DIM_SHEET))
                         .opacity(scrim)
                         // Clicking beside the panel closes it, like the X.
                         .on_click(cx.listener(|lobby, _, window, cx| {
@@ -290,7 +285,7 @@ fn head(title: Option<&str>, close: Option<Button>, theme: Theme) -> Div {
         .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(space::XS)
         .child(
             SMALL
                 .apply(div())
@@ -303,16 +298,16 @@ fn head(title: Option<&str>, close: Option<Button>, theme: Theme) -> Div {
                     .apply(div())
                     .line_clamp(2)
                     .text_ellipsis()
-                    .child(caps(title)),
+                    .child(crate::ui::film_title(title)),
             )
         });
     div()
         .px(px(GUTTER))
         .pt(px(20.0))
-        .pb(px(8.0))
+        .pb(space::SM)
         .flex()
         .items_start()
-        .gap(px(12.0))
+        .gap(space::MD)
         .child(name)
         .children(close.map(|close| div().mt(px(-6.0)).mr(px(-8.0)).child(close)))
 }
@@ -387,7 +382,7 @@ impl PartyLobby {
                         .bottom(px(48.0))
                         .flex()
                         .flex_col()
-                        .gap(px(12.0))
+                        .gap(space::MD)
                         .text_color(theme.ink)
                         .child(
                             TypeStyle {
@@ -397,7 +392,7 @@ impl PartyLobby {
                             .apply(div())
                             .line_clamp(3)
                             .text_ellipsis()
-                            .child(caps(title)),
+                            .child(crate::ui::film_title(title)),
                         )
                         .when_some(film, |block, film| {
                             block.child(crate::hero::credits(film, 10.0))
@@ -461,7 +456,7 @@ impl PartyLobby {
             section = section.child(
                 crate::party::person::row(row, view, false, theme, look.reduced)
                     .flex_none()
-                    .when(look.compact, |row| row.min_h(px(36.)).py(px(2.))),
+                    .when(look.compact, |row| row.min_h(px(36.)).py(space::XXS)),
             );
         }
         if self.is_host() {
@@ -515,11 +510,11 @@ impl PartyLobby {
         div()
             .flex_none()
             .min_h(px(ROW))
-            .py(px(4.0))
+            .py(space::XS)
             .flex()
             .items_center()
-            .gap(px(8.0))
-            .child(crate::party::person::outside(&knock.name, theme).mr(px(4.0)))
+            .gap(space::SM)
+            .child(crate::party::person::outside(&knock.name, theme).mr(space::XS))
             .child(
                 div()
                     .flex_1()
@@ -579,7 +574,7 @@ impl PartyLobby {
     ) -> Div {
         let theme = look.theme;
         div()
-            .mt(px(12.0))
+            .mt(space::MD)
             .flex()
             .items_center()
             .gap(px(10.0))
@@ -639,7 +634,7 @@ impl PartyLobby {
             .py(px(10.0))
             .flex()
             .items_center()
-            .gap(px(12.0))
+            .gap(space::MD)
             .bg(theme.canvas)
             .when_some(
                 current.as_ref().and_then(|c| c.quality.clone()),
@@ -682,7 +677,7 @@ impl PartyLobby {
                         )
                     }),
             )
-            .child(BUTTON.apply(div()).flex_none().child("Change"));
+            .child(LABEL.apply(div()).flex_none().child("Change"));
         let row = focus_ring(
             row,
             &self.change,
@@ -698,7 +693,7 @@ impl PartyLobby {
     }
 
     fn pick(&self, look: Look, cx: &mut Context<Self>, label: &'static str) -> Div {
-        div().mt(px(12.)).flex().child(
+        div().mt(space::MD).flex().child(
             Button::glass("party-lobby-pick-film", label)
                 .compact()
                 .focus(&self.pick_film, look.keyboard)
@@ -727,7 +722,7 @@ impl PartyLobby {
             return list.child(
                 LABEL
                     .apply(div())
-                    .mt(px(16.))
+                    .mt(space::LG)
                     .child("No sources available."),
             );
         }
@@ -739,8 +734,8 @@ impl PartyLobby {
             list = list.child(
                 SMALL
                     .apply(div())
-                    .pt(px(12.0))
-                    .pb(px(4.0))
+                    .pt(space::MD)
+                    .pb(space::XS)
                     .text_color(theme.ink_muted)
                     .child(group.addon),
             );
@@ -794,7 +789,7 @@ impl PartyLobby {
             .py(px(6.0))
             .flex()
             .items_center()
-            .gap(px(12.0))
+            .gap(space::MD)
             .when(choice.selected, |row| row.bg(theme.selected))
             .when(choice.disabled, |row| row.opacity(0.5))
             .when(enabled, |row| {
@@ -923,7 +918,7 @@ impl PartyLobby {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(16.0))
+            .gap(space::LG)
             .cursor_pointer()
             .on_click(cx.listener(move |lobby, _, _, cx| {
                 lobby
@@ -944,18 +939,7 @@ impl PartyLobby {
                             .child(caption),
                     ),
             )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .w(px(36.0))
-                    .h(px(20.0))
-                    .p(px(2.0))
-                    .rounded_full()
-                    .flex()
-                    .when(on, |track| track.justify_end().bg(theme.accent))
-                    .when(!on, |track| track.bg(theme.surface_strong))
-                    .child(div().size(px(16.0)).rounded_full().bg(theme.ink)),
-            );
+            .child(crate::ui::switch(on));
         focus_ring(
             row,
             handle,
@@ -1001,7 +985,7 @@ impl PartyLobby {
                 .justify_end()
                 .gap(px(10.))
                 .px(px(GUTTER))
-                .py(px(16.))
+                .py(space::LG)
                 .border_t_1()
                 .border_color(theme.rule)
                 .child(
@@ -1064,7 +1048,7 @@ impl PartyLobby {
             .min_w_0()
             .flex()
             .flex_wrap()
-            .gap_x(px(4.0))
+            .gap_x(space::XS)
             .text_color(theme.ink_muted)
             .id("party-lobby-status")
             .role(gpui::Role::Status);
@@ -1104,7 +1088,7 @@ impl PartyLobby {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(space::SM)
                         .child(
                             Button::danger("party-lobby-end", "End party")
                                 .focus(&self.leave, look.keyboard)
@@ -1155,7 +1139,7 @@ impl PartyLobby {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(space::SM)
                         .child(
                             Button::glass("party-lobby-leave", "Leave party")
                                 .focus(&self.leave, look.keyboard)
@@ -1174,9 +1158,9 @@ impl PartyLobby {
             .flex()
             .when(stacked, |footer| footer.flex_col())
             .when(!stacked, |footer| footer.items_center())
-            .gap(px(12.0))
+            .gap(space::MD)
             .px(px(GUTTER))
-            .py(px(16.0))
+            .py(space::LG)
             .border_t_1()
             .border_color(theme.rule)
             .when(status.is_none(), |footer| footer.justify_end())
@@ -1207,7 +1191,7 @@ fn section(title: &'static str, aside: Option<String>, theme: Theme, first: bool
                         .apply(div())
                         .text_color(theme.ink_muted)
                         .line_height(relative(1.0))
-                        .child(caps(title)),
+                        .child(title),
                 )
                 .when_some(aside, |head, aside| {
                     head.child(SMALL.apply(div()).text_color(theme.ink).child(aside))

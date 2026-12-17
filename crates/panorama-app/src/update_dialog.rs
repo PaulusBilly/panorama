@@ -1,12 +1,13 @@
 //! What's new in a newer Panorama, and the one button that installs it. Opened from the sidebar's
 //! update item, Settings' Check for updates, and Panorama → Check for Updates… on the Mac.
+use crate::theme::space;
 use crate::{
     app::AppShell,
     app_state::AppState,
     button::Button,
     party_lobby::{CloseLobby, NextControl, PreviousControl},
     theme::{
-        Theme, Typography, caps,
+        Theme, Typography,
         motion::*,
         typography::{LABEL, TypeStyle},
     },
@@ -14,8 +15,8 @@ use crate::{
     updater::{Available, Install, Outcome, Version, notes::Block},
 };
 use gpui::{
-    BoxShadow, Context, Entity, FocusHandle, FontWeight, HighlightStyle, Render, SharedString,
-    StyledText, Subscription, WeakEntity, Window, div, point, prelude::*, px, relative,
+    Context, Entity, FocusHandle, FontWeight, HighlightStyle, Render, SharedString, StyledText,
+    Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 use std::time::Instant;
 
@@ -263,29 +264,16 @@ impl Render for UpdateDialog {
         let footer = div()
             .flex_none()
             .px(px(28.0))
-            .pt(px(16.0))
+            .pt(space::LG)
             .pb(px(20.0))
             .when(notes.is_some(), |footer| {
                 footer.border_t_1().border_color(theme.rule)
             })
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(space::MD)
             .when_some(downloading, |footer, done| {
-                footer.child(
-                    div()
-                        .h(px(3.0))
-                        .w_full()
-                        .rounded_full()
-                        .bg(theme.progress_track)
-                        .child(
-                            div()
-                                .h_full()
-                                .w(relative(done))
-                                .rounded_full()
-                                .bg(theme.accent),
-                        ),
-                )
+                footer.child(crate::ui::progress::inline(done).w_full())
             })
             .child(
                 div()
@@ -293,7 +281,7 @@ impl Render for UpdateDialog {
                     .flex_wrap()
                     .items_center()
                     .justify_end()
-                    .gap(px(8.0))
+                    .gap(space::SM)
                     .when_some(words.status.clone(), |row, status| {
                         row.child(
                             LABEL
@@ -339,13 +327,7 @@ impl Render for UpdateDialog {
             .text_color(theme.ink)
             .opacity(progress)
             .top(px(if reduced { 0.0 } else { 8.0 * (1.0 - progress) }))
-            .shadow(vec![BoxShadow {
-                inset: false,
-                color: theme.shadow.into(),
-                offset: point(px(0.0), px(24.0)),
-                blur_radius: px(80.0),
-                spread_radius: px(0.0),
-            }])
+            .shadow(crate::theme::elevation::dialog_shadow(theme))
             .child(
                 div()
                     .flex_none()
@@ -381,7 +363,7 @@ impl Render for UpdateDialog {
                 div()
                     .absolute()
                     .inset_0()
-                    .bg(theme.scrim.opacity(0.72))
+                    .bg(theme.scrim.opacity(crate::theme::elevation::DIM_DIALOG))
                     .opacity(progress),
             )
             .child(
@@ -419,7 +401,7 @@ fn changelog(
                 .flex()
                 .flex_col()
                 .items_start()
-                .gap(px(12.0))
+                .gap(space::MD)
                 .child(
                     NOTE.apply(div())
                         .text_color(theme.ink_muted)
@@ -448,13 +430,13 @@ fn changelog(
                 SMALL
                     .apply(div())
                     .text_color(theme.ink_muted)
-                    .child(caps(&head)),
+                    .child(head.clone()),
             )
             .children(release.notes.iter().map(|block| render_block(block, theme)))
             .when(release.notes.is_empty(), |section| {
                 section.child(
                     NOTE.apply(div())
-                        .mt(px(8.0))
+                        .mt(space::SM)
                         .text_color(theme.ink_muted)
                         .child("No notes for this version."),
                 )
@@ -464,8 +446,8 @@ fn changelog(
 
 fn render_block(block: &Block, theme: Theme) -> gpui::Div {
     match block {
-        Block::Heading(text) => NOTE_HEADING.apply(div()).mt(px(16.0)).child(text.clone()),
-        Block::Paragraph(runs) => NOTE.apply(div()).mt(px(8.0)).child(styled(runs)),
+        Block::Heading(text) => NOTE_HEADING.apply(div()).mt(space::LG).child(text.clone()),
+        Block::Paragraph(runs) => NOTE.apply(div()).mt(space::SM).child(styled(runs)),
         Block::Bullet(runs) => NOTE
             .apply(div())
             .mt(px(6.0))

@@ -7,6 +7,7 @@ use super::{
     prefs_ui::{SelectId, select_items},
     widgets::tabular,
 };
+use crate::theme::space;
 use crate::{
     playback::{output, subtitle_prefs},
     theme::{Theme, Typography},
@@ -103,7 +104,7 @@ impl Player {
             .track_scroll(&self.scrolls[3])
             .flex()
             .flex_col()
-            .pb(px(12.))
+            .pb(space::MD)
             .child(group("Audio", theme).mt_0().border_t_0())
             .child(self.select_trigger(
                 SelectId::Device,
@@ -209,7 +210,7 @@ impl Player {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(12.))
+                        .gap(space::MD)
                         .px(px(20.))
                         .h(px(32.))
                         .text_size(px(14.))
@@ -442,11 +443,11 @@ impl Player {
                 .aria_label(item.label.clone())
                 .flex_shrink_0()
                 .min_h(px(ITEM_HEIGHT))
-                .px(px(12.0))
+                .px(space::MD)
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(12.0))
+                .gap(space::MD)
                 .text_size(px(14.0))
                 .line_height(relative(1.43))
                 .cursor_pointer()
@@ -476,7 +477,7 @@ impl Player {
             .border_color(ink.opacity(0.25))
             .bg(theme.player_canvas)
             .text_color(ink)
-            .p(px(4.0))
+            .p(space::XS)
             .shadow_lg()
             .occlude()
             .child(probe(&self.measures, |measures, bounds| {
@@ -523,8 +524,8 @@ impl Player {
             .w(px(POPOVER_WIDTH))
             .flex()
             .flex_col()
-            .gap(px(12.0))
-            .p(px(12.0))
+            .gap(space::MD)
+            .p(space::MD)
             .border_1()
             .border_color(ink.opacity(0.25))
             .bg(theme.player_canvas)
@@ -541,7 +542,7 @@ impl Player {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(12.0))
+                    .gap(space::MD)
                     .child(
                         div()
                             .flex_shrink_0()
@@ -560,7 +561,7 @@ impl Player {
                             .relative()
                             .flex_1()
                             .min_h(px(32.0))
-                            .px(px(8.0))
+                            .px(space::SM)
                             .border_1()
                             .border_color(ink.opacity(0.25))
                             .bg(theme.player_canvas)
@@ -602,6 +603,7 @@ impl Player {
             .ml(px(-THUMB / 2.0))
             .rounded_full()
             .border_2()
+            // design-system: the swatch's rim must read on any chosen colour
             .border_color(gpui::white())
             .bg(fill)
             .shadow_md()
@@ -619,7 +621,9 @@ impl Player {
     /// Saturation runs left to right over the hue, brightness falls top to bottom.
     fn picker_field(&self, hsv: Hsv, cx: &mut gpui::Context<Self>) -> Stateful<Div> {
         let layer = |fill: gpui::Background| div().absolute().inset_0().bg(fill);
+        // design-system: a colour picker's field is made of the colours it picks
         let white = gpui::white();
+        // design-system: a colour picker's field is made of the colours it picks
         let black = gpui::black();
         div()
             .id("color-field")

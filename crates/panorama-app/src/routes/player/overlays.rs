@@ -1,4 +1,5 @@
 use super::{panel::PanelId, widgets::focus_theme, *};
+use crate::theme::space;
 use crate::{
     playback::model::{Stage, Status},
     theme::{Theme, Typography, focus_ring},
@@ -157,8 +158,8 @@ impl Player {
                     .child(div().heading().child(NO_PEERS_HEADING))
                     .child(
                         div()
-                            .body()
-                            .mt(px(8.0))
+                            .prose()
+                            .mt(space::SM)
                             .text_color(theme.ink.opacity(0.8))
                             .child(NO_PEERS_BODY),
                     )
@@ -179,8 +180,8 @@ impl Player {
                     .when(error == PlaybackError::ChooseCopy, |column| {
                         column.child(
                             div()
-                                .body()
-                                .mt(px(8.0))
+                                .prose()
+                                .mt(space::SM)
                                 .text_color(theme.ink.opacity(0.8))
                                 .child(self.choose_text(cx)),
                         )
@@ -223,7 +224,7 @@ impl Player {
             .items_center()
             .child(pill)
             .when(long, |column| {
-                column.child(div().mt(px(16.0)).child(self.text_button(
+                column.child(div().mt(space::LG).child(self.text_button(
                     ("Choose another source", false, &self.focus.retry),
                     theme,
                     keyboard,
@@ -256,11 +257,11 @@ impl Player {
     ) -> Stateful<Div> {
         div()
             .id("player-buffering")
-            .body()
+            .prose()
             .flex()
             .items_center()
-            .gap(px(12.0))
-            .py(px(12.0))
+            .gap(space::MD)
+            .py(space::MD)
             .px(px(20.0))
             .bg(theme.player_canvas.opacity(0.75))
             .role(gpui::Role::Status)
@@ -357,7 +358,7 @@ impl Player {
                 .left(px(-144.0))
                 .w(px(480.0))
                 .text_center()
-                .child(div().body().child(label))
+                .child(div().prose().child(label))
                 .when_some(caption, |text, caption| {
                     text.child(
                         div()
@@ -393,11 +394,11 @@ impl Player {
             cx,
         );
         div()
-            .mt(px(24.0))
+            .mt(space::XL)
             .flex()
             .flex_wrap()
             .justify_center()
-            .gap(px(12.0))
+            .gap(space::MD)
             .child(choose)
             .child(wait)
     }
@@ -470,11 +471,11 @@ impl Player {
             )
         };
         div()
-            .mt(px(24.0))
+            .mt(space::XL)
             .flex()
             .flex_wrap()
             .justify_center()
-            .gap(px(12.0))
+            .gap(space::MD)
             .child(first)
             .child(second)
     }
@@ -528,17 +529,17 @@ impl Player {
                     div()
                         .occlude()
                         .max_w(px(672.0))
-                        .body()
+                        .prose()
                         .flex()
                         .flex_wrap()
                         .items_center()
                         .gap_x(px(20.0))
-                        .gap_y(px(12.0))
+                        .gap_y(space::MD)
                         .bg(theme.player_canvas.opacity(0.85))
                         .px(px(20.0))
-                        .py(px(16.0))
+                        .py(space::LG)
                         .child(div().min_w(px(288.0)).flex_1().child(copy))
-                        .child(div().flex().gap(px(12.0)).child(sources).child(dismiss)),
+                        .child(div().flex().gap(space::MD).child(sources).child(dismiss)),
                 ),
         )
     }

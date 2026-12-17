@@ -7,6 +7,7 @@ use super::{
     subtitles::Tab,
 };
 use crate::assets::Weighted;
+use crate::theme::space;
 use crate::{
     playback::{subtitle_prefs::Field, subtitle_render::Appearance},
     theme::{
@@ -50,6 +51,7 @@ pub(crate) fn styled_cue(text: &str, look: &Appearance) -> Div {
         .max_w_full()
         .px(px(look.padding_x))
         .py(px(look.padding_y))
+        // design-system: the subtitle box radius is the user's preference
         .rounded(px(look.radius))
         .bg(with_alpha(look.box_color, look.background_alpha))
         .text_color(with_alpha(look.text.0, look.text.1))
@@ -90,7 +92,7 @@ impl Player {
             list.push(
                 caption(&text.text, theme, false)
                     .px(px(20.0))
-                    .py(px(12.0))
+                    .py(space::MD)
                     .into_any_element(),
             );
         }
@@ -110,10 +112,10 @@ impl Player {
         let mut body = div()
             .flex()
             .flex_col()
-            .gap(px(16.0))
+            .gap(space::LG)
             .px(px(20.0))
-            .pb(px(8.0))
-            .pt(px(4.0));
+            .pb(space::SM)
+            .pt(space::XS);
         if let Some(limitation) = limitation {
             body = body.child(note(limitation.message(), theme, 0.7));
         }
@@ -163,7 +165,7 @@ impl Player {
                 .relative()
                 .flex_1()
                 .min_h(px(40.0))
-                .px(px(4.0))
+                .px(space::XS)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -206,7 +208,7 @@ impl Player {
             .flex_shrink_0()
             .flex()
             .mx(px(20.0))
-            .mb(px(12.0))
+            .mb(space::MD)
             .child(rule)
             .children(items)
             .child(indicator)

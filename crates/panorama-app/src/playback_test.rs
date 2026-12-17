@@ -334,18 +334,13 @@ impl Render for PlaybackTest {
                         div()
                             .min_w_0()
                             .child(div().heading().child("Test Playback"))
-                            .child(
-                                div()
-                                    .mt(px(5.0))
-                                    .body()
-                                    .text_size(px(14.0))
-                                    .text_color(theme.ink_muted)
-                                    .child(if picture {
-                                        "You should see a moving pattern and hear a steady tone."
-                                    } else {
-                                        "Opening the clip…"
-                                    }),
-                            ),
+                            .child(div().mt(px(5.0)).body().text_color(theme.ink_muted).child(
+                                if picture {
+                                    "You should see a moving pattern and hear a steady tone."
+                                } else {
+                                    "Opening the clip…"
+                                },
+                            )),
                     )
                     .child(
                         Button::glass("stop-playback-test", "Stop")

@@ -1,9 +1,14 @@
 pub mod color;
 mod component;
+#[cfg(test)]
+mod drift;
+pub mod elevation;
 mod focus;
 pub mod layout;
 pub mod motion;
+pub mod palette;
 pub mod scrim;
+pub mod space;
 pub mod typography;
 
 pub use color::{hex, oklch};
@@ -11,8 +16,9 @@ pub use focus::focus_ring;
 use gpui::Rgba;
 pub use layout::{Column, SIDEBAR_WIDTH};
 pub use motion::{DURATION_DELIBERATE, DURATION_FAST, DURATION_STANDARD, EASE_EDITORIAL};
+use palette::{COBALT, COBALT_DARK, COBALT_LIGHT, GREEN, amber, cobalt_text, grey, red, white};
 use std::sync::OnceLock;
-pub use typography::{Typography, caps};
+pub use typography::Typography;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
@@ -26,16 +32,16 @@ pub struct Theme {
     pub surface: Rgba,
     /// Skeleton bars and menu hover.
     pub surface_strong: Rgba,
-    /// Carousel arrows: dark frosted fill that reads over bright and dark artwork alike.
-    pub arrow: Rgba,
-    /// Carousel arrow hover.
-    pub arrow_hover: Rgba,
-    /// Hairline that rims a carousel arrow.
-    pub arrow_rim: Rgba,
-    /// Hairlines.
+    /// Hairlines between rows and regions. Decorative: too faint to be a control's only edge.
     pub rule: Rgba,
-    /// Errors.
+    /// The boundary that identifies a field or an unselected control (3:1 on every surface).
+    pub input_border: Rgba,
+    /// Failed, can't play, and destructive actions. Always paired with a label or icon.
     pub danger: Rgba,
+    /// Working, reachable, ready. Always paired with a label or icon.
+    pub positive: Rgba,
+    /// Degraded, slow, needs attention soon. Always paired with a label or icon.
+    pub caution: Rgba,
     /// Primary button fill.
     pub accent: Rgba,
     /// The accent lightened for text on surface, where the fill itself would be too dark to read.
@@ -48,10 +54,6 @@ pub struct Theme {
     pub glass: Rgba,
     /// Glass hover.
     pub glass_hover: Rgba,
-    /// Unplayed part of a progress bar.
-    pub progress_track: Rgba,
-    /// Played part of a progress bar.
-    pub progress_fill: Rgba,
     /// Opaque start of backdrop and card scrims; dialogs dim with it at partial alpha.
     pub scrim: Rgba,
     /// Hairline around images.
@@ -62,8 +64,14 @@ pub struct Theme {
     pub focus_outer: Rgba,
     /// Row hover wash.
     pub hover: Rgba,
+    /// Row press wash, between hover and selected.
+    pub pressed: Rgba,
     /// Selected row wash.
     pub selected: Rgba,
+    /// Fill of a selected segment, toggle or radio. Selection is ink; the accent is for actions.
+    pub selected_solid: Rgba,
+    /// Text and icons on `selected_solid`.
+    pub on_selected_solid: Rgba,
     /// Disabled text and icons.
     pub disabled: Rgba,
     /// Drop shadows.
@@ -78,37 +86,37 @@ impl Default for Theme {
     fn default() -> Self {
         static THEME: OnceLock<Theme> = OnceLock::new();
         *THEME.get_or_init(|| {
-            let canvas = oklch(0.13, 0.0, 0.0, 1.0);
-            let white = |alpha| oklch(1.0, 0.0, 0.0, alpha);
+            let canvas = grey(0.13, 1.0);
             Self {
                 canvas,
                 ink: white(1.0),
                 ink_muted: white(0.62),
-                surface: oklch(0.2, 0.0, 0.0, 1.0),
-                surface_strong: oklch(0.27, 0.0, 0.0, 1.0),
-                arrow: oklch(0.16, 0.0, 0.0, 0.72),
-                arrow_hover: oklch(0.22, 0.0, 0.0, 0.82),
-                arrow_rim: white(0.22),
+                surface: grey(0.2, 1.0),
+                surface_strong: grey(0.27, 1.0),
                 rule: white(0.14),
-                danger: oklch(0.68, 0.145, 29.093, 1.0),
-                accent: hex(0x3048ff),
-                accent_text: oklch(0.8, 0.105, 274.0, 1.0),
-                accent_hover: hex(0x4a5fff),
-                accent_pressed: hex(0x2338e0),
+                input_border: white(0.38),
+                danger: red(),
+                positive: GREEN,
+                caution: amber(),
+                accent: COBALT,
+                accent_text: cobalt_text(),
+                accent_hover: COBALT_LIGHT,
+                accent_pressed: COBALT_DARK,
                 glass: white(0.18),
                 glass_hover: white(0.26),
-                progress_track: white(0.28),
-                progress_fill: white(1.0),
                 scrim: canvas,
                 image_outline: white(0.1),
                 focus_inner: canvas,
                 focus_outer: white(1.0),
                 hover: white(0.08),
+                pressed: white(0.12),
                 selected: white(0.14),
+                selected_solid: white(1.0),
+                on_selected_solid: canvas,
                 disabled: white(0.38),
-                shadow: oklch(0.05, 0.0, 0.0, 0.6),
-                artwork_empty: oklch(0.16, 0.0, 0.0, 1.0),
-                player_canvas: oklch(0.08, 0.0, 0.0, 1.0),
+                shadow: grey(0.05, 0.6),
+                artwork_empty: grey(0.16, 1.0),
+                player_canvas: grey(0.08, 1.0),
             }
         })
     }

@@ -4,11 +4,12 @@ use super::{
     *,
 };
 use crate::assets::Weighted;
+use crate::theme::space;
 use crate::{
     button::Icon,
     hero, tab_strip,
     theme::{
-        Theme, Typography, caps, focus_ring,
+        Theme, Typography, focus_ring,
         scrim::{Edge, scrim},
     },
 };
@@ -274,7 +275,7 @@ impl Film {
                 .flex()
                 .flex_col()
                 .child(match strip {
-                    Some(strip) => div().ml(px(col.left)).mb(px(16.0)).child(strip),
+                    Some(strip) => div().ml(px(col.left)).mb(space::LG).child(strip),
                     None => heading("Episodes", theme).ml(px(col.left)).w(px(col.width)),
                 })
                 .child({
@@ -469,14 +470,7 @@ impl Film {
         // Along the card's bottom edge, as on a Continue card.
         let progress = resume.map(|point| {
             let share = (point.offset_secs / point.duration_secs).clamp(0.0, 1.0) as f32;
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .h(px(3.0))
-                .bg(theme.progress_track)
-                .child(div().h_full().w(relative(share)).bg(theme.progress_fill))
+            crate::ui::progress::card_edge(share)
         });
         div()
             .absolute()
@@ -487,7 +481,7 @@ impl Film {
             // Set like a Home card's caption: the note over the name, both in capitals.
             .px(px(20.0))
             .pt(px(COPY_PAD))
-            .pb(px(16.0))
+            .pb(space::LG)
             .flex()
             .flex_col()
             .text_color(theme.ink)
@@ -498,16 +492,16 @@ impl Film {
                     .line_height(relative(1.15))
                     .text_color(theme.ink.opacity(0.82))
                     .truncate()
-                    .child(caps(&eyebrow)),
+                    .child(eyebrow.clone()),
             )
             .child(
                 div()
                     .text_size(px(22.0))
                     .weight(FontWeight::MEDIUM)
                     .line_height(relative(1.05))
-                    .mt(px(2.0))
+                    .mt(space::XXS)
                     .truncate()
-                    .child(caps(&episode.title)),
+                    .child(crate::ui::film_title(&episode.title)),
             )
             .when_some(overview, |copy, overview| {
                 copy.child(

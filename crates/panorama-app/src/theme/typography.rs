@@ -1,6 +1,9 @@
-//! Atomic type styles.
+//! Tier 2 type roles, smallest first. Each text element takes one role, by what it is rather
+//! than how big it should look. A size not listed here is a new role: add it here and to the type
+//! table in crates/panorama-app/DESIGN.md, never as a local `TypeStyle`. The interface stays at
+//! 500 or lighter; hierarchy comes from size and weight, then colour, never letter-spacing.
 use crate::assets::Weighted;
-use gpui::{FontWeight, SharedString, Styled, px, relative};
+use gpui::{FontWeight, Styled, px, relative};
 
 /// Font size, weight and line height applied as one style.
 #[derive(Clone, Copy, Debug)]
@@ -13,78 +16,55 @@ pub struct TypeStyle {
     pub line_height: f32,
 }
 
-/// CSS caption.
+/// Versions, counts, timestamps, secondary meta.
 pub const CAPTION: TypeStyle = TypeStyle {
-    size: 11.0,
+    size: 12.0,
     weight: 400.0,
     line_height: 1.4,
 };
-/// CSS label.
-pub const LABEL: TypeStyle = TypeStyle {
-    size: 13.0,
-    weight: 500.0,
-    line_height: 1.4,
-};
-/// CSS body.
+/// Descriptions, messages, row meta: ordinary content.
 pub const BODY: TypeStyle = TypeStyle {
+    size: 14.0,
+    weight: 400.0,
+    line_height: 1.5,
+};
+/// Row titles, control labels, tabs and button labels.
+pub const LABEL: TypeStyle = TypeStyle {
+    size: 14.0,
+    weight: 500.0,
+    line_height: 1.3,
+};
+/// Reading text: a synopsis, release notes, a message to read from across the room.
+pub const PROSE: TypeStyle = TypeStyle {
     size: 16.0,
     weight: 400.0,
     line_height: 1.55,
 };
-/// CSS heading.
+/// Group titles inside a section, credited names.
+pub const SUBHEADING: TypeStyle = TypeStyle {
+    size: 16.0,
+    weight: 500.0,
+    line_height: 1.3,
+};
+/// Section headings, dialog and sheet titles.
 pub const HEADING: TypeStyle = TypeStyle {
     size: 18.0,
     weight: 500.0,
     line_height: 1.3,
 };
-/// CSS title.
+/// Page titles and film titles on cards.
 pub const TITLE: TypeStyle = TypeStyle {
     size: 24.0,
     weight: 500.0,
-    line_height: 1.15,
+    line_height: 1.2,
 };
-/// Film titles over artwork. The interface never goes above medium (500); the 700 face is
-/// bundled only for subtitles.
+/// Film titles over artwork, nothing else. Its size follows the window: see
+/// [`Typography::display`].
 pub const DISPLAY: TypeStyle = TypeStyle {
     size: 52.0,
     weight: 500.0,
     line_height: 1.0,
 };
-/// Row and section headings.
-pub const SECTION: TypeStyle = TypeStyle {
-    size: 16.0,
-    weight: 500.0,
-    line_height: 1.2,
-};
-/// Lead-in before a credited name: "Directed by".
-pub const CREDIT_LEAD: TypeStyle = TypeStyle {
-    size: 14.0,
-    weight: 400.0,
-    line_height: 1.3,
-};
-/// A credited name, and the original-language title under a display title.
-pub const CREDIT_NAME: TypeStyle = TypeStyle {
-    size: 16.0,
-    weight: 500.0,
-    line_height: 1.3,
-};
-/// Origin and year under a credited name: "Japan, 2023". Regular, so the name leads.
-pub const CREDIT_PLACE: TypeStyle = TypeStyle {
-    size: 14.0,
-    weight: 400.0,
-    line_height: 1.3,
-};
-/// Pill button labels.
-pub const BUTTON: TypeStyle = TypeStyle {
-    size: 14.0,
-    weight: 500.0,
-    line_height: 1.0,
-};
-
-/// GPUI has no text-transform, so uppercase is applied to the string.
-pub fn caps(text: &str) -> SharedString {
-    text.to_uppercase().into()
-}
 
 impl TypeStyle {
     /// Apply all type properties together.
@@ -96,29 +76,37 @@ impl TypeStyle {
     }
 }
 
-/// Atomic typography helpers shared by route views.
+/// The type roles as style methods: `div().label().child("Sources")`.
 pub trait Typography: Styled + Sized {
-    /// Apply caption typography.
+    /// Versions, counts, timestamps, secondary meta.
     fn caption(self) -> Self {
         CAPTION.apply(self)
     }
-    /// Apply label typography.
-    fn label(self) -> Self {
-        LABEL.apply(self)
-    }
-    /// Apply body typography.
+    /// Ordinary content.
     fn body(self) -> Self {
         BODY.apply(self)
     }
-    /// Apply heading typography.
+    /// Row titles, control labels, tabs and button labels.
+    fn label(self) -> Self {
+        LABEL.apply(self)
+    }
+    /// Reading text.
+    fn prose(self) -> Self {
+        PROSE.apply(self)
+    }
+    /// Group titles inside a section, credited names.
+    fn subheading(self) -> Self {
+        SUBHEADING.apply(self)
+    }
+    /// Section headings, dialog and sheet titles.
     fn heading(self) -> Self {
         HEADING.apply(self)
     }
-    /// Apply title typography.
+    /// Page titles and film titles on cards.
     fn title(self) -> Self {
         TITLE.apply(self)
     }
-    /// Apply responsive display typography.
+    /// Film titles over artwork: 5% of the window's width, from 36 to 52.
     fn display(self, width: f32) -> Self {
         TypeStyle {
             size: (width * 0.05).clamp(36.0, DISPLAY.size),

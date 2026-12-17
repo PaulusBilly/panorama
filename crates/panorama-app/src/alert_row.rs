@@ -1,3 +1,4 @@
+use crate::theme::space;
 use crate::{
     button::Button,
     theme::{Theme, Typography},
@@ -35,7 +36,7 @@ pub fn notice(message: &'static str, theme: Theme) -> impl IntoElement {
 
 fn frame(theme: Theme) -> Div {
     div()
-        .mt(px(32.0))
+        .mt(space::XXL)
         .py(px(22.0))
         .border_y_1()
         .border_color(theme.rule)
@@ -48,7 +49,7 @@ impl AlertRow<'_> {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(32.0))
+            .gap(space::XXL)
             .when(self.width < 700.0, |row| row.flex_col().items_start())
             .child(div().body().child(self.message))
             .child(

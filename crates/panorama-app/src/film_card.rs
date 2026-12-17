@@ -1,4 +1,5 @@
 use crate::assets::Weighted;
+use crate::theme::space;
 use crate::{
     film_grid::{GridHost, NextCard, PreviousCard},
     hero,
@@ -202,7 +203,7 @@ pub fn caption(film: &FilmDetails, note: Option<&str>, shown: f32, theme: Theme)
     let credits = div()
         .flex()
         .min_w_0()
-        .gap(px(4.0))
+        .gap(space::XS)
         .text_size(px(12.0))
         .line_height(relative(1.25))
         .when_some(crate::series_directors::names(film), |row, names| {
@@ -211,7 +212,7 @@ pub fn caption(film: &FilmDetails, note: Option<&str>, shown: f32, theme: Theme)
                     .min_w_0()
                     .truncate()
                     .weight(FontWeight::MEDIUM)
-                    .child(names.join(", ").to_uppercase()),
+                    .child(names.join(", ")),
             )
         })
         .when_some(
@@ -227,7 +228,7 @@ pub fn caption(film: &FilmDetails, note: Option<&str>, shown: f32, theme: Theme)
                             ("tnum".into(), 1),
                             ("kern".into(), 1),
                         ])))
-                        .child(country.to_uppercase()),
+                        .child(country.clone()),
                 )
             },
         )
@@ -249,11 +250,11 @@ pub fn caption(film: &FilmDetails, note: Option<&str>, shown: f32, theme: Theme)
         .left_0()
         .w_full()
         .px(px(20.0))
-        .pb(px(16.0))
+        .pb(space::LG)
         .pt(px(28.0))
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(space::XXS)
         .text_color(theme.ink)
         .when_some(note, |caption, note| {
             caption.child(
@@ -262,7 +263,7 @@ pub fn caption(film: &FilmDetails, note: Option<&str>, shown: f32, theme: Theme)
                     .weight(FontWeight::SEMIBOLD)
                     .line_height(relative(1.15))
                     .truncate()
-                    .child(note.to_uppercase()),
+                    .child(note.to_string()),
             )
         })
         .child(
@@ -271,7 +272,7 @@ pub fn caption(film: &FilmDetails, note: Option<&str>, shown: f32, theme: Theme)
                 .weight(FontWeight::MEDIUM)
                 .line_height(relative(1.05))
                 .line_clamp(2)
-                .child(film.name.to_uppercase()),
+                .child(crate::ui::film_title(&film.name)),
         )
         .child(credits.opacity(shown))
 }

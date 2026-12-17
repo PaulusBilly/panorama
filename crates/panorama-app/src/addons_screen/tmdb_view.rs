@@ -4,6 +4,7 @@ use super::{
     Addons, Slot,
     widgets::{View, field, section},
 };
+use crate::theme::space;
 use crate::{button::Button, theme::Typography};
 use gpui::{Context, Div, Entity, Window, div, prelude::*, px};
 use gpui_component::input::{Input, InputState};
@@ -101,7 +102,7 @@ impl Addons {
         )
         .child(
             div()
-                .mt(px(12.0))
+                .mt(space::MD)
                 .max_w(px(560.0))
                 .body()
                 .text_color(theme.ink_muted)
@@ -114,14 +115,14 @@ impl Addons {
                 let focus = self.handle(Slot::TmdbRemove, cx);
                 section.child(
                     div()
-                        .mt(px(16.0))
+                        .mt(space::LG)
                         .min_h(px(48.0))
                         .border_b_1()
                         .border_color(theme.rule)
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(16.0))
+                        .gap(space::LG)
                         .child(
                             div()
                                 .body()
@@ -150,7 +151,7 @@ impl Addons {
                 let focused = input_focus.is_focused(window);
                 section.child(
                     field(theme, focused)
-                        .mt(px(16.))
+                        .mt(space::LG)
                         .child(
                             div().flex_1().min_w_0().child(
                                 Input::new(&self.tmdb.input)
@@ -180,7 +181,7 @@ impl Addons {
         };
         let section = section.child(
             div()
-                .mt(px(8.0))
+                .mt(space::SM)
                 .label()
                 .text_color(theme.ink_muted)
                 .child("Optional. Get a free key at themoviedb.org → Settings → API."),
@@ -189,7 +190,7 @@ impl Addons {
             section.child(
                 div()
                     .id("tmdb-error")
-                    .mt(px(8.0))
+                    .mt(space::SM)
                     .label()
                     .text_color(theme.danger)
                     .role(gpui::Role::Alert)

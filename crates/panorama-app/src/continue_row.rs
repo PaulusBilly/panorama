@@ -8,7 +8,7 @@ use crate::{
     image_cache::ImageCache,
     routes::home::Home,
     services::Services,
-    theme::{caps, focus_ring, typography::SECTION},
+    theme::{focus_ring, typography::HEADING},
     zoom::CardArt,
 };
 use gpui::{
@@ -63,7 +63,7 @@ impl ContinueRow {
     }
 
     pub fn height(view: ViewSettings) -> f32 {
-        SECTION.size * SECTION.line_height + HEADING_GAP + card_size(view).1
+        HEADING.size * HEADING.line_height + HEADING_GAP + card_size(view).1
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -130,12 +130,12 @@ impl ContinueRow {
             .flex()
             .flex_col()
             .child(
-                SECTION
+                HEADING
                     .apply(div())
                     .ml(px(col.left))
                     .mb(px(HEADING_GAP - RING))
                     .text_color(theme.ink)
-                    .child(caps("Continue")),
+                    .child("Continue"),
             )
             .child(
                 crate::carousel::controls(
@@ -260,21 +260,7 @@ impl ContinueRow {
             .child(caption(&card.film, note.as_deref(), 1.0, theme).opacity(
                 crate::zoom::caption_opacity(self.quiet.as_ref(), &card.film.id),
             ))
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(3.0))
-                    .bg(theme.progress_track)
-                    .child(
-                        div()
-                            .h_full()
-                            .w(relative(card.progress))
-                            .bg(theme.progress_fill),
-                    ),
-            )
+            .child(crate::ui::progress::card_edge(card.progress))
             .child(
                 div()
                     .absolute()

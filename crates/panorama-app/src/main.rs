@@ -132,6 +132,8 @@ fn main() -> ExitCode {
                 }),
                 // macOS drags come from the titlebar strip, so AppKit adds no double-click delay.
                 app_owns_titlebar_drag: true,
+                // A capture runs while someone works: it must not take their keystrokes or focus.
+                focus: !capture_requested,
                 titlebar: Some(TitlebarOptions {
                     title: Some("Panorama".into()),
                     appears_transparent: true,
@@ -140,9 +142,6 @@ fn main() -> ExitCode {
                 ..Default::default()
             },
             |window, cx| {
-                if capture_requested {
-                    window.activate_window();
-                }
                 if locked {
                     let view = cx.new(|_| AlreadyRunning);
                     return cx.new(|cx| gpui_component::Root::new(view, window, cx));
@@ -175,7 +174,9 @@ fn main() -> ExitCode {
         );
         match result {
             Ok(handle) => {
-                cx.activate(true);
+                if !capture_requested {
+                    cx.activate(true);
+                }
                 if capture_requested {
                     cx.spawn(async move |cx| {
                         cx.background_executor()

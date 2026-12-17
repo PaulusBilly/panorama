@@ -103,7 +103,7 @@ impl Sidebar {
 
     /// No fill on any route; routes that draw media start their left scrim at x = 0.
     /// Logo at top = SAFE_TOP + 14; items centred; avatar at `avatar_bounds`.
-    /// Active: ink + 3px accent bar at x = 0; inactive: ink_muted; hover: glass circle.
+    /// Active: ink glyph on a `selected` circle; inactive: ink_muted; hover: glass circle.
     pub fn render(
         &self,
         active: Option<Destination>,
@@ -137,18 +137,6 @@ impl Sidebar {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .when(current, |item| {
-                        item.child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .top(px((ITEM - GLYPH) * 0.5))
-                                .w(px(3.0))
-                                .h(px(GLYPH))
-                                .rounded_r(px(1.5))
-                                .bg(theme.accent),
-                        )
-                    })
                     .child(focus_ring(
                         div()
                             .id(("sidebar-item", destination as usize))
@@ -163,7 +151,9 @@ impl Sidebar {
                             .when(trouble(destination), |item| {
                                 item.aria_description("A streaming addon can't be reached")
                             })
-                            .when(current, |item| item.aria_description("Current page"))
+                            .when(current, |item| {
+                                item.bg(theme.selected).aria_description("Current page")
+                            })
                             .when(destination == Destination::Search, |item| {
                                 item.aria_keyshortcuts("/")
                             })
@@ -333,7 +323,7 @@ impl Sidebar {
                             .rounded_full()
                             .border_1()
                             .border_color(theme.canvas)
-                            .bg(theme.accent),
+                            .bg(theme.ink),
                     ),
                 &self.update,
                 theme,

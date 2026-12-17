@@ -1,3 +1,4 @@
+use crate::theme::space;
 use crate::{
     button::{Button, Icon, Size},
     film_card::fade_in,
@@ -6,9 +7,9 @@ use crate::{
     image_cache::CachedImage,
     routes::home::{Home, lineup::Featured},
     theme::{
-        Column, Theme, caps,
+        Column, Theme,
         scrim::{Edge, scrim},
-        typography::{CREDIT_LEAD, CREDIT_NAME, CREDIT_PLACE, DISPLAY, TypeStyle},
+        typography::{BODY, DISPLAY, SUBHEADING, TypeStyle},
     },
 };
 use gpui::{
@@ -104,11 +105,11 @@ pub fn height(view: ViewSettings) -> f32 {
     let line = |style: TypeStyle| style.size * style.line_height;
     let block = (2.0 * title.size * title.line_height).max(LOGO.1)
         + ORIGINAL_GAP
-        + line(CREDIT_NAME)
+        + line(SUBHEADING)
         + CREDITS_GAP
-        + line(CREDIT_NAME)
+        + line(SUBHEADING)
         + PLACE_GAP
-        + line(CREDIT_PLACE)
+        + line(BODY)
         + ACTIONS_GAP
         + if compact(view.width) {
             Size::Compact
@@ -174,7 +175,7 @@ pub fn render(
             title_style(view.width)
                 .apply(div())
                 .line_clamp(2)
-                .child(caps(&film.name)),
+                .child(crate::ui::film_title(&film.name)),
         );
     }
     title = title.child(byline(film));
@@ -258,7 +259,7 @@ pub fn render(
         .mt(px(ACTIONS_GAP))
         .flex()
         .items_center()
-        .gap(px(12.0));
+        .gap(space::MD);
     let actions = match (save, together) {
         (Some(save), Some(together)) => actions.child(primary).child(save).child(last(together)),
         (Some(save), None) => actions.child(primary).child(last(save)),
@@ -281,11 +282,11 @@ pub fn byline(film: &panorama_core::addons::FilmDetails) -> Div {
         .as_deref()
         .filter(|original| !original.eq_ignore_ascii_case(&film.name))
         .map(|original| {
-            CREDIT_NAME
+            SUBHEADING
                 .apply(div())
                 .mt(px(ORIGINAL_GAP))
                 .line_clamp(1)
-                .child(caps(original))
+                .child(crate::ui::film_title(original))
         });
     let credits_gap = if original.is_some() {
         CREDITS_GAP_AFTER_ORIGINAL
@@ -326,20 +327,19 @@ pub fn credits(film: &panorama_core::addons::FilmDetails, gap: f32) -> Div {
         .child(
             div()
                 .mt(px(gap))
-                .min_h(line(CREDIT_NAME))
+                .min_h(line(SUBHEADING))
                 .flex()
                 .items_baseline()
                 .gap(px(6.0))
                 .when_some(crate::series_directors::names(film), |row, names| {
-                    row.child(CREDIT_LEAD.apply(div()).child("Directed by"))
-                        .child(CREDIT_NAME.apply(div()).child(names.join(", ")))
+                    row.child(BODY.apply(div()).child("Directed by"))
+                        .child(SUBHEADING.apply(div()).child(names.join(", ")))
                 }),
         )
         .child(
-            CREDIT_PLACE
-                .apply(div())
+            BODY.apply(div())
                 .mt(px(PLACE_GAP))
-                .min_h(line(CREDIT_PLACE))
+                .min_h(line(BODY))
                 .child(place),
         )
 }

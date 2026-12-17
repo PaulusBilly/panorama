@@ -1,0 +1,13 @@
+//! Tier 3: components. Each owns its geometry and component tokens, so a screen says what it
+//! wants (`progress::card_edge(0.4)`) and never how it looks. Components may read
+//! `theme::palette`; screens may not. See crates/panorama-app/DESIGN.md.
+pub mod arrow;
+pub mod film_title;
+pub mod progress;
+pub mod segmented;
+pub mod setting_row;
+pub mod switch;
+
+pub use film_title::film_title;
+pub use setting_row::SettingRow;
+pub use switch::switch;

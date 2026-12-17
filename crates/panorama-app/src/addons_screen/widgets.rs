@@ -1,4 +1,5 @@
 //! Small elements shared by the Addons sections.
+use crate::theme::space;
 use crate::{
     hero,
     image_cache::CachedImage,
@@ -45,7 +46,7 @@ pub fn section_title(theme: Theme, text: &'static str) -> Div {
 
 pub fn section(view: View, heading: &'static str, trailing: Option<String>) -> Div {
     let theme = view.theme;
-    div().mt(px(32.0)).child(
+    div().mt(space::XXL).child(
         div()
             .flex()
             .items_baseline()
@@ -58,7 +59,7 @@ pub fn section(view: View, heading: &'static str, trailing: Option<String>) -> D
 }
 
 pub fn panel(theme: Theme) -> Div {
-    div().mt(px(12.)).px(px(20.)).bg(theme.surface)
+    div().mt(space::MD).px(px(20.)).bg(theme.surface)
 }
 
 pub fn logo(size: f32, name: &str, image: Option<CachedImage>, large: bool, theme: Theme) -> Div {
@@ -99,15 +100,15 @@ pub fn field(theme: Theme, focused: bool) -> Div {
         .relative()
         .w_full()
         .h(px(56.))
-        .px(px(16.))
+        .px(space::LG)
         .bg(theme.surface)
         .border_1()
         .border_color(if focused {
-            theme.accent_text
+            theme.ink
         } else {
-            theme.rule
+            theme.input_border
         })
         .flex()
         .items_center()
-        .gap(px(12.))
+        .gap(space::MD)
 }

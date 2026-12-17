@@ -1,4 +1,5 @@
 use super::{chrome, measure::probe, panel::PanelId, range::RangeId, *};
+use crate::theme::space;
 use crate::{
     playback::model::Status,
     theme::{
@@ -65,7 +66,7 @@ impl Render for Player {
                 .child(
                     div()
                         .flex()
-                        .gap(px(12.))
+                        .gap(space::MD)
                         .child(button("Play in Panorama").on_click(cx.listener(
                             |player, _, _, cx| {
                                 player.use_internal = true;

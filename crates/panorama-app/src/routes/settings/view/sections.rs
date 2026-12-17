@@ -1,5 +1,6 @@
 use super::*;
 use crate::playback::subtitle_render::{Appearance, bottom_inset};
+use crate::theme::space;
 
 impl Controls<'_, '_> {
     pub(super) fn picker(
@@ -18,14 +19,15 @@ impl Controls<'_, '_> {
                 format!("{title}, {value}"),
                 Action::Expand(title),
                 false,
+                Hover::Fade,
             )
             .aria_expanded(open)
             .bg(t.glass)
             .w(px(172.))
             .justify_between()
             .pl(px(20.))
-            .pr(px(16.))
-            .gap(px(12.))
+            .pr(space::LG)
+            .gap(space::MD)
             .child(div().min_w_0().truncate().child(value.to_owned()))
             .child(
                 gpui::svg()
@@ -46,15 +48,21 @@ impl Controls<'_, '_> {
                     .flex_wrap()
                     .justify_end()
                     .gap(px(6.))
-                    .py(px(12.))
+                    .py(space::MD)
                     .children(choices.into_iter().map(|(label, action)| {
                         let selected = label == value;
-                        self.click(format!("{title}-{label}"), label.clone(), action, false)
-                            .aria_selected(selected)
-                            .px(px(14.))
-                            .bg(t.glass)
-                            .when(selected, |b| b.bg(t.ink).text_color(t.canvas))
-                            .child(label)
+                        self.click(
+                            format!("{title}-{label}"),
+                            label.clone(),
+                            action,
+                            false,
+                            Hover::Fade,
+                        )
+                        .aria_selected(selected)
+                        .px(px(14.))
+                        .bg(t.glass)
+                        .when(selected, |b| b.bg(t.ink).text_color(t.canvas))
+                        .child(label)
                     })),
             );
         }
@@ -90,7 +98,7 @@ impl Controls<'_, '_> {
             }
             _ => "Panorama app data".into(),
         };
-        let mut buttons = div().flex().gap(px(8.));
+        let mut buttons = div().flex().gap(space::SM);
         if s.cache_root.is_some() {
             buttons = buttons.child(self.pill("reset", "Use default", Action::Reset, false));
         }
@@ -207,7 +215,7 @@ impl Controls<'_, '_> {
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(space::SM)
                 .child(
                     div().w(px(240.)).child(
                         gpui_component::input::Input::new(input)
@@ -227,7 +235,7 @@ impl Controls<'_, '_> {
             div()
                 .flex()
                 .items_center()
-                .gap(px(12.))
+                .gap(space::MD)
                 .child(
                     div()
                         .body()
@@ -429,6 +437,7 @@ impl Controls<'_, '_> {
                     format!("{title}, {name}"),
                     Action::Subtitle(change(rgb)),
                     false,
+                    Hover::Fade,
                 )
                 .aria_selected(selected)
                 .w(px(36.))
@@ -461,7 +470,7 @@ impl Controls<'_, '_> {
             p.vertical_position as f32,
         );
         div()
-            .mt(px(24.))
+            .mt(space::XL)
             .relative()
             .overflow_hidden()
             .h(px(height))

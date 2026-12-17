@@ -1,3 +1,4 @@
+use crate::theme::space;
 use crate::{
     app::AppShell,
     app_state::Account,
@@ -6,8 +7,8 @@ use crate::{
     transition::Tween,
 };
 use gpui::{
-    Bounds, BoxShadow, Context, Div, FocusHandle, MouseDownEvent, Pixels, ScrollWheelEvent,
-    Stateful, Window, div, point, prelude::*, px, rgba,
+    Bounds, Context, Div, FocusHandle, MouseDownEvent, Pixels, ScrollWheelEvent, Stateful, Window,
+    div, prelude::*, px,
 };
 use std::time::Instant;
 
@@ -30,33 +31,6 @@ impl MenuEntry {
             Self::LogIn => "Sign in",
         }
     }
-}
-
-/// The popover border and two-layer drop shadow shared by the account and catalog menus.
-pub fn popover_shadow() -> Vec<BoxShadow> {
-    vec![
-        BoxShadow {
-            inset: false,
-            color: rgba(0x0000000f).into(),
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: px(0.0),
-            spread_radius: px(1.0),
-        },
-        BoxShadow {
-            inset: false,
-            color: rgba(0x00000014).into(),
-            offset: point(px(0.0), px(2.0)),
-            blur_radius: px(6.0),
-            spread_radius: px(0.0),
-        },
-        BoxShadow {
-            inset: false,
-            color: rgba(0x0000001a).into(),
-            offset: point(px(0.0), px(10.0)),
-            blur_radius: px(28.0),
-            spread_radius: px(0.0),
-        },
-    ]
 }
 
 /// The popup's one row. The sidebar has its own items for Addons, the watch party and a new
@@ -152,8 +126,7 @@ impl AccountMenu {
         };
         let entry = entry(matches!(account, Account::SignedIn(_)));
         let label = entry.label();
-        let mut shadow = popover_shadow();
-        shadow[0].color = theme.rule.into();
+        let shadow = crate::theme::elevation::menu_shadow(theme);
         div()
             .id("account-menu")
             .role(gpui::Role::Menu)
@@ -162,7 +135,7 @@ impl AccountMenu {
             .left(px(SIDEBAR_WIDTH + 8.0))
             .bottom(viewport.height - anchor.bottom() - px(rise))
             .w(px(WIDTH))
-            .p(px(4.0))
+            .p(space::XS)
             .bg(theme.surface)
             .text_color(theme.ink)
             .opacity(progress)
@@ -171,10 +144,10 @@ impl AccountMenu {
             .when_some(email, |menu, email| {
                 menu.child(
                     div()
-                        .px(px(12.0))
+                        .px(space::MD)
                         .pt(px(10.0))
-                        .pb(px(12.0))
-                        .mb(px(4.0))
+                        .pb(space::MD)
+                        .mb(space::XS)
                         .border_b_1()
                         .border_color(theme.rule)
                         .child(
@@ -191,7 +164,7 @@ impl AccountMenu {
                     .id(("account-entry", entry as usize))
                     .w_full()
                     .min_h(px(40.0))
-                    .px(px(12.0))
+                    .px(space::MD)
                     .flex()
                     .flex_col()
                     .justify_center()

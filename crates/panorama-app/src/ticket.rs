@@ -145,7 +145,7 @@ pub fn runtime(film: &FilmDetails) -> Option<String> {
 /// between films.
 fn text(value: Option<String>, theme: Theme) -> Div {
     let (text, ink) = match value {
-        Some(value) => (value, theme.accent_text),
+        Some(value) => (value, theme.ink),
         None => ("—".to_owned(), theme.ink_muted),
     };
     div()
@@ -170,7 +170,7 @@ fn field(label: &str, value: Div, theme: Theme) -> Div {
                 .weight(FontWeight::MEDIUM)
                 .text_color(theme.ink_muted)
                 .whitespace_nowrap()
-                .child(label.to_uppercase()),
+                .child(label.to_string()),
         )
         .child(value)
 }
@@ -197,7 +197,7 @@ pub fn fields(film: &FilmDetails, quality: SourceQuality, instant: bool, theme: 
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .children(quality.badges(theme.accent_text)),
+                    .children(quality.badges(theme.ink_muted)),
                 theme,
             );
             if instant {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::space;
 use crate::{
     button::{Button, Icon},
     film_display::Primary,
@@ -199,7 +200,7 @@ impl Film {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(12.0))
+            .gap(space::MD)
             .child(button)
             .children(start_over)
             .child(watchlist)
@@ -212,7 +213,7 @@ impl Film {
             .children(problem.map(|problem| {
                 crate::theme::typography::LABEL
                     .apply(div())
-                    .mt(px(12.0))
+                    .mt(space::MD)
                     .max_w(px(520.0))
                     .text_color(view.theme.ink_muted)
                     .child(problem)

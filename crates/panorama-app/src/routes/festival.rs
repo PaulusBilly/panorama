@@ -13,7 +13,7 @@ use crate::{
     image_cache::ImageCache,
     router::Route,
     theme::{
-        Typography, caps,
+        Typography,
         scrim::{Edge, scrim},
         typography::TITLE,
     },
@@ -753,7 +753,7 @@ impl Render for Festival {
                         .apply(div())
                         .mt(px(20.0))
                         .text_color(theme.ink)
-                        .child(caps(&title)),
+                        .child(title.clone()),
                 )
             })
             .when(!years.is_empty(), |column| {

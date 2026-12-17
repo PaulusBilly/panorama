@@ -2,6 +2,7 @@
 //! checkbox and select trigger.
 use super::{Player, measure::probe, prefs_ui::SelectId, widgets::focus_theme};
 use crate::assets::Weighted;
+use crate::theme::space;
 use crate::{
     playback::subtitle_prefs::{FontWeight, Rgb},
     theme::{Theme, Typography, focus_ring},
@@ -181,9 +182,9 @@ impl Player {
         div()
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(space::SM)
             .child(note("Text color", theme, 0.55))
-            .child(div().flex().gap(px(4.0)).children(swatches).child(wheel))
+            .child(div().flex().gap(space::XS).children(swatches).child(wheel))
     }
 
     /// The regular, medium, bold segmented control.
@@ -195,36 +196,28 @@ impl Player {
         window: &Window,
         cx: &mut gpui::Context<Self>,
     ) -> Div {
-        let ink = theme.ink;
         let current = self.ui.prefs.font_weight;
         let items = FontWeight::ALL.iter().enumerate().map(|(index, weight)| {
             let weight = *weight;
             let selected = current == weight;
-            let item = div()
-                .id(("weight", index))
-                .role(gpui::Role::RadioButton)
-                .aria_label(weight.name())
-                .flex_1()
-                .min_h(px(36.0))
-                .px(px(4.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(12.0))
-                .weight(gpui::FontWeight(weight.css()))
-                .when(selected, |item| item.bg(ink.opacity(0.15)))
-                .when(!selected, |item| {
-                    item.text_color(ink.opacity(0.7))
-                        .hover(move |style| style.bg(ink.opacity(0.05)))
-                })
-                .when(disabled, |item| item.opacity(0.4))
-                .when(!disabled, |item| {
-                    item.cursor_pointer()
-                        .on_click(cx.listener(move |player, _, _, cx| {
-                            player.set_weight(weight, cx);
-                        }))
-                })
-                .child(capitalised(weight.name()));
+            let item = crate::ui::segmented::segment(
+                div()
+                    .id(("weight", index))
+                    .role(gpui::Role::RadioButton)
+                    .aria_label(weight.name())
+                    .flex_1(),
+                selected,
+            )
+            // design-system: each choice previews the weight it sets.
+            .weight(gpui::FontWeight(weight.css()))
+            .when(disabled, |item| item.opacity(0.4))
+            .when(!disabled, |item| {
+                item.cursor_pointer()
+                    .on_click(cx.listener(move |player, _, _, cx| {
+                        player.set_weight(weight, cx);
+                    }))
+            })
+            .child(capitalised(weight.name()));
             focus_ring(
                 item,
                 &self.focus.pool[slot::WEIGHTS + index],
@@ -238,16 +231,9 @@ impl Player {
         div()
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(space::SM)
             .child(note("Font weight", theme, 0.55))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(2.0))
-                    .bg(ink.opacity(0.1))
-                    .p(px(2.0))
-                    .children(items),
-            )
+            .child(crate::ui::segmented::track().w_full().children(items))
     }
 
     /// A setting row with a switch at its end; the whole row toggles it.
@@ -281,18 +267,7 @@ impl Player {
                     .on_click(cx.listener(move |player, _, _, cx| on_toggle(player, cx)))
             })
             .child(div().min_w_0().flex_1().child(label))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .w(px(32.0))
-                    .h(px(20.0))
-                    .p(px(2.0))
-                    .rounded_full()
-                    .flex()
-                    .when(checked, |track| track.justify_end().bg(theme.accent))
-                    .when(!checked, |track| track.bg(ink.opacity(0.2)))
-                    .child(div().size(px(16.0)).rounded_full().bg(ink)),
-            );
+            .child(crate::ui::switch(checked));
         focus_ring(
             row,
             &self.focus.pool[slot],
@@ -340,7 +315,7 @@ impl Player {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .gap(px(4.0))
+                    .gap(space::XS)
                     .text_color(ink.opacity(0.8))
                     .child(div().min_w_0().truncate().child(value))
                     .child(
@@ -374,7 +349,7 @@ pub(super) fn group(title: &str, theme: Theme) -> Div {
         .pb(px(5.))
         .caption()
         .text_color(theme.ink.opacity(0.72))
-        .child(crate::theme::caps(title))
+        .child(title.to_string())
 }
 pub(super) fn detail(text: impl Into<gpui::SharedString>, theme: Theme) -> Div {
     note(text, theme, 0.72)
@@ -392,7 +367,7 @@ pub(super) fn setting_row(id: impl Into<gpui::ElementId>, theme: Theme) -> State
         .relative()
         .flex()
         .items_center()
-        .gap(px(12.0))
+        .gap(space::MD)
         .flex_none()
         .min_h(px(40.0))
         .px(px(20.0))

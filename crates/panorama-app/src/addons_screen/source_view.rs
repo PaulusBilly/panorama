@@ -4,6 +4,7 @@ use super::{
     model::{error_copy, radio_step},
     widgets::{View, panel, section},
 };
+use crate::theme::space;
 use crate::{
     theme::{Typography, focus_ring, motion::*},
     transition::Tween,
@@ -122,7 +123,7 @@ impl Addons {
                             .rounded_full()
                             .border_1()
                             .border_color(if index == selected {
-                                theme.accent_text
+                                theme.selected_solid
                             } else {
                                 theme.ink_muted
                             })
@@ -133,7 +134,7 @@ impl Addons {
                                 div()
                                     .size(px(8.0 * (0.25 + 0.75 * progress)))
                                     .rounded_full()
-                                    .bg(theme.accent_text)
+                                    .bg(theme.selected_solid)
                                     .opacity(progress),
                             ),
                     )
@@ -142,7 +143,7 @@ impl Addons {
                             .flex()
                             .flex_col()
                             .min_w_0()
-                            .py(px(8.0))
+                            .py(space::SM)
                             .child(
                                 div()
                                     .body()
@@ -166,19 +167,20 @@ impl Addons {
             );
             list = list.child(row);
         }
-        let mut section =
-            section(view, "Film details source", None)
-                .child(
-                    div().mt(px(12.0)).body().text_color(theme.ink_muted).child(
-                        "Choose where Panorama looks first for synopses, credits and artwork.",
-                    ),
-                )
-                .child(list);
+        let mut section = section(view, "Film details source", None)
+            .child(
+                div()
+                    .mt(space::MD)
+                    .body()
+                    .text_color(theme.ink_muted)
+                    .child("Choose where Panorama looks first for synopses, credits and artwork."),
+            )
+            .child(list);
         if let Some(error) = &self.meta.error {
             section = section.child(
                 div()
                     .id("meta-error")
-                    .mt(px(8.0))
+                    .mt(space::SM)
                     .label()
                     .text_color(theme.danger)
                     .role(gpui::Role::Alert)

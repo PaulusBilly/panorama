@@ -1,6 +1,6 @@
 //! The sidebar's way into a watch party: a field for the room code or invite link the host sent.
+use crate::theme::space;
 use crate::{
-    account_menu::popover_shadow,
     app::AppShell,
     assets::Weighted,
     button::Button,
@@ -203,8 +203,7 @@ impl AppShell {
         } else {
             6.0 * (1.0 - progress)
         };
-        let mut shadow = popover_shadow();
-        shadow[0].color = theme.rule.into();
+        let shadow = crate::theme::elevation::menu_shadow(theme);
         let title = "Join a watch party";
         let detail = "Type the room code, or paste the invite link the host sent you.";
         let has_sidebar = self.history.current().has_sidebar();
@@ -224,7 +223,7 @@ impl AppShell {
                     .top(px(crate::titlebar::SAFE_TOP + 58.0 + rise))
             })
             .w(px(WIDTH))
-            .p(px(16.0))
+            .p(space::LG)
             .flex()
             .flex_col()
             .bg(theme.surface)
@@ -235,7 +234,7 @@ impl AppShell {
             .child(div().label().weight(FontWeight::MEDIUM).child(title))
             .child(
                 div()
-                    .mt(px(4.0))
+                    .mt(space::XS)
                     .caption()
                     .text_color(theme.ink_muted)
                     .child(detail),
@@ -247,7 +246,7 @@ impl AppShell {
         popover
             .child(
                 div()
-                    .mt(px(16.0))
+                    .mt(space::LG)
                     .pb(px(if focused { 7.0 } else { 8.0 }))
                     .border_b(px(if focused { 2.0 } else { 1.0 }))
                     .border_color(if self.join.problem.is_some() {
@@ -272,7 +271,7 @@ impl AppShell {
                 popover.child(
                     div()
                         .id("join-party-problem")
-                        .mt(px(8.0))
+                        .mt(space::SM)
                         .caption()
                         .text_color(theme.danger)
                         .role(gpui::Role::Alert)
@@ -280,7 +279,7 @@ impl AppShell {
                 )
             })
             .child(
-                div().mt(px(16.0)).flex().justify_end().child(
+                div().mt(space::LG).flex().justify_end().child(
                     Button::primary("join-party-submit", "Join")
                         .aria_label("Join watch party")
                         .compact()

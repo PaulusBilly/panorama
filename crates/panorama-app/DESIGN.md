@@ -1,0 +1,495 @@
+# Panorama design system
+
+This is the source of truth for how Panorama looks and behaves. Code lives in
+`crates/panorama-app/src/theme/`, and source tests in `theme/drift.rs` check it. When this file
+and the code disagree, one of them has a bug. Fix whichever one is wrong. Don't copy the drift.
+
+The foundations come from three places. [PRODUCT.md](../PRODUCT.md) sets the identity: cinematic,
+quiet, artwork first. The GPUI Kit design guides (`.claude/skills/gpui-kit-design-guides`) set
+desktop conventions. Kumo sets the type sizes, spacing and density. Where they conflict, the
+product identity wins, and this file says why.
+
+Status: **foundations in code; components in progress.** Every component that exists has a spec
+under [Components](#components). Planned ones are specced there too, so whoever builds one
+starts from the same decisions.
+
+## Contents
+
+1. [Principles](#principles)
+2. [Where things live](#where-things-live)
+3. [Units](#units)
+4. [Spacing](#spacing)
+5. [Type](#type)
+6. [Case and punctuation](#case-and-punctuation)
+7. [Colour](#colour)
+8. [Emphasis and selection](#emphasis-and-selection)
+9. [Shape](#shape)
+10. [Surfaces and elevation](#surfaces-and-elevation)
+11. [Motion](#motion)
+12. [Icons](#icons)
+13. [Focus and keyboard](#focus-and-keyboard)
+14. [Layout](#layout)
+15. [States](#states)
+16. [Components](#components)
+17. [Enforcement](#enforcement)
+18. [Migration map](#migration-map)
+
+## Principles
+
+1. **Artwork first.** Chrome never competes with a film still. Display type, caps and big
+   imagery belong to films, not to pages or controls.
+2. **Subtract before adding.** A new element has to replace one, or justify itself against
+   "what breaks if this goes?"
+3. **One decision per value.** Every size, gap, colour, radius and duration comes from a token
+   in `theme/`. A literal outside `theme/` is either an audited exception (see Enforcement) or a
+   defect.
+4. **State is visible and consistent.** Rest, hover, pressed, focus, selected, disabled, busy
+   and error look the same on every control that has them.
+5. **Calm when broken.** Missing art, signed-out, offline, empty and failing states keep the
+   layout and say what to do next.
+
+## Where things live
+
+Three tiers, as in a CSS token system. Screens use tier 2 and the components in tier 3; only
+`theme/` and `ui/` touch tier 1.
+
+| Tier | What | Where | Who may use it |
+| --- | --- | --- | --- |
+| 1. Palette | Raw colours: `white(alpha)`, `grey(lightness, alpha)`, `COBALT`, `red()` | `src/theme/palette.rs` | `theme/` and `ui/` only |
+| 2. Meaning tokens | Colour roles on `Theme`, `space::*`, type roles, `elevation`, `motion`, `focus_ring`, `scrim` | `src/theme/` | Everyone |
+| 3. Components | `SettingRow`, `switch`, `progress`, `arrow`, `film_title`, `Button` | `src/ui/` (and `src/button.rs`) | Screens |
+
+How to style a new thing, in order of preference:
+
+1. Use a component from `ui/`. A screen says what it wants, not how it looks:
+   `SettingRow::new("Hardware decoding", "Use the GPU when available.", switch(on))`.
+2. If no component fits and the pattern appears twice or more, add one to `ui/`. It owns its
+   geometry and component tokens, and may read `theme::palette`.
+3. Otherwise compose tokens: `div().px(space::LG).gap(space::XS).label().text_color(theme.ink_muted)`.
+   `let theme = Theme::default();` gives the roles.
+4. A literal value is a defect unless it is data, not design. Mark that case with
+   `// design-system: <why>` on the line above.
+
+GPUI has no stylesheet. Text style is inherited from a parent element (set `text_color` or a
+type role on a container and its children take it), but nothing else cascades.
+
+## Units
+
+Sizes are in `rem`: 1rem = 16px, the gpui-component theme `font_size`. Write spacing and type as
+`rems(..)` tokens from `theme/`, never as `px(..)` literals. That gives one axis for a later
+interface-zoom setting, with no further migration.
+
+`px` stays legitimate for physical geometry: 1px hairlines, focus-ring offsets, platform window
+insets, image and bitmap dimensions, and measured layout (column, carousel, card bounds). Each of
+these is a named constant in its owner module.
+
+## Spacing
+
+One scale. Choose a step by the **relationship** between the two things, not by eye.
+
+| Token | rem | px | Relationship | Examples |
+| --- | --- | --- | --- | --- |
+| `space::XXS` | 0.125 | 2 | Optical correction | icon baseline nudge |
+| `space::XS` | 0.25 | 4 | Parts of one control | title ↔ description, icon ↔ label in compact controls |
+| `space::SM` | 0.5 | 8 | Closely related controls | button icon ↔ label, dialog actions, chip row |
+| `space::MD` | 0.75 | 12 | One content group | row padding (vertical), stacked meta lines |
+| `space::LG` | 1 | 16 | Separate groups in a section | row padding (horizontal), panel and sheet padding |
+| `space::XL` | 1.5 | 24 | Separate sections | settings sections, dialog body ↔ footer |
+| `space::XXL` | 2 | 32 | Major region boundary | page title ↔ content, empty-state breathing room |
+| `space::X3L` | 3 | 48 | Page bands | hero ↔ first row, between Home rows |
+| `space::X4L` | 4 | 64 | Page edges at large sizes | top of a page below the titlebar |
+
+Rules:
+
+- **Inside before outside.** A component owns its padding, and the parent owns the gap
+  between components.
+- **Equal gaps mean equal relationships.** A title sits closer to its description than the
+  description sits to the next item.
+- **Vertical padding is one step below horizontal** around text, because line height already
+  adds air: rows use `MD` vertical and `LG` horizontal.
+- **Don't double the padding.** A surface inside a padded panel doesn't add another full inset.
+- Missing optional content (icon, badge, description, action) never moves what remains. Keep
+  the lane.
+
+## Type
+
+One family, Aspekta, at 400 and 500. Panorama never goes above 500, and a source test enforces
+that. The 600 and 700 faces are bundled for subtitles only.
+
+| Role | Size | Weight | Line height | Use |
+| --- | --- | --- | --- | --- |
+| `display` | 36–52 (5% of width) | 500 | 1.0 | Film titles over artwork. **Nothing else.** |
+| `title` | 24 | 500 | 1.2 | Page titles (Settings, Addons), film titles on cards |
+| `heading` | 18 | 500 | 1.3 | Section headings, dialog and sheet titles |
+| `subheading` | 16 | 500 | 1.3 | Group titles in a section, credited names |
+| `prose` | 16 | 400 | 1.55 | Reading text: synopsis, release notes, long help. Measure capped at about 70 characters. |
+| `body` | 14 | 400 | 1.5 | Descriptions, messages, row meta, ordinary content |
+| `label` | 14 | 500 | 1.3 | Row titles, control labels, tabs, button labels (line height 1.0 inside a button) |
+| `caption` | 12 | 400 | 1.4 | Versions, counts, timestamps, secondary meta |
+
+Rules:
+
+- **Content text is 14.** That covers body, labels, buttons and row titles (Kumo). 16 and up
+  is for headings, plus reading text in `prose`.
+- **Text over artwork never drops below 14**, and sits on a scrim.
+- **Headings descend with level.** A section heading is never smaller than the headings below
+  it, and never smaller than body text.
+- **Hierarchy comes from size and weight, then colour.** Muted text uses `ink_muted`.
+  Panorama never adds letter-spacing.
+- **Numbers that change** (timecodes, progress, counts, speeds) use tabular figures, so digits
+  don't shift.
+- One role per text element. A new size means a new row in this table. Don't add a local
+  `TypeStyle`.
+
+## Case and punctuation
+
+Decided 16 December 2026.
+
+- **Uppercase is for film titles only.** It's applied by the film-title components, at any size
+  (hero `display`, card `title`). Page titles, section headings, tabs, overlines, card meta and
+  buttons use **sentence case**.
+- **Buttons are sentence case:** "Check status", "Pick another film", "Turn away". Proper nouns
+  and acronyms keep their own case: "Sign in with Stremio", "TMDB", "HD".
+- Store strings in natural case. Never rewrite copy to change how it looks. Case belongs to the
+  component that owns it.
+- Labels, buttons, tabs, headings and short states take no final period. Full sentences do.
+- A button that opens a dialog, sheet or separate window ends with `…` (one character), such as
+  "Configure…". A button that acts immediately doesn't.
+- Errors say what happened and what to do next: "Couldn't reach Sourcebox. Check the link or try
+  again." No codes, no apologies, no exclamation marks.
+- Typographic punctuation in rendered text: `’ “ ” – — …`.
+
+## Colour
+
+Dark only, neutral greys (chroma 0), with one cobalt accent. Every colour is a role on `Theme`.
+Components use roles. The palette values live only in `theme/palette.rs`.
+
+### Roles
+
+| Group | Role | Value | Job |
+| --- | --- | --- | --- |
+| Background | `canvas` | L 0.13 | Page |
+| | `surface` | L 0.20 | In-page panels, sheets, dialogs, menus |
+| | `surface_strong` | L 0.27 | Skeleton bars |
+| | `player_canvas` | L 0.08 | Behind video |
+| | `artwork_empty` | L 0.16 | Where artwork is missing |
+| Text | `ink` | white | Primary text, text over scrimmed artwork |
+| | `ink_muted` | white 62% | Secondary text |
+| | `disabled` | white 38% | Disabled text and icons |
+| Structure | `rule` | white 14% | Hairlines between rows and regions (decorative) |
+| | `input_border` | white 38% | The boundary that identifies a field or unselected control |
+| | `image_outline` | white 10% | Hairline around images |
+| Action | `accent` | `#3048ff` | Fill of the one primary action |
+| | `accent_hover` / `accent_pressed` | ±1 step | Primary hover and press |
+| | `accent_text` | L 0.80 cobalt | Accent as text on surfaces (rare: inline text actions) |
+| | `glass` / `glass_hover` | white 18% / 26% | Secondary controls over artwork and canvas |
+| State | `hover` | white 8% | Row and item hover wash |
+| | `selected` | white 14% | Selected row wash |
+| | `selected_solid` | white | Fill of a selected segment, toggle or radio |
+| | `on_selected_solid` | canvas | Text and icon on `selected_solid` |
+| Status | `positive` | `#62c99b` | Working, reachable, ready |
+| | `caution` | L 0.82 amber | Degraded, slow, needs attention soon |
+| | `danger` | L 0.68 red | Failed, can't play, destructive actions |
+| Effects | `scrim` | canvas | Gradients over artwork; dims behind overlays |
+| | `shadow` | L 0.05 / 60% | Drop shadows of raised layers |
+| | `focus_inner` / `focus_outer` | canvas / white | Two-ring keyboard focus |
+
+### Measured contrast (WCAG 2, sRGB, alpha composited)
+
+| Foreground | on canvas | on surface | on surface_strong |
+| --- | --- | --- | --- |
+| `ink` | 20.1 | 18.1 | 15.1 |
+| `ink_muted` | 7.8 | 7.5 | 6.7 |
+| `disabled` (exempt) | 3.5 | 3.6 | 3.5 |
+| `input_border` (needs 3:1) | 3.5 | 3.6 | 3.5 |
+| `rule` (decorative) | 1.4 | 1.5 | 1.6 |
+| `accent_text` | 10.6 | 9.5 | 7.9 |
+| `positive` | 9.9 | 8.9 | 7.4 |
+| `caution` | 11.4 | 10.3 | 8.5 |
+| `danger` | 6.6 | 5.9 | 4.9 |
+| `accent` as text | 3.4 | 3.0 | 2.5 → **never use the fill as text** |
+
+White on `accent` is 6.0, on `accent_hover` 4.8 and on `accent_pressed` 7.7. All pass 4.5:1.
+These were computed from the token values, not from rendered pixels. Text over artwork depends on
+the still, and the scrim has to hold it. Check that in captures with the bright fixture
+(`film:tmdb:100`).
+
+### Rules
+
+- **One colour, one meaning.** The accent means "the main action". It never marks selection,
+  status or decoration.
+- **Status is never colour alone.** Always pair it with a label ("Reachable", "Can't play") or a
+  distinct icon.
+- **No literals outside `theme/`.** If a role is missing, add it to the table above and to
+  `Theme` in `theme/mod.rs`, built from `palette.rs`.
+
+## Emphasis and selection
+
+- **One accent fill per view.** If two actions compete, one becomes secondary. The party lobby's
+  "Let in" and "Start anyway" are the first case.
+- **Selected = ink.** Segments, toggles, radios and the active tab use `selected_solid` with
+  `on_selected_solid` (tabs: `ink` text and an `ink` underline). Selected rows use the
+  `selected` wash.
+- **Selection lives on the item's own surface.** No leading-edge bars. The sidebar's blue bar
+  goes in Phase 2.
+- Hover is a hint, never the only cue, and never reveals the only copy of an essential action.
+- Emphasis is a budget. If everything is bold, boxed, coloured or badged, nothing reads.
+
+## Shape
+
+Panorama's radius rule is binary, and deliberately so:
+
+- **0 for surfaces:** pages, panels, sheets, dialogs, menus, cards, rows, fields and images.
+  Sharp edges are part of the film-frame identity.
+- **Full for things you press:** buttons, icon buttons, segmented controls, toggles, avatars and
+  status dots.
+- Nothing in between. A segmented control is one pill silhouette, and its selected segment is a
+  concentric pill inside it.
+- The focus ring follows the control's own radius (`focus_ring(.., radius)`).
+
+The GPUI Kit guide prefers a finite radius scale for rectangles. Panorama departs from it on
+purpose: the cinematic redesign spec of 20 October 2026 chose square frames with pill actions.
+
+## Surfaces and elevation
+
+Elevation explains stacking, not importance. Each layer has exactly one treatment, in
+`theme/elevation.rs`.
+
+| Layer | Fill | Edge | Dim behind | Shadow |
+| --- | --- | --- | --- | --- |
+| Canvas | `canvas` | none | none | none |
+| In-page panel | `surface` | none (fill contrast separates it) | none | none |
+| Sheet (party lobby) | `surface` | none | `DIM_SHEET` (scrim 40%) | `sheet_shadow()` |
+| Dialog | `surface` | none | `DIM_DIALOG` (scrim 72%) | `dialog_shadow()` |
+| Menu and popover | `surface` | 1px ring inside the shadow stack (never border plus shadow) | none | `menu_shadow()` |
+
+- Don't nest panels inside panels.
+- Only one overlay at a time. Esc closes the topmost one and returns focus to its trigger.
+
+## Motion
+
+Motion explains a change: something appearing, leaving, expanding, or staying continuous in
+space. It's never ambient.
+
+| Token | Value | Use |
+| --- | --- | --- |
+| `DURATION_FAST` | 160 ms | Menus, popovers, small fades |
+| `DURATION_STANDARD` | 220 ms | Dialogs, sheets, panels |
+| `DURATION_DELIBERATE` | 320 ms | Route and artwork transitions (card → film page) |
+| `EASE_ENTER` | (0.22, 1, 0.36, 1) | Things arriving |
+| `EASE_EXIT` | (0.4, 0, 1, 1) | Things leaving |
+| `EASE_MOVE` | (0.2, 0, 0, 1) | Things moving on screen |
+
+- **Hover and press colour changes are instant.** Don't transition them.
+- Exits are faster than entries (FAST against STANDARD).
+- `--reduced-motion` turns every transition into an instant state change. State must never
+  depend on animation.
+- An interrupted animation reverses from where it is. It doesn't restart.
+
+Today's extra tokens (`MENU_ENTER`, `MENU_EXIT`, `EASE_IN`, `EASE_OUT`, `EASE_MENU`,
+`EASE_DEFAULT`, `EASE_EDITORIAL`) and 46 `Duration::from_millis` literals in views fold into the
+table above during migration.
+
+## Icons
+
+- One family: the outline SVGs in `assets/icons`, reached only through the `Icon` enum.
+- Sizes 16 (inline with 14 text), 20 (default controls) and 24 (sidebar and large controls),
+  centred in a fixed square slot, so labels don't move when icons differ.
+- Outline by default. A filled icon only means state ("on") or established convention (play).
+- Icon-only controls always carry an accessible name. Add a tooltip only when the meaning or
+  shortcut isn't obvious.
+- An inline icon aligns with the first line of its text, not the centre of a wrapped block.
+
+## Focus and keyboard
+
+- Every control is reachable by keyboard, and focus order follows reading order.
+- Visible focus uses the two-ring treatment (`theme::focus_ring`): a 2px canvas inner ring and a
+  2px white outer ring, following the control's radius. It shows for keyboard navigation only.
+- Opening an overlay moves focus into it. Closing it returns focus to the trigger.
+
+## Layout
+
+- **Column.** Every route aligns to one centred column with equal margins: 11.5% of the window,
+  at least the sidebar width plus 24 (`theme::Column`). Headings, rows, empty states and footers
+  share its leading edge.
+- **Sidebar.** 80 wide, on every route except the player.
+- **Window sizes to verify:** 1440×900 (reference) and 1024×700 (small). The capture matrix runs
+  both.
+- `justify_between` only when two things really own opposite edges.
+- Trailing actions and statuses sit in fixed-width lanes, so rows scan as columns.
+
+## States
+
+Every interactive control is designed for all of these. A component spec lists which apply and
+how each looks.
+
+| State | Treatment |
+| --- | --- |
+| Rest | Clear affordance without noise |
+| Hover | `hover` wash, or one step up for filled controls; instant |
+| Pressed | One step down (`accent_pressed`), instant |
+| Open | A trigger stays visibly pressed while its popup is open |
+| Focus visible | Two-ring focus |
+| Selected | `selected_solid` / `on_selected_solid`, or `selected` wash for rows |
+| Disabled | `disabled` text, no hover or press response, still has an accessible name |
+| Busy | Keeps its size and label context, blocks repeat activation, shows a spinner or progress |
+| Error | Status `danger` plus a sentence that says how to recover, next to the control |
+
+Every data view also covers: **loading** (skeleton in final geometry), **empty** (one calm
+line plus the next action), **partial** (what loaded stays usable), **failed or offline**
+(cause plus retry), and **signed out**.
+
+## Components
+
+Each component owns its geometry and its component tokens. A screen passes it content and state,
+never sizes or colours. The states column uses the names from [States](#states); a state not
+listed doesn't apply.
+
+### Built
+
+**`Button`** (`src/button.rs`). Pill-shaped.
+
+| | |
+| --- | --- |
+| Variants | `primary` (accent fill; one per view), `glass` (secondary, over artwork or canvas), `danger` (destructive), `round` (icon only, needs a label for its accessible name) |
+| Options | `.leading(Icon)`, `.compact()`, `.progress(fraction)` (a `progress::inline` bar inside, e.g. resume) |
+| States | rest, hover (one step up, instant), pressed (one step down), focus visible (`.focus(handle, keyboard)`), disabled, busy (keeps width, blocks clicks) |
+| Copy | Sentence case, verb first, no period. `…` when it opens a dialog or window |
+
+**`ui::SettingRow`**. One setting: title and description on the left, its control on the right.
+
+| | |
+| --- | --- |
+| Content | Title (`label`, `ink`); optional description (`body`, `ink_muted`); any control |
+| Layout | `LG` vertical padding, `rule` below, `XL` between text and control. `.stacked(true)` puts the control under the text in narrow columns. No description: the title stands alone and the row stays one line |
+| States | The row itself has none; its control carries them |
+
+**`ui::switch(on)`**. The track and knob of an on/off control, 36×20.
+
+| | |
+| --- | --- |
+| On | `selected_solid` track, `on_selected_solid` knob at the end |
+| Off | `input_border` track (3:1 on any surface), `ink` knob at the start |
+| States | The row around it owns hover, focus and click. Disabled: render it inside a row with `disabled` text and no click handler |
+
+**`ui::progress`**. How far through a film, an episode or a download. Ink on a pale track,
+never the accent.
+
+| | |
+| --- | --- |
+| `card_edge(f)` | 3px, flat, along the bottom of an artwork card (parent must be relative) |
+| `inline(f)` | 4px, round ends, caller sets width; a started bar shows at least a dot |
+
+**`ui::arrow::frost`**. The round paging arrow over artwork: dark frost with a light rim, so
+it holds on white and black stills. `frost_hover` for its hover. Caller sets the size.
+
+**`ui::segmented`**. A few exclusive choices on one line (Settings options, player font weight).
+
+| | |
+| --- | --- |
+| `track()` | Full-radius `surface_strong` pill, `XXS` inset. Add `w_full()` and `flex_1()` segments to fill a column |
+| `segment(el, selected)` | 32 high, `MD` horizontal padding, `label` text. Selected: `selected_solid` fill, `on_selected_solid` text. Others: `ink_muted`, `ink` on hover |
+| Caller owns | Id, role (`RadioButton` or `Button` with `aria_selected`), focus ring, click, disabled. Don't set a hover on the element: GPUI allows one, and the segment sets it |
+
+**`ui::film_title(name)`**. The only source of capitals in the interface. Returns the title
+uppercased; style it with `display` (hero) or `title` (cards).
+
+### Planned
+
+Specced here so they're built once. Each replaces the patterns listed against it.
+
+| Component | Replaces | Spec |
+| --- | --- | --- |
+| `ChoiceRow` | Radio-style list rows: lobby source picker, player source and track rows, addon details source | Full-width row, `MD`/`LG` padding, `label` title over optional `body` `ink_muted` detail. Selected: `selected` wash plus a check at the trailing edge (no radio circle). Hover `hover` wash; disabled at `disabled` ink with its reason kept readable. Arrow keys move the choice |
+| `Field` | Three input styles (login, join, addon URL) | 0 radius, `input_border` 1px edge, `body` text, `ink_muted` placeholder, `MD`/`SM` padding. States: hover (edge to `ink_muted`), focus visible (two-ring), disabled, error (`danger` edge plus a message below in `body` `danger`) |
+| `Badge` | Outlined HD, filled player chips, plain "Built in" | One style: `caption` `ink_muted` text, 1px `input_border` ring, full radius, `XS`/`SM` padding. Never coloured; status uses `Status` |
+| `Status` | Ad-hoc coloured text and dots ("Reachable", "Ready", addon trouble) | A dot or icon plus a word, in `positive`, `caution` or `danger` for the dot and `body` `ink_muted` for the word. Never colour alone |
+| `SectionHeader` | Overline caps labels ("AUDIO"), settings section titles | `heading` in `ink`, sentence case, `XL` above, `MD` below; optional `body` `ink_muted` line under it |
+| `Menu` | Account, join and catalog menus | `surface`, `menu_shadow`, rows of `label` text at `MD`/`LG` padding with `hover` wash, `selected` wash plus a check for the current choice. Esc closes and returns focus. Only one open at a time, and it closes any hover card |
+| `EmptyState` | Search's table-row empty state, ad-hoc empty lines | One `body` `ink_muted` sentence plus the next action as a `glass` button, aligned to the column's leading edge |
+
+## Enforcement
+
+`theme/drift.rs` holds source tests in the style of `interface_never_uses_bold`. Each rule
+counts its violations outside `theme/` against a **ceiling** checked into the test:
+
+- If the count goes **above** the ceiling, the test fails and lists the new locations.
+- If the count goes **below** the ceiling, the test also fails and asks you to lower the
+  ceiling. Progress gets locked in and can't drift back.
+
+| Rule | What it flags | Ceiling |
+| --- | --- | --- |
+| Raw palette in a screen | `palette::` outside `theme/` and `ui/` | 0 |
+| Raw text size | `text_size(px(..))` | 37 |
+| Local type style | `TypeStyle {` outside `theme/typography.rs` | 11 |
+| Colour literal | `hex(0x`, `rgb(0x`, `rgba(0x`, `oklch(`, `hsla(`, `black()`, `white()` | 3 |
+| Raw spacing | `px(..)` passed to padding, margin or gap | 227 |
+| Custom radius | `rounded(px(..))` | 0 |
+| Title case | `title_case(` | 0 |
+| Uppercase on screen | `.child(..to_uppercase()..)`; only `ui::film_title` sets capitals | 0 |
+
+A value that is data rather than design is an audited exception. Examples are a colour picker's
+gradient and the user's own subtitle-box radius. Mark it with a comment on the line above:
+`// design-system: <why>`. The reason sits next to the code, and review sees every new one.
+When every ceiling reaches 0, drift is a build failure.
+
+Run it with `cargo test -p panorama-app --lib theme::`. The failure message names the token to
+use instead, and every location.
+
+### Captures
+
+`scripts/capture-matrix.sh <label>` renders every route in its meaningful states from fixture
+data, one run at a time, at 1440×900 and 1024×700 (`--sizes "1440x900"` for one, `--only
+<regex>` for some cases). It writes to the main checkout's `.cache/panorama/captures/<label>/`,
+which every worktree shares, with an `index.html` contact sheet (`--compare <label>` for
+before/after). Set `CARGO_TARGET_DIR` if the build lives outside the worktree. A case that
+renders the same as another is reported as **hollow**: its flag didn't reach the state, so it
+proves nothing. The baseline is `before`.
+
+Capture windows open without focus, so they never take the keyboard from someone working.
+Hover from the live pointer and live memory readouts can still differ between runs.
+
+`scripts/design-system/pixel-diff.sh <before> <after>` counts changed pixels per case and exits
+1 if any changed. A refactor that must not change the look proves it with this.
+`scripts/design-system/spacing-codemod.py` moved on-scale spacing literals to `space::*`;
+rerun it after adding code with literal spacing.
+
+## Migration map
+
+How the code moves onto the foundations. Each step lands with before/after captures.
+
+Done:
+
+- Type roles set to the scale above. `SECTION`, `CREDIT_*` and `BUTTON` are gone; their callers
+  use `heading`, `subheading`, `body` and `label`. Reading text uses `prose`.
+- `title_case()` deleted; buttons show their natural, sentence-case strings.
+- `caps()` deleted. Film and episode titles go through `ui::film_title`; everything else keeps
+  its natural case. Settings and Addons page titles are `title`, not `display`.
+- On-scale spacing literals moved to `space::*` (pixel-identical, by codemod).
+- Raw palette moved to `theme/palette.rs`; `Theme` holds roles only. The arrow and progress
+  colours moved into `ui::arrow` and `ui::progress`, which replaced two hand-built arrows and
+  four hand-built progress bars.
+- Three switches became `ui::switch`: ink when on, not the accent.
+- Settings rows render through `ui::SettingRow`: `label` titles, `body` descriptions, and
+  `heading` section titles.
+- Party "ready" dots use `positive`, not the accent.
+- Shadows and dim levels come from `theme::elevation`; the stray green is `positive`.
+- Sidebar: the current page is a `selected` wash on its circle; the blue edge bar is gone.
+- Accent decoration removed: card preview values are `ink`, its quality badges `ink_muted`, the
+  update dot `ink`, the addon source radio `selected_solid`, the focused addon field `ink` (rest
+  edge `input_border`).
+- `ui::segmented` replaced the Settings options pill and the player's font-weight control.
+
+Still to do, screen by screen:
+
+| Today | Becomes |
+| --- | --- |
+| Off-scale spacing (20, 6, 10, 28, 18, 14) | The nearest step, chosen per screen by eye |
+| 37 raw `text_size(px(..))`, mostly in the player | A type role |
+| 11 local `TypeStyle`s (party lobby, update dialog, person, hero) | The nearest role, or a new row in the type table |
+| Hero `title_style` (3.2% of width, 32 up) beside `display` (5%, 36–52) | One display rule |
+| Sidebar: an open popup's trigger (glass) looks like the current page (`selected`) | Open trigger keeps its glyph `ink` with no fill, or the current page gets a stronger mark |
+| Three badge styles, three input styles | `ui::Badge`, `ui::Field` |
+| Radio rows built per screen (three looks) | `ui::ChoiceRow` |
+| Settings `click`'s hover (fade to 80% opacity) | A state token per control: `glass_hover` for glass pills |
+| Player panels: 11–12px text, overlines | `caption` 12 minimum, `label` for rows |

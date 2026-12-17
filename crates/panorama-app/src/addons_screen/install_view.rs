@@ -4,6 +4,7 @@ use super::{
     model::{InstallFlow, PreviewCard, error_copy},
     widgets::{View, field, logo, tnum},
 };
+use crate::theme::space;
 
 use crate::{
     a11y,
@@ -93,12 +94,12 @@ impl Addons {
                 ),
             )
             .child(trigger);
-        let mut section = div().mt(px(24.)).child(input);
+        let mut section = div().mt(space::XL).child(input);
         if let InstallFlow::Failed(error) = &self.flow {
             section = section.child(
                 div()
                     .id("addon-error")
-                    .mt(px(8.0))
+                    .mt(space::SM)
                     .label()
                     .text_color(theme.danger)
                     .role(gpui::Role::Alert)
@@ -109,7 +110,7 @@ impl Addons {
             section = section
                 .child(
                     div()
-                        .mt(px(8.0))
+                        .mt(space::SM)
                         .label()
                         .text_color(theme.ink)
                         .child(text.clone()),
@@ -180,7 +181,7 @@ impl Addons {
             .when_some(card.description.clone(), |column, text| {
                 column.child(
                     div()
-                        .mt(px(12.0))
+                        .mt(space::MD)
                         .body()
                         .text_color(theme.ink)
                         .max_w(px(590.0))
@@ -190,10 +191,10 @@ impl Addons {
             })
             .child(
                 div()
-                    .mt(px(12.0))
+                    .mt(space::MD)
                     .flex()
                     .flex_wrap()
-                    .gap_x(px(16.0))
+                    .gap_x(space::LG)
                     .label()
                     .text_color(theme.ink_muted)
                     .children(labels)
@@ -213,10 +214,10 @@ impl Addons {
             )
             .child(
                 div()
-                    .mt(px(24.0))
+                    .mt(space::XL)
                     .flex()
                     .items_center()
-                    .gap(px(16.0))
+                    .gap(space::LG)
                     .child(self.install_button(installing, view, cx))
                     .when(!installing, |row| {
                         let focus = self.handle(Slot::Cancel, cx);

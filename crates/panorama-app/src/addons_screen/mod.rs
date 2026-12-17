@@ -16,13 +16,14 @@ mod state_tests;
 mod tmdb_view;
 mod widgets;
 
+use crate::theme::space;
 use crate::{
     alert_row::AlertRow,
     app::AppShell,
     app_state::{Account, AppState},
     args::Args,
     image_cache::ImageCache,
-    theme::{Column, Typography, typography::caps},
+    theme::{Column, Typography},
     transition::Tween,
 };
 use backend::{Backend, Token};
@@ -321,11 +322,11 @@ impl Render for Addons {
             .child(
                 div()
                     .id("addons-title")
-                    .display(view.width)
+                    .title()
                     .text_color(theme.ink)
                     .role(gpui::Role::Heading)
                     .aria_label("Addons")
-                    .child(caps("Addons")),
+                    .child("Addons"),
             );
         if let Some(message) = runtime_error {
             let focus = self.handle(Slot::Retry, cx);
@@ -347,7 +348,7 @@ impl Render for Addons {
         } else if current == Screen::SignedOut {
             let focus = self.handle(Slot::SignIn, cx);
             page = page.child(
-                div().mt(px(24.0)).child(
+                div().mt(space::XL).child(
                     AlertRow {
                         message: "Sign in to manage addons.".into(),
                         label: "Sign in",

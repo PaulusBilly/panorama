@@ -2,8 +2,7 @@
 use crate::{
     home_layout::ViewSettings,
     theme::{
-        DURATION_DELIBERATE, DURATION_STANDARD, EASE_EDITORIAL, caps, focus_ring,
-        typography::SECTION,
+        DURATION_DELIBERATE, DURATION_STANDARD, EASE_EDITORIAL, focus_ring, typography::HEADING,
     },
     transition::{Tween, bezier},
 };
@@ -30,7 +29,7 @@ const PAGER_GAP: f32 = 16.0;
 /// Under a label: the space down to its bar, then the bar.
 const UNDER: f32 = 12.0 + BAR;
 /// Where a label's line of text centres down a tab, so the paging buttons sit level with it.
-const LABEL_MIDDLE: f32 = ROW - UNDER - (SECTION.size + 2.0) * SECTION.line_height / 2.0;
+const LABEL_MIDDLE: f32 = ROW - UNDER - HEADING.size * HEADING.line_height / 2.0;
 
 /// Where a strip's tabs sat last frame, so the bar can slide from the old tab to a new one.
 #[derive(Default)]
@@ -130,12 +129,11 @@ pub fn tab(
             .text_color(if selected { theme.ink } else { theme.ink_muted })
             .hover(|style| style.text_color(theme.ink))
             .child(
-                SECTION
+                HEADING
                     .apply(div())
-                    .text_size(px(SECTION.size + 2.0))
                     .relative()
                     .pb(px(UNDER))
-                    .child(caps(label))
+                    .child(label.to_string())
                     .child(measure),
             )
             .children(bar),
@@ -231,11 +229,8 @@ pub fn strip(
             .id((id, usize::from(forward)))
             .flex_none()
             .size(px(PAGER))
-            .rounded_full()
-            .bg(theme.arrow)
-            .border_1()
-            .border_color(theme.arrow_rim)
-            .hover(|style| style.bg(theme.arrow_hover))
+            .map(crate::ui::arrow::frost)
+            .hover(crate::ui::arrow::frost_hover)
             .cursor_pointer()
             .flex()
             .items_center()

@@ -1,12 +1,13 @@
 use super::*;
+use crate::theme::space;
 use crate::{
     film_card,
     film_display::{self, Quality},
     hero,
     theme::{
-        DURATION_STANDARD, EASE_EDITORIAL, Typography, caps,
+        DURATION_STANDARD, EASE_EDITORIAL, Typography,
         scrim::{Edge, scrim},
-        typography::{BODY, CREDIT_PLACE, LABEL},
+        typography::{BODY, LABEL, PROSE},
     },
     titlebar::SAFE_TOP,
     transition::bezier,
@@ -63,7 +64,7 @@ impl Film {
                 hero::title_style(view.width)
                     .apply(div())
                     .line_clamp(3)
-                    .child(caps(&meta.name)),
+                    .child(crate::ui::film_title(&meta.name)),
             );
         }
         let quality = self
@@ -93,8 +94,7 @@ impl Film {
             .child(hero::byline(meta))
             .when(!meta.genres.is_empty(), |column| {
                 column.child(
-                    CREDIT_PLACE
-                        .apply(div())
+                    BODY.apply(div())
                         .mt(px(GENRE_GAP))
                         .text_color(theme.ink_muted)
                         .child(meta.genres.join(", ")),
@@ -105,8 +105,8 @@ impl Film {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_x(px(8.0))
-            .gap_y(px(8.0))
+            .gap_x(space::SM)
+            .gap_y(space::SM)
             .text_color(theme.ink_muted)
             .font_features(gpui::FontFeatures(Arc::new(vec![
                 ("tnum".into(), 1),
@@ -137,7 +137,7 @@ impl Film {
         if any || self.sources_loading {
             column = column.child(facts.min_h(px(BADGE)).mt(px(GENRE_GAP)));
         }
-        let synopsis = BODY
+        let synopsis = PROSE
             .apply(div())
             .text_size(px(15.0))
             .text_color(theme.ink)
@@ -176,7 +176,7 @@ impl Film {
                     .apply(div())
                     .id("film-watchlist-error")
                     .role(gpui::Role::Alert)
-                    .mt(px(12.0))
+                    .mt(space::MD)
                     .text_color(theme.danger)
                     .child("Could not update your Watchlist. Try again."),
             );
@@ -342,12 +342,12 @@ impl Render for Film {
                     .w_full()
                     .max_w(px(520.0))
                     .bg(theme.surface)
-                    .px(px(24.0))
+                    .px(space::XL)
                     .py(px(20.0))
                     .flex()
                     .flex_col()
                     .items_start()
-                    .gap(px(16.0))
+                    .gap(space::LG)
                     .child(
                         div()
                             .id("film-details-error")

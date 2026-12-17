@@ -9,6 +9,7 @@ use super::{
     widgets::{Button, Control, Fill, focus_theme, pill, ring, tabular},
 };
 use crate::assets::Weighted;
+use crate::theme::space;
 use crate::theme::{Theme, Typography, focus_ring};
 use gpui::{
     Context, Div, FontWeight, Window, div, linear_color_stop, linear_gradient, prelude::*, px,
@@ -62,7 +63,7 @@ impl Player {
             .pt(px(
                 16.0 + TRAFFIC_LIGHTS_ROW * f32::from(traffic_lights(window))
             ))
-            .pb(px(48.0))
+            .pb(space::X3L)
             .opacity(fade)
             .bg(linear_gradient(
                 180.0,
@@ -72,7 +73,7 @@ impl Player {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(12.0))
+            .gap(space::MD)
             .child(close);
         if matches!(
             self.model.status,
@@ -128,17 +129,17 @@ impl Player {
         div()
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(space::SM)
             .child(
                 pill(theme)
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
-                    .p(px(2.0))
+                    .gap(space::XS)
+                    .p(space::XXS)
                     .occlude()
                     .child(mute)
                     .when(wide, |pill| {
-                        pill.child(div().w(px(96.0)).mr(px(8.0)).child(self.range(
+                        pill.child(div().w(px(96.0)).mr(space::SM).child(self.range(
                             RangeView {
                                 id: RangeId::Volume,
                                 label: "Volume",
@@ -297,8 +298,8 @@ impl Player {
             .flex_shrink_0()
             .flex()
             .items_center()
-            .gap(px(2.0))
-            .p(px(2.0))
+            .gap(space::XXS)
+            .p(space::XXS)
             .occlude()
             .child(probe(&self.measures, |measures, bounds| {
                 measures.pill.set(Some(bounds));
@@ -369,12 +370,12 @@ impl Player {
             ))
             .child(ring(theme, 0.12));
         let seek = pill(theme)
-            .mt(px(12.0))
+            .mt(space::MD)
             .h(px(36.0))
-            .px(px(16.0))
+            .px(space::LG)
             .flex()
             .items_center()
-            .gap(px(12.0))
+            .gap(space::MD)
             .occlude()
             .child(probe(&self.measures, |measures, bounds| {
                 measures.seek_pill.set(Some(bounds));
@@ -417,7 +418,7 @@ impl Player {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(24.0))
+                    .gap(space::XL)
                     .child(title)
                     .child(triggers),
             )
@@ -444,7 +445,7 @@ impl Player {
                 title.child(
                     div()
                         .label()
-                        .mt(px(2.0))
+                        .mt(space::XXS)
                         .text_color(theme.ink)
                         .truncate()
                         .child(line),

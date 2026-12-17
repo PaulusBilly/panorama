@@ -1,10 +1,10 @@
 use super::*;
+use crate::theme::space;
 use crate::{
-    account_menu::popover_shadow,
     addons_screen::model::{CatalogGroup, NAME_CAP, display_text},
     assets::Weighted,
     catalog_switcher::{BLOCK_HEIGHT, current, flatten, offers_choice, step},
-    theme::{Typography, caps, focus_ring},
+    theme::{Typography, focus_ring},
 };
 use gpui::{Div, KeyDownEvent, Transformation, deferred, div, svg};
 use panorama_core::addons::CatalogRef;
@@ -105,7 +105,7 @@ impl Home {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(space::SM)
                         .max_w_full()
                         .min_w_0()
                         .child(
@@ -120,7 +120,7 @@ impl Home {
                                 .group_hover("catalog-trigger", |style| {
                                     style.border_color(theme.ink)
                                 })
-                                .child(caps(&name)),
+                                .child(name.clone()),
                         )
                         .child(
                             svg()
@@ -136,12 +136,12 @@ impl Home {
                 )
                 .child(
                     div()
-                        .mt(px(2.0))
+                        .mt(space::XXS)
                         .caption()
                         .max_w_full()
                         .truncate()
                         .text_color(theme.ink_muted)
-                        .child(addon.to_uppercase()),
+                        .child(addon.clone()),
                 ),
             &self.switcher.trigger,
             theme,
@@ -158,8 +158,8 @@ impl Home {
         let mut row = div()
             .relative()
             .h(px(BLOCK_HEIGHT))
-            .pt(px(48.0))
-            .pb(px(24.0))
+            .pt(space::X3L)
+            .pb(space::XL)
             .flex()
             .child(trigger);
         if self.switcher.visible(view.reduced) {
@@ -206,7 +206,7 @@ impl Home {
             .text_color(theme.ink)
             .opacity(progress)
             .occlude()
-            .shadow(popover_shadow())
+            .shadow(crate::theme::elevation::menu_shadow(theme))
             .track_focus(&self.switcher.menu)
             .on_mouse_down_out(cx.listener(|home, _, _, cx| {
                 home.switcher.set_open(false);
@@ -234,11 +234,11 @@ impl Home {
                 div()
                     .caption()
                     .text_color(theme.ink_muted)
-                    .px(px(16.0))
-                    .pt(px(12.0))
-                    .pb(px(4.0))
+                    .px(space::LG)
+                    .pt(space::MD)
+                    .pb(space::XS)
                     .truncate()
-                    .child(group.addon.to_uppercase()),
+                    .child(group.addon.clone()),
             );
             for catalog in &group.catalogs {
                 let chosen = is_current(catalog);
@@ -251,11 +251,11 @@ impl Home {
                         .role(gpui::Role::MenuItem)
                         .aria_label(label.clone())
                         .min_h(px(40.0))
-                        .px(px(16.0))
+                        .px(space::LG)
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(12.0))
+                        .gap(space::MD)
                         .label()
                         .cursor_pointer()
                         .bg(if chosen {
