@@ -207,7 +207,7 @@ impl Player {
                         .aria_label(text.clone())
                         .max_w(px(420.0))
                         .px(space::LG)
-                        .py(px(9.0))
+                        .py(space::SM)
                         .rounded_full()
                         .bg(theme.player_canvas.opacity(0.88))
                         .border_1()
@@ -238,7 +238,7 @@ impl Player {
                     .aria_label(text)
                     .max_w(px(420.0))
                     .px(space::LG)
-                    .py(px(9.0))
+                    .py(space::SM)
                     .flex()
                     .items_center()
                     .gap(space::SM)
@@ -271,7 +271,7 @@ impl Player {
             .track_scroll(&self.scrolls[PARTY_SCROLL])
             .flex()
             .flex_col()
-            .pb(px(10.0));
+            .pb(space::SM);
         let view = self
             .state
             .read(cx)
@@ -325,7 +325,7 @@ impl Player {
                 .label()
                 .text_color(theme.ink)
                 .when(reconnecting, |status| {
-                    status.child(div().pt(px(3.0)).child(crate::party::person::spinner(
+                    status.child(div().pt(space::XS).child(crate::party::person::spinner(
                         0,
                         theme,
                         self.reduced,
@@ -418,7 +418,7 @@ impl Player {
             .gap(space::MD)
             .px(INSET)
             .pt(px(if compact { 8. } else { 14. }))
-            .pb(px(6.))
+            .pb(space::SM)
             .child(
                 div()
                     .flex_none()
@@ -434,8 +434,9 @@ impl Player {
                     .text_color(theme.ink.opacity(0.88))
                     .child(summary),
             );
-        let section =
-            |title| group(title, theme).when(compact, |g| g.mt(px(3.)).pt(px(10.)).pb(space::XXS));
+        let section = |title| {
+            group(title, theme).when(compact, |g| g.mt(space::XS).pt(space::SM).pb(space::XXS))
+        };
         // Whoever waits at the door comes first: they need an answer.
         let door = view
             .knocks
@@ -731,7 +732,7 @@ impl Player {
             )
             // While sound sets the offset, its own line below says where things stand.
             .when(!matching, |section| {
-                section.child(detail(hint, theme).pt(px(6.)))
+                section.child(detail(hint, theme).pt(space::SM))
             })
             .when(different_length, |section| {
                 section.child(
@@ -739,7 +740,7 @@ impl Player {
                         "Your copy is a different length, so scenes may drift.",
                         theme,
                     )
-                    .when(matching, |text| text.pt(px(6.)))
+                    .when(matching, |text| text.pt(space::SM))
                     .text_color(theme.danger),
                 )
             })
@@ -790,7 +791,7 @@ impl Player {
                         div()
                             .flex_none()
                             .pr(INSET)
-                            .pb(px(6.))
+                            .pb(space::SM)
                             .child(self.party_button(
                                 Button::glass("party-sound-again", label),
                                 slot::PARTY_SOUND_AGAIN,

@@ -1,6 +1,7 @@
 //! A festival or award's films, one edition at a time, from MUBI: its cover and white logo over
 //! a row of years, then the film grid. MUBI's films carry no addon id, so opening one searches
 //! the addons for it by title and year, and falls back to Search with the title typed in.
+use crate::theme::space;
 use crate::{
     alert_row::AlertRow,
     app::AppShell,
@@ -751,13 +752,13 @@ impl Render for Festival {
                 column.child(
                     TITLE
                         .apply(div())
-                        .mt(px(20.0))
+                        .mt(space::LG)
                         .text_color(theme.ink)
                         .child(title.clone()),
                 )
             })
             .when(!years.is_empty(), |column| {
-                column.child(div().mt(px(20.0)).child(crate::tab_strip::strip(
+                column.child(div().mt(space::LG).child(crate::tab_strip::strip(
                     "festival-years",
                     "Editions",
                     col.width,

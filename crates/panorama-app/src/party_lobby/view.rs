@@ -149,11 +149,16 @@ impl Render for PartyLobby {
         let mut body = div().px(px(GUTTER)).flex().flex_col();
         if finished {
             if let Some(reason) = party.as_ref().and_then(|p| p.ended()) {
-                body = body.child(LABEL.apply(div()).py(px(20.)).child(if reason == MISMATCH {
-                    crate::party::version_mismatch_text(self.update_out(cx))
-                } else {
-                    crate::party::lobby_ended_text(reason, !member)
-                }));
+                body = body.child(
+                    LABEL
+                        .apply(div())
+                        .py(space::LG)
+                        .child(if reason == MISMATCH {
+                            crate::party::version_mismatch_text(self.update_out(cx))
+                        } else {
+                            crate::party::lobby_ended_text(reason, !member)
+                        }),
+                );
             }
         } else if self.changing {
             body = self.choices(look, window, cx);
@@ -290,7 +295,7 @@ fn head(title: Option<&str>, close: Option<Button>, theme: Theme) -> Div {
         });
     div()
         .px(px(GUTTER))
-        .pt(px(20.0))
+        .pt(space::LG)
         .pb(space::SM)
         .flex()
         .items_start()
@@ -451,7 +456,7 @@ impl PartyLobby {
             let link = invite(Some(view));
             let ready = link.is_some();
             section = section.child(
-                div().mt(px(10.0)).flex().child(
+                div().mt(space::SM).flex().child(
                     (if count <= 1 {
                         Button::primary
                     } else {
@@ -565,7 +570,7 @@ impl PartyLobby {
             .mt(space::MD)
             .flex()
             .items_center()
-            .gap(px(10.0))
+            .gap(space::SM)
             .child(
                 CAPTION
                     .apply(div())
@@ -615,8 +620,8 @@ impl PartyLobby {
             .hover(move |style| style.bg(theme.hover))
             .on_click(cx.listener(|lobby, _, window, cx| lobby.set_changing(true, window, cx)))
             .min_h(px(56.0))
-            .px(px(14.0))
-            .py(px(10.0))
+            .px(space::MD)
+            .py(space::SM)
             .flex()
             .items_center()
             .gap(space::MD)
@@ -683,7 +688,7 @@ impl PartyLobby {
         let theme = look.theme;
         let choices = source_rows::choices(selection);
         self.selected_slot = 0;
-        let mut list = div().px(px(GUTTER)).pb(px(20.)).child(
+        let mut list = div().px(px(GUTTER)).pb(space::LG).child(
             LABEL
                 .apply(div())
                 .text_color(theme.ink_muted)
@@ -935,7 +940,7 @@ impl PartyLobby {
                 .flex()
                 .flex_none()
                 .justify_end()
-                .gap(px(10.))
+                .gap(space::SM)
                 .px(px(GUTTER))
                 .py(space::LG)
                 .border_t_1()
@@ -1126,7 +1131,7 @@ impl PartyLobby {
 fn section(title: &'static str, aside: Option<String>, theme: Theme, first: bool) -> Div {
     div()
         .flex_none()
-        .py(px(14.0))
+        .py(space::MD)
         .when(!first, |section| {
             section.border_t_1().border_color(theme.rule)
         })
@@ -1134,7 +1139,7 @@ fn section(title: &'static str, aside: Option<String>, theme: Theme, first: bool
         .flex_col()
         .child(
             div()
-                .mb(px(10.0))
+                .mb(space::SM)
                 .flex()
                 .items_baseline()
                 .justify_between()

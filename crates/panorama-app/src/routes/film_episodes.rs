@@ -478,7 +478,7 @@ impl Film {
             .top(px(top))
             .bottom_0()
             // Set like a Home card's caption: the note over the name, both in capitals.
-            .px(px(20.0))
+            .px(space::LG)
             .pt(px(COPY_PAD))
             .pb(space::LG)
             .flex()
@@ -503,7 +503,7 @@ impl Film {
                     div()
                         .label()
                         .font_weight(gpui::FontWeight::NORMAL)
-                        .mt(px(6.0))
+                        .mt(space::SM)
                         .text_color(theme.ink.opacity(0.78))
                         .line_clamp(2)
                         .text_ellipsis()

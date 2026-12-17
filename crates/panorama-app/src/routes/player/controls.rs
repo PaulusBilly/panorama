@@ -59,7 +59,7 @@ impl Player {
             .right_0()
             // Below the caption band, so minimise, maximise and close never cover the controls.
             .top(px(self.video_top(window)))
-            .px(px(20.0))
+            .px(space::LG)
             .pt(px(
                 16.0 + TRAFFIC_LIGHTS_ROW * f32::from(traffic_lights(window))
             ))
@@ -405,8 +405,8 @@ impl Player {
             .left_0()
             .right_0()
             .bottom_0()
-            .px(px(20.0))
-            .pb(px(18.0))
+            .px(space::LG)
+            .pb(space::LG)
             .pt(px(80.0))
             .bg(linear_gradient(
                 0.0,

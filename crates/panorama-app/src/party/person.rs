@@ -132,7 +132,7 @@ pub fn row(row: &RosterRow, view: &PartyView, playing: bool, theme: Theme, reduc
                 .min_w_0()
                 .flex()
                 .items_baseline()
-                .gap(px(6.0))
+                .gap(space::SM)
                 .child(div().min_w_0().truncate().child(member.name.clone()))
                 .when_some(role(row, view), |name, role| {
                     name.child(
@@ -165,7 +165,7 @@ pub fn row(row: &RosterRow, view: &PartyView, playing: bool, theme: Theme, reduc
         );
     div()
         .min_h(px(ROW))
-        .py(px(5.))
+        .py(space::XS)
         .flex()
         .items_center()
         .gap(space::MD)

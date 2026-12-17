@@ -353,7 +353,7 @@ impl Player {
                     div()
                         .caption()
                         .font_features(tabular())
-                        .px(px(6.0))
+                        .px(space::SM)
                         .bg(ink.opacity(0.1))
                         .text_color(ink.opacity(0.8))
                         .child(tag.clone())

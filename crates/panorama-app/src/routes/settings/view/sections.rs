@@ -26,7 +26,7 @@ impl Controls<'_, '_> {
             .bg(t.glass)
             .w(px(172.))
             .justify_between()
-            .pl(px(20.))
+            .pl(space::LG)
             .pr(space::LG)
             .gap(space::MD)
             .child(div().min_w_0().truncate().child(value.to_owned()))
@@ -48,7 +48,7 @@ impl Controls<'_, '_> {
                     .flex()
                     .flex_wrap()
                     .justify_end()
-                    .gap(px(6.))
+                    .gap(space::SM)
                     .py(space::MD)
                     .children(choices.into_iter().map(|(label, action)| {
                         let selected = label == value;
@@ -60,7 +60,7 @@ impl Controls<'_, '_> {
                             if selected { Hover::Own } else { Hover::Glass },
                         )
                         .aria_selected(selected)
-                        .px(px(14.))
+                        .px(space::MD)
                         .bg(t.glass)
                         .when(selected, |b| b.bg(t.ink).text_color(t.canvas))
                         .child(label)
@@ -161,7 +161,7 @@ impl Controls<'_, '_> {
             &label(s.torrent_cache_gib),
             sizes(Action::TorrentCache),
         );
-        let note=div().mt(px(18.)).body().text_color(t.ink_muted).max_w(px(670.)).child(
+        let note=div().mt(space::LG).body().text_color(t.ink_muted).max_w(px(670.)).child(
             "Infinite leaves 1 GiB free on the drive. Changes apply to the next video. Existing files stay in place. If the drive is disconnected, Panorama uses app storage."
         );
         div()
@@ -431,7 +431,7 @@ impl Controls<'_, '_> {
             ("Black", Some([0, 0, 0])),
             ("Transparent", None),
         ];
-        let mut swatches = div().flex().items_center().gap(px(6.));
+        let mut swatches = div().flex().items_center().gap(space::SM);
         for (name, rgb) in colors {
             if rgb.is_none() && !transparent {
                 continue;

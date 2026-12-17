@@ -236,7 +236,7 @@ impl Player {
                 .right(px(40.0))
                 .bottom(px(120.0))
                 .w(px(320.0))
-                .p(px(20.0))
+                .p(space::LG)
                 .bg(theme.surface)
                 .occlude()
                 .flex()
@@ -252,7 +252,7 @@ impl Player {
                 .child(
                     div()
                         .prose()
-                        .mt(px(6.0))
+                        .mt(space::SM)
                         .text_color(theme.ink)
                         .line_height(relative(1.3))
                         .line_clamp(2)

@@ -1,5 +1,6 @@
 //! The hover preview's details, set like an admission ticket: labelled fields in two rows over
 //! the perforation, then the stub with Watch and the synopsis as its fine print.
+use crate::theme::space;
 use crate::{
     film_display::Quality,
     source_lookup::SourceLookup,
@@ -192,7 +193,7 @@ pub fn fields(film: &FilmDetails, quality: SourceQuality, instant: bool, theme: 
                     .h(px(VALUE_HEIGHT))
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(space::SM)
                     .children(quality.badges()),
                 theme,
             );

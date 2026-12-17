@@ -359,7 +359,7 @@ pub(super) fn detail(text: impl Into<gpui::SharedString>, theme: Theme) -> Div {
         .flex_none()
         .body()
         .px(INSET)
-        .pb(px(6.))
+        .pb(space::SM)
 }
 
 /// The shared shape of a settings row, matching the option rows of the other panels.

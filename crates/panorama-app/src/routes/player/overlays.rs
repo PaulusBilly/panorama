@@ -117,7 +117,7 @@ impl Player {
         let center = div()
             .absolute()
             .inset_0()
-            .px(px(20.0))
+            .px(space::LG)
             .flex()
             .items_center()
             .justify_center();
@@ -259,7 +259,7 @@ impl Player {
             .items_center()
             .gap(space::MD)
             .py(space::MD)
-            .px(px(20.0))
+            .px(space::LG)
             .bg(theme.player_canvas.opacity(0.75))
             .role(gpui::Role::Status)
             .aria_label(match &caption {
@@ -465,7 +465,7 @@ impl Player {
                 .left_0()
                 .right_0()
                 .top(px(self.video_top(window) + 80.0))
-                .px(px(20.0))
+                .px(space::LG)
                 .flex()
                 .justify_center()
                 .child(
@@ -476,10 +476,10 @@ impl Player {
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .gap_x(px(20.0))
+                        .gap_x(space::LG)
                         .gap_y(space::MD)
                         .bg(theme.player_canvas.opacity(0.85))
-                        .px(px(20.0))
+                        .px(space::LG)
                         .py(space::LG)
                         .child(div().min_w(px(288.0)).flex_1().child(copy))
                         .child(div().flex().gap(space::MD).child(sources).child(dismiss)),

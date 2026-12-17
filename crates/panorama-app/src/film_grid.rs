@@ -1,3 +1,4 @@
+use crate::theme::space;
 use crate::{
     button::{Button, Icon},
     film_card::{self, CardProps},
@@ -614,7 +615,7 @@ impl FilmGrid {
                     .pb(px(INSET + full * WAVE_DEPTH))
                     .flex()
                     .items_start()
-                    .gap(px(20.0))
+                    .gap(space::LG)
                     .child(
                         div().flex_shrink_0().child(
                             Button::primary(("preview-watch", index), "Watch")

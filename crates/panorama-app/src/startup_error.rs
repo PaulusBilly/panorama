@@ -99,7 +99,7 @@ impl Render for StartupErrorView {
                     .w(px(Column::at(width).width))
                     .ml(px(Column::at(width).left))
                     .mt(space::XXL)
-                    .py(px(22.0))
+                    .py(space::XL)
                     .border_y_1()
                     .border_color(theme.rule)
                     .flex()

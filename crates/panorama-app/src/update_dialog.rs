@@ -252,9 +252,9 @@ impl Render for UpdateDialog {
         };
         let footer = div()
             .flex_none()
-            .px(px(28.0))
+            .px(space::XL)
             .pt(space::LG)
-            .pb(px(20.0))
+            .pb(space::LG)
             .when(notes.is_some(), |footer| {
                 footer.border_t_1().border_color(theme.rule)
             })
@@ -320,13 +320,13 @@ impl Render for UpdateDialog {
             .child(
                 div()
                     .flex_none()
-                    .px(px(28.0))
-                    .pt(px(26.0))
+                    .px(space::XL)
+                    .pt(space::XL)
                     .pb(px(if notes.is_some() { 18.0 } else { 4.0 }))
                     .child(div().title().child(words.title.clone()))
                     .child(
                         div()
-                            .mt(px(6.0))
+                            .mt(space::SM)
                             .label()
                             .text_color(theme.ink_muted)
                             .child(words.subtitle.clone()),
@@ -381,12 +381,12 @@ fn changelog(
         .overflow_y_scroll()
         .border_t_1()
         .border_color(theme.rule)
-        .px(px(28.0))
-        .pb(px(20.0));
+        .px(space::XL)
+        .pb(space::LG);
     let Some(releases) = &available.releases else {
         return column.child(
             div()
-                .pt(px(18.0))
+                .pt(space::LG)
                 .flex()
                 .flex_col()
                 .items_start()
@@ -411,9 +411,9 @@ fn changelog(
             head = format!("{head} · {date}");
         }
         div()
-            .pt(px(18.0))
+            .pt(space::LG)
             .when(index > 0, |section| {
-                section.mt(px(6.0)).border_t_1().border_color(theme.rule)
+                section.mt(space::SM).border_t_1().border_color(theme.rule)
             })
             .child(
                 SMALL
@@ -439,9 +439,9 @@ fn render_block(block: &Block, theme: Theme) -> gpui::Div {
         Block::Paragraph(runs) => NOTE.apply(div()).mt(space::SM).child(styled(runs)),
         Block::Bullet(runs) => NOTE
             .apply(div())
-            .mt(px(6.0))
+            .mt(space::SM)
             .flex()
-            .gap(px(10.0))
+            .gap(space::SM)
             .child(div().flex_none().text_color(theme.ink_muted).child("•"))
             .child(div().flex_1().min_w_0().child(styled(runs))),
     }

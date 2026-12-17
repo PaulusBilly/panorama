@@ -3,7 +3,7 @@ use crate::{
     button::Button,
     theme::{Theme, Typography},
 };
-use gpui::{App, ClickEvent, Div, FocusHandle, Window, div, prelude::*, px};
+use gpui::{App, ClickEvent, Div, FocusHandle, Window, div, prelude::*};
 
 pub struct AlertRow<'a> {
     /// Plain-text message.
@@ -37,7 +37,7 @@ pub fn notice(message: &'static str, theme: Theme) -> impl IntoElement {
 fn frame(theme: Theme) -> Div {
     div()
         .mt(space::XXL)
-        .py(px(22.0))
+        .py(space::XL)
         .border_y_1()
         .border_color(theme.rule)
 }

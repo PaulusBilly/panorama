@@ -31,7 +31,7 @@ impl Addons {
         let mut header = div()
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(space::SM)
             .child(section_title(theme, "Installed"));
         if ready {
             header = header
@@ -97,7 +97,7 @@ impl Addons {
             .mt(space::XXL)
             .child(header)
             .when(self.reordering, |section| {
-                section.child(div().mt(px(10.)).body().text_color(theme.ink_muted).child(
+                section.child(div().mt(space::SM).body().text_color(theme.ink_muted).child(
                     "Move addons up or down to set their priority. Changes save automatically.",
                 ))
             });
@@ -121,7 +121,7 @@ impl Addons {
             }
             Screen::Ready if count == 0 && self.leaving.is_empty() => section.child(
                 panel(theme)
-                    .py(px(20.))
+                    .py(space::LG)
                     .body()
                     .text_color(theme.ink_muted)
                     .child("No addons installed. Paste a link above to preview your first addon."),
@@ -518,7 +518,7 @@ fn skeletons(view: View) -> gpui::Stateful<Div> {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(10.0))
+                        .gap(space::SM)
                         .child(bar(180.0, 16.0))
                         .child(bar(260.0, 10.0)),
                 ),

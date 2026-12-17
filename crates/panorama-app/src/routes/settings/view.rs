@@ -453,7 +453,7 @@ impl Render for Page {
                 div()
                     .id("settings-error")
                     .role(gpui::Role::Alert)
-                    .mt(px(20.))
+                    .mt(space::LG)
                     .text_color(theme.danger)
                     .child(error),
             );
@@ -942,8 +942,8 @@ impl Controls<'_, '_> {
         let close = self.pill("close-report", "Close", Action::Close, false);
         let sections = report.sections.iter().enumerate().map(|(index, section)| {
             div()
-                .when(index > 0, |group| group.mt(px(20.)))
-                .child(div().label().mb(px(6.)).child(section.title.clone()))
+                .when(index > 0, |group| group.mt(space::LG))
+                .child(div().label().mb(space::SM).child(section.title.clone()))
                 .children(preview_rows(&section.rows, narrow, theme))
         });
         let preview = preview_box("report-preview", "Playback report", theme)
@@ -951,7 +951,7 @@ impl Controls<'_, '_> {
             .when(report.sections.len() < 2, |preview| {
                 preview.child(
                     div()
-                        .mt(px(20.))
+                        .mt(space::LG)
                         .text_color(theme.ink_muted)
                         .child("No plays yet. Play a film or the test clip, then refresh."),
                 )
@@ -997,7 +997,7 @@ impl Controls<'_, '_> {
             );
             let cancel = self.pill("close-error-sample", "Cancel", Action::CloseSample, false);
             let preview = preview_box("error-sample", "Sample error report", theme)
-                .child(div().label().mb(px(6.)).child("Sample error report"))
+                .child(div().label().mb(space::SM).child("Sample error report"))
                 .children(preview_rows(rows, narrow, theme));
             preview_footer(
                 preview,
@@ -1037,7 +1037,7 @@ fn preview_rows(
         div()
             .flex()
             .gap(space::LG)
-            .py(px(3.))
+            .py(space::XS)
             .child(
                 div()
                     .flex_none()
@@ -1054,7 +1054,7 @@ fn preview_box(id: &'static str, label: &'static str, theme: Theme) -> Stateful<
         .id(id)
         .role(gpui::Role::Document)
         .aria_label(label)
-        .mt(px(18.))
+        .mt(space::LG)
         .max_h(px(360.))
         .overflow_y_scroll()
         .border_1()
@@ -1073,7 +1073,7 @@ fn preview_footer(
     div()
         .border_b_1()
         .border_color(theme.rule)
-        .pb(px(18.))
+        .pb(space::LG)
         .child(preview)
         .child(
             div()
@@ -1090,7 +1090,7 @@ fn preview_footer(
                         .text_color(theme.ink_muted)
                         .child(note),
                 )
-                .child(div().flex().gap(px(10.)).children(buttons)),
+                .child(div().flex().gap(space::SM).children(buttons)),
         )
 }
 

@@ -320,7 +320,7 @@ pub fn credits(film: &panorama_core::addons::FilmDetails, gap: f32) -> Div {
                 .min_h(line(SUBHEADING))
                 .flex()
                 .items_baseline()
-                .gap(px(6.0))
+                .gap(space::SM)
                 .when_some(crate::series_directors::names(film), |row, names| {
                     row.child(BODY.apply(div()).child("Directed by"))
                         .child(SUBHEADING.apply(div()).child(names.join(", ")))

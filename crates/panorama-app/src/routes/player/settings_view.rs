@@ -373,7 +373,7 @@ impl Player {
         div()
             .flex_none()
             .px(INSET)
-            .py(px(6.))
+            .py(space::SM)
             .flex()
             .justify_between()
             .items_center()

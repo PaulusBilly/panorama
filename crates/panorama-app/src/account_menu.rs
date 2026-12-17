@@ -145,7 +145,7 @@ impl AccountMenu {
                 menu.child(
                     div()
                         .px(space::MD)
-                        .pt(px(10.0))
+                        .pt(space::SM)
                         .pb(space::MD)
                         .mb(space::XS)
                         .border_b_1()

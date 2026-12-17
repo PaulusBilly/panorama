@@ -337,7 +337,7 @@ impl Film {
                 .flex_1()
                 // No plate, but the plate's inset stays: the name keeps its place under the photo.
                 .px(space::LG)
-                .pt(px(14.0))
+                .pt(space::MD)
                 .pb(space::LG)
                 .flex()
                 .flex_col()
@@ -464,7 +464,7 @@ impl Film {
                             .role(gpui::Role::Button)
                             .aria_label(format!("{label} from {}", ceremony.body))
                             .cursor_pointer()
-                            .mt(px(10.0))
+                            .mt(space::SM)
                             .label()
                             .text_color(theme.ink_muted)
                             .hover(|style| style.text_color(theme.ink))
@@ -547,7 +547,7 @@ impl Film {
                             .mt(space::MD)
                             .flex()
                             .flex_col()
-                            .gap(px(6.0))
+                            .gap(space::SM)
                             .children(rows),
                     )
                     .children(more);

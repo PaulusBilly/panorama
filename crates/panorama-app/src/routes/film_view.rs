@@ -123,7 +123,7 @@ impl Film {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(5.0))
+                    .gap(space::XS)
                     .child(
                         svg()
                             .path("clock-filled.svg")
@@ -144,7 +144,7 @@ impl Film {
                 .unwrap_or_else(|| "No synopsis is available for this film.".into()),
         );
         if !split {
-            column = column.child(synopsis.mt(px(20.0)));
+            column = column.child(synopsis.mt(space::LG));
             return self.finish_column(column, view, cx);
         }
         let column = self.finish_column(column, view, cx);
@@ -165,7 +165,7 @@ impl Film {
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = view.theme;
-        column = column.child(self.actions(view, cx).mt(px(28.0)));
+        column = column.child(self.actions(view, cx).mt(space::XL));
         if self.watchlist_error {
             column = column.child(
                 LABEL
@@ -339,7 +339,7 @@ impl Render for Film {
                     .max_w(px(520.0))
                     .bg(theme.surface)
                     .px(space::XL)
-                    .py(px(20.0))
+                    .py(space::LG)
                     .flex()
                     .flex_col()
                     .items_start()

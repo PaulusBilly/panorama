@@ -454,7 +454,7 @@ counts its violations outside `theme/` against a **ceiling** checked into the te
 | Raw text size | `text_size(px(..))` | 0 |
 | Local type style | `TypeStyle {` outside `theme/typography.rs` | 0 |
 | Colour literal | `hex(0x`, `rgb(0x`, `rgba(0x`, `oklch(`, `hsla(`, `black()`, `white()` | 3 |
-| Raw spacing | `px(..)` passed to padding, margin or gap | 191 |
+| Raw spacing | `px(..)` passed to padding, margin or gap | 99 |
 | Custom radius | `rounded(px(..))` | 0 |
 | Title case | `title_case(` | 0 |
 | Uppercase on screen | `.child(..to_uppercase()..)`; only `ui::film_title` sets capitals | 0 |
@@ -482,8 +482,9 @@ Hover from the live pointer and live memory readouts can still differ between ru
 
 `scripts/design-system/pixel-diff.sh <before> <after>` counts changed pixels per case and exits
 1 if any changed. A refactor that must not change the look proves it with this.
-`scripts/design-system/spacing-codemod.py` moved on-scale spacing literals to `space::*`;
-rerun it after adding code with literal spacing.
+`scripts/design-system/spacing-codemod.py` moves on-scale spacing literals to `space::*`;
+rerun it after adding code with literal spacing. `--snap` also moves the off-scale values in
+its `SNAP` table to their chosen step, which changes the look: check the captures after it.
 
 ## Migration map
 
@@ -513,6 +514,8 @@ Done:
   `input_border` edge, and the switch, segments and a selected choice keep their own state.
 - Lobby source rows pull out by their own padding (`mx(-MD)`), so their text shares the list
   labels' leading edge and the wash reaches past it.
+- Off-scale spacing literals snapped to the scale (`spacing-codemod.py --snap`): 20 and 18 to
+  `LG`, 6, 9 and 10 to `SM`, 14 to `MD`, 22 to 28 to `XL`, 3 and 5 to `XS`.
 - Accent decoration removed: card preview values are `ink`, its quality badges `ink_muted`, the
   update dot `ink`, the addon source radio `selected_solid`, the focused addon field `ink` (rest
   edge `input_border`).
@@ -540,4 +543,4 @@ Still to do, screen by screen:
 
 | Today | Becomes |
 | --- | --- |
-| Off-scale spacing (20, 6, 10, 28, 18, 14) | The nearest step, chosen per screen by eye |
+| 99 raw spacings, almost all layout geometry (`col.left`, `GUTTER`, the titlebar's safe area, computed offsets) | Named layout tokens, or a `// design-system:` note where the value is measured |

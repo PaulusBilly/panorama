@@ -185,14 +185,14 @@ impl Addons {
                     .children(types),
             );
         let block = div()
-            .p(px(20.))
+            .p(space::LG)
             .bg(theme.surface)
             .flex()
             .flex_col()
             .child(
                 div()
                     .flex()
-                    .gap(px(20.0))
+                    .gap(space::LG)
                     .child(logo(64.0, &card.name, image, true, theme))
                     .child(details),
             )
