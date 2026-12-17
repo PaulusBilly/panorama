@@ -857,8 +857,11 @@ async fn run_member(
     let mut view = PartyView::new(Role::Member, Link::Starting);
     view.sync = sync;
     events.view(&view);
+    // Kept to be closed if joining fails or is given up part way.
+    let mut bound = None::<PartyEndpoint>;
     let connected = async {
         let endpoint = bind(store.as_deref()).await?;
+        bound = Some(endpoint.clone());
         view.link = Link::Connecting;
         events.view(&view);
         let (conn, session, ticket) = match &join {
@@ -881,9 +884,32 @@ async fn run_member(
         };
         Ok::<_, Unreached>((endpoint, conn, session, ticket))
     };
-    let (endpoint, conn, session, ticket) = match connected.await {
-        Ok(connected) => connected,
-        Err(error) => {
+    // Leaving closes `inputs`; until then, what arrives waits for the session to start.
+    let mut early = Vec::new();
+    let left = async {
+        while let Some(input) = inputs.recv().await {
+            early.push(input);
+        }
+    };
+    let outcome = tokio::select! {
+        outcome = connected => Some(outcome),
+        () = left => None,
+    };
+    let (endpoint, conn, session, ticket) = match outcome {
+        Some(Ok(connected)) => connected,
+        None => {
+            if let Some(endpoint) = bound {
+                endpoint.close().await;
+            }
+            trace(|| "member left while joining".into());
+            view.link = Link::Ended(EndReason::Left);
+            events.view(&view);
+            return;
+        }
+        Some(Err(error)) => {
+            if let Some(endpoint) = bound {
+                endpoint.close().await;
+            }
             view.link = Link::Ended(match error {
                 Unreached::Transport(error) => {
                     trace(|| format!("member failed {error:?}"));
@@ -914,6 +940,9 @@ async fn run_member(
         done: false,
     };
     member.handle(MemberInput::Start);
+    for input in early {
+        member.input(input);
+    }
     let mut tick = tokio::time::interval(TICK);
     while !member.done {
         tokio::select! {

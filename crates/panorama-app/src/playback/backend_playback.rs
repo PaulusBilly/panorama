@@ -536,13 +536,18 @@ async fn wait_for_close(
     shutdown: bool,
 ) {
     loop {
+        let completed = done.try_recv();
+        if completed == Ok(Err(panorama_mpv::MpvError::ShutdownTimeout)) {
+            // mpv lives on, with its cache and surface, until its teardown thread finishes.
+            crate::debug::log("player teardown exceeded its deadline; mpv still closing".into());
+        }
         if shutdown
             || events.as_ref().is_none_or(|events| {
                 events
                     .try_iter()
                     .any(|event| event == PlayerEvent::Shutdown)
             })
-            || !matches!(done.try_recv(), Err(mpsc::TryRecvError::Empty))
+            || !matches!(completed, Err(mpsc::TryRecvError::Empty))
         {
             break;
         }
