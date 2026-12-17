@@ -391,6 +391,17 @@ it holds on white and black stills. `frost_hover` for its hover. Caller sets the
 | `segment(el, selected)` | 32 high, `MD` horizontal padding, `label` text. Selected: `selected_solid` fill, `on_selected_solid` text. Others: `ink_muted`, `ink` on hover |
 | Caller owns | Id, role (`RadioButton` or `Button` with `aria_selected`), focus ring, click, disabled. Don't set a hover on the element: GPUI allows one, and the segment sets it |
 
+**`ui::choice_row`**. A row in a list of exclusive choices: the lobby's source picker, the
+player's source and track lists, the addon details source.
+
+| | |
+| --- | --- |
+| `frame(el, selected, enabled)` | At least 44 high, `SM` vertical padding, `MD` gap. Selected: `selected` wash. Others: `hover` wash, pointer cursor. Disabled: no hover, not-allowed cursor |
+| `text(title, detail)` | `label` title in `ink` over an optional `body` detail in `ink_muted` |
+| `check(selected)` | Fixed 16 trailing lane; a check on the chosen row, empty on the rest, so nothing shifts |
+| Caller owns | Id, role and toggled state, focus, click and arrow keys, fading for unavailable rows, and the horizontal inset that lines the row up with its list. No hover on the element |
+| Don't | Draw a radio circle, or rules between rows: the wash and the check mark the choice |
+
 **`ui::film_title(name)`**. The only source of capitals in the interface. Returns the title
 uppercased; style it with `display` (hero) or `title` (cards).
 
@@ -400,7 +411,6 @@ Specced here so they're built once. Each replaces the patterns listed against it
 
 | Component | Replaces | Spec |
 | --- | --- | --- |
-| `ChoiceRow` | Radio-style list rows: lobby source picker, player source and track rows, addon details source | Full-width row, `MD`/`LG` padding, `label` title over optional `body` `ink_muted` detail. Selected: `selected` wash plus a check at the trailing edge (no radio circle). Hover `hover` wash; disabled at `disabled` ink with its reason kept readable. Arrow keys move the choice |
 | `Field` | Three input styles (login, join, addon URL) | 0 radius, `input_border` 1px edge, `body` text, `ink_muted` placeholder, `MD`/`SM` padding. States: hover (edge to `ink_muted`), focus visible (two-ring), disabled, error (`danger` edge plus a message below in `body` `danger`) |
 | `Badge` | Outlined HD, filled player chips, plain "Built in" | One style: `caption` `ink_muted` text, 1px `input_border` ring, full radius, `XS`/`SM` padding. Never coloured; status uses `Status` |
 | `Status` | Ad-hoc coloured text and dots ("Reachable", "Ready", addon trouble) | A dot or icon plus a word, in `positive`, `caution` or `danger` for the dot and `body` `ink_muted` for the word. Never colour alone |
@@ -423,7 +433,7 @@ counts its violations outside `theme/` against a **ceiling** checked into the te
 | Raw text size | `text_size(px(..))` | 37 |
 | Local type style | `TypeStyle {` outside `theme/typography.rs` | 11 |
 | Colour literal | `hex(0x`, `rgb(0x`, `rgba(0x`, `oklch(`, `hsla(`, `black()`, `white()` | 3 |
-| Raw spacing | `px(..)` passed to padding, margin or gap | 227 |
+| Raw spacing | `px(..)` passed to padding, margin or gap | 223 |
 | Custom radius | `rounded(px(..))` | 0 |
 | Title case | `title_case(` | 0 |
 | Uppercase on screen | `.child(..to_uppercase()..)`; only `ui::film_title` sets capitals | 0 |
@@ -479,6 +489,9 @@ Done:
   update dot `ink`, the addon source radio `selected_solid`, the focused addon field `ink` (rest
   edge `input_border`).
 - `ui::segmented` replaced the Settings options pill and the player's font-weight control.
+- `ui::choice_row` replaced three radio-row looks (lobby source, player sources and tracks,
+  addon details source). The addon radio circle and its animation are gone, and the addon
+  panel inset moved from 20 to `space::LG`.
 
 Still to do, screen by screen:
 
@@ -490,6 +503,8 @@ Still to do, screen by screen:
 | Hero `title_style` (3.2% of width, 32 up) beside `display` (5%, 36–52) | One display rule |
 | Sidebar: an open popup's trigger (glass) looks like the current page (`selected`) | Open trigger keeps its glyph `ink` with no fill, or the current page gets a stronger mark |
 | Three badge styles, three input styles | `ui::Badge`, `ui::Field` |
-| Radio rows built per screen (three looks) | `ui::ChoiceRow` |
+| Lobby source rows sit `MD` in from the list's own labels | Rows and labels share one leading edge |
+| Player "choose a copy" screen: square buttons, white fill and outline | `Button` pills; one primary |
+| Player panels inset 20 in 27 places | One panel inset token |
 | Settings `click`'s hover (fade to 80% opacity) | A state token per control: `glass_hover` for glass pills |
 | Player panels: 11–12px text, overlines | `caption` 12 minimum, `label` for rows |

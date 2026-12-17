@@ -57,6 +57,7 @@ search|--screenshot search
 search-results|--screenshot search:after
 search-empty|--screenshot search:zzzz
 addons|--screenshot addons
+addons-scrolled|--scroll end --screenshot addons
 addons-preview|--addons-preview --screenshot addons
 addons-reorder|--addons-reorder --screenshot addons
 addons-confirm-remove|--addons-confirm-remove --screenshot addons
@@ -72,6 +73,7 @@ settings-error-reporting|--error-reporting on --screenshot settings:diagnostics
 lobby-host|--open-party-lobby host --screenshot home
 lobby-host-alone|--open-party-lobby host --party-alone --screenshot home
 lobby-member|--open-party-lobby member --screenshot home
+lobby-sources|--open-party-lobby host --open-panel sources --screenshot home
 player-ready|--player-state ready --screenshot $PLAY
 player-loading|--player-state loading --screenshot $PLAY
 player-buffering|--player-state buffering --screenshot $PLAY

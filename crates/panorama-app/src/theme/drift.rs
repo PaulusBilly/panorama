@@ -61,7 +61,7 @@ const RULES: &[Rule] = &[
     },
     Rule {
         name: "raw spacing",
-        ceiling: 227,
+        ceiling: 223,
         instead: "a step from theme::space",
         components_may: false,
         count: |line| {

@@ -9,6 +9,7 @@ use super::{
     widgets::{ring, tabular},
 };
 use crate::theme::space;
+use crate::ui::choice_row;
 use crate::{
     button::Button,
     theme::{Theme, Typography},
@@ -303,78 +304,66 @@ impl Player {
         // The reason a copy is ruled out stays readable while the rest of its row fades.
         let ruled_out = row.disabled && row.reason.is_some();
         let faded = if ruled_out { 0.5 } else { 1.0 };
-        div()
-            .id(("player-row", flat))
-            .role(gpui::Role::RadioButton)
-            .aria_label(match &row.reason {
-                Some(reason) => format!("{}, {reason}", row.label),
-                None => row.label.clone(),
-            })
-            .relative()
-            .flex()
-            .items_center()
-            .gap(space::MD)
-            .min_h(px(44.0))
-            .px(px(20.0))
-            .py(space::SM)
-            .when(row.selected || row.confirm, |element| {
-                element.bg(ink.opacity(0.1))
-            })
-            .when(!row.selected && !row.confirm && !ruled_out, |element| {
-                element.hover(move |style| style.bg(ink.opacity(0.05)))
-            })
-            .when(row.disabled, |element| {
-                element
-                    .when(!ruled_out, |element| element.opacity(0.5))
-                    .cursor_not_allowed()
-            })
-            .when(!row.disabled, |element| {
-                element
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |player, _, window, cx| {
-                        player.select_row(key, window, cx);
-                    }))
-            })
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .child(label_text(&row.label, row.multiline).opacity(faded))
-                    .when_some(row.reason.clone(), |column, reason| {
-                        column.child(
-                            div()
-                                .mt(space::XXS)
-                                .caption()
-                                .text_color(ink.opacity(0.85))
-                                .child(reason),
-                        )
-                    })
-                    .when_some(row.description.clone(), |column, description| {
-                        column.child(clamp(
-                            div()
-                                .mt(space::XXS)
-                                .caption()
-                                .text_color(ink.opacity(0.55 * faded))
-                                .child(description),
-                        ))
-                    }),
-            )
-            .when(!row.tags.is_empty(), |element| {
-                element.child(div().flex().flex_shrink_0().gap(space::XS).children(
-                    row.tags.iter().map(|tag| {
+        choice_row::frame(
+            div()
+                .id(("player-row", flat))
+                .role(gpui::Role::RadioButton)
+                .aria_label(match &row.reason {
+                    Some(reason) => format!("{}, {reason}", row.label),
+                    None => row.label.clone(),
+                })
+                .relative(),
+            row.selected || row.confirm,
+            !row.disabled,
+        )
+        .px(px(20.0))
+        .when(row.disabled && !ruled_out, |element| element.opacity(0.5))
+        .when(!row.disabled, |element| {
+            element.on_click(cx.listener(move |player, _, window, cx| {
+                player.select_row(key, window, cx);
+            }))
+        })
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .child(label_text(&row.label, row.multiline).opacity(faded))
+                .when_some(row.reason.clone(), |column, reason| {
+                    column.child(
                         div()
+                            .mt(space::XXS)
                             .caption()
-                            .font_features(tabular())
-                            .px(px(6.0))
-                            .bg(ink.opacity(0.1))
-                            .text_color(ink.opacity(0.8))
-                            .child(tag.clone())
-                    }),
-                ))
-            })
-            .when(highlighted, |element| {
-                element.child(div().absolute().inset_0().border_2().border_color(ink))
-            })
+                            .text_color(ink.opacity(0.85))
+                            .child(reason),
+                    )
+                })
+                .when_some(row.description.clone(), |column, description| {
+                    column.child(clamp(
+                        div()
+                            .mt(space::XXS)
+                            .caption()
+                            .text_color(ink.opacity(0.55 * faded))
+                            .child(description),
+                    ))
+                }),
+        )
+        .when(!row.tags.is_empty(), |element| {
+            element.child(div().flex().flex_shrink_0().gap(space::XS).children(
+                row.tags.iter().map(|tag| {
+                    div()
+                        .caption()
+                        .font_features(tabular())
+                        .px(px(6.0))
+                        .bg(ink.opacity(0.1))
+                        .text_color(ink.opacity(0.8))
+                        .child(tag.clone())
+                }),
+            ))
+        })
+        .child(choice_row::check(row.selected))
+        .when(highlighted, |element| {
+            element.child(div().absolute().inset_0().border_2().border_color(ink))
+        })
     }
 }
 

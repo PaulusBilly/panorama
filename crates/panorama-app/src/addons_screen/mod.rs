@@ -86,7 +86,6 @@ pub struct Addons {
     meta: MetaState,
     previews: Latest,
     focus_after: Option<AddonKey>,
-    dots: HashMap<Option<AddonKey>, Tween>,
     slide: HashMap<AddonKey, Tween>,
     present: HashMap<AddonKey, Tween>,
     leaving: HashSet<AddonKey>,
@@ -198,7 +197,6 @@ impl Addons {
             meta: MetaState::default(),
             previews: Latest::default(),
             focus_after: None,
-            dots: HashMap::new(),
             slide: HashMap::new(),
             present: HashMap::new(),
             leaving: HashSet::new(),
@@ -261,7 +259,6 @@ impl Addons {
             })
             || self.slide.values().any(|t| t.moving(now, reduced))
             || self.present.values().any(|t| t.moving(now, reduced))
-            || self.dots.values().any(|t| t.moving(now, reduced))
     }
 
     fn settle(&mut self, now: Instant, reduced: bool) {

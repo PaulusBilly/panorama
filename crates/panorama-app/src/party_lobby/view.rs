@@ -3,6 +3,7 @@ use super::{
     source_rows::{self, Choice},
 };
 use crate::theme::space;
+use crate::ui::choice_row;
 use crate::{
     button::{Button, Icon},
     party::{Blocked, Link, PartySync, PartyView},
@@ -14,7 +15,7 @@ use crate::{
 };
 use gpui::{
     ClipboardItem, Context, Div, FocusHandle, Render, SharedString, Stateful, Window, div,
-    linear_color_stop, linear_gradient, prelude::*, px, relative, svg,
+    linear_color_stop, linear_gradient, prelude::*, px, relative,
 };
 use panorama_core::{addons::FilmDetails, party::Gate};
 use std::time::{Duration, Instant};
@@ -775,50 +776,28 @@ impl PartyLobby {
         let theme = look.theme;
         let source = choice.source;
         let enabled = !choice.disabled && !choice.selected;
-        let row = div()
-            .id(("party-lobby-source", slot))
-            .role(gpui::Role::RadioButton)
-            .aria_label(choice.label.clone())
-            .aria_toggled(if choice.selected {
-                gpui::accesskit::Toggled::True
-            } else {
-                gpui::accesskit::Toggled::False
-            })
-            .min_h(px(ROW))
-            .px(px(14.0))
-            .py(px(6.0))
-            .flex()
-            .items_center()
-            .gap(space::MD)
-            .when(choice.selected, |row| row.bg(theme.selected))
-            .when(choice.disabled, |row| row.opacity(0.5))
-            .when(enabled, |row| {
-                row.cursor_pointer()
-                    .hover(move |style| style.bg(theme.hover))
-                    .on_click(cx.listener(move |lobby, _, window, cx| {
-                        lobby.choose_source(source, window, cx)
-                    }))
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(LABEL.apply(div()).truncate().child(choice.label))
-                    .when_some(choice.detail, |text, detail| {
-                        text.child(
-                            SMALL
-                                .apply(div())
-                                .text_color(theme.ink_muted)
-                                .truncate()
-                                .child(detail),
-                        )
-                    }),
+        let row = choice_row::frame(
+            div()
+                .id(("party-lobby-source", slot))
+                .role(gpui::Role::RadioButton)
+                .aria_label(choice.label.clone())
+                .aria_toggled(if choice.selected {
+                    gpui::accesskit::Toggled::True
+                } else {
+                    gpui::accesskit::Toggled::False
+                }),
+            choice.selected,
+            enabled,
+        )
+        .px(space::MD)
+        .when(choice.disabled, |row| row.opacity(0.5))
+        .when(enabled, |row| {
+            row.on_click(
+                cx.listener(move |lobby, _, window, cx| lobby.choose_source(source, window, cx)),
             )
-            .when(choice.selected, |row| {
-                row.child(svg().path("check.svg").size(px(16.0)).text_color(theme.ink))
-            });
+        })
+        .child(choice_row::text(choice.label, choice.detail))
+        .child(choice_row::check(choice.selected));
         focus_ring(
             row,
             handle,

@@ -58,8 +58,11 @@ pub fn section(view: View, heading: &'static str, trailing: Option<String>) -> D
     )
 }
 
+/// How far a panel's content sits in from its edge.
+pub const PANEL_INSET: gpui::Rems = space::LG;
+
 pub fn panel(theme: Theme) -> Div {
-    div().mt(space::MD).px(px(20.)).bg(theme.surface)
+    div().mt(space::MD).px(PANEL_INSET).bg(theme.surface)
 }
 
 pub fn logo(size: f32, name: &str, image: Option<CachedImage>, large: bool, theme: Theme) -> Div {
