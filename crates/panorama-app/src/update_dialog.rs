@@ -9,7 +9,7 @@ use crate::{
     theme::{
         Theme, Typography,
         motion::*,
-        typography::{LABEL, TypeStyle},
+        typography::{BODY, CAPTION, LABEL, TypeStyle},
     },
     transition::Tween,
     updater::{Available, Install, Outcome, Version, notes::Block},
@@ -22,20 +22,9 @@ use std::time::Instant;
 
 const WIDTH: f32 = 560.0;
 /// Release notes, a size under body text so a long list stays readable in the dialog.
-const NOTE: TypeStyle = TypeStyle {
-    size: 14.0,
-    weight: 400.0,
-    line_height: 1.5,
-};
-const NOTE_HEADING: TypeStyle = TypeStyle {
-    size: 14.0,
-    weight: 600.0,
-    line_height: 1.4,
-};
-const SMALL: TypeStyle = TypeStyle {
-    size: 12.0,
-    ..LABEL
-};
+const NOTE: TypeStyle = BODY;
+const NOTE_HEADING: TypeStyle = LABEL;
+const SMALL: TypeStyle = CAPTION;
 /// Room left above and below the dialog.
 const MARGIN: f32 = 48.0;
 

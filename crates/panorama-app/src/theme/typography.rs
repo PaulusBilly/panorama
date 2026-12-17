@@ -58,13 +58,22 @@ pub const TITLE: TypeStyle = TypeStyle {
     weight: 500.0,
     line_height: 1.2,
 };
-/// Film titles over artwork, nothing else. Its size follows the window: see
-/// [`Typography::display`].
+/// Film titles over artwork, nothing else, at its largest. Its size follows the window: see
+/// [`display`].
 pub const DISPLAY: TypeStyle = TypeStyle {
-    size: 52.0,
+    size: 44.0,
     weight: 500.0,
     line_height: 1.0,
 };
+
+/// The display role for a window `width` wide: 3.2% of it, from 32 to 44, so a title shrinks on
+/// narrow windows instead of crowding the column.
+pub fn display(width: f32) -> TypeStyle {
+    TypeStyle {
+        size: (width * 0.032).clamp(32.0, DISPLAY.size),
+        ..DISPLAY
+    }
+}
 
 impl TypeStyle {
     /// Apply all type properties together.
@@ -106,13 +115,9 @@ pub trait Typography: Styled + Sized {
     fn title(self) -> Self {
         TITLE.apply(self)
     }
-    /// Film titles over artwork: 5% of the window's width, from 36 to 52.
+    /// Film titles over artwork, sized for the window: see [`display`].
     fn display(self, width: f32) -> Self {
-        TypeStyle {
-            size: (width * 0.05).clamp(36.0, DISPLAY.size),
-            ..DISPLAY
-        }
-        .apply(self)
+        display(width).apply(self)
     }
 }
 impl<T: Styled> Typography for T {}

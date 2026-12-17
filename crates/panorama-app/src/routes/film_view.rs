@@ -61,7 +61,7 @@ impl Film {
             );
         } else if logo.is_none() || logo.as_ref().is_some_and(|(_, failed)| *failed) {
             title = title.child(
-                hero::title_style(view.width)
+                crate::theme::typography::display(view.width)
                     .apply(div())
                     .line_clamp(3)
                     .child(crate::ui::film_title(&meta.name)),

@@ -118,7 +118,7 @@ that. The 600 and 700 faces are bundled for subtitles only.
 
 | Role | Size | Weight | Line height | Use |
 | --- | --- | --- | --- | --- |
-| `display` | 36–52 (5% of width) | 500 | 1.0 | Film titles over artwork. **Nothing else.** |
+| `display` | 32–44 (3.2% of width) | 500 | 1.0 | Film titles over artwork. **Nothing else.** |
 | `title` | 24 | 500 | 1.2 | Page titles (Settings, Addons), film titles on cards |
 | `heading` | 18 | 500 | 1.3 | Section headings, dialog and sheet titles |
 | `subheading` | 16 | 500 | 1.3 | Group titles in a section, credited names |
@@ -452,7 +452,7 @@ counts its violations outside `theme/` against a **ceiling** checked into the te
 | --- | --- | --- |
 | Raw palette in a screen | `palette::` outside `theme/` and `ui/` | 0 |
 | Raw text size | `text_size(px(..))` | 0 |
-| Local type style | `TypeStyle {` outside `theme/typography.rs` | 11 |
+| Local type style | `TypeStyle {` outside `theme/typography.rs` | 0 |
 | Colour literal | `hex(0x`, `rgb(0x`, `rgba(0x`, `oklch(`, `hsla(`, `black()`, `white()` | 3 |
 | Raw spacing | `px(..)` passed to padding, margin or gap | 191 |
 | Custom radius | `rounded(px(..))` | 0 |
@@ -524,14 +524,16 @@ Done:
   `caption` over `body` (its height is measured from those roles), the synopsis `prose`,
   credited names `subheading`, addons section titles `heading`. The two exceptions are the
   viewer's subtitle size and the search field, which scales with the window.
+- No local `TypeStyle` is left. `display` is the one rule the hero and film page already drew
+  (3.2% of width, 32–44), now `typography::display(width)`; the lobby's film title shrinks to
+  fit under the same 44 cap, in place of 56. The update dialog's 600-weight note headings are
+  `label`.
 
 Still to do, screen by screen:
 
 | Today | Becomes |
 | --- | --- |
 | Off-scale spacing (20, 6, 10, 28, 18, 14) | The nearest step, chosen per screen by eye |
-| 11 local `TypeStyle`s (party lobby, update dialog, person, hero) | The nearest role, or a new row in the type table |
-| Hero `title_style` (3.2% of width, 32 up) beside `display` (5%, 36–52) | One display rule |
 | Sidebar: an open popup's trigger (glass) looks like the current page (`selected`) | Open trigger keeps its glyph `ink` with no fill, or the current page gets a stronger mark |
 | Lobby source rows sit `MD` in from the list's own labels | Rows and labels share one leading edge |
 | Settings `click`'s hover (fade to 80% opacity) | A state token per control: `glass_hover` for glass pills |

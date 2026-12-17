@@ -3,7 +3,7 @@ use super::{PartyView, RosterRow};
 use crate::theme::space;
 use crate::theme::{
     Theme, Typography,
-    typography::{LABEL, TypeStyle},
+    typography::{CAPTION, LABEL, TypeStyle},
 };
 use crate::ui;
 use gpui::{Animation, AnimationExt, AnyElement, Div, Transformation, div, prelude::*, px, svg};
@@ -11,10 +11,7 @@ use panorama_core::party::{Aside, MemberState, Problem};
 use std::time::Duration;
 
 const ROW: f32 = 44.0;
-const SMALL: TypeStyle = TypeStyle {
-    size: 12.0,
-    ..LABEL
-};
+const SMALL: TypeStyle = CAPTION;
 
 /// What sits before a person's status word.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

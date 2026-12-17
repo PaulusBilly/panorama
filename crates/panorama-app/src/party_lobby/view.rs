@@ -10,7 +10,7 @@ use crate::{
     theme::typography::CAPTION,
     theme::{
         Theme, focus_ring,
-        typography::{LABEL, TypeStyle},
+        typography::{DISPLAY, LABEL, SUBHEADING, TITLE, TypeStyle},
     },
 };
 use gpui::{
@@ -25,23 +25,9 @@ const GUTTER: f32 = 28.0;
 /// The waiting room's title needs this much room beside the panel.
 const TITLE_ROOM: f32 = 360.0;
 const ROW: f32 = 44.0;
-const TITLE: TypeStyle = TypeStyle {
-    size: 24.0,
-    weight: 500.0,
-    line_height: 1.08,
-};
-const ROOM_TITLE: TypeStyle = TypeStyle {
-    size: 56.0,
-    weight: 500.0,
-    line_height: 1.0,
-};
 /// The host runs another version of Panorama.
 const MISMATCH: crate::party::EndReason =
     crate::party::EndReason::Bye(panorama_core::party::ByeReason::VersionMismatch);
-const SMALL: TypeStyle = TypeStyle {
-    size: 12.0,
-    ..LABEL
-};
 
 /// What the lobby needs from the shell to draw a frame.
 #[derive(Clone, Copy)]
@@ -288,7 +274,7 @@ fn head(title: Option<&str>, close: Option<Button>, theme: Theme) -> Div {
         .flex_col()
         .gap(space::XS)
         .child(
-            SMALL
+            CAPTION
                 .apply(div())
                 .text_color(theme.ink_muted)
                 .child("Watch party"),
@@ -321,8 +307,8 @@ pub(super) fn room_title_size(title: &str, width: f32) -> f32 {
         .split_whitespace()
         .map(|word| word.chars().count())
         .max();
-    let fits = longest.map_or(ROOM_TITLE.size, |chars| width / (chars as f32 * 0.8));
-    fits.clamp(TITLE.size, ROOM_TITLE.size)
+    let fits = longest.map_or(DISPLAY.size, |chars| width / (chars as f32 * 0.8));
+    fits.clamp(TITLE.size, DISPLAY.size)
 }
 
 impl PartyLobby {
@@ -386,9 +372,10 @@ impl PartyLobby {
                         .gap(space::MD)
                         .text_color(theme.ink)
                         .child(
+                            // design-system: the film title shrinks until its longest word fits.
                             TypeStyle {
                                 size: room_title_size(title, bounds.0 - panel - 104.0),
-                                ..ROOM_TITLE
+                                ..DISPLAY
                             }
                             .apply(div())
                             .line_clamp(3)
@@ -580,24 +567,21 @@ impl PartyLobby {
             .items_center()
             .gap(px(10.0))
             .child(
-                SMALL
+                CAPTION
                     .apply(div())
                     .text_color(theme.ink_muted)
                     .child("Room code"),
             )
             .child(
-                TypeStyle {
-                    size: 16.0,
-                    ..LABEL
-                }
-                .apply(div())
-                .flex_1()
-                .text_color(theme.ink)
-                .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![(
-                    "tnum".into(),
-                    1,
-                )])))
-                .child(code.display()),
+                SUBHEADING
+                    .apply(div())
+                    .flex_1()
+                    .text_color(theme.ink)
+                    .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![(
+                        "tnum".into(),
+                        1,
+                    )])))
+                    .child(code.display()),
             )
             .child(
                 Button::glass("party-lobby-new-code", "New code")
@@ -656,7 +640,7 @@ impl PartyLobby {
                     )
                     .when_some(current.as_ref().map(|c| c.detail.clone()), |s, detail| {
                         s.child(
-                            SMALL
+                            CAPTION
                                 .apply(div())
                                 .text_color(theme.ink_muted)
                                 .line_clamp(2)
@@ -720,7 +704,7 @@ impl PartyLobby {
         let mut child = 1;
         for group in choices {
             list = list.child(
-                SMALL
+                CAPTION
                     .apply(div())
                     .pt(space::MD)
                     .pb(space::XS)
@@ -898,7 +882,7 @@ impl PartyLobby {
                     .flex_col()
                     .child(LABEL.apply(div()).child(label))
                     .child(
-                        SMALL
+                        CAPTION
                             .apply(div())
                             .text_color(theme.ink_muted)
                             .truncate()
@@ -1153,14 +1137,14 @@ fn section(title: &'static str, aside: Option<String>, theme: Theme, first: bool
                 .items_baseline()
                 .justify_between()
                 .child(
-                    SMALL
+                    CAPTION
                         .apply(div())
                         .text_color(theme.ink_muted)
                         .line_height(relative(1.0))
                         .child(title),
                 )
                 .when_some(aside, |head, aside| {
-                    head.child(SMALL.apply(div()).text_color(theme.ink).child(aside))
+                    head.child(CAPTION.apply(div()).text_color(theme.ink).child(aside))
                 }),
         )
 }

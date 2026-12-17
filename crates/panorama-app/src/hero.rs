@@ -9,7 +9,7 @@ use crate::{
     theme::{
         Column, Theme,
         scrim::{Edge, scrim},
-        typography::{BODY, DISPLAY, SUBHEADING, TypeStyle},
+        typography::{BODY, SUBHEADING, TypeStyle},
     },
 };
 use gpui::{
@@ -46,8 +46,6 @@ const HERO_SHARE: f32 = 0.72;
 /// The film page has more room than the home hero, so its logo cap is larger.
 pub const FILM_LOGO: (f32, f32) = (370.0, 112.0);
 pub const LOGO: (f32, f32) = (200.0, 80.0);
-/// Largest text title; the logo cap keeps image titles to the same weight on the page.
-const TITLE_MAX: f32 = 44.0;
 
 pub struct HeroFocus {
     pub primary: FocusHandle,
@@ -84,14 +82,6 @@ pub struct HeroState {
     pub saving: bool,
 }
 
-/// Display type scaled down on narrow windows, where large titles crowd the column.
-pub fn title_style(width: f32) -> TypeStyle {
-    TypeStyle {
-        size: (width * 0.032).clamp(32.0, TITLE_MAX),
-        ..DISPLAY
-    }
-}
-
 /// Pill height for the window: compact under 700 px so the actions fit the column.
 fn compact(width: f32) -> bool {
     width <= 700.0
@@ -101,7 +91,7 @@ fn compact(width: f32) -> bool {
 /// is budgeted at two lines (it is clamped there) and the block sits at the bottom, so a
 /// one-line title just leaves more backdrop above it.
 pub fn height(view: ViewSettings) -> f32 {
-    let title = title_style(view.width);
+    let title = crate::theme::typography::display(view.width);
     let line = |style: TypeStyle| style.size * style.line_height;
     let block = (2.0 * title.size * title.line_height).max(LOGO.1)
         + ORIGINAL_GAP
@@ -172,7 +162,7 @@ pub fn render(
         title = title.child(img(logo.image).w(px(width * ratio)).h(px(height * ratio)));
     } else if !state.logo_pending {
         title = title.child(
-            title_style(view.width)
+            crate::theme::typography::display(view.width)
                 .apply(div())
                 .line_clamp(2)
                 .child(crate::ui::film_title(&film.name)),

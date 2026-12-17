@@ -40,7 +40,7 @@ const RULES: &[Rule] = &[
     },
     Rule {
         name: "local type style",
-        ceiling: 11,
+        ceiling: 0,
         instead: "a type role from theme::typography, or a new row in its table",
         components_may: false,
         count: |line| occurrences(line, &["TypeStyle {"]),
