@@ -274,11 +274,11 @@ impl Render for AppShell {
             .children(menu)
             .when(self.join.open, |shell| shell.child(self.join_catcher(cx)))
             .children(join)
-            .children(
-                self.zoom
-                    .as_ref()
-                    .map(|zoom| zoom.render(window.viewport_size(), self.theme, window, cx)),
-            )
+            .children(self.zoom.as_ref().map(|zoom| {
+                let images = self.state.read(cx).images.clone();
+                images.update(cx, |images, _| images.drawing(&zoom.card.image));
+                zoom.render(window.viewport_size(), self.theme, window, cx)
+            }))
             // Drawn last on both platforms, taking no layout space.
             .when(!window.is_fullscreen(), |shell| {
                 shell.child(
