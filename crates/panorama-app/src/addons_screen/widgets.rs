@@ -40,18 +40,11 @@ pub fn section_title(theme: Theme, text: &'static str) -> Div {
     div().heading().text_color(theme.ink).child(text)
 }
 
-pub fn section(view: View, heading: &'static str, trailing: Option<String>) -> Div {
-    let theme = view.theme;
-    div().mt(space::XXL).child(
-        div()
-            .flex()
-            .items_baseline()
-            .justify_between()
-            .child(section_title(theme, heading))
-            .when_some(trailing, |row, text| {
-                row.child(div().label().text_color(theme.ink_muted).child(text))
-            }),
-    )
+pub fn section(heading: &'static str, trailing: Option<String>) -> Div {
+    div().child(crate::ui::section_header::section(
+        heading,
+        trailing.map(Into::into),
+    ))
 }
 
 /// How far a panel's content sits in from its edge.

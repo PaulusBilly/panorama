@@ -95,9 +95,7 @@ impl Addons {
     ) -> Div {
         let theme = view.theme;
         let busy = self.tmdb.busy;
-        let section = section(
-            view,
-            "TMDB titles",
+        let section = section("TMDB titles",
             self.tmdb.saved.as_ref().map(|_| "Key saved".into()),
         )
         .child(

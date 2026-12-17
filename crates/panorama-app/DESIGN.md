@@ -436,6 +436,15 @@ with a colour is a `status`.
 | Caller owns | Position, open and close, focus, Esc (closes and returns focus), arrow keys, what a row does |
 | Rules | Only one menu open at a time. While the catalog menu is open, film cards open no preview over it |
 
+**`ui::section_header`**. The name over a block of content, sentence case, never a capitals
+overline.
+
+| | |
+| --- | --- |
+| `section(title, aside)` | A page section: `heading` in `ink`, `XXL` below what came before; `aside` (a count, say) at the trailing edge in `label` `ink_muted`. Settings and Addons |
+| `group(title, aside)` | A group inside a panel: `caption` `ink_muted`, `aside` in `caption` `ink`. The lobby and the player panels |
+| Caller owns | Space below, and any rule above a group |
+
 **`ui::film_title(name)`**. The only source of capitals in the interface. Returns the title
 uppercased; style it with `display` (hero) or `title` (cards).
 
@@ -445,7 +454,6 @@ Specced here so they're built once. Each replaces the patterns listed against it
 
 | Component | Replaces | Spec |
 | --- | --- | --- |
-| `SectionHeader` | Overline caps labels ("AUDIO"), settings section titles | `heading` in `ink`, sentence case, `XL` above, `MD` below; optional `body` `ink_muted` line under it |
 | `EmptyState` | Search's table-row empty state, ad-hoc empty lines | One `body` `ink_muted` sentence plus the next action as a `glass` button, aligned to the column's leading edge |
 
 ## Enforcement
@@ -526,6 +534,8 @@ Done:
 - `ui::menu` replaced the account and catalog menus' own panels and rows (the catalog menu was
   `canvas` with `LG` rows; both are `surface` with `MD` rows now). Film cards open no preview
   while the catalog menu is open.
+- `ui::section_header` replaced Settings', Addons', the lobby's and the player panels' own
+  section and group titles.
 - Off-scale spacing literals snapped to the scale (`spacing-codemod.py --snap`): 20 and 18 to
   `LG`, 6, 9 and 10 to `SM`, 14 to `MD`, 22, 26 and 28 to `XL`, 3 and 5 to `XS`.
 - Accent decoration removed: card preview values are `ink`, its quality badges `ink_muted`, the

@@ -108,7 +108,7 @@ impl Addons {
             );
             list = list.child(row);
         }
-        let mut section = section(view, "Film details source", None)
+        let mut section = section("Film details source", None)
             .child(
                 div()
                     .mt(space::MD)

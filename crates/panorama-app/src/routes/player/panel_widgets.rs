@@ -350,9 +350,7 @@ pub(super) fn group(title: &str, theme: Theme) -> Div {
         .border_color(theme.ink.opacity(0.13))
         .pt(space::MD)
         .pb(space::XS)
-        .caption()
-        .text_color(theme.ink_muted)
-        .child(title.to_string())
+        .child(crate::ui::section_header::group(title.to_string(), None))
 }
 pub(super) fn detail(text: impl Into<gpui::SharedString>, theme: Theme) -> Div {
     note(text, theme, 0.72)

@@ -15,7 +15,7 @@ use crate::{
 };
 use gpui::{
     ClipboardItem, Context, Div, FocusHandle, Render, SharedString, Stateful, Window, div,
-    linear_color_stop, linear_gradient, prelude::*, px, relative,
+    linear_color_stop, linear_gradient, prelude::*, px,
 };
 use panorama_core::{addons::FilmDetails, party::Gate};
 use std::time::{Duration, Instant};
@@ -1137,23 +1137,7 @@ fn section(title: &'static str, aside: Option<String>, theme: Theme, first: bool
         })
         .flex()
         .flex_col()
-        .child(
-            div()
-                .mb(space::SM)
-                .flex()
-                .items_baseline()
-                .justify_between()
-                .child(
-                    CAPTION
-                        .apply(div())
-                        .text_color(theme.ink_muted)
-                        .line_height(relative(1.0))
-                        .child(title),
-                )
-                .when_some(aside, |head, aside| {
-                    head.child(CAPTION.apply(div()).text_color(theme.ink).child(aside))
-                }),
-        )
+        .child(crate::ui::section_header::group(title, aside.map(Into::into)).mb(space::SM))
 }
 
 /// Host: only what the People list can't show, the party starting or ending. Who is ready or

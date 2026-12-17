@@ -165,7 +165,7 @@ impl Controls<'_, '_> {
             "Infinite leaves 1 GiB free on the drive. Changes apply to the next video. Existing files stay in place. If the drive is disconnected, Panorama uses app storage."
         );
         div()
-            .child(section("Downloads", t))
+            .child(section("Downloads"))
             .child(row(
                 view,
                 "Streaming mode",
@@ -179,12 +179,12 @@ impl Controls<'_, '_> {
                 "Faster profiles allow more peers and may use more bandwidth.",
                 self.options(profiles),
             ))
-            .child(section("Disk cache", t))
+            .child(section("Disk cache"))
             .child(row(view, "Cache location", path, buttons))
             .child(streams)
             .child(torrents)
             .child(note)
-            .child(section("Watch party", t))
+            .child(section("Watch party"))
             .child(self.torbox(torbox))
     }
 
@@ -264,10 +264,9 @@ impl Controls<'_, '_> {
         updates: UpdatesRow,
     ) -> Div {
         let v = self.view;
-        let t = v.theme;
         let steps = &[1, 3, 5, 10, 15, 30, 60];
         let mut page = div()
-            .child(section("Seeking", t))
+            .child(section("Seeking"))
             .child(self.seconds("Arrow keys", "", c.seek_seconds, steps, |n| {
                 Action::Controls(controls::Controls {
                     seek_seconds: n,
@@ -282,7 +281,7 @@ impl Controls<'_, '_> {
                     })
                 }),
             )
-            .child(section("Player", t));
+            .child(section("Player"));
         for (title, detail, on, next) in [
             (
                 "Show clock",
@@ -329,7 +328,7 @@ impl Controls<'_, '_> {
             ));
         }
         page = page
-            .child(section("Episodes", t))
+            .child(section("Episodes"))
             .child(row(
                 v,
                 "Autoplay next episode",
@@ -356,7 +355,7 @@ impl Controls<'_, '_> {
                     })
                 },
             ))
-            .child(section("Desktop", t))
+            .child(section("Desktop"))
             .child(row(
                 v,
                 "Quit on close",
@@ -407,7 +406,7 @@ impl Controls<'_, '_> {
         } else {
             "Check for updates"
         };
-        page.child(section("Updates", t)).child(row(
+        page.child(section("Updates")).child(row(
             v,
             "Panorama",
             updates.detail,
@@ -504,9 +503,8 @@ impl Controls<'_, '_> {
     }
     pub(super) fn subtitles(&mut self, p: &SubtitlePreferences) -> Div {
         let v = self.view;
-        let t = v.theme;
         let langs = [None, Some(Lang::En), Some(Lang::Id)];
-        let mut page = div().child(section("Appearance", t));
+        let mut page = div().child(section("Appearance"));
         for (field, ids) in [
             (Field::FontSize, ["size-down", "size-up"]),
             (Field::VerticalPosition, ["position-down", "position-up"]),
@@ -573,7 +571,7 @@ impl Controls<'_, '_> {
                     Action::Subtitle(Sub::Ass),
                 ),
             ))
-            .child(section("Languages", t))
+            .child(section("Languages"))
             .child(row(
                 v,
                 "Default subtitles",

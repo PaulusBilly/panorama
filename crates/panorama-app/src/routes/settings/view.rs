@@ -164,13 +164,8 @@ impl Controls<'_, '_> {
     }
 }
 
-fn section(title: &'static str, t: Theme) -> Div {
-    div()
-        .mt(space::XXL)
-        .mb(space::MD)
-        .heading()
-        .text_color(t.ink)
-        .child(title)
+fn section(title: &'static str) -> Div {
+    crate::ui::section_header::section(title, None).mb(space::MD)
 }
 
 /// Settings' Updates row: where this version stands.
@@ -583,7 +578,6 @@ impl Controls<'_, '_> {
         performance: Option<&performance::View>,
     ) -> Div {
         let view = self.view;
-        let theme = view.theme;
         let output = player.output.video;
         let hint = match output {
             Video::Auto => "Panorama adapts HDR films to your display.",
@@ -646,7 +640,7 @@ impl Controls<'_, '_> {
             }),
         );
         let mut page = div()
-            .child(section("Video", theme))
+            .child(section("Video"))
             .child(row(
                 view,
                 "Performance",
@@ -660,7 +654,7 @@ impl Controls<'_, '_> {
                 hardware,
             ))
             .child(row(view, "Video output", hint, self.options(modes)))
-            .child(section("Audio", theme))
+            .child(section("Audio"))
             .child(primary);
         if d.primary != Audio::Auto {
             let label = |a: Audio| if a == Audio::Auto { "None" } else { a.label() };
@@ -730,14 +724,14 @@ impl Controls<'_, '_> {
             "Choose a layout your speakers support.",
             self.options(channels),
         ))
-        .child(section("Player", theme))
+        .child(section("Player"))
         .child(row(
             view,
             "External player",
             "Keep Panorama open while watching in VLC. Watch parties always use Panorama.",
             players,
         ))
-        .child(section("Advanced · mpv", theme))
+        .child(section("Advanced · mpv"))
         .child(row(
             view,
             "Custom mpv config",
@@ -761,7 +755,6 @@ impl Controls<'_, '_> {
         copied: bool,
     ) -> Div {
         let view = self.view;
-        let theme = view.theme;
         let (detail, label) = match speed {
             Speed::Idle => (
                 "Downloads 10 MB from Cloudflare. Your streaming provider may be slower."
@@ -828,12 +821,12 @@ impl Controls<'_, '_> {
         let report = report.map(|report| self.report(report, copied));
         let problems = connection_problems(&panorama_core::stremio::recent_problems());
         let mut page = div()
-            .child(section("Connection", theme))
+            .child(section("Connection"))
             .child(row(view, "Download speed", detail, test))
             .children(problems.into_iter().map(|(title, detail, value)| {
                 row(view, title, detail, div().body().child(value))
             }))
-            .child(section("Playback", theme))
+            .child(section("Playback"))
             .child(row(
                 view,
                 "Test playback",
@@ -881,12 +874,12 @@ impl Controls<'_, '_> {
                 div().body().child(dropped_text(played.dropped)),
             ))
             .when_some(performance, |page, performance| {
-                page.child(section("This computer", theme))
+                page.child(section("This computer"))
                     .children(facts(performance).map(|(title, detail, value)| {
                         row(view, title, detail, div().body().child(value))
                     }))
             })
-            .child(section("Panorama memory", theme))
+            .child(section("Panorama memory"))
             .child(row(
                 view,
                 "RAM",
@@ -894,7 +887,7 @@ impl Controls<'_, '_> {
                 div().body().child(memory_text(memory.ram_bytes)),
             ))
             .child(row(view, "GPU memory", help, div().body().child(gpu)))
-            .child(section("Troubleshooting", theme))
+            .child(section("Troubleshooting"))
             .child(row(
                 view,
                 "Playback report",
@@ -1007,7 +1000,7 @@ impl Controls<'_, '_> {
             )
         });
         div()
-            .child(section("Error reporting", theme))
+            .child(section("Error reporting"))
             .child(row(
                 view,
                 "Send error reports",

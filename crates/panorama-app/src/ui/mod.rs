@@ -8,6 +8,7 @@ pub mod field;
 pub mod film_title;
 pub mod menu;
 pub mod progress;
+pub mod section_header;
 pub mod segmented;
 pub mod setting_row;
 pub mod status;
