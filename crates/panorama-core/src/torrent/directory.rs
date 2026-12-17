@@ -421,6 +421,7 @@ mod tests {
     }
 
     /// Plants an entry the sweep must leave alone and returns a path that exists only if it did.
+    #[cfg_attr(not(unix), allow(unused_variables))]
     fn plant(root: &Path, outside: &Path, kind: Foreign) -> PathBuf {
         match kind {
             Foreign::UpperCaseDir => leftover(root, "ABCDEF0123456789").join("junk"),
