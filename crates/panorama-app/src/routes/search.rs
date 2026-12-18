@@ -1,5 +1,6 @@
+use crate::theme::Place;
+use crate::theme::space;
 use crate::{
-    alert_row::AlertRow,
     app::AppShell,
     app_state::{Account, AppState},
     args::Args,
@@ -9,6 +10,7 @@ use crate::{
     image_cache::ImageCache,
     router::Route,
     theme::Typography,
+    ui::empty_state::EmptyState,
 };
 use futures::StreamExt;
 use gpui::{
@@ -23,10 +25,10 @@ use panorama_core::{
 use std::{sync::Arc, time::Instant};
 
 /// Space above the field, level with the Addons title.
-const TOP: f32 = 56.0;
-const FIELD_PAD: f32 = 12.0;
+const TOP: f32 = space::px(crate::theme::layout::PAGE_TOP);
+const FIELD_PAD: f32 = space::px(space::MD);
 const STATUS: f32 = 16.0 + 20.0;
-const GRID_GAP: f32 = 32.0;
+const GRID_GAP: f32 = space::px(space::XXL);
 
 pub struct Search {
     shell: WeakEntity<AppShell>,
@@ -368,12 +370,13 @@ impl Render for Search {
         let size = Self::field_size(view.width);
         let field = div()
             .w_full()
+            // design-system: the focused field's thicker rule takes this pixel, so text holds still
             .pb(px(FIELD_PAD + if focused { 0.0 } else { 1.0 }))
             .border_b(px(if focused { 2.0 } else { 1.0 }))
             .border_color(if focused { theme.ink } else { theme.ink_muted })
             .flex()
             .items_center()
-            .gap(px(16.0))
+            .gap(space::LG)
             .child(
                 svg()
                     .path("search.svg")
@@ -392,6 +395,7 @@ impl Render for Search {
                     .map(|input| gpui::Styled::h(input, px(size * 1.2)))
                     .flex_1()
                     .p_0()
+                    // design-system: the search field's text scales with the window.
                     .text_size(px(size))
                     .weight(FontWeight::MEDIUM)
                     .line_height(relative(1.2))
@@ -411,20 +415,14 @@ impl Render for Search {
         } else {
             status.clone()
         };
-        let mut section = div()
-            .ml(px(col.left))
-            .w(px(col.width))
-            .pt(px(TOP))
-            .pb(px(112.0))
-            .child(field)
-            .child(
-                div()
-                    .mt(px(16.0))
-                    .h(px(20.0))
-                    .label()
-                    .text_color(theme.ink_muted)
-                    .child(line),
-            );
+        let mut section = div().in_column(col).page_ends().child(field).child(
+            div()
+                .mt(space::LG)
+                .h(px(20.0))
+                .label()
+                .text_color(theme.ink_muted)
+                .child(line),
+        );
         if let Some(message) = self.error.clone() {
             section = section.child(self.alert(message, "Try again", view, cx));
         } else if empty {
@@ -435,7 +433,7 @@ impl Render for Search {
                 cx,
             ));
         } else if self.loading && self.grid.films.is_empty() {
-            section = section.child(div().pt(px(96.0)).flex().justify_center().child(
+            section = section.child(div().pt(space::X4L).flex().justify_center().child(
                 crate::cascade_loader::render(
                     self.loading_since.elapsed().as_secs_f32(),
                     view.reduced,
@@ -512,11 +510,10 @@ impl Search {
         view: ViewSettings,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        AlertRow {
+        EmptyState {
             message,
             label,
             theme: view.theme,
-            width: view.width,
             focus: &self.retry,
             active: view.active,
             keyboard: view.keyboard,

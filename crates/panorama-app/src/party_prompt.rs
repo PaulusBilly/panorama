@@ -1,4 +1,6 @@
 //! The one question a watch party asks before an action would change it for someone.
+use crate::theme::Place;
+use crate::theme::space;
 use crate::{
     app::AppShell,
     button::Button,
@@ -280,9 +282,9 @@ impl Render for PartyPrompt {
         let panel = div()
             .relative()
             .w(px(width))
-            .px(px(28.0))
-            .pt(px(26.0))
-            .pb(px(22.0))
+            .px(space::XL)
+            .pt(space::XL)
+            .pb(space::XL)
             .flex()
             .flex_col()
             .bg(theme.surface)
@@ -299,18 +301,18 @@ impl Render for PartyPrompt {
             .child(div().title().child(self.wording.title.clone()))
             .child(
                 div()
-                    .mt(px(8.0))
+                    .mt(space::SM)
                     .label()
                     .text_color(theme.ink_muted)
                     .child(self.wording.body.clone()),
             )
             .child(
                 div()
-                    .mt(px(24.0))
+                    .mt(space::XL)
                     .flex()
                     .flex_wrap()
                     .justify_end()
-                    .gap(px(8.0))
+                    .gap(space::SM)
                     .child(
                         Button::glass("party-prompt-stay", self.wording.stay)
                             .compact()
@@ -361,7 +363,7 @@ impl Render for PartyPrompt {
                 div()
                     .relative()
                     .size_full()
-                    .pt(px(crate::titlebar::SAFE_TOP))
+                    .below_titlebar()
                     .flex()
                     .items_center()
                     .justify_center()

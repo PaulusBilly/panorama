@@ -1,5 +1,7 @@
 use super::*;
 use crate::playback::subtitle_render::{Appearance, bottom_inset};
+use crate::theme::space;
+use crate::ui;
 
 impl Controls<'_, '_> {
     pub(super) fn picker(
@@ -18,14 +20,15 @@ impl Controls<'_, '_> {
                 format!("{title}, {value}"),
                 Action::Expand(title),
                 false,
+                Hover::Glass,
             )
             .aria_expanded(open)
             .bg(t.glass)
             .w(px(172.))
             .justify_between()
-            .pl(px(20.))
-            .pr(px(16.))
-            .gap(px(12.))
+            .pl(space::LG)
+            .pr(space::LG)
+            .gap(space::MD)
             .child(div().min_w_0().truncate().child(value.to_owned()))
             .child(
                 gpui::svg()
@@ -45,16 +48,22 @@ impl Controls<'_, '_> {
                     .flex()
                     .flex_wrap()
                     .justify_end()
-                    .gap(px(6.))
-                    .py(px(12.))
+                    .gap(space::SM)
+                    .py(space::MD)
                     .children(choices.into_iter().map(|(label, action)| {
                         let selected = label == value;
-                        self.click(format!("{title}-{label}"), label.clone(), action, false)
-                            .aria_selected(selected)
-                            .px(px(14.))
-                            .bg(t.glass)
-                            .when(selected, |b| b.bg(t.ink).text_color(t.canvas))
-                            .child(label)
+                        self.click(
+                            format!("{title}-{label}"),
+                            label.clone(),
+                            action,
+                            false,
+                            if selected { Hover::Own } else { Hover::Glass },
+                        )
+                        .aria_selected(selected)
+                        .px(space::MD)
+                        .bg(t.glass)
+                        .when(selected, |b| b.bg(t.ink).text_color(t.canvas))
+                        .child(label)
                     })),
             );
         }
@@ -90,7 +99,7 @@ impl Controls<'_, '_> {
             }
             _ => "Panorama app data".into(),
         };
-        let mut buttons = div().flex().gap(px(8.));
+        let mut buttons = div().flex().gap(space::SM);
         if s.cache_root.is_some() {
             buttons = buttons.child(self.pill("reset", "Use default", Action::Reset, false));
         }
@@ -152,11 +161,11 @@ impl Controls<'_, '_> {
             &label(s.torrent_cache_gib),
             sizes(Action::TorrentCache),
         );
-        let note=div().mt(px(18.)).body().text_color(t.ink_muted).max_w(px(670.)).child(
+        let note=div().mt(space::LG).body().text_color(t.ink_muted).max_w(px(670.)).child(
             "Infinite leaves 1 GiB free on the drive. Changes apply to the next video. Existing files stay in place. If the drive is disconnected, Panorama uses app storage."
         );
         div()
-            .child(section("Downloads", t))
+            .child(section("Downloads"))
             .child(row(
                 view,
                 "Streaming mode",
@@ -170,12 +179,12 @@ impl Controls<'_, '_> {
                 "Faster profiles allow more peers and may use more bandwidth.",
                 self.options(profiles),
             ))
-            .child(section("Disk cache", t))
+            .child(section("Disk cache"))
             .child(row(view, "Cache location", path, buttons))
             .child(streams)
             .child(torrents)
             .child(note)
-            .child(section("Watch party", t))
+            .child(section("Watch party"))
             .child(self.torbox(torbox))
     }
 
@@ -207,14 +216,20 @@ impl Controls<'_, '_> {
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.))
-                .child(
+                .gap(space::SM)
+                .child({
+                    let focused =
+                        gpui::Focusable::focus_handle(input, self.cx).is_focused(self.window);
+                    // design-system: the key is 32 characters; the field fits it at body size.
                     div().w(px(240.)).child(
-                        gpui_component::input::Input::new(input)
-                            .content_type(gpui_component::input::InputContentType::Password)
-                            .mask_toggle(),
-                    ),
-                )
+                        ui::field::frame(focused, false).child(ui::field::input(
+                            gpui_component::input::Input::new(input)
+                                .content_type(gpui_component::input::InputContentType::Password)
+                                .mask_toggle()
+                                .aria_label("TorBox API key"),
+                        )),
+                    )
+                })
                 .child(save)
                 .child(cancel)
         } else if state.saved {
@@ -227,7 +242,7 @@ impl Controls<'_, '_> {
             div()
                 .flex()
                 .items_center()
-                .gap(px(12.))
+                .gap(space::MD)
                 .child(
                     div()
                         .body()
@@ -249,10 +264,9 @@ impl Controls<'_, '_> {
         updates: UpdatesRow,
     ) -> Div {
         let v = self.view;
-        let t = v.theme;
         let steps = &[1, 3, 5, 10, 15, 30, 60];
         let mut page = div()
-            .child(section("Seeking", t))
+            .child(section("Seeking"))
             .child(self.seconds("Arrow keys", "", c.seek_seconds, steps, |n| {
                 Action::Controls(controls::Controls {
                     seek_seconds: n,
@@ -267,7 +281,7 @@ impl Controls<'_, '_> {
                     })
                 }),
             )
-            .child(section("Player", t));
+            .child(section("Player"));
         for (title, detail, on, next) in [
             (
                 "Show clock",
@@ -314,7 +328,7 @@ impl Controls<'_, '_> {
             ));
         }
         page = page
-            .child(section("Episodes", t))
+            .child(section("Episodes"))
             .child(row(
                 v,
                 "Autoplay next episode",
@@ -341,7 +355,7 @@ impl Controls<'_, '_> {
                     })
                 },
             ))
-            .child(section("Desktop", t))
+            .child(section("Desktop"))
             .child(row(
                 v,
                 "Quit on close",
@@ -392,7 +406,7 @@ impl Controls<'_, '_> {
         } else {
             "Check for updates"
         };
-        page.child(section("Updates", t)).child(row(
+        page.child(section("Updates")).child(row(
             v,
             "Panorama",
             updates.detail,
@@ -416,7 +430,7 @@ impl Controls<'_, '_> {
             ("Black", Some([0, 0, 0])),
             ("Transparent", None),
         ];
-        let mut swatches = div().flex().items_center().gap(px(6.));
+        let mut swatches = div().flex().items_center().gap(space::SM);
         for (name, rgb) in colors {
             if rgb.is_none() && !transparent {
                 continue;
@@ -429,10 +443,14 @@ impl Controls<'_, '_> {
                     format!("{title}, {name}"),
                     Action::Subtitle(change(rgb)),
                     false,
+                    Hover::Own,
                 )
                 .aria_selected(selected)
                 .w(px(36.))
                 .when(selected, |b| b.border_2().border_color(t.ink))
+                .when(!selected, |b| {
+                    b.hover(|s| s.border_2().border_color(t.input_border))
+                })
                 .child(
                     div()
                         .flex()
@@ -461,7 +479,7 @@ impl Controls<'_, '_> {
             p.vertical_position as f32,
         );
         div()
-            .mt(px(24.))
+            .mt(space::XL)
             .relative()
             .overflow_hidden()
             .h(px(height))
@@ -485,9 +503,8 @@ impl Controls<'_, '_> {
     }
     pub(super) fn subtitles(&mut self, p: &SubtitlePreferences) -> Div {
         let v = self.view;
-        let t = v.theme;
         let langs = [None, Some(Lang::En), Some(Lang::Id)];
-        let mut page = div().child(section("Appearance", t));
+        let mut page = div().child(section("Appearance"));
         for (field, ids) in [
             (Field::FontSize, ["size-down", "size-up"]),
             (Field::VerticalPosition, ["position-down", "position-up"]),
@@ -554,7 +571,7 @@ impl Controls<'_, '_> {
                     Action::Subtitle(Sub::Ass),
                 ),
             ))
-            .child(section("Languages", t))
+            .child(section("Languages"))
             .child(row(
                 v,
                 "Default subtitles",

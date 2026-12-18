@@ -3,12 +3,13 @@ use super::{
     credits::{heading, rail},
     *,
 };
-use crate::assets::Weighted;
+use crate::theme::Place;
+use crate::theme::space;
 use crate::{
     button::Icon,
     hero, tab_strip,
     theme::{
-        Theme, Typography, caps, focus_ring,
+        Theme, Typography, focus_ring,
         scrim::{Edge, scrim},
     },
 };
@@ -16,7 +17,7 @@ use crate::{
     theme::{DURATION_STANDARD, EASE_EDITORIAL},
     transition::bezier,
 };
-use gpui::{Animation, AnimationExt, Div, FontWeight, div, prelude::*, px, relative, svg};
+use gpui::{Animation, AnimationExt, Div, div, prelude::*, px, relative, svg};
 use panorama_core::addons::{Episode, next_after, today};
 use std::{collections::HashSet, ops::Range};
 
@@ -26,7 +27,6 @@ const TAB_LIMIT: usize = 100;
 const CARD_RATIO: f32 = 0.74;
 /// How dark the shade under the words gets at the bottom edge.
 const SHADE: f32 = 0.7;
-const COPY_PAD: f32 = 16.0;
 /// Room for the copy at its longest, so every card's eyebrow sits at the same height.
 const COPY_HEIGHT: f32 = 120.0;
 
@@ -274,8 +274,8 @@ impl Film {
                 .flex()
                 .flex_col()
                 .child(match strip {
-                    Some(strip) => div().ml(px(col.left)).mb(px(16.0)).child(strip),
-                    None => heading("Episodes", theme).ml(px(col.left)).w(px(col.width)),
+                    Some(strip) => div().at_column(col).mb(space::LG).child(strip),
+                    None => heading("Episodes", theme).in_column(col),
                 })
                 .child({
                     let row = rail(
@@ -469,14 +469,7 @@ impl Film {
         // Along the card's bottom edge, as on a Continue card.
         let progress = resume.map(|point| {
             let share = (point.offset_secs / point.duration_secs).clamp(0.0, 1.0) as f32;
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .h(px(3.0))
-                .bg(theme.progress_track)
-                .child(div().h_full().w(relative(share)).bg(theme.progress_fill))
+            crate::ui::progress::card_edge(share)
         });
         div()
             .absolute()
@@ -485,36 +478,32 @@ impl Film {
             .top(px(top))
             .bottom_0()
             // Set like a Home card's caption: the note over the name, both in capitals.
-            .px(px(20.0))
-            .pt(px(COPY_PAD))
-            .pb(px(16.0))
+            .px(space::LG)
+            .pt(space::LG)
+            .pb(space::LG)
             .flex()
             .flex_col()
             .text_color(theme.ink)
             .child(
                 div()
-                    .text_size(px(14.0))
-                    .weight(FontWeight::NORMAL)
-                    .line_height(relative(1.15))
+                    .body()
                     .text_color(theme.ink.opacity(0.82))
                     .truncate()
-                    .child(caps(&eyebrow)),
+                    .child(eyebrow.clone()),
             )
             .child(
                 div()
-                    .text_size(px(22.0))
-                    .weight(FontWeight::MEDIUM)
-                    .line_height(relative(1.05))
-                    .mt(px(2.0))
+                    .title()
+                    .mt(space::XXS)
                     .truncate()
-                    .child(caps(&episode.title)),
+                    .child(crate::ui::film_title(&episode.title)),
             )
             .when_some(overview, |copy, overview| {
                 copy.child(
                     div()
                         .label()
                         .font_weight(gpui::FontWeight::NORMAL)
-                        .mt(px(6.0))
+                        .mt(space::SM)
                         .text_color(theme.ink.opacity(0.78))
                         .line_clamp(2)
                         .text_ellipsis()

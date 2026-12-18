@@ -1,3 +1,5 @@
+use gpui::{Rems, Styled, px, rems};
+
 /// Width of the navigation sidebar every route except the player reserves.
 pub const SIDEBAR_WIDTH: f32 = 80.0;
 /// Each margin's share of the window, as on MUBI: the page is one centred column.
@@ -29,6 +31,48 @@ impl Column {
         }
     }
 }
+
+/// Where a scrolling page's content starts below the window's top edge.
+pub const PAGE_TOP: Rems = rems(3.5);
+/// Room below a scrolling page's last row, so it never ends hard against the window edge.
+pub const PAGE_END: Rems = rems(7.0);
+
+/// Placement on the page's column: the layout counterpart of `space`, for values the window
+/// width decides rather than a step of the scale.
+pub trait Place: Styled + Sized {
+    /// Starts at the column's left edge and takes its width.
+    fn in_column(self, col: Column) -> Self {
+        self.ml(px(col.left)).w(px(col.width))
+    }
+
+    /// Starts at the column's left edge, as wide as its content.
+    fn at_column(self, col: Column) -> Self {
+        self.ml(px(col.left))
+    }
+
+    /// Cards side by side, the column's hairline apart.
+    fn card_gap(self) -> Self {
+        self.gap(px(GAP))
+    }
+
+    /// Clears the title bar's controls, for a layer that covers the whole window.
+    fn below_titlebar(self) -> Self {
+        self.pt(px(crate::titlebar::SAFE_TOP))
+    }
+
+    /// Room for the outer focus ring inside a clipping scroll area, given back outside it so
+    /// the layout doesn't move.
+    fn ring_room(self) -> Self {
+        self.py(px(super::RING_ROOM)).my(px(-super::RING_ROOM))
+    }
+
+    /// A scrolling page's top and bottom room.
+    fn page_ends(self) -> Self {
+        self.pt(PAGE_TOP).pb(PAGE_END)
+    }
+}
+
+impl<E: Styled> Place for E {}
 
 #[cfg(test)]
 mod tests {

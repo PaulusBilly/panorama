@@ -2,7 +2,6 @@
 pub mod a11y;
 pub mod account_menu;
 pub mod addons_screen;
-pub mod alert_row;
 pub mod app;
 pub mod app_menu;
 pub mod app_state;
@@ -56,6 +55,7 @@ pub mod titlebar;
 pub mod torbox_key;
 pub mod trailer_preview;
 pub mod transition;
+pub mod ui;
 pub mod update_dialog;
 pub mod updater;
 #[allow(unsafe_code)]

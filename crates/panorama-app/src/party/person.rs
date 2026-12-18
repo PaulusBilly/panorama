@@ -1,23 +1,22 @@
 //! One person in the party, drawn the same way in the lobby and in the player's panel.
 use super::{PartyView, RosterRow};
+use crate::theme::space;
 use crate::theme::{
-    Theme,
-    typography::{LABEL, TypeStyle},
+    Theme, Typography,
+    typography::{CAPTION, LABEL, TypeStyle},
 };
+use crate::ui;
 use gpui::{Animation, AnimationExt, AnyElement, Div, Transformation, div, prelude::*, px, svg};
 use panorama_core::party::{Aside, MemberState, Problem};
 use std::time::Duration;
 
 const ROW: f32 = 44.0;
-const SMALL: TypeStyle = TypeStyle {
-    size: 12.0,
-    ..LABEL
-};
+const SMALL: TypeStyle = CAPTION;
 
 /// What sits before a person's status word.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Marker {
-    /// Filled in the accent: ready or watching.
+    /// Filled in `positive`: ready or watching.
     On,
     /// Filled, muted: there and paused.
     Still,
@@ -106,8 +105,8 @@ pub fn row(row: &RosterRow, view: &PartyView, playing: bool, theme: Theme, reduc
         .flat_map(char::to_uppercase)
         .collect();
     let marker = match status.marker {
-        Marker::On => dot(theme.accent).into_any_element(),
-        Marker::Still => dot(theme.ink_muted).into_any_element(),
+        Marker::On => ui::status::dot(ui::status::Tone::Positive).into_any_element(),
+        Marker::Still => ui::status::dot(ui::status::Tone::Neutral).into_any_element(),
         Marker::Ring => div()
             .size(px(7.0))
             .rounded_full()
@@ -133,7 +132,7 @@ pub fn row(row: &RosterRow, view: &PartyView, playing: bool, theme: Theme, reduc
                 .min_w_0()
                 .flex()
                 .items_baseline()
-                .gap(px(6.0))
+                .gap(space::SM)
                 .child(div().min_w_0().truncate().child(member.name.clone()))
                 .when_some(role(row, view), |name, role| {
                     name.child(
@@ -166,10 +165,10 @@ pub fn row(row: &RosterRow, view: &PartyView, playing: bool, theme: Theme, reduc
         );
     div()
         .min_h(px(ROW))
-        .py(px(5.))
+        .py(space::XS)
         .flex()
         .items_center()
-        .gap(px(12.0))
+        .gap(space::MD)
         .child(
             div()
                 .size(px(30.0))
@@ -179,7 +178,7 @@ pub fn row(row: &RosterRow, view: &PartyView, playing: bool, theme: Theme, reduc
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(12.0))
+                .caption()
                 .child(initial),
         )
         .child(name)
@@ -189,7 +188,7 @@ pub fn row(row: &RosterRow, view: &PartyView, playing: bool, theme: Theme, reduc
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .gap(px(7.0))
+                .gap(space::SM)
                 .text_color(if status.alert {
                     theme.danger
                 } else if prominent {
@@ -208,10 +207,6 @@ pub fn row(row: &RosterRow, view: &PartyView, playing: bool, theme: Theme, reduc
                 )
                 .child(status.label),
         )
-}
-
-fn dot(color: gpui::Rgba) -> Div {
-    div().size(px(7.0)).rounded_full().bg(color)
 }
 
 pub fn spinner(id: u32, theme: Theme, reduced: bool) -> AnyElement {
@@ -250,7 +245,7 @@ pub fn outside(name: &str, theme: Theme) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(12.0))
+        .caption()
         .text_color(theme.ink.opacity(0.72))
         .child(initial)
 }

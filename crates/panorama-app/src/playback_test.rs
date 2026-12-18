@@ -1,6 +1,7 @@
 //! Settings' Test playback: a six-second generated clip in this install's real player, over the
 //! whole window because video is drawn beneath it. It is not a film: nothing reaches the
 //! history, the account, a party or the network, and the clip is deleted afterwards.
+use crate::theme::space;
 use crate::{
     app::AppShell,
     app_state::AppState,
@@ -326,9 +327,9 @@ impl Render for PlaybackTest {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(24.0))
-                    .px(px(32.0))
-                    .py(px(20.0))
+                    .gap(space::XL)
+                    .px(space::XXL)
+                    .py(space::LG)
                     .bg(theme.canvas)
                     .child(
                         div()
@@ -336,9 +337,8 @@ impl Render for PlaybackTest {
                             .child(div().heading().child("Test Playback"))
                             .child(
                                 div()
-                                    .mt(px(5.0))
+                                    .mt(space::XS)
                                     .body()
-                                    .text_size(px(14.0))
                                     .text_color(theme.ink_muted)
                                     .child(if picture {
                                         "You should see a moving pattern and hear a steady tone."

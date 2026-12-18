@@ -1,9 +1,11 @@
+use crate::theme::Place;
 mod sections;
 use super::*;
+use crate::theme::space;
 use crate::{
     home_layout::ViewSettings,
     tab_strip,
-    theme::{Theme, Typography, caps, focus_ring},
+    theme::{Theme, Typography, focus_ring},
 };
 use gpui::{Div, Render, Stateful, Window, div, px};
 
@@ -23,6 +25,7 @@ impl Controls<'_, '_> {
         label: impl Into<gpui::SharedString>,
         action: Action,
         disabled: bool,
+        hover: Hover,
     ) -> Stateful<Div> {
         let view = self.view;
         let enabled = !disabled && !self.disabled;
@@ -44,7 +47,11 @@ impl Controls<'_, '_> {
             .label()
             .when(enabled, |b| {
                 b.cursor_pointer()
-                    .hover(|s| s.opacity(0.8))
+                    .map(|b| match hover {
+                        Hover::Glass => b.hover(|s| s.bg(view.theme.glass_hover)),
+                        Hover::Wash => b.hover(|s| s.bg(view.theme.hover)),
+                        Hover::Own => b,
+                    })
                     .on_click(self.cx.listener(move |page, _, window, cx| match action {
                         Action::Updates => page.updates(window, cx),
                         action => page.act(action, cx),
@@ -70,8 +77,8 @@ impl Controls<'_, '_> {
         disabled: bool,
     ) -> Stateful<Div> {
         let t = self.view.theme;
-        self.click(id, label, action, disabled)
-            .px(px(16.))
+        self.click(id, label, action, disabled, Hover::Glass)
+            .px(space::LG)
             .bg(t.glass)
             .child(label)
     }
@@ -94,48 +101,30 @@ impl Controls<'_, '_> {
         on: bool,
         action: Action,
     ) -> Stateful<Div> {
-        let t = self.view.theme;
-        self.click(id, label, action, !enabled)
+        self.click(id, label, action, !enabled, Hover::Own)
             .role(gpui::Role::Switch)
             .aria_toggled(if on {
                 gpui::accesskit::Toggled::True
             } else {
                 gpui::accesskit::Toggled::False
             })
-            .w(px(50.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .w(px(46.))
-                    .h(px(26.))
-                    .px(px(4.))
-                    .rounded_full()
-                    .bg(if on { t.accent } else { t.glass_hover })
-                    .when(on, |track| track.justify_end())
-                    .child(div().size(px(18.)).rounded_full().bg(t.ink)),
-            )
+            .child(crate::ui::switch(on))
     }
 
     fn options(
         &mut self,
         items: impl IntoIterator<Item = (&'static str, &'static str, bool, Action)>,
     ) -> Div {
-        let t = self.view.theme;
-        div()
-            .flex()
-            .flex_none()
-            .rounded_full()
-            .p(px(3.))
-            .bg(t.surface_strong)
-            .children(items.into_iter().map(|(id, label, selected, action)| {
-                self.click(id, label, action, false)
-                    .aria_selected(selected)
-                    .px(px(14.))
-                    .text_color(if selected { t.canvas } else { t.ink_muted })
-                    .when(selected, |b| b.bg(t.ink))
-                    .child(label)
-            }))
+        crate::ui::segmented::track().children(items.into_iter().map(
+            |(id, label, selected, action)| {
+                crate::ui::segmented::segment(
+                    self.click(id, label, action, false, Hover::Own),
+                    selected,
+                )
+                .aria_selected(selected)
+                .child(label)
+            },
+        ))
     }
 
     fn subtitle(
@@ -153,6 +142,7 @@ impl Controls<'_, '_> {
                 field.action_label(dir > 0),
                 Action::Subtitle(Sub::Step(field, dir)),
                 disabled,
+                Hover::Wash,
             )
             .w(px(36.))
             .heading()
@@ -175,13 +165,8 @@ impl Controls<'_, '_> {
     }
 }
 
-fn section(title: &'static str, t: Theme) -> Div {
-    div()
-        .mt(px(32.))
-        .mb(px(12.))
-        .label()
-        .text_color(t.ink_muted)
-        .child(caps(title))
+fn section(title: &'static str) -> Div {
+    crate::ui::section_header::section(title, None).mb(space::MD)
 }
 
 /// Settings' Updates row: where this version stands.
@@ -209,46 +194,15 @@ impl UpdatesRow {
     }
 }
 
+/// A [`SettingRow`](crate::ui::SettingRow), stacked when the settings column is narrow.
 fn row(
     view: ViewSettings,
     title: &'static str,
     detail: impl Into<String>,
     control: impl IntoElement,
 ) -> Div {
-    let detail = detail.into();
-    let narrow = view.column().width < 560. && !detail.is_empty();
-    div()
-        .flex()
-        .when(narrow, |row| row.flex_col())
-        .when(!narrow, |row| row.items_center())
-        .justify_between()
-        .gap(px(if narrow { 12. } else { 24. }))
-        .py(px(18.))
-        .border_b_1()
-        .border_color(view.theme.rule)
-        .child(
-            div()
-                .min_w_0()
-                .child(div().heading().child(title))
-                .when(!detail.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .mt(px(5.))
-                            .body()
-                            .text_size(px(14.))
-                            .text_color(view.theme.ink_muted)
-                            .child(detail),
-                    )
-                }),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(10.))
-                .child(control),
-        )
+    let stacked = view.column().width < 560.;
+    div().child(crate::ui::SettingRow::new(title, detail.into(), control).stacked(stacked))
 }
 
 /// What the built-in player last reported, for Diagnostics.
@@ -468,20 +422,18 @@ impl Render for Page {
             );
         }
         let mut page = div()
-            .ml(px(col.left))
-            .w(px(col.width))
-            .pt(px(56.))
-            .pb(px(96.))
+            .in_column(col)
+            .page_ends()
             .text_color(theme.ink)
             .child(
                 div()
                     .id("settings-title")
                     .role(gpui::Role::Heading)
                     .aria_label("Settings")
-                    .display(view.width)
-                    .child(caps("Settings")),
+                    .title()
+                    .child("Settings"),
             )
-            .child(div().mt(px(30.)).child(tab_strip::strip(
+            .child(div().mt(space::XXL).child(tab_strip::strip(
                 "settings-tabs",
                 "Settings",
                 col.width,
@@ -495,7 +447,7 @@ impl Render for Page {
                 div()
                     .id("settings-error")
                     .role(gpui::Role::Alert)
-                    .mt(px(20.))
+                    .mt(space::LG)
                     .text_color(theme.danger)
                     .child(error),
             );
@@ -541,7 +493,7 @@ impl Render for Page {
         let settings = &self.settings;
         if !self.ready {
             if self.error.is_none() {
-                page = page.child(div().mt(px(24.)).body().child("Loading settings…"));
+                page = page.child(div().mt(space::XL).body().child("Loading settings…"));
             }
         } else {
             if capture_end {
@@ -596,9 +548,8 @@ impl Render for Page {
                             .track_scroll(&self.scroll)
                             .child(
                                 div()
-                                    .ml(px(col.left))
-                                    .w(px(col.width))
-                                    .pb(px(96.))
+                                    .in_column(col)
+                                    .pb(crate::theme::layout::PAGE_END)
                                     .text_color(theme.ink)
                                     .child(content),
                             ),
@@ -625,7 +576,6 @@ impl Controls<'_, '_> {
         performance: Option<&performance::View>,
     ) -> Div {
         let view = self.view;
-        let theme = view.theme;
         let output = player.output.video;
         let hint = match output {
             Video::Auto => "Panorama adapts HDR films to your display.",
@@ -688,7 +638,7 @@ impl Controls<'_, '_> {
             }),
         );
         let mut page = div()
-            .child(section("Video", theme))
+            .child(section("Video"))
             .child(row(
                 view,
                 "Performance",
@@ -702,7 +652,7 @@ impl Controls<'_, '_> {
                 hardware,
             ))
             .child(row(view, "Video output", hint, self.options(modes)))
-            .child(section("Audio", theme))
+            .child(section("Audio"))
             .child(primary);
         if d.primary != Audio::Auto {
             let label = |a: Audio| if a == Audio::Auto { "None" } else { a.label() };
@@ -741,7 +691,7 @@ impl Controls<'_, '_> {
         };
         let config = div()
             .flex()
-            .gap(px(8.))
+            .gap(space::SM)
             .child(self.pill("mpv-reset", "Reset", Action::Device(reset), d == reset))
             .child(self.pill("mpv-import", "Import", Action::Import, false));
         let ahead = self.seconds(
@@ -772,14 +722,14 @@ impl Controls<'_, '_> {
             "Choose a layout your speakers support.",
             self.options(channels),
         ))
-        .child(section("Player", theme))
+        .child(section("Player"))
         .child(row(
             view,
             "External player",
             "Keep Panorama open while watching in VLC. Watch parties always use Panorama.",
             players,
         ))
-        .child(section("Advanced · mpv", theme))
+        .child(section("Advanced · mpv"))
         .child(row(
             view,
             "Custom mpv config",
@@ -803,7 +753,6 @@ impl Controls<'_, '_> {
         copied: bool,
     ) -> Div {
         let view = self.view;
-        let theme = view.theme;
         let (detail, label) = match speed {
             Speed::Idle => (
                 "Downloads 10 MB from Cloudflare. Your streaming provider may be slower."
@@ -870,12 +819,12 @@ impl Controls<'_, '_> {
         let report = report.map(|report| self.report(report, copied));
         let problems = connection_problems(&panorama_core::stremio::recent_problems());
         let mut page = div()
-            .child(section("Connection", theme))
+            .child(section("Connection"))
             .child(row(view, "Download speed", detail, test))
             .children(problems.into_iter().map(|(title, detail, value)| {
                 row(view, title, detail, div().body().child(value))
             }))
-            .child(section("Playback", theme))
+            .child(section("Playback"))
             .child(row(
                 view,
                 "Test playback",
@@ -923,12 +872,12 @@ impl Controls<'_, '_> {
                 div().body().child(dropped_text(played.dropped)),
             ))
             .when_some(performance, |page, performance| {
-                page.child(section("This computer", theme))
+                page.child(section("This computer"))
                     .children(facts(performance).map(|(title, detail, value)| {
                         row(view, title, detail, div().body().child(value))
                     }))
             })
-            .child(section("Panorama memory", theme))
+            .child(section("Panorama memory"))
             .child(row(
                 view,
                 "RAM",
@@ -936,7 +885,7 @@ impl Controls<'_, '_> {
                 div().body().child(memory_text(memory.ram_bytes)),
             ))
             .child(row(view, "GPU memory", help, div().body().child(gpu)))
-            .child(section("Troubleshooting", theme))
+            .child(section("Troubleshooting"))
             .child(row(
                 view,
                 "Playback report",
@@ -984,8 +933,8 @@ impl Controls<'_, '_> {
         let close = self.pill("close-report", "Close", Action::Close, false);
         let sections = report.sections.iter().enumerate().map(|(index, section)| {
             div()
-                .when(index > 0, |group| group.mt(px(20.)))
-                .child(div().label().mb(px(6.)).child(section.title.clone()))
+                .when(index > 0, |group| group.mt(space::LG))
+                .child(div().label().mb(space::SM).child(section.title.clone()))
                 .children(preview_rows(&section.rows, narrow, theme))
         });
         let preview = preview_box("report-preview", "Playback report", theme)
@@ -993,7 +942,7 @@ impl Controls<'_, '_> {
             .when(report.sections.len() < 2, |preview| {
                 preview.child(
                     div()
-                        .mt(px(20.))
+                        .mt(space::LG)
                         .text_color(theme.ink_muted)
                         .child("No plays yet. Play a film or the test clip, then refresh."),
                 )
@@ -1039,7 +988,7 @@ impl Controls<'_, '_> {
             );
             let cancel = self.pill("close-error-sample", "Cancel", Action::CloseSample, false);
             let preview = preview_box("error-sample", "Sample error report", theme)
-                .child(div().label().mb(px(6.)).child("Sample error report"))
+                .child(div().label().mb(space::SM).child("Sample error report"))
                 .children(preview_rows(rows, narrow, theme));
             preview_footer(
                 preview,
@@ -1049,7 +998,7 @@ impl Controls<'_, '_> {
             )
         });
         div()
-            .child(section("Error reporting", theme))
+            .child(section("Error reporting"))
             .child(row(
                 view,
                 "Send error reports",
@@ -1078,8 +1027,8 @@ fn preview_rows(
     rows.iter().map(move |(label, value)| {
         div()
             .flex()
-            .gap(px(16.))
-            .py(px(3.))
+            .gap(space::LG)
+            .py(space::XS)
             .child(
                 div()
                     .flex_none()
@@ -1096,14 +1045,13 @@ fn preview_box(id: &'static str, label: &'static str, theme: Theme) -> Stateful<
         .id(id)
         .role(gpui::Role::Document)
         .aria_label(label)
-        .mt(px(18.))
+        .mt(space::LG)
         .max_h(px(360.))
         .overflow_y_scroll()
         .border_1()
         .border_color(theme.rule)
-        .p(px(16.))
+        .p(space::LG)
         .body()
-        .text_size(px(14.))
 }
 
 /// A preview over its note and buttons.
@@ -1116,7 +1064,7 @@ fn preview_footer(
     div()
         .border_b_1()
         .border_color(theme.rule)
-        .pb(px(18.))
+        .pb(space::LG)
         .child(preview)
         .child(
             div()
@@ -1124,18 +1072,28 @@ fn preview_footer(
                 .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(px(12.))
-                .mt(px(12.))
+                .gap(space::MD)
+                .mt(space::MD)
                 .child(
                     div()
                         .max_w_full()
                         .body()
-                        .text_size(px(14.))
                         .text_color(theme.ink_muted)
                         .child(note),
                 )
-                .child(div().flex().gap(px(10.)).children(buttons)),
+                .child(div().flex().gap(space::SM).children(buttons)),
         )
+}
+
+/// A pressable's hover, by the surface it sits on. GPUI allows one hover style per element, so a
+/// control that styles its own (`Own`) gets none from [`Controls::click`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hover {
+    /// A glass pill goes one step up, to `glass_hover`.
+    Glass,
+    /// A control on a filled track takes the `hover` wash.
+    Wash,
+    Own,
 }
 
 #[cfg(test)]

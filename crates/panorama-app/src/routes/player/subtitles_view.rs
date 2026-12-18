@@ -3,14 +3,15 @@ use super::{
     Player,
     content::{Content, Section},
     panel_view::caption,
-    panel_widgets::{color, note},
+    panel_widgets::{INSET, color, note},
     subtitles::Tab,
 };
 use crate::assets::Weighted;
+use crate::theme::space;
 use crate::{
     playback::{subtitle_prefs::Field, subtitle_render::Appearance},
     theme::{
-        Theme,
+        Theme, Typography,
         motion::{DURATION_STANDARD, EASE_EDITORIAL},
     },
 };
@@ -18,7 +19,6 @@ use gpui::{AnyElement, Div, FontWeight, Window, div, prelude::*, px, relative};
 use std::time::Instant;
 
 /// `p-2` around the page.
-const PAGE_PAD: f32 = 8.0;
 /// How far a page slides per tab it travels.
 const TAB_SLIDE: f32 = 16.0;
 
@@ -46,13 +46,17 @@ pub(crate) fn styled_cue(text: &str, look: &Appearance) -> Div {
             );
         }
     }
+    // The subtitle box's padding is the user's preference, not a step.
+    let (pad_x, pad_y) = (px(look.padding_x), px(look.padding_y));
     div()
         .max_w_full()
-        .px(px(look.padding_x))
-        .py(px(look.padding_y))
+        .px(pad_x)
+        .py(pad_y)
+        // design-system: the subtitle box radius is the user's preference
         .rounded(px(look.radius))
         .bg(with_alpha(look.box_color, look.background_alpha))
         .text_color(with_alpha(look.text.0, look.text.1))
+        // design-system: the viewer's own subtitle size.
         .text_size(px(look.font_px))
         .weight(FontWeight(look.weight))
         .line_height(relative(look.line_height))
@@ -89,8 +93,8 @@ impl Player {
         if let Some(text) = note {
             list.push(
                 caption(&text.text, theme, false)
-                    .px(px(20.0))
-                    .py(px(12.0))
+                    .px(INSET)
+                    .py(space::MD)
                     .into_any_element(),
             );
         }
@@ -110,10 +114,10 @@ impl Player {
         let mut body = div()
             .flex()
             .flex_col()
-            .gap(px(16.0))
-            .px(px(20.0))
-            .pb(px(8.0))
-            .pt(px(4.0));
+            .gap(space::LG)
+            .px(INSET)
+            .pb(space::SM)
+            .pt(space::XS);
         if let Some(limitation) = limitation {
             body = body.child(note(limitation.message(), theme, 0.7));
         }
@@ -163,12 +167,11 @@ impl Player {
                 .relative()
                 .flex_1()
                 .min_h(px(40.0))
-                .px(px(4.0))
+                .px(space::XS)
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(14.0))
-                .line_height(relative(1.43))
+                .body()
                 .cursor_pointer()
                 .when(!active, |item| {
                     item.text_color(ink.opacity(0.55))
@@ -205,8 +208,8 @@ impl Player {
             .relative()
             .flex_shrink_0()
             .flex()
-            .mx(px(20.0))
-            .mb(px(12.0))
+            .mx(INSET)
+            .mb(space::MD)
             .child(rule)
             .children(items)
             .child(indicator)
@@ -241,7 +244,7 @@ impl Player {
             .min_h_0()
             .flex()
             .flex_col()
-            .px(px(0.0))
+            .px_0()
             .child(self.tab_row(at, theme, keyboard, window, cx))
             .child(
                 div()
@@ -250,7 +253,7 @@ impl Player {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&scroll)
-                    .pb(px(PAGE_PAD))
+                    .pb(space::SM)
                     .children(body.into_iter().map(|item| {
                         div()
                             .relative()

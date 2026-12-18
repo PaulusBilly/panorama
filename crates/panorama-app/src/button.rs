@@ -1,4 +1,4 @@
-use crate::theme::{Theme, focus_ring, typography::BUTTON};
+use crate::theme::{Theme, focus_ring, typography::LABEL};
 use gpui::{
     Animation, AnimationExt, App, ClickEvent, ElementId, FocusHandle, IntoElement, RenderOnce,
     SharedString, Transformation, Window, div, prelude::*, px, svg,
@@ -75,35 +75,6 @@ enum Face {
     Round(Icon),
 }
 
-/// "Start over" -> "Start Over", "Leave and play" -> "Leave and Play". GPUI has no
-/// text-transform, so it is applied to the string. Short joining words stay lower case unless
-/// they open or close the label.
-pub fn title_case(text: &str) -> SharedString {
-    const MINOR: [&str; 12] = [
-        "a", "an", "and", "as", "at", "for", "in", "of", "on", "or", "the", "to",
-    ];
-    let words: Vec<&str> = text.split(' ').collect();
-    let last = words.len().saturating_sub(1);
-    words
-        .iter()
-        .enumerate()
-        .map(|(at, word)| {
-            // "Sign in to watch" keeps the verb's own "In".
-            let particle =
-                at > 0 && matches!(words[at - 1].to_lowercase().as_str(), "sign" | "log");
-            if at != 0 && at != last && !particle && MINOR.contains(word) {
-                return (*word).to_owned();
-            }
-            let mut chars = word.chars();
-            chars.next().map_or_else(String::new, |first| {
-                first.to_uppercase().chain(chars).collect()
-            })
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-        .into()
-}
-
 type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// One pill or round control. Construction requires a label; the round variant takes it as the
@@ -148,7 +119,7 @@ impl Button {
             on_click: None,
         }
     }
-    /// An accent pill. Pass the label in sentence case; it is shown in title case.
+    /// An accent pill: the one main action on a view. Labels are sentence case, shown as given.
     pub fn primary(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self::new(id, Variant::Primary, Face::Label { leading: None }, label)
     }
@@ -284,31 +255,22 @@ impl RenderOnce for Button {
             Face::Round(icon) => button
                 .w(px(height))
                 .child(spinner.unwrap_or_else(|| glyph(icon.path(), icon_size).into_any_element())),
-            Face::Label { leading } => BUTTON
+            Face::Label { leading } => LABEL
                 .apply(button)
+                // design-system: padding in proportion to the button's height, 44 or 36
                 .px(px(if regular { 26.0 } else { 20.0 }))
-                .gap(px(if regular { 8.0 } else { 6.0 }))
+                .gap(if regular {
+                    crate::theme::space::SM
+                } else {
+                    crate::theme::space::XS
+                })
                 .children(spinner.or_else(|| {
                     leading.map(|icon| glyph(icon.path(), icon_size).into_any_element())
                 }))
                 .when_some(self.progress, |button, fraction| {
-                    button.child(
-                        div()
-                            .w(px(64.0))
-                            .h(px(4.0))
-                            .rounded_full()
-                            .overflow_hidden()
-                            .bg(theme.progress_track)
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(px((64.0 * fraction).max(4.0)))
-                                    .rounded_full()
-                                    .bg(theme.progress_fill),
-                            ),
-                    )
+                    button.child(crate::ui::progress::inline(fraction).w(px(64.0)))
                 })
-                .child(title_case(&self.label)),
+                .child(self.label.clone()),
         };
         if let Some(on_click) = self.on_click.filter(|_| enabled) {
             button = button.on_click(move |event, window, cx| on_click(event, window, cx));
@@ -356,19 +318,5 @@ mod tests {
                 "{icon:?}"
             );
         }
-    }
-    #[test]
-    fn labels_are_shown_in_title_case() {
-        assert_eq!(title_case("Load more").as_ref(), "Load More");
-        assert_eq!(title_case("Reload Panorama").as_ref(), "Reload Panorama");
-        assert_eq!(title_case("Leave and play").as_ref(), "Leave and Play");
-        assert_eq!(
-            title_case("Play for everyone").as_ref(),
-            "Play for Everyone"
-        );
-        assert_eq!(title_case("Stay in party").as_ref(), "Stay in Party");
-        assert_eq!(title_case("Sign in").as_ref(), "Sign In");
-        assert_eq!(title_case("Go to").as_ref(), "Go To");
-        assert_eq!(title_case("Sign in to watch").as_ref(), "Sign In to Watch");
     }
 }

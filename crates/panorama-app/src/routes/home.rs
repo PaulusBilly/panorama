@@ -356,6 +356,9 @@ impl GridHost for Home {
     ) {
         self.step_card(index, forward, window, cx);
     }
+    fn previews_blocked(&self) -> bool {
+        self.switcher.open
+    }
     fn hover_card(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
         crate::prefetch::hovered(&self.state, &self.grid.films, index, window, cx);
     }

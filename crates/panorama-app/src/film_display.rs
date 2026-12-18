@@ -97,9 +97,6 @@ pub fn sources_problem(groups: &[StreamGroup], failed: bool) -> Option<String> {
     Some(trouble_text(problem, addon.as_deref()))
 }
 
-/// Quality badge height; the film page's clock matches it.
-pub const BADGE: f32 = 18.0;
-
 /// Optional video and audio badges extracted from a playable source.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Quality {
@@ -109,27 +106,12 @@ pub struct Quality {
     pub surround: bool,
 }
 impl Quality {
-    /// The outlined badges, `4K` then `5.1`, as the film page and the hover ticket draw them.
-    pub fn badges(self, color: gpui::Rgba) -> impl Iterator<Item = gpui::Div> {
-        use crate::assets::Weighted;
-        use gpui::{FontWeight, div, prelude::*, px, relative};
+    /// The badges, `4K` then `5.1`, as the film page and the hover ticket draw them.
+    pub fn badges(self) -> impl Iterator<Item = gpui::Div> {
         self.video
             .into_iter()
             .chain(self.surround.then_some("5.1"))
-            .map(move |badge| {
-                div()
-                    .h(px(BADGE))
-                    .flex()
-                    .items_center()
-                    .border_1()
-                    .border_color(color)
-                    .px(px(6.0))
-                    .text_size(px(11.0))
-                    .weight(FontWeight::MEDIUM)
-                    .line_height(relative(1.0))
-                    .text_color(color)
-                    .child(badge)
-            })
+            .map(crate::ui::badge::badge)
     }
     /// Parse bounded addon display names, titles and behavior-hint values.
     pub fn parse(text: &str) -> Self {

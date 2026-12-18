@@ -1,12 +1,14 @@
 use super::*;
+use crate::theme::Place;
+use crate::theme::space;
 use crate::{
     film_card,
     film_display::{self, Quality},
     hero,
     theme::{
-        DURATION_STANDARD, EASE_EDITORIAL, Typography, caps,
+        DURATION_STANDARD, EASE_EDITORIAL, Typography,
         scrim::{Edge, scrim},
-        typography::{BODY, CREDIT_PLACE, LABEL},
+        typography::{BODY, LABEL, PROSE},
     },
     titlebar::SAFE_TOP,
     transition::bezier,
@@ -14,10 +16,9 @@ use crate::{
 use gpui::{Div, Render, div, img, point, prelude::*, px, relative, svg};
 
 /// Space above and below the genre line, so it sits centred between origin and quality.
-const GENRE_GAP: f32 = 12.0;
+const GENRE_GAP: gpui::Rems = space::MD;
 /// Windows wider than this split the synopsis into its own column, as MUBI does.
 const SPLIT_MIN: f32 = 960.0;
-const SPLIT_GAP: f32 = 64.0;
 use crate::hero::FILM_LOGO;
 use std::time::Duration;
 /// Width of the left column when the synopsis is split out.
@@ -30,7 +31,7 @@ const SYNOPSIS_WIDTH: f32 = 620.0;
 const REVEAL_LIMIT: Duration = Duration::from_secs(4);
 /// A text title wraps here. On wide windows it has its own row, so it never moves the synopsis.
 const TITLE_WIDTH: f32 = 560.0;
-use film_display::BADGE;
+use crate::ui::badge::HEIGHT as BADGE;
 /// The clock glyph's disc is 20 of the icon's 24 units, so the icon is drawn this much larger.
 const CLOCK_INSET: f32 = 24.0 / 20.0;
 
@@ -60,10 +61,10 @@ impl Film {
             );
         } else if logo.is_none() || logo.as_ref().is_some_and(|(_, failed)| *failed) {
             title = title.child(
-                hero::title_style(view.width)
+                crate::theme::typography::display(view.width)
                     .apply(div())
                     .line_clamp(3)
-                    .child(caps(&meta.name)),
+                    .child(crate::ui::film_title(&meta.name)),
             );
         }
         let quality = self
@@ -93,9 +94,8 @@ impl Film {
             .child(hero::byline(meta))
             .when(!meta.genres.is_empty(), |column| {
                 column.child(
-                    CREDIT_PLACE
-                        .apply(div())
-                        .mt(px(GENRE_GAP))
+                    BODY.apply(div())
+                        .mt(GENRE_GAP)
                         .text_color(theme.ink_muted)
                         .child(meta.genres.join(", ")),
                 )
@@ -105,15 +105,15 @@ impl Film {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_x(px(8.0))
-            .gap_y(px(8.0))
+            .gap_x(space::SM)
+            .gap_y(space::SM)
             .text_color(theme.ink_muted)
             .font_features(gpui::FontFeatures(Arc::new(vec![
                 ("tnum".into(), 1),
                 ("kern".into(), 1),
             ])));
         let mut any = false;
-        for badge in quality.badges(theme.ink_muted) {
+        for badge in quality.badges() {
             any = true;
             facts = facts.child(badge);
         }
@@ -123,7 +123,7 @@ impl Film {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(5.0))
+                    .gap(space::XS)
                     .child(
                         svg()
                             .path("clock-filled.svg")
@@ -135,20 +135,16 @@ impl Film {
         }
         // The row holds its height for quality badges, so late sources never move the title.
         if any || self.sources_loading {
-            column = column.child(facts.min_h(px(BADGE)).mt(px(GENRE_GAP)));
+            column = column.child(facts.min_h(px(BADGE)).mt(GENRE_GAP));
         }
-        let synopsis = BODY
-            .apply(div())
-            .text_size(px(15.0))
-            .text_color(theme.ink)
-            .child(
-                meta.description
-                    .clone()
-                    .filter(|text| !text.trim().is_empty())
-                    .unwrap_or_else(|| "No synopsis is available for this film.".into()),
-            );
+        let synopsis = PROSE.apply(div()).text_color(theme.ink).child(
+            meta.description
+                .clone()
+                .filter(|text| !text.trim().is_empty())
+                .unwrap_or_else(|| "No synopsis is available for this film.".into()),
+        );
         if !split {
-            column = column.child(synopsis.mt(px(20.0)));
+            column = column.child(synopsis.mt(space::LG));
             return self.finish_column(column, view, cx);
         }
         let column = self.finish_column(column, view, cx);
@@ -157,7 +153,7 @@ impl Film {
                 .w_full()
                 .flex()
                 .items_end()
-                .gap(px(SPLIT_GAP))
+                .gap(space::X4L)
                 .child(column.flex_none().w(px(info_width(view))))
                 .child(synopsis.flex_1().max_w(px(SYNOPSIS_WIDTH))),
         )
@@ -169,14 +165,14 @@ impl Film {
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = view.theme;
-        column = column.child(self.actions(view, cx).mt(px(28.0)));
+        column = column.child(self.actions(view, cx).mt(space::XL));
         if self.watchlist_error {
             column = column.child(
                 LABEL
                     .apply(div())
                     .id("film-watchlist-error")
                     .role(gpui::Role::Alert)
-                    .mt(px(12.0))
+                    .mt(space::MD)
                     .text_color(theme.danger)
                     .child("Could not update your Watchlist. Try again."),
             );
@@ -327,9 +323,9 @@ impl Render for Film {
         let metadata = self.metadata.clone();
         let mut content = div()
             .relative()
-            .w(px(col.width))
-            .ml(px(col.left))
+            .in_column(col)
             .min_h(px(view.height))
+            // design-system: level with the hero's title on Home, below the title bar
             .pt(px(SAFE_TOP + 72.0))
             // The actions sit level with the avatar, as the back button sits level with the logo.
             .pb(px(crate::sidebar::AVATAR_INSET))
@@ -342,12 +338,12 @@ impl Render for Film {
                     .w_full()
                     .max_w(px(520.0))
                     .bg(theme.surface)
-                    .px(px(24.0))
-                    .py(px(20.0))
+                    .px(space::XL)
+                    .py(space::LG)
                     .flex()
                     .flex_col()
                     .items_start()
-                    .gap(px(16.0))
+                    .gap(space::LG)
                     .child(
                         div()
                             .id("film-details-error")

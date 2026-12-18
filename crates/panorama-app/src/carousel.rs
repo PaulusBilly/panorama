@@ -348,19 +348,14 @@ pub fn controls<V: 'static>(
                     .id((id, usize::from(forward)))
                     .w(px(ARROW.0))
                     .h(px(ARROW.1))
-                    .rounded_full()
-                    // GPUI cannot blur what is behind an element, so the pill is a dark frost with
-                    // a light rim: it holds against a white portrait and a black one.
-                    .bg(theme.arrow)
-                    .border_1()
-                    .border_color(theme.arrow_rim)
+                    .map(crate::ui::arrow::frost)
                     .flex()
                     .items_center()
                     .justify_center()
                     // A fading-out arrow lets the pointer through to the cards beneath.
                     .when(shown, |pill| {
                         pill.occlude()
-                            .hover(|style| style.bg(theme.arrow_hover))
+                            .hover(crate::ui::arrow::frost_hover)
                             .cursor_pointer()
                             .role(gpui::Role::Button)
                             .aria_label(if forward {

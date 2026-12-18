@@ -1,3 +1,5 @@
+use crate::theme::Place;
+use crate::theme::space;
 use crate::{
     carousel::Carousel,
     continue_watching::ContinueCard,
@@ -8,7 +10,7 @@ use crate::{
     image_cache::ImageCache,
     routes::home::Home,
     services::Services,
-    theme::{caps, focus_ring, typography::SECTION},
+    theme::{focus_ring, typography::HEADING},
     zoom::CardArt,
 };
 use gpui::{
@@ -17,9 +19,7 @@ use gpui::{
 };
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
-const HEADING_GAP: f32 = 14.0;
-/// Room around the cards inside the scroll area, which clips, for the outer focus ring.
-const RING: f32 = 4.0;
+const HEADING_GAP: f32 = space::px(space::LG);
 
 /// The main grid's tile, so both sit on the same columns.
 pub fn card_size(view: ViewSettings) -> (f32, f32) {
@@ -63,7 +63,7 @@ impl ContinueRow {
     }
 
     pub fn height(view: ViewSettings) -> f32 {
-        SECTION.size * SECTION.line_height + HEADING_GAP + card_size(view).1
+        HEADING.size * HEADING.line_height + HEADING_GAP + card_size(view).1
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -86,8 +86,8 @@ impl ContinueRow {
         let mut row = div()
             .id("continue-cards")
             .flex()
-            .gap(px(col.gap))
-            .py(px(RING))
+            .card_gap()
+            .ring_room()
             .w(px(view.width))
             .overflow_x_scroll()
             // Only sideways gestures move the row, so scrolling down over it moves the page.
@@ -130,26 +130,23 @@ impl ContinueRow {
             .flex()
             .flex_col()
             .child(
-                SECTION
+                HEADING
                     .apply(div())
-                    .ml(px(col.left))
-                    .mb(px(HEADING_GAP - RING))
+                    .at_column(col)
+                    .mb(px(HEADING_GAP))
                     .text_color(theme.ink)
-                    .child(caps("Continue")),
+                    .child("Continue"),
             )
-            .child(
-                crate::carousel::controls(
-                    "continue-arrow",
-                    row,
-                    &self.rail,
-                    view.column(),
-                    view,
-                    None,
-                    |home: &mut Home| &mut home.row.rail,
-                    cx,
-                )
-                .mb(px(-RING)),
-            )
+            .child(crate::carousel::controls(
+                "continue-arrow",
+                row,
+                &self.rail,
+                view.column(),
+                view,
+                None,
+                |home: &mut Home| &mut home.row.rail,
+                cx,
+            ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -260,21 +257,7 @@ impl ContinueRow {
             .child(caption(&card.film, note.as_deref(), 1.0, theme).opacity(
                 crate::zoom::caption_opacity(self.quiet.as_ref(), &card.film.id),
             ))
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(3.0))
-                    .bg(theme.progress_track)
-                    .child(
-                        div()
-                            .h_full()
-                            .w(relative(card.progress))
-                            .bg(theme.progress_fill),
-                    ),
-            )
+            .child(crate::ui::progress::card_edge(card.progress))
             .child(
                 div()
                     .absolute()

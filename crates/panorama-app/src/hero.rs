@@ -1,3 +1,4 @@
+use crate::theme::space;
 use crate::{
     button::{Button, Icon, Size},
     film_card::fade_in,
@@ -6,9 +7,9 @@ use crate::{
     image_cache::CachedImage,
     routes::home::{Home, lineup::Featured},
     theme::{
-        Column, Theme, caps,
+        Column, Theme,
         scrim::{Edge, scrim},
-        typography::{CREDIT_LEAD, CREDIT_NAME, CREDIT_PLACE, DISPLAY, TypeStyle},
+        typography::{BODY, SUBHEADING, TypeStyle},
     },
 };
 use gpui::{
@@ -18,13 +19,14 @@ use gpui::{
 use std::sync::Arc;
 
 const TOP: f32 = 72.0;
-const ORIGINAL_GAP: f32 = 6.0;
-const CREDITS_GAP: f32 = 16.0;
+const ORIGINAL_GAP: f32 = space::px(space::SM);
+const CREDITS_GAP: f32 = space::px(space::LG);
 /// The credits' gap under a foreign title, which belongs with them more than the title does.
-const CREDITS_GAP_AFTER_ORIGINAL: f32 = 8.0;
-const PLACE_GAP: f32 = 2.0;
-const ACTIONS_GAP: f32 = 28.0;
-pub const ROW_GAP: f32 = 56.0;
+const CREDITS_GAP_AFTER_ORIGINAL: f32 = space::px(space::SM);
+const PLACE_GAP: f32 = space::px(space::XXS);
+const ACTIONS_GAP: f32 = space::px(space::XL);
+/// The band between the hero and the first row.
+pub const ROW_GAP: f32 = space::px(space::X3L);
 /// How fast a hero's image scrolls against the page: half, so it falls behind the words.
 const PARALLAX: f32 = 0.5;
 
@@ -45,8 +47,6 @@ const HERO_SHARE: f32 = 0.72;
 /// The film page has more room than the home hero, so its logo cap is larger.
 pub const FILM_LOGO: (f32, f32) = (370.0, 112.0);
 pub const LOGO: (f32, f32) = (200.0, 80.0);
-/// Largest text title; the logo cap keeps image titles to the same weight on the page.
-const TITLE_MAX: f32 = 44.0;
 
 pub struct HeroFocus {
     pub primary: FocusHandle,
@@ -83,14 +83,6 @@ pub struct HeroState {
     pub saving: bool,
 }
 
-/// Display type scaled down on narrow windows, where large titles crowd the column.
-pub fn title_style(width: f32) -> TypeStyle {
-    TypeStyle {
-        size: (width * 0.032).clamp(32.0, TITLE_MAX),
-        ..DISPLAY
-    }
-}
-
 /// Pill height for the window: compact under 700 px so the actions fit the column.
 fn compact(width: f32) -> bool {
     width <= 700.0
@@ -100,15 +92,15 @@ fn compact(width: f32) -> bool {
 /// is budgeted at two lines (it is clamped there) and the block sits at the bottom, so a
 /// one-line title just leaves more backdrop above it.
 pub fn height(view: ViewSettings) -> f32 {
-    let title = title_style(view.width);
+    let title = crate::theme::typography::display(view.width);
     let line = |style: TypeStyle| style.size * style.line_height;
     let block = (2.0 * title.size * title.line_height).max(LOGO.1)
         + ORIGINAL_GAP
-        + line(CREDIT_NAME)
+        + line(SUBHEADING)
         + CREDITS_GAP
-        + line(CREDIT_NAME)
+        + line(SUBHEADING)
         + PLACE_GAP
-        + line(CREDIT_PLACE)
+        + line(BODY)
         + ACTIONS_GAP
         + if compact(view.width) {
             Size::Compact
@@ -171,10 +163,10 @@ pub fn render(
         title = title.child(img(logo.image).w(px(width * ratio)).h(px(height * ratio)));
     } else if !state.logo_pending {
         title = title.child(
-            title_style(view.width)
+            crate::theme::typography::display(view.width)
                 .apply(div())
                 .line_clamp(2)
-                .child(caps(&film.name)),
+                .child(crate::ui::film_title(&film.name)),
         );
     }
     title = title.child(byline(film));
@@ -258,7 +250,7 @@ pub fn render(
         .mt(px(ACTIONS_GAP))
         .flex()
         .items_center()
-        .gap(px(12.0));
+        .gap(space::MD);
     let actions = match (save, together) {
         (Some(save), Some(together)) => actions.child(primary).child(save).child(last(together)),
         (Some(save), None) => actions.child(primary).child(last(save)),
@@ -281,11 +273,11 @@ pub fn byline(film: &panorama_core::addons::FilmDetails) -> Div {
         .as_deref()
         .filter(|original| !original.eq_ignore_ascii_case(&film.name))
         .map(|original| {
-            CREDIT_NAME
+            SUBHEADING
                 .apply(div())
                 .mt(px(ORIGINAL_GAP))
                 .line_clamp(1)
-                .child(caps(original))
+                .child(crate::ui::film_title(original))
         });
     let credits_gap = if original.is_some() {
         CREDITS_GAP_AFTER_ORIGINAL
@@ -325,21 +317,21 @@ pub fn credits(film: &panorama_core::addons::FilmDetails, gap: f32) -> Div {
         ])))
         .child(
             div()
+                // design-system: CREDITS_GAP or CREDITS_GAP_AFTER_ORIGINAL, both steps
                 .mt(px(gap))
-                .min_h(line(CREDIT_NAME))
+                .min_h(line(SUBHEADING))
                 .flex()
                 .items_baseline()
-                .gap(px(6.0))
+                .gap(space::SM)
                 .when_some(crate::series_directors::names(film), |row, names| {
-                    row.child(CREDIT_LEAD.apply(div()).child("Directed by"))
-                        .child(CREDIT_NAME.apply(div()).child(names.join(", ")))
+                    row.child(BODY.apply(div()).child("Directed by"))
+                        .child(SUBHEADING.apply(div()).child(names.join(", ")))
                 }),
         )
         .child(
-            CREDIT_PLACE
-                .apply(div())
+            BODY.apply(div())
                 .mt(px(PLACE_GAP))
-                .min_h(line(CREDIT_PLACE))
+                .min_h(line(BODY))
                 .child(place),
         )
 }

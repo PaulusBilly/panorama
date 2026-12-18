@@ -1,9 +1,9 @@
 //! A row of text tabs, as MUBI sets a show's seasons: festival editions, a show's seasons.
+use crate::theme::space;
 use crate::{
     home_layout::ViewSettings,
     theme::{
-        DURATION_DELIBERATE, DURATION_STANDARD, EASE_EDITORIAL, caps, focus_ring,
-        typography::SECTION,
+        DURATION_DELIBERATE, DURATION_STANDARD, EASE_EDITORIAL, focus_ring, typography::HEADING,
     },
     transition::{Tween, bezier},
 };
@@ -19,8 +19,6 @@ use std::{
 
 /// One tab: its label, the space under it, and its bar.
 const ROW: f32 = 44.0;
-/// Between labels.
-const GAP: f32 = 36.0;
 /// The selected tab's bar, which sits on the strip's hairline.
 const BAR: f32 = 3.0;
 /// The buttons that page a row longer than the column.
@@ -28,9 +26,9 @@ const PAGER: f32 = 28.0;
 /// Between the column's edge and a paging button in the margin.
 const PAGER_GAP: f32 = 16.0;
 /// Under a label: the space down to its bar, then the bar.
-const UNDER: f32 = 12.0 + BAR;
+const UNDER: f32 = space::px(space::MD) + BAR;
 /// Where a label's line of text centres down a tab, so the paging buttons sit level with it.
-const LABEL_MIDDLE: f32 = ROW - UNDER - (SECTION.size + 2.0) * SECTION.line_height / 2.0;
+const LABEL_MIDDLE: f32 = ROW - UNDER - HEADING.size * HEADING.line_height / 2.0;
 
 /// Where a strip's tabs sat last frame, so the bar can slide from the old tab to a new one.
 #[derive(Default)]
@@ -130,12 +128,11 @@ pub fn tab(
             .text_color(if selected { theme.ink } else { theme.ink_muted })
             .hover(|style| style.text_color(theme.ink))
             .child(
-                SECTION
+                HEADING
                     .apply(div())
-                    .text_size(px(SECTION.size + 2.0))
                     .relative()
                     .pb(px(UNDER))
-                    .child(caps(label))
+                    .child(label.to_string())
                     .child(measure),
             )
             .children(bar),
@@ -199,7 +196,7 @@ pub fn strip(
         .overflow_x_scroll()
         .track_scroll(&scroll)
         .flex()
-        .gap(px(GAP))
+        .gap(space::XXL)
         // Only sideways gestures move the row, so scrolling down over it moves the page.
         .restrict_scroll_to_axis()
         .on_scroll_wheel(move |_: &ScrollWheelEvent, window, _| {
@@ -231,11 +228,8 @@ pub fn strip(
             .id((id, usize::from(forward)))
             .flex_none()
             .size(px(PAGER))
-            .rounded_full()
-            .bg(theme.arrow)
-            .border_1()
-            .border_color(theme.arrow_rim)
-            .hover(|style| style.bg(theme.arrow_hover))
+            .map(crate::ui::arrow::frost)
+            .hover(crate::ui::arrow::frost_hover)
             .cursor_pointer()
             .flex()
             .items_center()

@@ -1,15 +1,14 @@
 use super::*;
-use crate::alert_row::AlertRow;
+use crate::ui::empty_state::EmptyState;
 use gpui::Div;
 
 impl Home {
     pub(super) fn alert(&self, message: String, label: &'static str, view: ViewSettings) -> Div {
         let state = self.state.clone();
-        AlertRow {
+        EmptyState {
             message,
             label,
             theme: view.theme,
-            width: view.width,
             focus: if label == "Reload Panorama" {
                 &self.reload
             } else {

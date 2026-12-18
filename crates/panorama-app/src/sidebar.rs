@@ -1,4 +1,5 @@
 pub use crate::theme::SIDEBAR_WIDTH;
+use crate::theme::space;
 use crate::{
     app::AppShell,
     app_state::Account,
@@ -103,7 +104,9 @@ impl Sidebar {
 
     /// No fill on any route; routes that draw media start their left scrim at x = 0.
     /// Logo at top = SAFE_TOP + 14; items centred; avatar at `avatar_bounds`.
-    /// Active: ink + 3px accent bar at x = 0; inactive: ink_muted; hover: glass circle.
+    /// Current page: `on_selected_solid` glyph on a `selected_solid` circle. Others: `ink_muted`,
+    /// with a glass circle on hover. A popup's trigger keeps the glass circle while it is open, so
+    /// it never reads as the page you are on.
     pub fn render(
         &self,
         active: Option<Destination>,
@@ -137,18 +140,6 @@ impl Sidebar {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .when(current, |item| {
-                        item.child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .top(px((ITEM - GLYPH) * 0.5))
-                                .w(px(3.0))
-                                .h(px(GLYPH))
-                                .rounded_r(px(1.5))
-                                .bg(theme.accent),
-                        )
-                    })
                     .child(focus_ring(
                         div()
                             .id(("sidebar-item", destination as usize))
@@ -163,11 +154,14 @@ impl Sidebar {
                             .when(trouble(destination), |item| {
                                 item.aria_description("A streaming addon can't be reached")
                             })
-                            .when(current, |item| item.aria_description("Current page"))
+                            .when(current, |item| {
+                                item.bg(theme.selected_solid)
+                                    .aria_description("Current page")
+                            })
                             .when(destination == Destination::Search, |item| {
                                 item.aria_keyshortcuts("/")
                             })
-                            .hover(|style| style.bg(theme.glass))
+                            .when(!current, |item| item.hover(|style| style.bg(theme.glass)))
                             .on_click(cx.listener(move |shell, _, window, cx| {
                                 shell.go(destination, window, cx)
                             }))
@@ -176,7 +170,11 @@ impl Sidebar {
                                 svg()
                                     .path(destination.icon().path())
                                     .size(px(GLYPH))
-                                    .text_color(if current { theme.ink } else { theme.ink_muted }),
+                                    .text_color(if current {
+                                        theme.on_selected_solid
+                                    } else {
+                                        theme.ink_muted
+                                    }),
                             )
                             .when(trouble(destination), |item| {
                                 item.child(
@@ -333,7 +331,7 @@ impl Sidebar {
                             .rounded_full()
                             .border_1()
                             .border_color(theme.canvas)
-                            .bg(theme.accent),
+                            .bg(theme.ink),
                     ),
                 &self.update,
                 theme,
@@ -397,7 +395,7 @@ impl Sidebar {
 }
 
 /// Gap between items in the list.
-const ITEM_GAP: f32 = 8.0;
+const ITEM_GAP: f32 = space::px(space::SM);
 /// Gap between the update item and the avatar under it.
 const UPDATE_GAP: f32 = 8.0;
 
@@ -432,7 +430,7 @@ pub fn update_bounds(viewport: Size<Pixels>) -> Bounds<Pixels> {
 }
 
 /// Gap between the avatar and the window's bottom edge.
-pub const AVATAR_INSET: f32 = 24.0;
+pub const AVATAR_INSET: f32 = space::px(space::XL);
 
 /// The one source of the avatar geometry. The sidebar paints the avatar here and the account
 /// menu anchors to it.

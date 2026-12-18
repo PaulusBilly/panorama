@@ -5,16 +5,18 @@ use super::{
     measure::probe,
     panel::PanelId,
     panel_motion::{incoming, outgoing},
-    panel_widgets::slot,
+    panel_widgets::{INSET, slot},
     widgets::{ring, tabular},
 };
+use crate::theme::space;
+use crate::ui::choice_row;
 use crate::{
     button::Button,
     theme::{Theme, Typography},
 };
 use gpui::{
     AnyElement, Context, Div, ScrollHandle, Stateful, Window, div, linear_color_stop,
-    linear_gradient, prelude::*, px, relative,
+    linear_gradient, prelude::*, px,
 };
 use std::time::Instant;
 
@@ -193,7 +195,7 @@ impl Player {
                 div()
                     .flex_shrink_0()
                     .h(px(HEADER))
-                    .px(px(20.0))
+                    .px(INSET)
                     .flex()
                     .items_center()
                     .bg(theme.player_canvas)
@@ -235,9 +237,9 @@ impl Player {
             .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
             .flex()
             .flex_col()
-            .px(px(0.0))
-            .pt(px(4.0))
-            .pb(px(8.0));
+            .px_0()
+            .pt(space::XS)
+            .pb(space::SM);
         for (index, item) in items.iter().enumerate() {
             let element = match *item {
                 Item::Label(section) => {
@@ -261,19 +263,19 @@ impl Player {
                 },
                 Item::Note(section) => match &content.sections[section].note {
                     Some(note) => caption(&note.text, theme, note.danger)
-                        .px(px(20.0))
-                        .py(px(8.0))
+                        .px(INSET)
+                        .py(space::SM)
                         .into_any_element(),
                     None => continue,
                 },
                 Item::Empty => caption(content.empty.unwrap_or(""), theme, false)
-                    .px(px(20.0))
-                    .pb(px(8.0))
+                    .px(INSET)
+                    .pb(space::SM)
                     .into_any_element(),
                 Item::Error => caption(content.error.as_deref().unwrap_or(""), theme, true)
-                    .px(px(20.0))
-                    .pt(px(8.0))
-                    .pb(px(8.0))
+                    .px(INSET)
+                    .pt(space::SM)
+                    .pb(space::SM)
                     .into_any_element(),
             };
             list = list.child(div().flex_shrink_0().child(element));
@@ -302,78 +304,66 @@ impl Player {
         // The reason a copy is ruled out stays readable while the rest of its row fades.
         let ruled_out = row.disabled && row.reason.is_some();
         let faded = if ruled_out { 0.5 } else { 1.0 };
-        div()
-            .id(("player-row", flat))
-            .role(gpui::Role::RadioButton)
-            .aria_label(match &row.reason {
-                Some(reason) => format!("{}, {reason}", row.label),
-                None => row.label.clone(),
-            })
-            .relative()
-            .flex()
-            .items_center()
-            .gap(px(12.0))
-            .min_h(px(44.0))
-            .px(px(20.0))
-            .py(px(8.0))
-            .when(row.selected || row.confirm, |element| {
-                element.bg(ink.opacity(0.1))
-            })
-            .when(!row.selected && !row.confirm && !ruled_out, |element| {
-                element.hover(move |style| style.bg(ink.opacity(0.05)))
-            })
-            .when(row.disabled, |element| {
-                element
-                    .when(!ruled_out, |element| element.opacity(0.5))
-                    .cursor_not_allowed()
-            })
-            .when(!row.disabled, |element| {
-                element
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |player, _, window, cx| {
-                        player.select_row(key, window, cx);
-                    }))
-            })
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .child(label_text(&row.label, row.multiline).opacity(faded))
-                    .when_some(row.reason.clone(), |column, reason| {
-                        column.child(
-                            div()
-                                .mt(px(2.0))
-                                .caption()
-                                .text_color(ink.opacity(0.85))
-                                .child(reason),
-                        )
-                    })
-                    .when_some(row.description.clone(), |column, description| {
-                        column.child(clamp(
-                            div()
-                                .mt(px(2.0))
-                                .caption()
-                                .text_color(ink.opacity(0.55 * faded))
-                                .child(description),
-                        ))
-                    }),
-            )
-            .when(!row.tags.is_empty(), |element| {
-                element.child(div().flex().flex_shrink_0().gap(px(4.0)).children(
-                    row.tags.iter().map(|tag| {
+        choice_row::frame(
+            div()
+                .id(("player-row", flat))
+                .role(gpui::Role::RadioButton)
+                .aria_label(match &row.reason {
+                    Some(reason) => format!("{}, {reason}", row.label),
+                    None => row.label.clone(),
+                })
+                .relative(),
+            row.selected || row.confirm,
+            !row.disabled,
+        )
+        .px(INSET)
+        .when(row.disabled && !ruled_out, |element| element.opacity(0.5))
+        .when(!row.disabled, |element| {
+            element.on_click(cx.listener(move |player, _, window, cx| {
+                player.select_row(key, window, cx);
+            }))
+        })
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .child(label_text(&row.label, row.multiline).opacity(faded))
+                .when_some(row.reason.clone(), |column, reason| {
+                    column.child(
                         div()
+                            .mt(space::XXS)
                             .caption()
-                            .font_features(tabular())
-                            .px(px(6.0))
-                            .bg(ink.opacity(0.1))
-                            .text_color(ink.opacity(0.8))
-                            .child(tag.clone())
-                    }),
-                ))
-            })
-            .when(highlighted, |element| {
-                element.child(div().absolute().inset_0().border_2().border_color(ink))
-            })
+                            .text_color(ink.opacity(0.85))
+                            .child(reason),
+                    )
+                })
+                .when_some(row.description.clone(), |column, description| {
+                    column.child(clamp(
+                        div()
+                            .mt(space::XXS)
+                            .caption()
+                            .text_color(ink.opacity(0.55 * faded))
+                            .child(description),
+                    ))
+                }),
+        )
+        .when(!row.tags.is_empty(), |element| {
+            element.child(div().flex().flex_shrink_0().gap(space::XS).children(
+                row.tags.iter().map(|tag| {
+                    div()
+                        .caption()
+                        .font_features(tabular())
+                        .px(space::SM)
+                        .bg(ink.opacity(0.1))
+                        .text_color(ink.opacity(0.8))
+                        .child(tag.clone())
+                }),
+            ))
+        })
+        .child(choice_row::check(row.selected))
+        .when(highlighted, |element| {
+            element.child(div().absolute().inset_0().border_2().border_color(ink))
+        })
     }
 }
 
@@ -387,8 +377,8 @@ impl Player {
         cx: &mut Context<Self>,
     ) -> Div {
         div()
-            .px(px(20.0))
-            .pb(px(12.0))
+            .px(INSET)
+            .pb(space::MD)
             .bg(theme.ink.opacity(0.1))
             .child(div().caption().text_color(theme.ink.opacity(0.85)).child(
                 "It may run ahead of or behind the host. You can adjust Playback offset \
@@ -396,9 +386,9 @@ impl Player {
             ))
             .child(
                 div()
-                    .mt(px(8.0))
+                    .mt(space::SM)
                     .flex()
-                    .gap(px(8.0))
+                    .gap(space::SM)
                     .child(
                         Button::primary("copy-play", "Play this copy")
                             .compact()
@@ -426,13 +416,13 @@ impl Player {
 /// A row's label. Multiline labels break only at spaces, so a run of symbols such as an addon's
 /// `★★★★★` stays whole; GPUI would otherwise wrap between any two of them. Two lines at most.
 fn label_text(label: &str, multiline: bool) -> Div {
-    let text = div().text_size(px(14.0)).line_height(relative(1.43));
+    let text = div().body();
     if !multiline {
         return text.truncate().child(label.to_owned());
     }
     text.flex()
         .flex_wrap()
-        .gap_x(px(4.0))
+        .gap_x(space::XS)
         .max_h(px(2.0 * LABEL_LINE))
         .overflow_hidden()
         .children(
@@ -477,9 +467,9 @@ pub(super) fn caption(text: &str, theme: Theme, danger: bool) -> Div {
 
 fn section_label(text: &str, theme: Theme) -> Div {
     caption(text, theme, false)
-        .px(px(20.0))
-        .pt(px(12.0))
-        .pb(px(4.0))
+        .px(INSET)
+        .pt(space::MD)
+        .pb(space::XS)
 }
 
 fn sticky_overlay(
@@ -507,7 +497,7 @@ fn sticky_overlay(
             .left_0()
             .right_0()
             .top(px(HEADER + y))
-            .px(px(0.0))
+            .px_0()
             .bg(theme.player_canvas)
             .child(section_label(text, theme)),
     )

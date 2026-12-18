@@ -2,44 +2,32 @@ use super::{
     Command, PartyLobby, Readiness, Side, invite,
     source_rows::{self, Choice},
 };
+use crate::theme::Place;
+use crate::theme::space;
+use crate::ui::choice_row;
 use crate::{
     button::{Button, Icon},
     party::{Blocked, Link, PartySync, PartyView},
     theme::typography::CAPTION,
     theme::{
-        Theme, caps, focus_ring,
-        typography::{BUTTON, LABEL, TypeStyle},
+        Theme, focus_ring,
+        typography::{DISPLAY, LABEL, SUBHEADING, TITLE, TypeStyle},
     },
 };
 use gpui::{
-    BoxShadow, ClipboardItem, Context, Div, FocusHandle, Render, SharedString, Stateful, Window,
-    div, linear_color_stop, linear_gradient, point, prelude::*, px, relative, svg,
+    ClipboardItem, Context, Div, FocusHandle, Render, SharedString, Stateful, Window, div,
+    linear_color_stop, linear_gradient, prelude::*, px,
 };
 use panorama_core::{addons::FilmDetails, party::Gate};
 use std::time::{Duration, Instant};
 
 const WIDTH: f32 = 420.0;
-const GUTTER: f32 = 28.0;
 /// The waiting room's title needs this much room beside the panel.
 const TITLE_ROOM: f32 = 360.0;
 const ROW: f32 = 44.0;
-const TITLE: TypeStyle = TypeStyle {
-    size: 24.0,
-    weight: 500.0,
-    line_height: 1.08,
-};
-const ROOM_TITLE: TypeStyle = TypeStyle {
-    size: 56.0,
-    weight: 500.0,
-    line_height: 1.0,
-};
 /// The host runs another version of Panorama.
 const MISMATCH: crate::party::EndReason =
     crate::party::EndReason::Bye(panorama_core::party::ByeReason::VersionMismatch);
-const SMALL: TypeStyle = TypeStyle {
-    size: 12.0,
-    ..LABEL
-};
 
 /// What the lobby needs from the shell to draw a frame.
 #[derive(Clone, Copy)]
@@ -142,9 +130,9 @@ impl Render for PartyLobby {
             div()
                 .flex()
                 .items_center()
-                .gap(px(12.))
-                .px(px(GUTTER))
-                .py(px(16.))
+                .gap(space::MD)
+                .px(space::XL)
+                .py(space::LG)
                 .child(
                     Button::round("party-source-back", Icon::ArrowLeft, "Back to watch party")
                         .compact()
@@ -158,14 +146,19 @@ impl Render for PartyLobby {
         } else {
             head(title.as_deref().filter(|_| !room_title), close, look.theme)
         };
-        let mut body = div().px(px(GUTTER)).flex().flex_col();
+        let mut body = div().px(space::XL).flex().flex_col();
         if finished {
             if let Some(reason) = party.as_ref().and_then(|p| p.ended()) {
-                body = body.child(LABEL.apply(div()).py(px(20.)).child(if reason == MISMATCH {
-                    crate::party::version_mismatch_text(self.update_out(cx))
-                } else {
-                    crate::party::lobby_ended_text(reason, !member)
-                }));
+                body = body.child(
+                    LABEL
+                        .apply(div())
+                        .py(space::LG)
+                        .child(if reason == MISMATCH {
+                            crate::party::version_mismatch_text(self.update_out(cx))
+                        } else {
+                            crate::party::lobby_ended_text(reason, !member)
+                        }),
+                );
             }
         } else if self.changing {
             body = self.choices(look, window, cx);
@@ -202,23 +195,13 @@ impl Render for PartyLobby {
             .right(px(-shift))
             .w(px(width))
             // Only Windows has caption buttons on this side of the window.
-            .pt(px(if cfg!(target_os = "macos") {
-                0.0
-            } else {
-                crate::titlebar::SAFE_TOP
-            }))
+            .when(!cfg!(target_os = "macos"), |panel| panel.below_titlebar())
             .flex()
             .flex_col()
             .bg(look.theme.surface)
             .text_color(look.theme.ink)
             .opacity(progress)
-            .shadow(vec![BoxShadow {
-                inset: false,
-                color: look.theme.shadow.into(),
-                offset: point(px(-12.0), px(0.0)),
-                blur_radius: px(48.0),
-                spread_radius: px(0.0),
-            }])
+            .shadow(crate::theme::elevation::sheet_shadow(look.theme))
             .child(head.flex_none())
             .child(
                 body.id("party-lobby-scroll")
@@ -270,7 +253,7 @@ impl Render for PartyLobby {
                         .id("party-lobby-scrim")
                         .absolute()
                         .inset_0()
-                        .bg(look.theme.scrim.opacity(0.4))
+                        .bg(look.theme.scrim.opacity(crate::theme::elevation::DIM_SHEET))
                         .opacity(scrim)
                         // Clicking beside the panel closes it, like the X.
                         .on_click(cx.listener(|lobby, _, window, cx| {
@@ -290,9 +273,9 @@ fn head(title: Option<&str>, close: Option<Button>, theme: Theme) -> Div {
         .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(space::XS)
         .child(
-            SMALL
+            CAPTION
                 .apply(div())
                 .text_color(theme.ink_muted)
                 .child("Watch party"),
@@ -303,17 +286,18 @@ fn head(title: Option<&str>, close: Option<Button>, theme: Theme) -> Div {
                     .apply(div())
                     .line_clamp(2)
                     .text_ellipsis()
-                    .child(caps(title)),
+                    .child(crate::ui::film_title(title)),
             )
         });
     div()
-        .px(px(GUTTER))
-        .pt(px(20.0))
-        .pb(px(8.0))
+        .px(space::XL)
+        .pt(space::LG)
+        .pb(space::SM)
         .flex()
         .items_start()
-        .gap(px(12.0))
+        .gap(space::MD)
         .child(name)
+        // design-system: the close button's own padding, taken back so its glyph meets the corner
         .children(close.map(|close| div().mt(px(-6.0)).mr(px(-8.0)).child(close)))
 }
 
@@ -325,8 +309,8 @@ pub(super) fn room_title_size(title: &str, width: f32) -> f32 {
         .split_whitespace()
         .map(|word| word.chars().count())
         .max();
-    let fits = longest.map_or(ROOM_TITLE.size, |chars| width / (chars as f32 * 0.8));
-    fits.clamp(TITLE.size, ROOM_TITLE.size)
+    let fits = longest.map_or(DISPLAY.size, |chars| width / (chars as f32 * 0.8));
+    fits.clamp(TITLE.size, DISPLAY.size)
 }
 
 impl PartyLobby {
@@ -387,17 +371,18 @@ impl PartyLobby {
                         .bottom(px(48.0))
                         .flex()
                         .flex_col()
-                        .gap(px(12.0))
+                        .gap(space::MD)
                         .text_color(theme.ink)
                         .child(
+                            // design-system: the film title shrinks until its longest word fits.
                             TypeStyle {
                                 size: room_title_size(title, bounds.0 - panel - 104.0),
-                                ..ROOM_TITLE
+                                ..DISPLAY
                             }
                             .apply(div())
                             .line_clamp(3)
                             .text_ellipsis()
-                            .child(caps(title)),
+                            .child(crate::ui::film_title(title)),
                         )
                         .when_some(film, |block, film| {
                             block.child(crate::hero::credits(film, 10.0))
@@ -461,14 +446,14 @@ impl PartyLobby {
             section = section.child(
                 crate::party::person::row(row, view, false, theme, look.reduced)
                     .flex_none()
-                    .when(look.compact, |row| row.min_h(px(36.)).py(px(2.))),
+                    .when(look.compact, |row| row.min_h(px(36.)).py(space::XXS)),
             );
         }
         if self.is_host() {
             let link = invite(Some(view));
             let ready = link.is_some();
             section = section.child(
-                div().mt(px(10.0)).flex().child(
+                div().mt(space::SM).flex().child(
                     (if count <= 1 {
                         Button::primary
                     } else {
@@ -515,11 +500,11 @@ impl PartyLobby {
         div()
             .flex_none()
             .min_h(px(ROW))
-            .py(px(4.0))
+            .py(space::XS)
             .flex()
             .items_center()
-            .gap(px(8.0))
-            .child(crate::party::person::outside(&knock.name, theme).mr(px(4.0)))
+            .gap(space::SM)
+            .child(crate::party::person::outside(&knock.name, theme).mr(space::XS))
             .child(
                 div()
                     .flex_1()
@@ -579,29 +564,26 @@ impl PartyLobby {
     ) -> Div {
         let theme = look.theme;
         div()
-            .mt(px(12.0))
+            .mt(space::MD)
             .flex()
             .items_center()
-            .gap(px(10.0))
+            .gap(space::SM)
             .child(
-                SMALL
+                CAPTION
                     .apply(div())
                     .text_color(theme.ink_muted)
                     .child("Room code"),
             )
             .child(
-                TypeStyle {
-                    size: 16.0,
-                    ..LABEL
-                }
-                .apply(div())
-                .flex_1()
-                .text_color(theme.ink)
-                .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![(
-                    "tnum".into(),
-                    1,
-                )])))
-                .child(code.display()),
+                SUBHEADING
+                    .apply(div())
+                    .flex_1()
+                    .text_color(theme.ink)
+                    .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![(
+                        "tnum".into(),
+                        1,
+                    )])))
+                    .child(code.display()),
             )
             .child(
                 Button::glass("party-lobby-new-code", "New code")
@@ -635,28 +617,15 @@ impl PartyLobby {
             .hover(move |style| style.bg(theme.hover))
             .on_click(cx.listener(|lobby, _, window, cx| lobby.set_changing(true, window, cx)))
             .min_h(px(56.0))
-            .px(px(14.0))
-            .py(px(10.0))
+            .px(space::MD)
+            .py(space::SM)
             .flex()
             .items_center()
-            .gap(px(12.0))
+            .gap(space::MD)
             .bg(theme.canvas)
             .when_some(
                 current.as_ref().and_then(|c| c.quality.clone()),
-                |row, q| {
-                    row.child(
-                        LABEL
-                            .apply(div())
-                            .text_size(px(12.0))
-                            .line_height(relative(1.0))
-                            .px(px(7.0))
-                            .py(px(3.0))
-                            .border_1()
-                            .border_color(theme.rule)
-                            .flex_shrink_0()
-                            .child(q),
-                    )
-                },
+                |row, q| row.child(crate::ui::badge::badge(q)),
             )
             .child(
                 div()
@@ -673,7 +642,7 @@ impl PartyLobby {
                     )
                     .when_some(current.as_ref().map(|c| c.detail.clone()), |s, detail| {
                         s.child(
-                            SMALL
+                            CAPTION
                                 .apply(div())
                                 .text_color(theme.ink_muted)
                                 .line_clamp(2)
@@ -682,7 +651,7 @@ impl PartyLobby {
                         )
                     }),
             )
-            .child(BUTTON.apply(div()).flex_none().child("Change"));
+            .child(LABEL.apply(div()).flex_none().child("Change"));
         let row = focus_ring(
             row,
             &self.change,
@@ -698,7 +667,7 @@ impl PartyLobby {
     }
 
     fn pick(&self, look: Look, cx: &mut Context<Self>, label: &'static str) -> Div {
-        div().mt(px(12.)).flex().child(
+        div().mt(space::MD).flex().child(
             Button::glass("party-lobby-pick-film", label)
                 .compact()
                 .focus(&self.pick_film, look.keyboard)
@@ -716,7 +685,7 @@ impl PartyLobby {
         let theme = look.theme;
         let choices = source_rows::choices(selection);
         self.selected_slot = 0;
-        let mut list = div().px(px(GUTTER)).pb(px(20.)).child(
+        let mut list = div().px(space::XL).pb(space::LG).child(
             LABEL
                 .apply(div())
                 .text_color(theme.ink_muted)
@@ -727,7 +696,7 @@ impl PartyLobby {
             return list.child(
                 LABEL
                     .apply(div())
-                    .mt(px(16.))
+                    .mt(space::LG)
                     .child("No sources available."),
             );
         }
@@ -737,10 +706,10 @@ impl PartyLobby {
         let mut child = 1;
         for group in choices {
             list = list.child(
-                SMALL
+                CAPTION
                     .apply(div())
-                    .pt(px(12.0))
-                    .pb(px(4.0))
+                    .pt(space::MD)
+                    .pb(space::XS)
                     .text_color(theme.ink_muted)
                     .child(group.addon),
             );
@@ -780,50 +749,30 @@ impl PartyLobby {
         let theme = look.theme;
         let source = choice.source;
         let enabled = !choice.disabled && !choice.selected;
-        let row = div()
-            .id(("party-lobby-source", slot))
-            .role(gpui::Role::RadioButton)
-            .aria_label(choice.label.clone())
-            .aria_toggled(if choice.selected {
-                gpui::accesskit::Toggled::True
-            } else {
-                gpui::accesskit::Toggled::False
-            })
-            .min_h(px(ROW))
-            .px(px(14.0))
-            .py(px(6.0))
-            .flex()
-            .items_center()
-            .gap(px(12.0))
-            .when(choice.selected, |row| row.bg(theme.selected))
-            .when(choice.disabled, |row| row.opacity(0.5))
-            .when(enabled, |row| {
-                row.cursor_pointer()
-                    .hover(move |style| style.bg(theme.hover))
-                    .on_click(cx.listener(move |lobby, _, window, cx| {
-                        lobby.choose_source(source, window, cx)
-                    }))
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(LABEL.apply(div()).truncate().child(choice.label))
-                    .when_some(choice.detail, |text, detail| {
-                        text.child(
-                            SMALL
-                                .apply(div())
-                                .text_color(theme.ink_muted)
-                                .truncate()
-                                .child(detail),
-                        )
-                    }),
+        let row = choice_row::frame(
+            div()
+                .id(("party-lobby-source", slot))
+                .role(gpui::Role::RadioButton)
+                .aria_label(choice.label.clone())
+                .aria_toggled(if choice.selected {
+                    gpui::accesskit::Toggled::True
+                } else {
+                    gpui::accesskit::Toggled::False
+                }),
+            choice.selected,
+            enabled,
+        )
+        // Text on the list's own leading edge; the wash reaches past it.
+        .mx(-space::MD)
+        .px(space::MD)
+        .when(choice.disabled, |row| row.opacity(0.5))
+        .when(enabled, |row| {
+            row.on_click(
+                cx.listener(move |lobby, _, window, cx| lobby.choose_source(source, window, cx)),
             )
-            .when(choice.selected, |row| {
-                row.child(svg().path("check.svg").size(px(16.0)).text_color(theme.ink))
-            });
+        })
+        .child(choice_row::text(choice.label, choice.detail))
+        .child(choice_row::check(choice.selected));
         focus_ring(
             row,
             handle,
@@ -923,7 +872,7 @@ impl PartyLobby {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(16.0))
+            .gap(space::LG)
             .cursor_pointer()
             .on_click(cx.listener(move |lobby, _, _, cx| {
                 lobby
@@ -937,25 +886,14 @@ impl PartyLobby {
                     .flex_col()
                     .child(LABEL.apply(div()).child(label))
                     .child(
-                        SMALL
+                        CAPTION
                             .apply(div())
                             .text_color(theme.ink_muted)
                             .truncate()
                             .child(caption),
                     ),
             )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .w(px(36.0))
-                    .h(px(20.0))
-                    .p(px(2.0))
-                    .rounded_full()
-                    .flex()
-                    .when(on, |track| track.justify_end().bg(theme.accent))
-                    .when(!on, |track| track.bg(theme.surface_strong))
-                    .child(div().size(px(16.0)).rounded_full().bg(theme.ink)),
-            );
+            .child(crate::ui::switch(on));
         focus_ring(
             row,
             handle,
@@ -999,9 +937,9 @@ impl PartyLobby {
                 .flex()
                 .flex_none()
                 .justify_end()
-                .gap(px(10.))
-                .px(px(GUTTER))
-                .py(px(16.))
+                .gap(space::SM)
+                .px(space::XL)
+                .py(space::LG)
                 .border_t_1()
                 .border_color(theme.rule)
                 .child(
@@ -1064,7 +1002,7 @@ impl PartyLobby {
             .min_w_0()
             .flex()
             .flex_wrap()
-            .gap_x(px(4.0))
+            .gap_x(space::XS)
             .text_color(theme.ink_muted)
             .id("party-lobby-status")
             .role(gpui::Role::Status);
@@ -1104,7 +1042,7 @@ impl PartyLobby {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(space::SM)
                         .child(
                             Button::danger("party-lobby-end", "End party")
                                 .focus(&self.leave, look.keyboard)
@@ -1155,7 +1093,7 @@ impl PartyLobby {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(space::SM)
                         .child(
                             Button::glass("party-lobby-leave", "Leave party")
                                 .focus(&self.leave, look.keyboard)
@@ -1174,9 +1112,9 @@ impl PartyLobby {
             .flex()
             .when(stacked, |footer| footer.flex_col())
             .when(!stacked, |footer| footer.items_center())
-            .gap(px(12.0))
-            .px(px(GUTTER))
-            .py(px(16.0))
+            .gap(space::MD)
+            .px(space::XL)
+            .py(space::LG)
             .border_t_1()
             .border_color(theme.rule)
             .when(status.is_none(), |footer| footer.justify_end())
@@ -1190,29 +1128,13 @@ impl PartyLobby {
 fn section(title: &'static str, aside: Option<String>, theme: Theme, first: bool) -> Div {
     div()
         .flex_none()
-        .py(px(14.0))
+        .py(space::MD)
         .when(!first, |section| {
             section.border_t_1().border_color(theme.rule)
         })
         .flex()
         .flex_col()
-        .child(
-            div()
-                .mb(px(10.0))
-                .flex()
-                .items_baseline()
-                .justify_between()
-                .child(
-                    SMALL
-                        .apply(div())
-                        .text_color(theme.ink_muted)
-                        .line_height(relative(1.0))
-                        .child(caps(title)),
-                )
-                .when_some(aside, |head, aside| {
-                    head.child(SMALL.apply(div()).text_color(theme.ink).child(aside))
-                }),
-        )
+        .child(crate::ui::section_header::group(title, aside.map(Into::into)).mb(space::SM))
 }
 
 /// Host: only what the People list can't show, the party starting or ending. Who is ready or

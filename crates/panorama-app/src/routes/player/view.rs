@@ -1,4 +1,5 @@
 use super::{chrome, measure::probe, panel::PanelId, range::RangeId, *};
+use crate::theme::space;
 use crate::{
     playback::model::Status,
     theme::{
@@ -46,8 +47,8 @@ impl Render for Player {
                     .aria_label(id)
                     .cursor_pointer()
                     .rounded_full()
-                    .px(px(18.))
-                    .py(px(10.))
+                    .px(space::LG)
+                    .py(space::SM)
                     .bg(theme.glass)
                     .hover(|b| b.bg(theme.glass_hover))
                     .child(id)
@@ -59,13 +60,13 @@ impl Render for Player {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(18.))
+                .gap(space::LG)
                 .text_color(theme.ink)
                 .child(div().heading().child(message))
                 .child(
                     div()
                         .flex()
-                        .gap(px(12.))
+                        .gap(space::MD)
                         .child(button("Play in Panorama").on_click(cx.listener(
                             |player, _, _, cx| {
                                 player.use_internal = true;
@@ -212,7 +213,7 @@ impl Render for Player {
                 let notice = self.heavy_notice(theme, keyboard, window, cx);
                 let root = root
                     .when_some(cue, |root, cue| root.child(cue))
-                    .child(self.overlays(theme, reduced, keyboard, window, cx))
+                    .child(self.overlays(theme, reduced, keyboard, cx))
                     .children(self.up_next_card(theme, cx))
                     .children(self.skip_button(cx))
                     .when_some(self.pause_flash(theme, reduced, now), |root, flash| {

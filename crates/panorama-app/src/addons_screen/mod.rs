@@ -1,5 +1,6 @@
 //! The Addons screen: install from a link, reorder and remove, pick the film details source,
 //! and keep a TMDB key for film titles.
+use crate::theme::Place;
 mod actions;
 mod backend;
 mod choices;
@@ -16,14 +17,15 @@ mod state_tests;
 mod tmdb_view;
 mod widgets;
 
+use crate::theme::space;
 use crate::{
-    alert_row::AlertRow,
     app::AppShell,
     app_state::{Account, AppState},
     args::Args,
     image_cache::ImageCache,
-    theme::{Column, Typography, typography::caps},
+    theme::{Column, Typography},
     transition::Tween,
+    ui::empty_state::EmptyState,
 };
 use backend::{Backend, Token};
 use gpui::{
@@ -85,7 +87,6 @@ pub struct Addons {
     meta: MetaState,
     previews: Latest,
     focus_after: Option<AddonKey>,
-    dots: HashMap<Option<AddonKey>, Tween>,
     slide: HashMap<AddonKey, Tween>,
     present: HashMap<AddonKey, Tween>,
     leaving: HashSet<AddonKey>,
@@ -197,7 +198,6 @@ impl Addons {
             meta: MetaState::default(),
             previews: Latest::default(),
             focus_after: None,
-            dots: HashMap::new(),
             slide: HashMap::new(),
             present: HashMap::new(),
             leaving: HashSet::new(),
@@ -260,7 +260,6 @@ impl Addons {
             })
             || self.slide.values().any(|t| t.moving(now, reduced))
             || self.present.values().any(|t| t.moving(now, reduced))
-            || self.dots.values().any(|t| t.moving(now, reduced))
     }
 
     fn settle(&mut self, now: Instant, reduced: bool) {
@@ -312,30 +311,23 @@ impl Render for Addons {
         };
         let current = screen(is_signed_in, self.loading, self.load_failed);
         let col = Column::at(view.width);
-        let container = col.width;
-        let mut page = div()
-            .w(px(container))
-            .ml(px(col.left))
-            .pt(px(56.0))
-            .pb(px(112.0))
-            .child(
-                div()
-                    .id("addons-title")
-                    .display(view.width)
-                    .text_color(theme.ink)
-                    .role(gpui::Role::Heading)
-                    .aria_label("Addons")
-                    .child(caps("Addons")),
-            );
+        let mut page = div().in_column(col).page_ends().child(
+            div()
+                .id("addons-title")
+                .title()
+                .text_color(theme.ink)
+                .role(gpui::Role::Heading)
+                .aria_label("Addons")
+                .child("Addons"),
+        );
         if let Some(message) = runtime_error {
             let focus = self.handle(Slot::Retry, cx);
             page =
                 page.child(
-                    AlertRow {
+                    EmptyState {
                         message,
                         label: "Reload Panorama",
                         theme,
-                        width: view.width,
                         focus: &focus,
                         active: view.active,
                         keyboard: view.keyboard,
@@ -347,12 +339,11 @@ impl Render for Addons {
         } else if current == Screen::SignedOut {
             let focus = self.handle(Slot::SignIn, cx);
             page = page.child(
-                div().mt(px(24.0)).child(
-                    AlertRow {
+                div().mt(space::XL).child(
+                    EmptyState {
                         message: "Sign in to manage addons.".into(),
                         label: "Sign in",
                         theme,
-                        width: view.width,
                         focus: &focus,
                         active: view.active,
                         keyboard: view.keyboard,

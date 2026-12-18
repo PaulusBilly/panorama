@@ -1,10 +1,11 @@
 use crate::assets::Weighted;
+use crate::theme::space;
 use crate::{
     film_grid::{GridHost, NextCard, PreviousCard},
     hero,
     home_layout::{Grid, ViewSettings},
     image_cache::CachedImage,
-    theme::{Theme, focus_ring},
+    theme::{Theme, Typography, focus_ring},
     transition::bezier,
     zoom::CardArt,
 };
@@ -126,8 +127,9 @@ pub fn render<V: GridHost>(
                 .role(gpui::Role::Button)
                 .aria_label(format!("Open details for {}", film.name))
                 .on_hover(cx.listener(move |host: &mut V, over, window, cx| {
-                    host.film_grid().hover(index, *over);
-                    if *over {
+                    let over = *over && !host.previews_blocked();
+                    host.film_grid().hover(index, over);
+                    if over {
                         host.hover_card(index, window, cx);
                     }
                     cx.notify();
@@ -202,16 +204,15 @@ pub fn caption(film: &FilmDetails, note: Option<&str>, shown: f32, theme: Theme)
     let credits = div()
         .flex()
         .min_w_0()
-        .gap(px(4.0))
-        .text_size(px(12.0))
-        .line_height(relative(1.25))
+        .gap(space::XS)
+        .body()
         .when_some(crate::series_directors::names(film), |row, names| {
             row.child(
                 div()
                     .min_w_0()
                     .truncate()
                     .weight(FontWeight::MEDIUM)
-                    .child(names.join(", ").to_uppercase()),
+                    .child(names.join(", ")),
             )
         })
         .when_some(
@@ -227,7 +228,7 @@ pub fn caption(film: &FilmDetails, note: Option<&str>, shown: f32, theme: Theme)
                             ("tnum".into(), 1),
                             ("kern".into(), 1),
                         ])))
-                        .child(country.to_uppercase()),
+                        .child(country.clone()),
                 )
             },
         )
@@ -248,30 +249,21 @@ pub fn caption(film: &FilmDetails, note: Option<&str>, shown: f32, theme: Theme)
         .bottom_0()
         .left_0()
         .w_full()
-        .px(px(20.0))
-        .pb(px(16.0))
-        .pt(px(28.0))
+        .px(space::LG)
+        .pb(space::LG)
+        .pt(space::XL)
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(space::XXS)
         .text_color(theme.ink)
         .when_some(note, |caption, note| {
-            caption.child(
-                div()
-                    .text_size(px(14.0))
-                    .weight(FontWeight::SEMIBOLD)
-                    .line_height(relative(1.15))
-                    .truncate()
-                    .child(note.to_uppercase()),
-            )
+            caption.child(div().label().truncate().child(note.to_string()))
         })
         .child(
             div()
-                .text_size(px(22.0))
-                .weight(FontWeight::MEDIUM)
-                .line_height(relative(1.05))
+                .title()
                 .line_clamp(2)
-                .child(film.name.to_uppercase()),
+                .child(crate::ui::film_title(&film.name)),
         )
         .child(credits.opacity(shown))
 }

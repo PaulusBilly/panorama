@@ -1,6 +1,6 @@
 //! The sidebar's way into a watch party: a field for the room code or invite link the host sent.
+use crate::theme::space;
 use crate::{
-    account_menu::popover_shadow,
     app::AppShell,
     assets::Weighted,
     button::Button,
@@ -8,10 +8,11 @@ use crate::{
     sidebar::{SIDEBAR_WIDTH, join_bounds},
     theme::{Typography, motion::*},
     transition::Tween,
+    ui,
 };
 use gpui::{
     Context, Div, Entity, FocusHandle, Focusable, FontWeight, MouseDownEvent, ScrollWheelEvent,
-    Stateful, Subscription, Window, div, prelude::*, px, relative,
+    Stateful, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use panorama_core::party::{
@@ -203,8 +204,7 @@ impl AppShell {
         } else {
             6.0 * (1.0 - progress)
         };
-        let mut shadow = popover_shadow();
-        shadow[0].color = theme.rule.into();
+        let shadow = crate::theme::elevation::menu_shadow(theme);
         let title = "Join a watch party";
         let detail = "Type the room code, or paste the invite link the host sent you.";
         let has_sidebar = self.history.current().has_sidebar();
@@ -224,7 +224,7 @@ impl AppShell {
                     .top(px(crate::titlebar::SAFE_TOP + 58.0 + rise))
             })
             .w(px(WIDTH))
-            .p(px(16.0))
+            .p(space::LG)
             .flex()
             .flex_col()
             .bg(theme.surface)
@@ -235,7 +235,7 @@ impl AppShell {
             .child(div().label().weight(FontWeight::MEDIUM).child(title))
             .child(
                 div()
-                    .mt(px(4.0))
+                    .mt(space::XS)
                     .caption()
                     .text_color(theme.ink_muted)
                     .child(detail),
@@ -246,41 +246,17 @@ impl AppShell {
         let focused = input.focus_handle(cx).is_focused(window);
         popover
             .child(
-                div()
-                    .mt(px(16.0))
-                    .pb(px(if focused { 7.0 } else { 8.0 }))
-                    .border_b(px(if focused { 2.0 } else { 1.0 }))
-                    .border_color(if self.join.problem.is_some() {
-                        theme.danger
-                    } else {
-                        theme.ink
-                    })
-                    .child(
-                        Input::new(&input)
-                            .appearance(false)
-                            .bordered(false)
-                            .focus_bordered(false)
-                            .aria_label("Room code or invite link")
-                            .map(|input| gpui::Styled::h(input, px(24.0)))
-                            .p_0()
-                            .text_size(px(14.0))
-                            .line_height(relative(1.5))
-                            .text_color(theme.ink),
-                    ),
+                ui::field::frame(focused, self.join.problem.is_some())
+                    .mt(space::LG)
+                    .child(ui::field::input(
+                        Input::new(&input).aria_label("Room code or invite link"),
+                    )),
             )
             .when_some(self.join.problem, |popover, problem| {
-                popover.child(
-                    div()
-                        .id("join-party-problem")
-                        .mt(px(8.0))
-                        .caption()
-                        .text_color(theme.danger)
-                        .role(gpui::Role::Alert)
-                        .child(problem.text()),
-                )
+                popover.child(ui::field::error("join-party-problem", problem.text()))
             })
             .child(
-                div().mt(px(16.0)).flex().justify_end().child(
+                div().mt(space::LG).flex().justify_end().child(
                     Button::primary("join-party-submit", "Join")
                         .aria_label("Join watch party")
                         .compact()

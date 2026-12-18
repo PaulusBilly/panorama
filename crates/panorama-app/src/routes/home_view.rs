@@ -1,5 +1,7 @@
 use super::lineup::lineup;
 use super::*;
+use crate::theme::Place;
+use crate::theme::space;
 use crate::{
     continue_row::ContinueRow,
     hero::{self, HeroState},
@@ -86,7 +88,7 @@ impl Home {
                 saving: self.save_task.is_some(),
             };
             let block = hero::render(featured, state, &self.hero, view, window, cx)
-                .ml(px(view.column().left));
+                .at_column(view.column());
             content = content.child(
                 div()
                     .h(px(hero_height))
@@ -160,7 +162,7 @@ impl Home {
         let offset = origin + self.lead(cx) - top;
         let services = self.state.read(cx).services.clone();
         let images = self.images.clone();
-        let mt = if self.switcher_visible(cx) { 0.0 } else { 32.0 };
+        let switcher = self.switcher_visible(cx);
         self.grid.sync_quality(self.state.read(cx));
         self.grid
             .render_rows(
@@ -172,7 +174,7 @@ impl Home {
                 window,
                 cx,
             )
-            .mt(px(mt))
+            .when(!switcher, |rows| rows.mt(space::XXL))
             .opacity(opacity)
     }
 }
@@ -209,19 +211,21 @@ impl Render for Home {
         let fetching = state.loading_more;
         let failed = error.is_some();
         let mut section = div()
-            .ml(px(view.column().left))
-            .w(px(view.column().width))
-            .pb(px(112.0))
+            .in_column(view.column())
+            .pb(crate::theme::layout::PAGE_END)
             .relative()
             .children(fetching.then(|| crate::film_grid::loading_more(view)));
         if self.switcher_visible(cx) {
             section = section.child(self.catalog_row(view, window, cx));
         }
         if storage_reset {
-            section = section.child(crate::alert_row::notice(STORAGE_RESET, view.theme));
+            section = section.child(crate::ui::empty_state::notice(STORAGE_RESET, view.theme));
         }
         if let Some(problem) = runtime_problem {
-            section = section.child(crate::alert_row::notice(problem.message(), view.theme));
+            section = section.child(crate::ui::empty_state::notice(
+                problem.message(),
+                view.theme,
+            ));
         }
         if let Some(message) = runtime_error {
             section = section.child(self.alert(message, "Reload Panorama", view));

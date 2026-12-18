@@ -1,5 +1,6 @@
 //! Rolling into the next episode: offered near the end, then counted down once it has ended.
 use super::*;
+use crate::theme::space;
 use crate::{
     button::Button,
     playback::launch::Pick,
@@ -235,7 +236,7 @@ impl Player {
                 .right(px(40.0))
                 .bottom(px(120.0))
                 .w(px(320.0))
-                .p(px(20.0))
+                .p(space::LG)
                 .bg(theme.surface)
                 .occlude()
                 .flex()
@@ -250,8 +251,8 @@ impl Player {
                 )
                 .child(
                     div()
-                        .body()
-                        .mt(px(6.0))
+                        .prose()
+                        .mt(space::SM)
                         .text_color(theme.ink)
                         .line_height(relative(1.3))
                         .line_clamp(2)
@@ -259,9 +260,9 @@ impl Player {
                 )
                 .child(
                     div()
-                        .mt(px(16.0))
+                        .mt(space::LG)
                         .flex()
-                        .gap(px(8.0))
+                        .gap(space::SM)
                         .child(Button::primary("up-next-play", play).compact().on_click(
                             cx.listener(move |player, _, _, cx| {
                                 if asking {

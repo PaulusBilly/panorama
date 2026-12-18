@@ -1,3 +1,5 @@
+use crate::theme::Place;
+use crate::theme::space;
 use crate::{
     assets::{self, Assets},
     button::Button,
@@ -95,17 +97,16 @@ impl Render for StartupErrorView {
             .font(assets::font())
             .child(
                 div()
-                    .w(px(Column::at(width).width))
-                    .ml(px(Column::at(width).left))
-                    .mt(px(32.0))
-                    .py(px(22.0))
+                    .in_column(Column::at(width))
+                    .mt(space::XXL)
+                    .py(space::XL)
                     .border_y_1()
                     .border_color(theme.rule)
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(32.0))
-                    .child(div().body().child(self.message.clone()))
+                    .gap(space::XXL)
+                    .child(div().prose().child(self.message.clone()))
                     .child(button),
             )
     }

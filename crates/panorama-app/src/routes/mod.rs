@@ -1,4 +1,5 @@
 //! Independent retained route entities.
+pub mod components;
 pub mod festival;
 pub mod film;
 pub mod home;
@@ -40,6 +41,9 @@ pub fn create(
             .into(),
         Route::Addons => cx
             .new(|cx| crate::addons_screen::Addons::new(shell, state, args, id, window, cx))
+            .into(),
+        Route::Components => cx
+            .new(|cx| components::Components::new(shell, args, id, window, cx))
             .into(),
     }
 }

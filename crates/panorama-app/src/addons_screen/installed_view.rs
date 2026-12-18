@@ -5,11 +5,13 @@ use super::{
     model::{InstalledRow, RowPending, Screen, error_copy},
     widgets::{View, logo, panel, section_title, spinner, tnum},
 };
+use crate::theme::space;
+use crate::ui;
 use crate::{
     a11y,
-    alert_row::AlertRow,
     button::{Button, Icon},
     theme::{Typography, focus_ring},
+    ui::empty_state::EmptyState,
 };
 use gpui::{Context, Div, KeyDownEvent, Window, div, prelude::*, px};
 use panorama_core::addons::Health;
@@ -29,7 +31,7 @@ impl Addons {
         let mut header = div()
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(space::SM)
             .child(section_title(theme, "Installed"));
         if ready {
             header = header
@@ -92,10 +94,10 @@ impl Addons {
             }
         }
         let section = div()
-            .mt(px(32.))
+            .mt(space::XXL)
             .child(header)
             .when(self.reordering, |section| {
-                section.child(div().mt(px(10.)).body().text_color(theme.ink_muted).child(
+                section.child(div().mt(space::SM).body().text_color(theme.ink_muted).child(
                     "Move addons up or down to set their priority. Changes save automatically.",
                 ))
             });
@@ -104,12 +106,11 @@ impl Addons {
             Screen::Failed => {
                 let focus = self.handle(Slot::Retry, cx);
                 section.child(
-                    AlertRow {
+                    EmptyState {
                         message: "Couldn't load your addons. Check your connection and try again."
                             .into(),
                         label: "Try again",
                         theme,
-                        width: view.width,
                         focus: &focus,
                         active: view.active,
                         keyboard: view.keyboard,
@@ -119,7 +120,7 @@ impl Addons {
             }
             Screen::Ready if count == 0 && self.leaving.is_empty() => section.child(
                 panel(theme)
-                    .py(px(20.))
+                    .py(space::LG)
                     .body()
                     .text_color(theme.ink_muted)
                     .child("No addons installed. Paste a link above to preview your first addon."),
@@ -157,9 +158,8 @@ impl Addons {
                     .when_some(help, |section, text| {
                         section.child(
                             div()
-                                .mt(px(12.))
+                                .mt(space::MD)
                                 .body()
-                                .text_size(px(14.))
                                 .text_color(theme.ink_muted)
                                 .child(text),
                         )
@@ -205,7 +205,7 @@ impl Addons {
                 div()
                     .flex()
                     .items_baseline()
-                    .gap(px(8.0))
+                    .gap(space::SM)
                     .child(
                         div()
                             .heading()
@@ -225,9 +225,8 @@ impl Addons {
             )
             .child(
                 div()
-                    .mt(px(4.))
+                    .mt(space::XS)
                     .body()
-                    .text_size(px(14.))
                     .text_color(theme.ink.opacity(0.76))
                     .truncate()
                     .child(capabilities),
@@ -241,34 +240,22 @@ impl Addons {
                 ("Not checked", false)
             }
         });
-        let dot = if trouble {
-            theme.danger
+        let tone = if trouble {
+            ui::status::Tone::Danger
         } else if health.is_some() {
-            crate::theme::hex(0x62c99b)
+            ui::status::Tone::Positive
         } else {
-            theme.ink_muted
+            ui::status::Tone::Neutral
         };
-        let status = div()
+        let status = ui::status::status(tone, text)
             .id(("row-health", index))
             .flex_none()
-            .w(px(132.))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .label()
-            .text_size(px(14.))
-            .text_color(if trouble {
-                theme.danger
-            } else {
-                theme.ink.opacity(0.82)
-            })
-            .child(div().size(px(8.)).rounded_full().bg(dot))
-            .child(text);
+            .w(px(132.));
         if let RowPending::Error(error) = row.pending {
             column = column.child(
                 div()
                     .id(("row-error", index))
-                    .mt(px(4.0))
+                    .mt(space::XS)
                     .label()
                     .text_color(theme.danger)
                     .role(gpui::Role::Alert)
@@ -288,13 +275,13 @@ impl Addons {
             .child(
                 div()
                     .min_h(px(ROW_STRIDE))
-                    .py(px(16.0))
+                    .py(space::LG)
                     .when(index != last, |row| {
                         row.border_b_1().border_color(theme.rule)
                     })
                     .flex()
                     .items_center()
-                    .gap(px(16.0))
+                    .gap(space::LG)
                     .child(logo(40.0, &row.name, image, false, theme))
                     .child(column)
                     .when(!matches!(row.pending, RowPending::ConfirmRemove), |r| {
@@ -323,7 +310,7 @@ impl Addons {
         let theme = view.theme;
         let key = row.key.clone();
         let name = row.name.clone();
-        let strip = div().flex().items_center().gap(px(8.0)).flex_shrink_0();
+        let strip = div().flex().items_center().gap(space::SM).flex_shrink_0();
         match row.pending {
             RowPending::ConfirmRemove => {
                 let confirm = self.handle(Slot::ConfirmRemove(key.clone()), cx);
@@ -418,7 +405,7 @@ impl Addons {
                     );
                 }
                 if row.protected {
-                    strip.child(div().label().text_color(theme.ink_muted).child("Built in"))
+                    strip.child(ui::badge::badge("Built in"))
                 } else {
                     let focus = self.handle(Slot::Remove(key.clone()), cx);
                     let remove = div()
@@ -427,7 +414,7 @@ impl Addons {
                         .aria_label(format!("Remove {name}"))
                         .cursor_pointer()
                         .h(px(32.))
-                        .px(px(12.))
+                        .px(space::MD)
                         .rounded_full()
                         .flex()
                         .items_center()
@@ -520,17 +507,17 @@ fn skeletons(view: View) -> gpui::Stateful<Div> {
         list = list.child(
             div()
                 .min_h(px(ROW_STRIDE))
-                .py(px(16.0))
+                .py(space::LG)
                 .when(index != 2, |row| row.border_b_1().border_color(theme.rule))
                 .flex()
                 .items_center()
-                .gap(px(16.0))
+                .gap(space::LG)
                 .child(bar(40.0, 40.0))
                 .child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(10.0))
+                        .gap(space::SM)
                         .child(bar(180.0, 16.0))
                         .child(bar(260.0, 10.0)),
                 ),

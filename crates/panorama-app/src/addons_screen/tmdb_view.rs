@@ -2,9 +2,10 @@
 //! English and original titles on film pages.
 use super::{
     Addons, Slot,
-    widgets::{View, field, section},
+    widgets::{View, section},
 };
-use crate::{button::Button, theme::Typography};
+use crate::theme::space;
+use crate::{button::Button, theme::Typography, ui};
 use gpui::{Context, Div, Entity, Window, div, prelude::*, px};
 use gpui_component::input::{Input, InputState};
 use panorama_core::tmdb::TmdbError;
@@ -94,14 +95,12 @@ impl Addons {
     ) -> Div {
         let theme = view.theme;
         let busy = self.tmdb.busy;
-        let section = section(
-            view,
-            "TMDB titles",
+        let section = section("TMDB titles",
             self.tmdb.saved.as_ref().map(|_| "Key saved".into()),
         )
         .child(
             div()
-                .mt(px(12.0))
+                .mt(space::MD)
                 .max_w(px(560.0))
                 .body()
                 .text_color(theme.ink_muted)
@@ -114,14 +113,14 @@ impl Addons {
                 let focus = self.handle(Slot::TmdbRemove, cx);
                 section.child(
                     div()
-                        .mt(px(16.0))
+                        .mt(space::LG)
                         .min_h(px(48.0))
                         .border_b_1()
                         .border_color(theme.rule)
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(16.0))
+                        .gap(space::LG)
                         .child(
                             div()
                                 .body()
@@ -149,21 +148,11 @@ impl Addons {
                 let input_focus = gpui::Focusable::focus_handle(&self.tmdb.input, cx);
                 let focused = input_focus.is_focused(window);
                 section.child(
-                    field(theme, focused)
-                        .mt(px(16.))
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Input::new(&self.tmdb.input)
-                                    .appearance(false)
-                                    .bordered(false)
-                                    .focus_bordered(false)
-                                    .aria_label("TMDB API key")
-                                    .map(|input| gpui::Styled::h(input, px(28.)))
-                                    .p_0()
-                                    .body()
-                                    .text_color(theme.ink),
-                            ),
-                        )
+                    ui::field::frame(focused, false)
+                        .mt(space::LG)
+                        .child(div().flex_1().min_w_0().child(ui::field::input(
+                            Input::new(&self.tmdb.input).aria_label("TMDB API key"),
+                        )))
                         .child(
                             Button::glass("tmdb-save", if busy { "Checking" } else { "Save" })
                                 .compact()
@@ -180,7 +169,7 @@ impl Addons {
         };
         let section = section.child(
             div()
-                .mt(px(8.0))
+                .mt(space::SM)
                 .label()
                 .text_color(theme.ink_muted)
                 .child("Optional. Get a free key at themoviedb.org → Settings → API."),
@@ -189,7 +178,7 @@ impl Addons {
             section.child(
                 div()
                     .id("tmdb-error")
-                    .mt(px(8.0))
+                    .mt(space::SM)
                     .label()
                     .text_color(theme.danger)
                     .role(gpui::Role::Alert)

@@ -1,13 +1,16 @@
+use crate::theme::Place;
+use crate::theme::space;
 use crate::{
     app::AppShell,
     app_state::{Account, AppState},
     button::{Button, Icon},
     theme::{Theme, Typography, motion::*},
     transition::Tween,
+    ui,
 };
 use gpui::{
-    BoxShadow, Context, Entity, FocusHandle, Focusable, Render, Subscription, WeakEntity, Window,
-    div, point, prelude::*, px, relative,
+    Context, Entity, FocusHandle, Focusable, Render, Subscription, WeakEntity, Window, div,
+    prelude::*, px,
 };
 use gpui_component::input::{Input, InputContentType, InputState};
 use std::time::Instant;
@@ -124,43 +127,22 @@ impl LoginDialog {
         &self,
         label: &'static str,
         input: &Entity<InputState>,
-        short: bool,
-        theme: Theme,
         window: &Window,
         cx: &Context<Self>,
     ) -> gpui::Div {
         let focused = input.focus_handle(cx).is_focused(window);
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .text_size(px(13.0))
-            .line_height(relative(1.4))
-            .text_color(theme.ink_muted)
-            .child(label)
-            .child(
-                div()
-                    .border_b(px(if focused { 2.0 } else { 1.0 }))
-                    .border_color(theme.ink)
-                    .py(px(if short { 8.0 } else { 11.0 }))
-                    .child(
-                        Input::new(input)
-                            .appearance(false)
-                            .bordered(false)
-                            .focus_bordered(false)
-                            .content_type(if label == "Email" {
-                                InputContentType::EmailAddress
-                            } else {
-                                InputContentType::Password
-                            })
-                            .aria_label(label)
-                            .map(|input| gpui::Styled::h(input, px(24.0)))
-                            .p_0()
-                            .text_size(px(16.0))
-                            .line_height(relative(1.5))
-                            .text_color(theme.ink),
-                    ),
-            )
+        ui::field::labelled(
+            label,
+            ui::field::frame(focused, false).child(ui::field::input(
+                Input::new(input)
+                    .content_type(if label == "Email" {
+                        InputContentType::EmailAddress
+                    } else {
+                        InputContentType::Password
+                    })
+                    .aria_label(label),
+            )),
+        )
     }
 }
 impl Render for LoginDialog {
@@ -201,8 +183,8 @@ impl Render for LoginDialog {
         let panel = div()
             .relative()
             .w(px((width - 40.0).min(520.0)))
-            .px(px(if width < 560.0 { 24.0 } else { 34.0 }))
-            .py(px(if short { 20.0 } else { 30.0 }))
+            .px(if width < 560.0 { space::XL } else { space::XXL })
+            .py(if short { space::LG } else { space::XXL })
             .bg(theme.surface)
             .text_color(theme.ink)
             .opacity(progress)
@@ -213,21 +195,15 @@ impl Render for LoginDialog {
             }))
             .flex()
             .flex_col()
-            .gap(px(if short { 16.0 } else { 24.0 }))
-            .shadow(vec![BoxShadow {
-                inset: false,
-                color: theme.shadow.into(),
-                offset: point(px(0.0), px(24.0)),
-                blur_radius: px(80.0),
-                spread_radius: px(0.0),
-            }])
+            .gap(if short { space::LG } else { space::XL })
+            .shadow(crate::theme::elevation::dialog_shadow(theme))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(24.0))
-                    .pb(px(if short { 16.0 } else { 24.0 }))
+                    .gap(space::XL)
+                    .pb(if short { space::LG } else { space::XL })
                     .border_b_1()
                     .border_color(theme.rule)
                     .child(
@@ -247,8 +223,8 @@ impl Render for LoginDialog {
                             ),
                     ),
             )
-            .child(self.field("Email", &self.email, short, theme, window, cx))
-            .child(self.field("Password", &self.password, short, theme, window, cx))
+            .child(self.field("Email", &self.email, window, cx))
+            .child(self.field("Password", &self.password, window, cx))
             .when_some(error, |panel, error| {
                 panel.child(
                     div()
@@ -298,14 +274,14 @@ impl Render for LoginDialog {
                 div()
                     .absolute()
                     .inset_0()
-                    .bg(theme.scrim.opacity(0.72))
+                    .bg(theme.scrim.opacity(crate::theme::elevation::DIM_DIALOG))
                     .opacity(scrim),
             )
             .child(
                 div()
                     .relative()
                     .size_full()
-                    .pt(px(crate::titlebar::SAFE_TOP))
+                    .below_titlebar()
                     .flex()
                     .items_center()
                     .justify_center()

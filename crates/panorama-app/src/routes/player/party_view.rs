@@ -1,10 +1,11 @@
 //! The watch party in the player: its panel page, and a toast for what others do.
 use super::{
     Player,
-    panel_widgets::{detail, group, slot},
+    panel_widgets::{INSET, detail, group, slot},
     time::format_time,
     widgets::{focus_theme, tabular},
 };
+use crate::theme::space;
 use crate::{
     button::{Button, Icon},
     party::{EndReason, Link, Party, PartySync, PartyView, Role, RosterRow},
@@ -205,8 +206,8 @@ impl Player {
                         .role(gpui::Role::Status)
                         .aria_label(text.clone())
                         .max_w(px(420.0))
-                        .px(px(16.0))
-                        .py(px(9.0))
+                        .px(space::LG)
+                        .py(space::SM)
                         .rounded_full()
                         .bg(theme.player_canvas.opacity(0.88))
                         .border_1()
@@ -236,11 +237,11 @@ impl Player {
                     .role(gpui::Role::Status)
                     .aria_label(text)
                     .max_w(px(420.0))
-                    .px(px(16.0))
-                    .py(px(9.0))
+                    .px(space::LG)
+                    .py(space::SM)
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(space::SM)
                     .rounded_full()
                     .bg(theme.player_canvas.opacity(0.88))
                     .border_1()
@@ -270,7 +271,7 @@ impl Player {
             .track_scroll(&self.scrolls[PARTY_SCROLL])
             .flex()
             .flex_col()
-            .pb(px(10.0));
+            .pb(space::SM);
         let view = self
             .state
             .read(cx)
@@ -285,7 +286,7 @@ impl Player {
                          their own addons."
                             .into(),
                     )
-                    .pt(px(16.0)),
+                    .pt(space::LG),
                 )
                 .child(actions().child(self.party_button(
                     Button::primary("party-start", "Start a party").leading(Icon::Users),
@@ -315,16 +316,16 @@ impl Player {
                 .and_then(|party| party.rejoin_invite().map(str::to_owned));
             let reconnecting = reason == EndReason::Reconnecting;
             let status = div()
-                .px(px(20.0))
-                .pt(px(16.0))
-                .pb(px(8.0))
+                .px(INSET)
+                .pt(space::LG)
+                .pb(space::SM)
                 .flex()
                 .items_start()
-                .gap(px(8.0))
+                .gap(space::SM)
                 .label()
                 .text_color(theme.ink)
                 .when(reconnecting, |status| {
-                    status.child(div().pt(px(3.0)).child(crate::party::person::spinner(
+                    status.child(div().pt(space::XS).child(crate::party::person::spinner(
                         0,
                         theme,
                         self.reduced,
@@ -414,10 +415,10 @@ impl Player {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(12.))
-            .px(px(20.))
-            .pt(px(if compact { 8. } else { 14. }))
-            .pb(px(6.))
+            .gap(space::MD)
+            .px(INSET)
+            .pt(if compact { space::SM } else { space::MD })
+            .pb(space::SM)
             .child(
                 div()
                     .flex_none()
@@ -429,12 +430,13 @@ impl Player {
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(13.))
+                    .body()
                     .text_color(theme.ink.opacity(0.88))
                     .child(summary),
             );
-        let section =
-            |title| group(title, theme).when(compact, |g| g.mt(px(3.)).pt(px(10.)).pb(px(2.)));
+        let section = |title| {
+            group(title, theme).when(compact, |g| g.mt(space::XS).pt(space::SM).pb(space::XXS))
+        };
         // Whoever waits at the door comes first: they need an answer.
         let door = view
             .knocks
@@ -447,9 +449,9 @@ impl Player {
             .pb_0()
             .children(door)
             .children(view.roster.iter().map(|person| {
-                div().flex_none().px(px(20.)).child(
+                div().flex_none().px(INSET).child(
                     crate::party::person::row(person, &view, true, theme, self.reduced)
-                        .when(compact, |row| row.min_h(px(37.)).py(px(2.))),
+                        .when(compact, |row| row.min_h(px(37.)).py(space::XXS)),
                 )
             }));
         if !host {
@@ -457,7 +459,7 @@ impl Player {
             self.reveal_focused(view.roster.len(), keyboard, window);
             let sync = view.sync;
             people = people
-                .pb(px(8.))
+                .pb(space::SM)
                 .child(section("Playback offset"))
                 .child(self.offset_controls(
                     // Once sound finds another cut, its own warning says more.
@@ -537,7 +539,7 @@ impl Player {
                     .child(self.code_line(code, theme, keyboard, cx));
             }
             body = body
-                .pb(px(8.))
+                .pb(space::SM)
                 .child(section("Host controls"))
                 .child(self.checkbox(
                     "party-wait",
@@ -622,7 +624,7 @@ impl Player {
                 row.flex_none()
                     .border_t_1()
                     .border_color(theme.ink.opacity(0.13))
-                    .py(px(if compact { 8. } else { 12. }))
+                    .py(if compact { space::SM } else { space::MD })
                     .when(host, |b| b.justify_between())
                     .when(!host, |b| b.justify_end()),
             )
@@ -679,7 +681,7 @@ impl Player {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(13.))
+                    .label()
                     .font_features(tabular())
                     .bg(theme.ink.opacity(0.1))
                     .when(!enabled, |button| button.opacity(0.45))
@@ -710,10 +712,10 @@ impl Player {
             .flex_none()
             .child(
                 div()
-                    .px(px(20.))
+                    .px(INSET)
                     .flex()
                     .items_center()
-                    .gap(px(2.))
+                    .gap(space::XXS)
                     .child(
                         div()
                             .id("party-offset-value")
@@ -721,7 +723,7 @@ impl Player {
                             .aria_label(format!("Playback offset {}", offset_text(now)))
                             .w(px(68.))
                             .flex_none()
-                            .text_size(px(14.))
+                            .body()
                             .font_features(tabular())
                             .text_color(theme.ink)
                             .child(offset_text(now)),
@@ -730,7 +732,7 @@ impl Player {
             )
             // While sound sets the offset, its own line below says where things stand.
             .when(!matching, |section| {
-                section.child(detail(hint, theme).pt(px(6.)))
+                section.child(detail(hint, theme).pt(space::SM))
             })
             .when(different_length, |section| {
                 section.child(
@@ -738,7 +740,7 @@ impl Player {
                         "Your copy is a different length, so scenes may drift.",
                         theme,
                     )
-                    .when(matching, |text| text.pt(px(6.)))
+                    .when(matching, |text| text.pt(space::SM))
                     .text_color(theme.danger),
                 )
             })
@@ -788,8 +790,8 @@ impl Player {
                     .children(line.again.map(|label| {
                         div()
                             .flex_none()
-                            .pr(px(20.))
-                            .pb(px(6.))
+                            .pr(INSET)
+                            .pb(space::SM)
                             .child(self.party_button(
                                 Button::glass("party-sound-again", label),
                                 slot::PARTY_SOUND_AGAIN,
@@ -863,13 +865,13 @@ impl Player {
         let name: SharedString = knock.name.clone().into();
         div()
             .flex_none()
-            .px(px(20.))
+            .px(INSET)
             .min_h(px(44.))
-            .py(px(4.))
+            .py(space::XS)
             .flex()
             .items_center()
-            .gap(px(8.))
-            .child(crate::party::person::outside(&knock.name, theme).mr(px(4.)))
+            .gap(space::SM)
+            .child(crate::party::person::outside(&knock.name, theme).mr(space::XS))
             .child(
                 div()
                     .flex_1()
@@ -936,16 +938,15 @@ impl Player {
     ) -> Div {
         div()
             .flex_none()
-            .px(px(20.))
-            .pb(px(4.))
+            .px(INSET)
+            .pb(space::XS)
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(12.))
+            .gap(space::MD)
             .child(
                 div()
-                    .text_size(px(16.))
-                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .subheading()
                     .font_features(tabular())
                     .text_color(theme.ink)
                     .child(code.display()),
@@ -1108,12 +1109,12 @@ fn host_sound_text(view: &PartyView, deaf: Option<SoundProblem>) -> Option<&'sta
 /// The page's row of buttons.
 fn actions() -> Div {
     div()
-        .px(px(20.0))
-        .pt(px(4.0))
-        .pb(px(4.0))
+        .px(INSET)
+        .pt(space::XS)
+        .pb(space::XS)
         .flex()
         .flex_wrap()
-        .gap(px(8.0))
+        .gap(space::SM)
 }
 
 /// The line under the title: what the connection is doing, or how many are watching.

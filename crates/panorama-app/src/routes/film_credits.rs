@@ -1,19 +1,19 @@
 //! Cast & Crew and Awards & Festivals, the sections under the film page's hero.
 use super::*;
+use crate::theme::Place;
+use crate::theme::space;
 use crate::{
     carousel::Carousel,
     theme::{
-        Theme, Typography, caps, focus_ring,
-        typography::{CAPTION, CREDIT_NAME, CREDIT_PLACE, SECTION, TITLE, TypeStyle},
+        Theme, Typography, focus_ring,
+        typography::{BODY, CAPTION, HEADING, SUBHEADING, TITLE, TypeStyle},
     },
 };
 use gpui::{Div, ObjectFit, StyledImage, div, img, prelude::*, px, svg};
 use panorama_core::credits::{Award, AwardResult, Event, Person};
 
-const SECTION_GAP: f32 = 72.0;
-/// Between Cast & Crew, Awards & Festivals and the sources line.
-const ROW_GAP: f32 = 48.0;
-const HEADING_GAP: f32 = 16.0;
+/// Between the hero and the first section.
+const SECTION_GAP: gpui::Rems = space::X4L;
 /// Narrowest portrait card. Wide screens add cards rather than growing them, so they stay near
 /// this size everywhere.
 const CARD_MIN: f32 = 190.0;
@@ -48,8 +48,6 @@ fn initials(name: &str) -> String {
         .collect()
 }
 
-/// Space after the year and after the result, so the three columns read as evenly set.
-const GUTTER: f32 = 14.0;
 /// Room for a two-line event name.
 const NAME_HEIGHT: f32 = 16.0 * 1.3 * 2.0;
 /// Lines a tile shows before "+N More".
@@ -134,9 +132,6 @@ fn text_width(text: &str, style: TypeStyle, window: &Window) -> f32 {
     width.ceil()
 }
 
-/// Room around a rail's items inside its scroll area, which clips, for the outer focus ring.
-const RING: f32 = 4.0;
-
 /// A [`Carousel`] row across the full window: the first item sits on the column, items scrolled
 /// past stay visible in the gutter, and the last stops where the column does.
 #[allow(clippy::too_many_arguments)]
@@ -157,9 +152,8 @@ pub(super) fn rail(
         .flex()
         .items_start()
         .when(stretch, |row| row.items_stretch())
-        .gap(px(gap))
-        .py(px(RING))
-        .my(px(-RING))
+        .card_gap()
+        .ring_room()
         .w(px(view.width))
         .overflow_x_scroll()
         // Only sideways gestures move the row, so scrolling down over it moves the page.
@@ -185,13 +179,12 @@ pub(super) fn heading(title: &str, theme: Theme) -> Div {
         .items_center()
         .justify_between()
         .min_h(px(36.0))
-        .mb(px(HEADING_GAP))
+        .mb(space::LG)
         .child(
-            SECTION
+            HEADING
                 .apply(div())
-                .text_size(px(SECTION.size + 2.0))
                 .text_color(theme.ink)
-                .child(caps(title)),
+                .child(title.to_string()),
         )
 }
 
@@ -224,11 +217,12 @@ impl Film {
         let col = view.column();
         let mut sections = div()
             .w(px(view.width))
-            .pt(px(SECTION_GAP))
-            .pb(px(SECTION_GAP + 24.0))
+            .pt(SECTION_GAP)
+            .pb(crate::theme::layout::PAGE_END)
             .flex()
             .flex_col()
-            .gap(px(ROW_GAP));
+            // Between Cast & Crew, Awards & Festivals and the sources line.
+            .gap(space::X3L);
         let mut sources = vec![];
         sections = sections.children(episodes);
         if !people.is_empty() {
@@ -246,7 +240,7 @@ impl Film {
         if sources.is_empty() {
             return Some(sections);
         }
-        Some(sections.child(sources_line(&sources, view.theme).ml(px(col.left))))
+        Some(sections.child(sources_line(&sources, view.theme).at_column(col)))
     }
 
     fn people_section(
@@ -274,11 +268,7 @@ impl Film {
         div()
             .flex()
             .flex_col()
-            .child(
-                heading("Cast & Crew", theme)
-                    .ml(px(col.left))
-                    .w(px(col.width)),
-            )
+            .child(heading("Cast & Crew", theme).in_column(col))
             .child(rail(
                 "film-people",
                 cards,
@@ -336,26 +326,25 @@ impl Film {
                 // wrapped name lengthens the set together.
                 .flex_1()
                 // No plate, but the plate's inset stays: the name keeps its place under the photo.
-                .px(px(16.0))
-                .pt(px(14.0))
-                .pb(px(16.0))
+                .px(space::LG)
+                .pt(space::MD)
+                .pb(space::LG)
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
+                .gap(space::XS)
                 .child(
-                    CREDIT_NAME
+                    SUBHEADING
                         .apply(div())
-                        .text_size(px(15.0))
                         .text_color(theme.ink)
                         .line_clamp(2)
-                        .child(caps(&person.name)),
+                        .child(person.name.clone()),
                 )
                 .child(
                     CAPTION
                         .apply(div())
                         .text_color(theme.ink_muted)
                         .truncate()
-                        .child(caps(&person.role)),
+                        .child(person.role.clone()),
                 ),
         )
     }
@@ -391,14 +380,14 @@ impl Film {
                 let year_width = ceremony
                     .years
                     .iter()
-                    .map(|year| text_width(&year.to_string(), CREDIT_PLACE, window))
+                    .map(|year| text_width(&year.to_string(), BODY, window))
                     .fold(0.0, f32::max);
                 let label_width = ceremony
                     .awards
                     .iter()
                     .map(|award| {
-                        let label = caps(crate::award_marks::result_label(award.result));
-                        text_width(&label, CAPTION, window)
+                        let label = crate::award_marks::result_label(award.result);
+                        text_width(label, CAPTION, window)
                     })
                     .fold(0.0, f32::max);
                 let rows = ceremony.awards[..visible]
@@ -420,10 +409,10 @@ impl Film {
                         div()
                             .flex()
                             .items_start()
-                            .gap(px(GUTTER))
+                            // After the year and the result, so the columns read as evenly set.
+                            .gap(space::MD)
                             .child(
-                                CREDIT_PLACE
-                                    .apply(div())
+                                BODY.apply(div())
                                     .flex_none()
                                     .w(px(year_width))
                                     .text_color(theme.ink_muted)
@@ -434,14 +423,14 @@ impl Film {
                                     .apply(div())
                                     .flex_none()
                                     .w(px(label_width))
+                                    // design-system: sets the smaller label on the event name's baseline
                                     .pt(px(2.5))
                                     .text_color(ink)
-                                    .child(caps(crate::award_marks::result_label(award.result))),
+                                    .child(crate::award_marks::result_label(award.result)),
                             )
                             .when_some(award.category.clone(), |row, category| {
                                 row.child(
-                                    CREDIT_PLACE
-                                        .apply(div())
+                                    BODY.apply(div())
                                         .flex_1()
                                         .min_w_0()
                                         .text_color(theme.ink)
@@ -467,7 +456,7 @@ impl Film {
                             .role(gpui::Role::Button)
                             .aria_label(format!("{label} from {}", ceremony.body))
                             .cursor_pointer()
-                            .mt(px(10.0))
+                            .mt(space::SM)
                             .label()
                             .text_color(theme.ink_muted)
                             .hover(|style| style.text_color(theme.ink))
@@ -531,14 +520,14 @@ impl Film {
                     .child(
                         div()
                             .h(px(MARK_HEIGHT))
-                            .mb(px(12.0))
+                            .mb(space::MD)
                             .flex()
                             .items_center()
                             .children(mark),
                     )
                     // Two lines tall whatever the name, so every tile's lines start level.
                     .child(
-                        CREDIT_NAME
+                        SUBHEADING
                             .apply(div())
                             .h(px(NAME_HEIGHT))
                             .text_color(theme.ink)
@@ -547,10 +536,10 @@ impl Film {
                     )
                     .child(
                         div()
-                            .mt(px(12.0))
+                            .mt(space::MD)
                             .flex()
                             .flex_col()
-                            .gap(px(6.0))
+                            .gap(space::SM)
                             .children(rows),
                     )
                     .children(more);
@@ -600,11 +589,7 @@ impl Film {
         div()
             .flex()
             .flex_col()
-            .child(
-                heading("Awards & Festivals", theme)
-                    .ml(px(col.left))
-                    .w(px(col.width)),
-            )
+            .child(heading("Awards & Festivals", theme).in_column(col))
             .child(rail(
                 "film-awards",
                 tiles,

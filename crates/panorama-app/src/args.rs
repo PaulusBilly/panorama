@@ -58,6 +58,8 @@ pub struct Args {
     pub live: bool,
     /// Open the first award tile past its first lines.
     pub awards_expand_first: bool,
+    /// The components page starts with its long labels and names on.
+    pub worst_case: bool,
     /// Ordered scroll deltas; an infinite delta scrolls to the end.
     pub scroll: Vec<f32>,
     /// Expand the first visible card's image.
@@ -183,6 +185,7 @@ impl Args {
             fixtures: false,
             live: false,
             awards_expand_first: false,
+            worst_case: false,
             scroll: vec![],
             hover_first_card: false,
             hover_trailer: false,
@@ -278,6 +281,7 @@ impl Args {
                 "--fixtures" => result.fixtures = true,
                 "--live" => result.live = true,
                 "--awards-expand-first" => result.awards_expand_first = true,
+                "--worst-case" => result.worst_case = true,
                 "--player-state" => {
                     let state = args.next().ok_or("--player-state needs a state")?;
                     result.player_state = Some(
