@@ -1188,7 +1188,22 @@ impl HostSession {
                     }
                     held |= p.stalls_in(p.state) && (p.can_hold() || p.id == member);
                 }
-                (!wait || timed_out || !held).then_some(Phase::Playing)
+                if !wait || !held {
+                    Some(Phase::Playing)
+                } else if !timed_out {
+                    None
+                } else if self.host.stalls_in(self.host.state) {
+                    // Given up on a friend while the host stands still: the host's picture is
+                    // the party's, so the wait is the host's now.
+                    notices.push((NoticeKind::WaitingFor, self.host.name.clone()));
+                    host_stalled = true;
+                    Some(Phase::WaitingFor {
+                        member: HOST_ID,
+                        since: now,
+                    })
+                } else {
+                    Some(Phase::Playing)
+                }
             }
             Phase::Lobby | Phase::Playing | Phase::Paused => None,
         };
