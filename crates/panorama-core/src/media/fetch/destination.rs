@@ -1,25 +1,8 @@
 use super::MediaError;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use std::{
-    error::Error,
-    net::{IpAddr, SocketAddr},
-};
+use std::{error::Error, net::SocketAddr};
 
-pub(super) fn forbidden_address(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(address) => {
-            address.is_loopback() || address.is_unspecified() || address.is_link_local()
-        }
-        IpAddr::V6(address) => {
-            address.is_loopback()
-                || address.is_unspecified()
-                || address.is_unicast_link_local()
-                || address
-                    .to_ipv4_mapped()
-                    .is_some_and(|address| forbidden_address(address.into()))
-        }
-    }
-}
+pub(super) use crate::destination::forbidden_address;
 
 fn filter_addresses(addresses: impl Iterator<Item = SocketAddr>) -> Result<Addrs, MediaError> {
     let addresses: Vec<_> = addresses

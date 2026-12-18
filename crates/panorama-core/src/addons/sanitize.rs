@@ -13,7 +13,7 @@ pub(crate) fn valid_id(id: &str) -> bool {
     (1..=200).contains(&length)
         && !id
             .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '?' | '#'))
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '?' | '#' | '|'))
 }
 
 pub(super) fn text(value: &str, limit: usize) -> String {
@@ -37,7 +37,7 @@ pub(super) fn country(value: &str) -> Option<String> {
             .map_or(code, |(_, _, name)| name),
         other => other,
     };
-    Some(text(name, 300))
+    Some(text(name, 300).trim_end().to_owned())
 }
 
 /// ISO 3166 alpha-2 and alpha-3 codes, which some addons send ("usa", "KOR"), with the short

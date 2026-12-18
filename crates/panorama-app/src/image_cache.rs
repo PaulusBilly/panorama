@@ -234,6 +234,7 @@ impl<K: Eq, V> ByteLru<K, V> {
     }
     /// Insert while disposing replacements, oversized values and every eviction.
     /// What `keep` names goes last, and may take the cache to twice its budget.
+    /// Returns whether it fit: one larger than the whole budget is disposed of at once.
     pub fn insert(
         &mut self,
         key: K,
@@ -241,7 +242,7 @@ impl<K: Eq, V> ByteLru<K, V> {
         bytes: usize,
         keep: impl Fn(&K) -> bool,
         mut drop_image: impl FnMut(V),
-    ) {
+    ) -> bool {
         if let Some(index) = self.entries.iter().position(|entry| entry.0 == key)
             && let Some((_, old, count)) = self.entries.remove(index)
         {
@@ -250,11 +251,12 @@ impl<K: Eq, V> ByteLru<K, V> {
         }
         if bytes > self.capacity {
             drop_image(value);
-            return;
+            return false;
         }
         self.bytes += bytes;
         self.trim(&keep, &mut drop_image);
         self.entries.push_back((key, value, bytes));
+        true
     }
     /// Change the budget, releasing at once what no longer fits.
     pub fn resize(
@@ -351,6 +353,10 @@ pub struct ImageCache {
     /// Loads a page about to open will ask for, kept alive until they finish.
     prefetched: HashSet<Key>,
     fading: bool,
+    /// Pictures drawn from outside the cache, like a zooming card's, which may have left the
+    /// cache while still drawn. GPUI gives each a texture that only the cache can give back, once
+    /// the picture has gone undrawn since the last sweep (`false`).
+    borrowed: Vec<(Arc<RenderImage>, bool)>,
     /// Bundled `fixture://` stills resolve only in fixture runs, never from addon data.
     fixtures: bool,
     _release: Option<gpui::Subscription>,
@@ -369,6 +375,7 @@ impl Default for ImageCache {
             failed: HashSet::new(),
             prefetched: HashSet::new(),
             fading: false,
+            borrowed: Vec::new(),
             fixtures: false,
             _release: None,
         }
@@ -422,17 +429,44 @@ impl ImageCache {
             cx.refresh_windows();
         }
     }
+    /// `image`, which the cache may no longer hold, is being drawn.
+    pub fn drawing(&mut self, image: &Arc<RenderImage>) {
+        match self
+            .borrowed
+            .iter_mut()
+            .find(|(held, _)| Arc::ptr_eq(held, image))
+        {
+            Some((_, drawn)) => *drawn = true,
+            None => self.borrowed.push((image.clone(), true)),
+        }
+    }
     fn unused_textures(&mut self) -> Vec<Arc<RenderImage>> {
         self.swept = Instant::now();
         let away = self.away();
-        self.lru
+        let mut unused: Vec<_> = self
+            .lru
             .values()
             .filter(|held| held.drawn.get().is_some_and(|at| away || at != self.frame))
             .map(|held| {
                 held.drawn.set(None);
                 held.entry.image.clone()
             })
-            .collect()
+            .collect();
+        let lru = &self.lru;
+        self.borrowed.retain_mut(|(image, drawn)| {
+            if std::mem::take(drawn) && !away {
+                return true;
+            }
+            // One the cache still holds is the cache's to give back.
+            if !lru
+                .values()
+                .any(|held| Arc::ptr_eq(&held.entry.image, image))
+            {
+                unused.push(image.clone());
+            }
+            false
+        });
+        unused
     }
     /// Decoded bytes held, and the bytes of those that also have a texture.
     pub fn residency(&self) -> (usize, usize) {
@@ -653,47 +687,52 @@ impl ImageCache {
         let completed = key.clone();
         let task = cx.spawn_in(window, async move |entity, cx| {
             let _job = job;
-            if let Some(result) = receiver.next().await {
-                let _ = cx.update(|window, cx| {
-                    entity.update(cx, |cache, cx| {
-                        cache.pending.remove(&completed);
-                        cache.prefetched.remove(&completed);
-                        match result {
-                            Ok((image, tint)) => {
-                                let bytes = image.as_bytes(0).map_or(0, |b| b.len());
-                                // A resized copy of an image already shown must not fade in again.
-                                let loaded = cache
-                                    .lru
-                                    .latest(|cached| {
-                                        cached.url == completed.url && cached.look == completed.look
-                                    })
-                                    .map_or_else(Instant::now, |held| held.entry.loaded);
-                                let visible = &cache.visible;
-                                cache.lru.insert(
-                                    completed,
-                                    Held {
-                                        entry: CachedImage {
-                                            image,
-                                            loaded,
-                                            tint,
-                                        },
-                                        drawn: Cell::new(None),
+            // A load that ended without answering, such as one that panicked, fails like any
+            // other, so it gives its slot back.
+            let result = (receiver.next().await).unwrap_or(Err(ImageError::Decode));
+            let _ = cx.update(|window, cx| {
+                entity.update(cx, |cache, cx| {
+                    cache.pending.remove(&completed);
+                    cache.prefetched.remove(&completed);
+                    match result {
+                        Ok((image, tint)) => {
+                            let bytes = image.as_bytes(0).map_or(0, |b| b.len());
+                            // A resized copy of an image already shown must not fade in again.
+                            let loaded = cache
+                                .lru
+                                .latest(|cached| {
+                                    cached.url == completed.url && cached.look == completed.look
+                                })
+                                .map_or_else(Instant::now, |held| held.entry.loaded);
+                            let visible = &cache.visible;
+                            let fit = cache.lru.insert(
+                                completed.clone(),
+                                Held {
+                                    entry: CachedImage {
+                                        image,
+                                        loaded,
+                                        tint,
                                     },
-                                    bytes,
-                                    |key| visible.contains(key),
-                                    |held| {
-                                        cx.drop_image(held.entry.image, Some(window));
-                                    },
-                                );
-                            }
-                            Err(_) => {
+                                    drawn: Cell::new(None),
+                                },
+                                bytes,
+                                |key| visible.contains(key),
+                                |held| {
+                                    cx.drop_image(held.entry.image, Some(window));
+                                },
+                            );
+                            // Too large to keep: loading it again would only repeat this.
+                            if !fit {
                                 cache.failed.insert(completed);
                             }
                         }
-                        cx.notify();
-                    })
-                });
-            }
+                        Err(_) => {
+                            cache.failed.insert(completed);
+                        }
+                    }
+                    cx.notify();
+                })
+            });
         });
         self.pending.insert(key, task);
         stale
@@ -701,6 +740,9 @@ impl ImageCache {
     /// Explicitly remove renderer atlas entries when a route is released.
     pub fn clear(&mut self, cx: &mut gpui::App) {
         self.pending.clear();
+        for (image, _) in self.borrowed.drain(..) {
+            cx.drop_image(image, None);
+        }
         self.lru.clear(|held| {
             cx.drop_image(held.entry.image, None);
         });
@@ -777,7 +819,7 @@ mod tests {
         assert_eq!(cache.bytes, 10);
         cache.insert(1, "replacement", 3, |_| false, |v| dropped.push(v));
         assert_eq!(cache.bytes, 9);
-        cache.insert(4, "oversized", 11, |_| false, |v| dropped.push(v));
+        assert!(!cache.insert(4, "oversized", 11, |_| false, |v| dropped.push(v)));
         assert_eq!(cache.bytes, 9);
         cache.clear(|v| dropped.push(v));
         assert_eq!(cache.bytes, 0);
@@ -903,6 +945,28 @@ mod tests {
         assert!(!cache.away());
         draw(&mut cache, 0..2);
         assert!(cache.unused_textures().is_empty());
+    }
+    #[test]
+    fn a_zooming_picture_the_cache_let_go_gives_its_texture_back_once_undrawn() {
+        let (mut cache, keys) = holding(2);
+        let kept = cache.lru.get(&keys[0]).unwrap().entry.image.clone();
+        let evicted = render_image(DecodedImage {
+            width: 1,
+            height: 1,
+            rgba: vec![0; 4],
+        })
+        .unwrap();
+        cache.drawing(&kept);
+        cache.drawing(&evicted);
+        assert!(cache.unused_textures().is_empty());
+        // Still drawn since the last sweep: kept.
+        cache.drawing(&evicted);
+        assert!(cache.unused_textures().is_empty());
+        // The zoom has gone; only the picture the cache no longer holds is given back here.
+        let unused = cache.unused_textures();
+        assert_eq!(unused.len(), 1);
+        assert!(Arc::ptr_eq(&unused[0], &evicted));
+        assert!(cache.borrowed.is_empty());
     }
     #[test]
     fn a_loading_picture_asks_for_no_frames_until_a_slot_frees_for_another() {

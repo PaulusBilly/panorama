@@ -327,7 +327,8 @@ pub fn ranked(groups: &[StreamGroup]) -> Vec<SourceRef> {
 }
 
 /// [`ranked`], moved by what this computer plays well. Reliability still comes first: no
-/// preference lifts a dead torrent or puts an ordinary torrent above a direct link.
+/// preference lifts a dead torrent, or puts a torrent above a direct link that [`ranked`]
+/// puts ahead of it (an oversized link can already sit below a torrent there).
 pub fn recommended(groups: &[StreamGroup], taste: &Taste) -> Vec<SourceRef> {
     ordered(groups, |source| preference(Traits::of(source), taste))
 }
@@ -450,6 +451,10 @@ fn after(text: &str, marker: &str) -> Option<f32> {
 }
 
 #[cfg(test)]
+#[path = "selection_property_tests.rs"]
+mod property_tests;
+
+#[cfg(test)]
 mod ranking {
     use super::*;
     use crate::performance::Decoders;
@@ -488,7 +493,7 @@ mod ranking {
         )
     }
 
-    fn source(stream: serde_json::Value, label: &str) -> StreamSource {
+    pub(super) fn source(stream: serde_json::Value, label: &str) -> StreamSource {
         StreamSource {
             stream: serde_json::from_value(stream).unwrap(),
             name: Some("Addon".into()),
@@ -497,7 +502,7 @@ mod ranking {
         }
     }
 
-    fn groups(groups: Vec<Vec<StreamSource>>) -> Vec<StreamGroup> {
+    pub(super) fn groups(groups: Vec<Vec<StreamSource>>) -> Vec<StreamGroup> {
         groups
             .into_iter()
             .enumerate()
@@ -509,7 +514,7 @@ mod ranking {
             .collect()
     }
 
-    fn at(group: usize, stream: usize) -> SourceRef {
+    pub(super) fn at(group: usize, stream: usize) -> SourceRef {
         SourceRef { group, stream }
     }
 
@@ -520,15 +525,6 @@ mod ranking {
             torrent('b', "Film 1080p WEB-DL\n👤 140 💾 4.1 GB"),
         ]]);
         assert_eq!(first_source(&groups), Some(at(0, 1)));
-    }
-
-    #[test]
-    fn a_direct_link_beats_any_torrent() {
-        let groups = groups(vec![
-            vec![torrent('a', "Film 1080p\n👤 900 💾 3 GB")],
-            vec![link("Film 1080p")],
-        ]);
-        assert_eq!(first_source(&groups), Some(at(1, 0)));
     }
 
     #[test]
@@ -646,39 +642,7 @@ mod ranking {
         assert_eq!(best(&["Film 2160p HEVC"], &taste), "Film 2160p HEVC");
     }
 
-    #[test]
-    fn no_preference_puts_an_ordinary_torrent_above_a_direct_link() {
-        let groups = groups(vec![vec![
-            link("Film 2160p AV1 HDR"),
-            torrent('a', "Film 1080p x264\n👤 80 💾 3 GB"),
-            torrent('b', "Film 1080p x264\n👤 0 💾 3 GB"),
-        ]]);
-        let taste = Taste {
-            profile: Profile::Compatibility,
-            decoders: ALL,
-            strained: vec![Traits::parse("Film 2160p AV1")],
-            ..Default::default()
-        };
-        assert_eq!(recommended(&groups, &taste), [at(0, 0), at(0, 1), at(0, 2)]);
-    }
-
-    #[test]
-    fn torrents_without_seeders_go_last_and_every_source_is_ranked_once() {
-        let groups = groups(vec![vec![
-            torrent('a', "Film 1080p\n👤 0 💾 3 GB"),
-            torrent('b', "Film 720p\n👤 8 💾 1 GB"),
-            torrent('c', "Film"),
-        ]]);
-        assert_eq!(ranked(&groups), [at(0, 1), at(0, 2), at(0, 0)]);
-    }
-
-    fn binged(stream: serde_json::Value, label: &str, group: &str) -> StreamSource {
-        let mut stream = stream;
-        stream["behaviorHints"] = serde_json::json!({ "bingeGroup": group });
-        source(stream, label)
-    }
-
-    fn playing(groups: Vec<StreamGroup>, at: SourceRef) -> LastSource {
+    pub(super) fn playing(groups: Vec<StreamGroup>, at: SourceRef) -> LastSource {
         LastSource::from_stream(
             groups[at.group].addon.as_str(),
             match &groups[at.group].state {
@@ -778,32 +742,6 @@ mod ranking {
         assert_eq!(last.find(&after), Some(at(0, 1)));
         let stored = serde_json::to_string(&last).unwrap();
         assert!(!stored.contains("token"), "{stored}");
-    }
-
-    #[test]
-    fn a_gone_stream_falls_back_to_its_release_and_never_to_another_addon() {
-        let last = playing(
-            groups(vec![vec![binged(
-                serde_json::json!({ "infoHash": "a".repeat(40) }),
-                "Film 1080p WEB",
-                "addon|1080p|WEB",
-            )]]),
-            at(0, 0),
-        );
-        let after = groups(vec![
-            vec![
-                torrent('d', "Film 2160p\n👤 900"),
-                binged(
-                    serde_json::json!({ "infoHash": "e".repeat(40) }),
-                    "Film 1080p WEB v2",
-                    "addon|1080p|WEB",
-                ),
-            ],
-            vec![torrent('a', "Film 1080p WEB")],
-        ]);
-        // The same torrent from a different addon is not the same source.
-        assert_eq!(last.find(&after), None);
-        assert_eq!(last.release(&after), Some(at(0, 1)));
     }
 
     #[test]

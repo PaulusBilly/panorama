@@ -77,18 +77,31 @@ pub async fn play(
             .spawn()
     {
         let _ = events.unbounded_send(Status::Playing);
+        // VLC is stopped and reaped whenever it is not watched to its exit.
+        let stop = |mut child: std::process::Child| {
+            tokio::task::spawn_blocking(move || {
+                let _ = child.kill();
+                let _ = child.wait();
+            });
+        };
         loop {
             match child.try_wait() {
                 Ok(Some(exit)) => {
                     success = exit.success();
                     break;
                 }
-                Err(_) => break,
+                Err(_) => {
+                    stop(child);
+                    break;
+                }
                 Ok(None) => {}
             }
             tokio::select! {
-                _=cancel.cancelled()=>{tokio::task::spawn_blocking(move||{let _=child.kill();let _=child.wait();});break;}
-                _=tokio::time::sleep(Duration::from_millis(500))=>{}
+                _ = cancel.cancelled() => {
+                    stop(child);
+                    break;
+                }
+                _ = tokio::time::sleep(Duration::from_millis(500)) => {}
             }
         }
     }

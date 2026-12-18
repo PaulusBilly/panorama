@@ -107,6 +107,9 @@ pub struct FakeBackend {
     pub log: Arc<Mutex<Vec<String>>>,
     /// Renderers reported as failed.
     pub failed: Mutex<Vec<crate::performance::Renderer>>,
+    /// Events a test hands the open player, delivered on its next poll.
+    #[cfg(test)]
+    pub feed: Arc<Mutex<Vec<PlayerEvent>>>,
 }
 
 impl FakeBackend {
@@ -116,6 +119,8 @@ impl FakeBackend {
             scripts: Mutex::new(VecDeque::new()),
             log: Arc::default(),
             failed: Mutex::default(),
+            #[cfg(test)]
+            feed: Arc::default(),
         }
     }
 }
@@ -248,6 +253,8 @@ impl Backend for FakeBackend {
                     reconnecting
                 },
                 log: self.log.clone(),
+                #[cfg(test)]
+                feed: self.feed.clone(),
             });
             Ok(playback)
         })
@@ -348,6 +355,8 @@ struct FakePlayback {
     refused: Option<PlaybackError>,
     reconnecting: Arc<AtomicBool>,
     log: Arc<Mutex<Vec<String>>>,
+    #[cfg(test)]
+    feed: Arc<Mutex<Vec<PlayerEvent>>>,
 }
 
 impl Playback for FakePlayback {
@@ -421,7 +430,11 @@ impl Playback for FakePlayback {
     }
 
     fn events(&mut self) -> Vec<PlayerEvent> {
-        std::mem::take(&mut self.events)
+        #[cfg_attr(not(test), allow(unused_mut))]
+        let mut events = std::mem::take(&mut self.events);
+        #[cfg(test)]
+        events.append(&mut lock(&self.feed));
+        events
     }
     fn cache(&self, _: &CacheState, _: u64, _: Option<f64>) -> Option<LinkHealth> {
         self.link

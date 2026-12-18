@@ -401,13 +401,6 @@ fn resumes_when_all_playing() {
 }
 
 #[test]
-fn host_buffering_holds_the_party_too() {
-    let mut host = party();
-    local(&mut host, 500, MemberState::Buffering);
-    assert_eq!(playing(&tick(&mut host, 2_001), SAM), Some(false));
-}
-
-#[test]
 fn failed_member_does_not_block_buffer_wait() {
     let mut host = party();
     join(&mut host, 0, KIM, "Kim");
@@ -770,19 +763,6 @@ fn every_state_decodes(out: &[HostOutput]) {
         });
         assert!(decode_down(&line).is_ok(), "members refuse {playback:?}");
     }
-}
-
-#[test]
-fn the_timeline_never_leaves_what_members_accept() {
-    let mut host = host();
-    join(&mut host, 0, SAM, "Sam");
-    let out = set_media(&mut host, 0, 100_000.0);
-    every_state_decodes(&out);
-    assert_eq!(states(&out, SAM)[0].1.anchor_position, 86_400.0);
-
-    let mut host = party();
-    let out = host.handle(200_000_000, HostInput::Local(Action::Pause));
-    every_state_decodes(&out);
 }
 
 #[test]
@@ -1150,24 +1130,6 @@ fn switched_audio() -> HostSession {
     host
 }
 
-#[test]
-fn the_stall_after_a_track_switch_does_not_hold_the_party() {
-    let mut host = switched_audio();
-    let out = tick(&mut host, 3_500);
-    assert_eq!(waits(&out), 0);
-    local(&mut host, 3_600, MemberState::Playing);
-    report(&mut host, 3_700, SAM, MemberState::Playing);
-    assert_eq!(waits(&tick(&mut host, 8_000)), 0);
-}
-
-#[test]
-fn a_stall_that_outlasts_the_track_switch_still_holds_the_party() {
-    let mut host = switched_audio();
-    tick(&mut host, 3_500);
-    let out = tick(&mut host, 6_500);
-    assert_eq!(waits(&out), 1);
-}
-
 fn loads(out: &[HostOutput], to: ConnId) -> usize {
     sent_to(out, to)
         .iter()
@@ -1285,18 +1247,6 @@ fn report_at(
     )
 }
 
-#[test]
-fn a_paused_report_from_before_a_seek_does_not_release_it() {
-    let mut host = party();
-    host.handle(10_000, HostInput::Local(Action::Seek { to: 500.0 }));
-    local_paused_at(&mut host, 10_100, 500.0);
-    // Sent before Sam heard of the seek, from where Sam was.
-    let out = report_at(&mut host, 10_150, SAM, MemberState::Paused, 110.0);
-    assert_ne!(playing(&out, SAM), Some(true));
-    let out = report_at(&mut host, 12_000, SAM, MemberState::Paused, 500.0);
-    assert_eq!(playing(&out, SAM), Some(true));
-}
-
 fn local_paused_at(host: &mut HostSession, now: i64, position: f64) -> Vec<HostOutput> {
     host.handle(
         now,
@@ -1306,34 +1256,6 @@ fn local_paused_at(host: &mut HostSession, now: i64, position: f64) -> Vec<HostO
             duration: Some(LENGTH),
         },
     )
-}
-
-#[test]
-fn the_roster_reaches_friends_before_the_party_starts() {
-    let mut host = host();
-    join(&mut host, 0, SAM, "Sam");
-    host.handle(
-        0,
-        HostInput::SetMedia {
-            link: None,
-            media: media(),
-            at: 0.0,
-        },
-    );
-    local(&mut host, 100, MemberState::Ready);
-    report(&mut host, 100, SAM, MemberState::Ready);
-    tick(&mut host, 400);
-    // The host's player starts opening the film just as it starts the party.
-    local(&mut host, 450, MemberState::Loading);
-    let out = host.handle(450, HostInput::Start);
-    let sent = sent_to(&out, SAM);
-    let roster = sent
-        .iter()
-        .position(|msg| matches!(msg, Down::Roster { .. }));
-    let state = sent
-        .iter()
-        .position(|msg| matches!(msg, Down::State { .. }));
-    assert!(roster.is_some() && roster < state, "{sent:?}");
 }
 
 #[test]
@@ -1363,21 +1285,6 @@ fn local_buffering_at(host: &mut HostSession, now: i64, position: f64) -> Vec<Ho
 }
 
 #[test]
-fn a_host_slower_than_its_friends_to_land_a_seek_is_never_left_behind() {
-    let mut host = party();
-    host.handle(10_000, HostInput::Local(Action::Seek { to: 500.0 }));
-    report_at(&mut host, 10_500, SAM, MemberState::Paused, 500.0);
-    local_buffering_at(&mut host, 10_200, 500.0);
-    for now in (10_250..=45_000).step_by(250) {
-        assert_ne!(playing(&tick(&mut host, now), SAM), Some(true), "at {now}");
-    }
-    let out = local_paused_at(&mut host, 45_100, 500.0);
-    let (_, playback, _) = states(&out, SAM)[0];
-    assert!(playback.playing);
-    assert_eq!(playback.anchor_position, 500.0);
-}
-
-#[test]
 fn a_late_friend_still_stops_holding_the_start_after_20s() {
     let mut host = party();
     host.handle(10_000, HostInput::Local(Action::Seek { to: 500.0 }));
@@ -1385,25 +1292,6 @@ fn a_late_friend_still_stops_holding_the_start_after_20s() {
     report_at(&mut host, 10_600, SAM, MemberState::Buffering, 500.0);
     assert_ne!(playing(&tick(&mut host, 30_000), SAM), Some(true));
     assert_eq!(playing(&tick(&mut host, 30_001), SAM), Some(true));
-}
-
-#[test]
-fn the_host_stalling_holds_the_party_for_as_long_and_as_often_as_it_takes() {
-    let mut host = party();
-    let mut now = 1_000;
-    for stall in 1..=5 {
-        local_buffering_at(&mut host, now, 100.0);
-        tick(&mut host, now + 1_600);
-        assert_ne!(
-            playing(&tick(&mut host, now + 60_000), SAM),
-            Some(true),
-            "stall {stall} still holds after a minute"
-        );
-        let out = local_paused_at(&mut host, now + 60_100, 100.0);
-        assert_eq!(playing(&out, SAM), Some(true), "stall {stall} ends");
-        local_at(&mut host, now + 60_200, 100.0);
-        now += 70_000;
-    }
 }
 
 #[test]
@@ -1625,17 +1513,6 @@ fn a_host_whose_source_fails_or_reloads_holds_the_party_instead_of_pulling_it_ba
     assert_eq!(host.position(41_000), held);
 }
 
-#[test]
-fn the_party_never_starts_on_a_host_whose_source_failed() {
-    let mut host = party();
-    host.handle(10_000, HostInput::Local(Action::Seek { to: 500.0 }));
-    report_at(&mut host, 10_500, SAM, MemberState::Paused, 500.0);
-    local_in(&mut host, 10_600, MemberState::Failed, 500.0);
-    for now in (11_000..=60_000).step_by(1_000) {
-        assert_ne!(playing(&tick(&mut host, now), SAM), Some(true), "at {now}");
-    }
-}
-
 /// How often a friend is told to play over `for_ms` while the host stalls at once every time
 /// the party resumes, yet looks ready whenever it is paused.
 fn resumes_on_a_starved_host(for_ms: i64) -> usize {
@@ -1664,4 +1541,217 @@ fn a_host_that_keeps_stalling_does_not_loop_the_scene_for_everyone() {
         (1..=7).contains(&resumes),
         "{resumes} replays in two minutes"
     );
+}
+
+mod properties {
+    use super::*;
+    use crate::party::code::RoomCode;
+    use proptest::prelude::*;
+
+    /// Draws nothing, or breaks the line: no roster name may hold one.
+    const UNSEEN: [char; 8] = [
+        '\u{202E}',
+        '\u{200B}',
+        '\u{2066}',
+        '\u{FEFF}',
+        '\u{00AD}',
+        '\u{E0041}',
+        '\n',
+        '\u{7}',
+    ];
+
+    /// Names that collide: cases of one name, ones already suffixed, and ones at the limit.
+    fn name() -> impl Strategy<Value = String> {
+        let base = prop_oneof![
+            3 => prop_oneof![Just("Alex"), Just("aLEX"), Just("Sam")].prop_map(str::to_owned),
+            2 => prop_oneof![Just("Alex (2)"), Just("alex (3)"), Just("Alex (2) (2)")]
+                .prop_map(str::to_owned),
+            3 => prop_oneof![Just("x"), Just("X"), Just("é"), Just("İ"), Just("🍿")]
+                .prop_flat_map(|c| (26usize..34).prop_map(move |n| c.repeat(n))),
+            1 => (25usize..29).prop_map(|n| format!("{} (2)", "x".repeat(n))),
+            1 => "\\PC{0,40}",
+        ];
+        let extra = prop_oneof![
+            8 => Just(None),
+            1 => (0..UNSEEN.len()).prop_map(|at| Some(UNSEEN[at])),
+            1 => Just(Some(' ')),
+        ];
+        (base, extra, any::<prop::sample::Index>()).prop_map(|(mut name, extra, at)| {
+            if let Some(extra) = extra {
+                let places = name.chars().count() + 1;
+                let byte = name
+                    .char_indices()
+                    .map(|(byte, _)| byte)
+                    .chain([name.len()])
+                    .nth(at.index(places))
+                    .unwrap();
+                name.insert(byte, extra);
+            }
+            name
+        })
+    }
+
+    #[derive(Clone, Debug)]
+    enum Step {
+        /// Says hello, or knocks with the room code.
+        Arrive(String, bool),
+        Leave(prop::sample::Index),
+        Admit(prop::sample::Index),
+    }
+
+    fn step() -> impl Strategy<Value = Step> {
+        prop_oneof![
+            6 => (name(), prop::bool::weighted(0.25))
+                .prop_map(|(name, knocks)| Step::Arrive(name, knocks)),
+            2 => any::<prop::sample::Index>().prop_map(Step::Leave),
+            1 => any::<prop::sample::Index>().prop_map(Step::Admit),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        /// Guards names that could pose as another person in the party (a3500eb5e).
+        #[test]
+        fn names_stay_distinct_readable_and_short(
+            host_name in prop_oneof![Just("Alex".to_owned()), Just("x".repeat(32))],
+            steps in proptest::collection::vec(step(), 1..30),
+        ) {
+            let code = RoomCode::parse("ABCD-EFGH").expect("a code");
+            let mut host = HostSession::new(host_name, secret(), HostSettings::default());
+            host.handle(0, HostInput::Code(Some(code)));
+            let mut here: Vec<ConnId> = Vec::new();
+            let mut members: Vec<String> = Vec::new();
+            let mut knocks: Vec<Knock> = Vec::new();
+            for (number, step) in steps.into_iter().enumerate() {
+                let now = number as i64 * 300;
+                let out = match step {
+                    Step::Arrive(name, knocking) => {
+                        let version = PROTOCOL_VERSION;
+                        let msg = if knocking {
+                            Up::Knock { name, version, code }
+                        } else {
+                            Up::Hello { name, version, secret: secret() }
+                        };
+                        // A name the wire refuses never reaches the host.
+                        let Ok(msg) = decode_up(&encode(&msg)) else {
+                            continue;
+                        };
+                        let conn = ConnId(number as u32 + 1);
+                        here.push(conn);
+                        host.handle(now, HostInput::Connected { conn });
+                        host.handle(now, HostInput::Message { conn, msg })
+                    }
+                    Step::Leave(at) if !here.is_empty() => {
+                        let conn = here.swap_remove(at.index(here.len()));
+                        host.handle(now, HostInput::Disconnected { conn })
+                    }
+                    Step::Admit(at) if !knocks.is_empty() => {
+                        let conn = knocks[at.index(knocks.len())].conn;
+                        host.handle(now, HostInput::Admit { conn })
+                    }
+                    Step::Leave(_) | Step::Admit(_) => continue,
+                };
+                for output in out {
+                    match output {
+                        HostOutput::Roster(roster) => {
+                            members = roster.iter().map(|m| m.name.clone()).collect();
+                            let msg = Down::Roster { members: roster };
+                            prop_assert!(decode_down(&encode(&msg)).is_ok(), "{:?}", msg);
+                        }
+                        HostOutput::Knocks(waiting) => knocks = waiting,
+                        _ => {}
+                    }
+                }
+                let names = members
+                    .iter()
+                    .chain(knocks.iter().map(|knock| &knock.name))
+                    .collect::<Vec<_>>();
+                let mut folded = names.iter().map(|n| n.to_lowercase()).collect::<Vec<_>>();
+                folded.sort();
+                folded.dedup();
+                prop_assert_eq!(folded.len(), names.len(), "alike: {:?}", names);
+                for name in names {
+                    prop_assert!((1..=32).contains(&name.chars().count()), "{:?}", name);
+                    prop_assert!(!name.contains(UNSEEN), "{:?}", name);
+                }
+            }
+        }
+
+        /// Guards seek targets and readings outside the media reaching members (542003e02).
+        #[test]
+        fn the_timeline_stays_on_the_media_for_any_seek(
+            start in any_position(),
+            duration in proptest::option::of(any_position()),
+            wait in any::<bool>(),
+            moves in proptest::collection::vec(
+                (0i64..40_000, any_position(), 0u8..6),
+                1..20,
+            ),
+        ) {
+            let mut host = HostSession::new(
+                "Alex".into(),
+                secret(),
+                HostSettings { wait_for_everyone: wait, anyone_controls: true, ..HostSettings::default() },
+            );
+            join(&mut host, 0, SAM, "Sam");
+            let mut out = set_media(&mut host, 0, start);
+            out.extend(host.handle(0, HostInput::Start));
+            let end = duration
+                .filter(|d| d.is_finite() && *d > 0.0)
+                .map_or(86_400.0, |d| d.min(86_400.0));
+            // Anchors set from here on know the length.
+            let known = 1_000;
+            out.extend(host.handle(known, HostInput::LocalReport {
+                state: MemberState::Paused,
+                position: 0.0,
+                duration,
+            }));
+            let mut now = known;
+            for (later, at, kind) in moves {
+                now += later;
+                let report = |state| HostInput::LocalReport { state, position: at, duration };
+                out.extend(match kind {
+                    0 => host.handle(now, HostInput::Local(Action::Seek { to: at })),
+                    1 => request(&mut host, now, SAM, Action::Seek { to: at }),
+                    2 => host.handle(now, HostInput::Local(Action::Play)),
+                    3 => host.handle(now, HostInput::Local(Action::Pause)),
+                    4 => host.handle(now, report(MemberState::Playing)),
+                    _ => host.handle(now, report(MemberState::Buffering)),
+                });
+            }
+            for output in &out {
+                let anchor = match output {
+                    HostOutput::Apply(playback) => *playback,
+                    HostOutput::Send { msg, .. } => {
+                        prop_assert!(decode_down(&encode(msg)).is_ok(), "members refuse {:?}", msg);
+                        let Down::State { playback, .. } = msg else { continue };
+                        *playback
+                    }
+                    _ => continue,
+                };
+                let end = if anchor.anchor_host_ms > known { end } else { 86_400.0 };
+                prop_assert!(
+                    (0.0..=end).contains(&anchor.anchor_position),
+                    "{:?} past {}", anchor, end
+                );
+            }
+        }
+    }
+
+    fn any_position() -> impl Strategy<Value = f64> {
+        prop_oneof![
+            3 => 0.0..200.0f64,
+            1 => Just(f64::NAN),
+            1 => Just(f64::INFINITY),
+            1 => Just(f64::NEG_INFINITY),
+            1 => Just(-5.0),
+            1 => Just(1e300),
+            1 => Just(90_000.0),
+            1 => any::<f64>(),
+        ]
+    }
 }

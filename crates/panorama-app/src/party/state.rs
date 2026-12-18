@@ -589,9 +589,12 @@ impl Party {
         if std::mem::replace(asked, true) {
             return;
         }
-        let (link, inputs) = (link.clone(), self.inputs.clone());
+        // Weak, so leaving the party ends its service without waiting on this lookup.
+        let (link, inputs) = (link.clone(), self.inputs.downgrade());
         runtime.spawn(async move {
-            if let Some(lent) = panorama_core::party::lendable(&link).await {
+            if let Some(lent) = panorama_core::party::lendable(&link).await
+                && let Some(inputs) = inputs.upgrade()
+            {
                 let _ = inputs.send(Input::Lendable {
                     link,
                     lent: Hidden(lent),

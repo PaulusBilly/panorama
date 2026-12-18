@@ -605,6 +605,7 @@ impl std::fmt::Debug for Args {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
     fn parse(args: &[&str]) -> Result<Args, String> {
         Args::parse(args.iter().map(OsString::from))
     }
@@ -666,7 +667,6 @@ mod tests {
         let args = parse(&["panorama://party/broken?s=00"]).unwrap();
         assert_eq!(args.party_join, None);
         assert_eq!(args.route, Route::Home);
-        assert!(parse(&[link, link]).is_err());
         let (ticket, secret) = link
             .strip_prefix("panorama://party/")
             .and_then(|rest| rest.split_once("?s="))
@@ -678,7 +678,6 @@ mod tests {
         let code_link = "panorama://join/K7MP4XQR";
         let args = parse(&[code_link]).unwrap();
         assert_eq!(args.party_join.as_deref(), Some(code_link));
-        assert!(parse(&[code_link, "--fixtures"]).is_err());
         assert_eq!(parse(&["panorama://join/nope"]).unwrap().party_join, None);
         assert!(parse(&["notes.txt"]).is_err());
     }
@@ -690,18 +689,6 @@ mod tests {
         assert!(!args.fixtures);
         let args = parse(&["--open-url", "panorama://party/broken?s=00"]).unwrap();
         assert_eq!(args.party_join, None);
-        for smuggled in [
-            vec!["--open-url", link, "--fixtures"],
-            vec!["--open-url", link, "--data-dir", "/tmp/x"],
-            vec!["--fixtures", "--open-url", link],
-            vec!["--data-dir", "/tmp/x", link],
-            vec![link, "--fixtures"],
-            vec!["--open-url"],
-            vec!["--open-url", link, link],
-        ] {
-            let error = parse(&smuggled).unwrap_err();
-            assert!(!error.contains("endpoint"), "{smuggled:?}");
-        }
         assert!(parse(&[link]).is_ok());
     }
     #[test]
@@ -781,6 +768,146 @@ mod tests {
             vec!["--screenshot", "home", "out.png", "--size", "1280x800x1"],
         ] {
             assert!(parse(&args).is_err(), "{args:?}");
+        }
+    }
+
+    /// Every flag `Args::parse` knows.
+    const FLAGS: &[&str] = &[
+        "--screenshot",
+        "--route",
+        "--size",
+        "--reduced-motion",
+        "--fixtures",
+        "--live",
+        "--awards-expand-first",
+        "--player-state",
+        "--play-file",
+        "--play-url",
+        "--data-dir",
+        "--party-host",
+        "--party-join",
+        "--party-name",
+        "--party-invite-file",
+        "--party-play",
+        "--play-torrent",
+        "--torrent-hash",
+        "--film-resume",
+        "--play-hero",
+        "--bench-scroll",
+        "--hover-first-card",
+        "--open-trailer-card",
+        "--hover-trailer",
+        "--focus-first-card",
+        "--open-account-menu",
+        "--open-update",
+        "--update",
+        "--open-join",
+        "--open-report",
+        "--synthetic-panic",
+        "--error-reporting",
+        "--test-playback",
+        "--open-sign-in",
+        "--party-alone",
+        "--open-party-lobby",
+        "--open-party-prompt",
+        "--signed-out",
+        "--no-sources",
+        "--addon-trouble",
+        "--film-loading",
+        "--hover-seek",
+        "--fullscreen",
+        "--open-control",
+        "--playback-settings",
+        "--subtitle-prefs",
+        "--party-preview",
+        "--party-sound",
+        "--runtime-problem",
+        "--open-panel",
+        "--addons-reorder",
+        "--addons-preview",
+        "--addons-confirm-remove",
+        "--addons-error",
+        "--open-catalog-menu",
+        "--scroll",
+    ];
+    /// Values some flag accepts, and some none does.
+    const VALUES: &[&str] = &[
+        "",
+        "x",
+        "home",
+        "film:tt0111161",
+        "host",
+        "end",
+        "1280x800",
+        "/tmp/x",
+        "{}",
+        "on",
+        "https://example.com/a.mkv",
+        "abcdef0123456789abcdef0123456789abcdef01",
+        "--unknown",
+    ];
+
+    fn invite_link() -> impl Strategy<Value = String> {
+        prop_oneof![
+            Just(crate::party::handoff::SAMPLE_INVITE.to_owned()),
+            Just("panorama://join/K7MP4XQR".to_owned()),
+            "panorama://(party|join)/[a-z0-9?=.&/ -]{0,20}",
+        ]
+    }
+
+    fn token() -> impl Strategy<Value = String> {
+        prop_oneof![
+            4 => proptest::sample::select(FLAGS).prop_map(str::to_owned),
+            2 => proptest::sample::select(VALUES).prop_map(str::to_owned),
+            3 => Just("--open-url".to_owned()),
+            3 => invite_link(),
+        ]
+    }
+
+    fn command_line() -> impl Strategy<Value = Vec<String>> {
+        prop_oneof![
+            1 => invite_link().prop_map(|link| vec![link]),
+            1 => invite_link().prop_map(|link| vec!["--open-url".to_owned(), link]),
+            10 => proptest::collection::vec(token(), 0..6),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 2048,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        /// A crafted link brought other flags with it (505e26abe): an opened link is the whole
+        /// command line, sets nothing but the party to join, and is never echoed.
+        #[test]
+        fn an_opened_link_never_brings_other_flags_and_is_never_echoed(argv in command_line()) {
+            let link = |arg: &String| INVITE_LINKS.iter().any(|prefix| arg.starts_with(prefix));
+            let marked = argv.iter().any(|arg| arg == "--open-url");
+            let bare = argv
+                .iter()
+                .enumerate()
+                .any(|(at, arg)| link(arg) && (at == 0 || argv[at - 1] != "--party-join"));
+            let parsed = Args::parse(argv.iter().map(OsString::from));
+            match parsed {
+                Ok(args) if marked || bare => {
+                    let alone = (argv.len() == 1 && link(&argv[0]))
+                        || (argv.len() == 2 && argv[0] == "--open-url");
+                    prop_assert!(alone, "accepted {argv:?}");
+                    let opened = &argv[argv.len() - 1];
+                    prop_assert!(args.party_join.as_ref().is_none_or(|join| join == opened));
+                    prop_assert!(!args.fixtures && args.data_dir.is_none() && !args.party_host);
+                    prop_assert_eq!(args.route, Route::Home);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    for link in argv.iter().filter(|arg| link(arg)) {
+                        prop_assert!(!error.contains(link.as_str()), "{error}");
+                    }
+                    prop_assert!(!error.contains("endpoint"), "{error}");
+                }
+            }
         }
     }
 }

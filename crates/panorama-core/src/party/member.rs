@@ -214,7 +214,19 @@ struct Landing {
 #[derive(Debug, Default)]
 struct Opener {
     opened: Option<(PartyMedia, i64)>,
+    /// The player has reopened since it was handed `opened`.
+    open: bool,
     pending: Option<PartyMedia>,
+}
+
+/// What [`Opener::due`] decided.
+#[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
+enum Due {
+    Load(PartyMedia),
+    /// Media came back to what the player was last handed, so nothing loads.
+    Already,
+    Nothing,
 }
 
 impl Opener {
@@ -222,17 +234,20 @@ impl Opener {
         self.pending = Some(media);
     }
 
-    fn due(&mut self, now: i64) -> Option<PartyMedia> {
-        let media = self.pending.take()?;
+    fn due(&mut self, now: i64) -> Due {
+        let Some(media) = self.pending.take() else {
+            return Due::Nothing;
+        };
         match &self.opened {
-            Some((opened, _)) if *opened == media => None,
+            Some((opened, _)) if *opened == media => Due::Already,
             Some((_, at)) if now.saturating_sub(*at) < LOAD_EVERY_MS => {
                 self.pending = Some(media);
-                None
+                Due::Nothing
             }
             _ => {
                 self.opened = Some((media.clone(), now));
-                Some(media)
+                self.open = false;
+                Due::Load(media)
             }
         }
     }
@@ -422,6 +437,7 @@ impl MemberSession {
                 // A new file starts at normal speed.
                 self.speed = 1.0;
                 self.forget_seek();
+                self.opener.open = true;
                 // While newer media waits its turn to load, this is still the copy before it.
                 self.opening = self.opener.pending.is_some();
                 self.has_file = true;
@@ -448,11 +464,17 @@ impl MemberSession {
         if self.link == Link::Ended {
             return out;
         }
-        if let Some(media) = self.opener.due(now_ms) {
-            self.opening = std::mem::replace(&mut self.has_file, true);
-            // One set while this waited was for the copy before.
-            self.forget_offset();
-            out.push(MemberOutput::Load(media));
+        match self.opener.due(now_ms) {
+            Due::Load(media) => {
+                self.opening = std::mem::replace(&mut self.has_file, true);
+                // One set while this waited was for the copy before.
+                self.forget_offset();
+                out.push(MemberOutput::Load(media));
+            }
+            // Sent elsewhere and back before anything else loaded: the copy open here is the
+            // host's media again, once its own load has opened.
+            Due::Already => self.opening = !self.opener.open,
+            Due::Nothing => {}
         }
         if self.claim_due && self.opener.pending.is_none() {
             self.claim_due = false;

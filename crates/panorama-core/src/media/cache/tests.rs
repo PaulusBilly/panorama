@@ -77,6 +77,7 @@ async fn removes_a_retired_session_after_its_final_reader_releases_the_pin() {
     cache.remove_session("session:").await;
     assert!(!cache.has("session:a"));
     assert_eq!(cache.stats().memory_bytes, 0);
+    assert!(lock(&cache.state).retired.is_empty());
 }
 #[tokio::test]
 async fn caps_allocated_disk_bytes_and_removes_only_its_owned_directory() {
@@ -203,4 +204,146 @@ async fn disk_allocation_rejects_insufficient_free_space_even_without_reserve() 
     let state = lock(&cache.state);
     let disk = state.disk.as_ref().unwrap();
     assert_eq!(disk.allocation(u64::MAX / 2, 0), None);
+}
+
+use proptest::prelude::*;
+
+const KEYS: [&str; 4] = ["a", "b", "c", "d"];
+const BUDGET: u64 = 16;
+
+#[derive(Clone, Debug)]
+enum Op {
+    Reserve(usize, u64),
+    /// Releases any reservation ever granted, so most of these are stale.
+    Release(prop::sample::Index),
+    Put(usize, usize),
+    Pin(usize),
+    Unpin(usize),
+    Get(usize),
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    let key = || 0..KEYS.len();
+    prop_oneof![
+        3 => (key(), 0..=BUDGET + 2).prop_map(|(key, bytes)| Op::Reserve(key, bytes)),
+        3 => any::<prop::sample::Index>().prop_map(Op::Release),
+        4 => (key(), 1usize..=8).prop_map(|(key, length)| Op::Put(key, length)),
+        2 => key().prop_map(Op::Pin),
+        1 => key().prop_map(Op::Unpin),
+        2 => key().prop_map(Op::Get),
+    ]
+}
+
+async fn play_cache(on_disk: bool, ops: Vec<Op>) -> Result<(), TestCaseError> {
+    let (_dir, cache) = if on_disk {
+        disk_cache(0).await
+    } else {
+        memory_cache().await
+    };
+    lock(&cache.state).options.max_memory_bytes = BUDGET;
+    // Each grant as (key, lease, bytes); `holder` names the grant that now holds each key.
+    let mut grants: Vec<(usize, u64, u64)> = Vec::new();
+    let mut holder: [Option<usize>; KEYS.len()] = Default::default();
+    let mut pins = [0usize; KEYS.len()];
+    // What a read of each key may return: the bytes of a put that may have made the entry.
+    let mut written: [Vec<Bytes>; KEYS.len()] = Default::default();
+    for (step, op) in ops.into_iter().enumerate() {
+        let held: Vec<bool> = (0..KEYS.len())
+            .map(|key| pins[key] > 0 && cache.has(KEYS[key]))
+            .collect();
+        match op {
+            Op::Reserve(key, bytes) => match cache.reserve(KEYS[key], bytes) {
+                Ok(Some(lease)) => {
+                    prop_assert!(holder[key].is_none(), "{} was reserved twice", KEYS[key]);
+                    holder[key] = Some(grants.len());
+                    grants.push((key, lease, bytes));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    prop_assert!(bytes > BUDGET, "{error} reserving {bytes} bytes");
+                }
+            },
+            Op::Release(index) if !grants.is_empty() => {
+                let grant = index.index(grants.len());
+                let (key, lease, _) = grants[grant];
+                let before = cache.stats();
+                cache.release(KEYS[key], lease);
+                if holder[key] == Some(grant) {
+                    holder[key] = None;
+                } else {
+                    prop_assert_eq!(cache.stats(), before, "a stale release changed the cache");
+                }
+            }
+            Op::Release(_) => {}
+            Op::Put(key, length) => {
+                let data = Bytes::from(vec![step as u8; length]);
+                let had = cache.has(KEYS[key]);
+                if cache.put(KEYS[key], data.clone()).await.is_ok() {
+                    if !had {
+                        written[key].clear();
+                    }
+                    written[key].push(data);
+                }
+            }
+            Op::Pin(key) => {
+                cache.pin(KEYS[key]);
+                pins[key] += 1;
+            }
+            Op::Unpin(key) => {
+                cache.unpin(KEYS[key]);
+                pins[key] = pins[key].saturating_sub(1);
+            }
+            Op::Get(key) => {
+                let read = cache.get(KEYS[key]).await;
+                if let Some(data) = read {
+                    prop_assert!(
+                        written[key].contains(&data),
+                        "wrong bytes for {}",
+                        KEYS[key]
+                    );
+                    written[key] = vec![data];
+                }
+            }
+        }
+        let stats = cache.stats();
+        let reserved: u64 = holder.iter().flatten().map(|&grant| grants[grant].2).sum();
+        prop_assert_eq!(stats.reserved_bytes, reserved);
+        prop_assert!(
+            stats.memory_bytes + stats.reserved_bytes <= BUDGET,
+            "{stats:?}"
+        );
+        prop_assert!(stats.disk_bytes <= 20480, "{stats:?}");
+        for key in 0..KEYS.len() {
+            if held[key] && pins[key] > 0 {
+                prop_assert!(cache.has(KEYS[key]), "pinned {} was evicted", KEYS[key]);
+                if !on_disk {
+                    prop_assert!(cache.get(KEYS[key]).await.is_some());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        failure_persistence: None,
+        cases: 32,
+        ..ProptestConfig::default()
+    })]
+
+    /// Guards a reused lease id letting an old chunk free its replacement's reservation
+    /// (0e45388af).
+    #[test]
+    fn any_use_of_the_cache_stays_in_budget_and_keeps_every_reservation_its_own(
+        on_disk in any::<bool>(),
+        ops in prop::collection::vec(op(), 1..60),
+    ) {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(play_cache(on_disk, ops))?;
+    }
 }

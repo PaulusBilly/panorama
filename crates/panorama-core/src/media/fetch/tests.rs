@@ -1,45 +1,6 @@
 use super::*;
 
 #[test]
-fn address_classifier_blocks_local_destinations_and_preserves_lan_servers() {
-    for address in [
-        "127.0.0.1",
-        "127.255.255.255",
-        "0.0.0.0",
-        "169.254.0.1",
-        "169.254.169.254",
-        "169.254.255.255",
-        "::1",
-        "::",
-        "fe80::1",
-        "febf:ffff::1",
-        "::ffff:127.0.0.1",
-        "::ffff:127.9.8.7",
-        "::ffff:0.0.0.0",
-        "::ffff:169.254.169.254",
-    ] {
-        assert!(forbidden_address(address.parse().unwrap()), "{address}");
-    }
-    for address in [
-        "10.0.0.1",
-        "172.16.0.1",
-        "192.168.1.1",
-        "126.255.255.255",
-        "128.0.0.1",
-        "169.253.255.255",
-        "169.255.0.0",
-        "8.8.8.8",
-        "2001:db8::1",
-        "fc00::1",
-        "fe7f::1",
-        "fec0::1",
-        "::ffff:192.168.1.1",
-    ] {
-        assert!(!forbidden_address(address.parse().unwrap()), "{address}");
-    }
-}
-
-#[test]
 fn literal_ip_sources_reject_forbidden_destinations_without_exposing_urls() {
     for host in [
         "127.0.0.1",

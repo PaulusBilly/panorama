@@ -429,25 +429,115 @@ fn real_sign_in_from_environment_without_printing_credentials() {
     });
 }
 
-#[test]
-fn rehydration_starts_an_unreadable_bucket_empty_and_keeps_the_rest() {
-    let fixture = TestEnv::memory(None);
-    fixture.runtime.block_on(async {
-        let mut ctx = model::defaults();
-        ctx.profile.addons = vec![serde_json::from_value(addon("saved")).unwrap()];
-        PanoramaEnv::set_storage(SCHEMA_VERSION_STORAGE_KEY, Some(&SCHEMA_VERSION))
-            .await
-            .unwrap();
-        PanoramaEnv::set_storage(PROFILE_STORAGE_KEY, Some(&ctx.profile))
-            .await
-            .unwrap();
-        for key in [LIBRARY_STORAGE_KEY, DISMISSED_EVENTS_STORAGE_KEY] {
-            PanoramaEnv::set_storage(key, Some(&json!("written by another version")))
-                .await
-                .unwrap();
+mod rehydration_properties {
+    use proptest::prelude::*;
+    use stremio_core::types::{
+        events::DismissedEventsBucket, library::LibraryBucket, notifications::NotificationsBucket,
+        profile::UserId, search_history::SearchHistoryBucket, server_urls::ServerUrlsBucket,
+        streams::StreamsBucket,
+    };
+
+    use super::*;
+
+    fn marker() -> Option<UserId> {
+        Some(UserId("saved".into()))
+    }
+
+    fn garbage() -> impl Strategy<Value = serde_json::Value> {
+        prop_oneof![
+            Just(json!("written by another version")),
+            Just(json!(42)),
+            Just(json!([1, 2, 3])),
+            Just(json!({"uid": 7, "items": "nope"})),
+            Just(json!({"items": {"a": []}})),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 16,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        /// Guards startup failing, or losing readable buckets, because some other bucket no
+        /// longer parses (46aba9954).
+        #[test]
+        fn startup_survives_any_set_of_unreadable_buckets(
+            broken in 0u16..256,
+            junk in proptest::collection::vec(garbage(), 8),
+        ) {
+            let fixture = TestEnv::memory(None);
+            let broken = |index: usize| broken >> index & 1 == 1;
+            let loaded = fixture.runtime.block_on(async {
+                let mut profile = model::defaults().profile;
+                profile.addons = vec![serde_json::from_value(addon("saved")).unwrap()];
+                let mut recent = LibraryBucket::new(None, vec![]);
+                recent.merge_items(vec![item("recent", "Recent", "2024-01-01T00:00:00Z")]);
+                let mut older = LibraryBucket::new(None, vec![]);
+                older.merge_items(vec![item("older", "Older", "2023-01-01T00:00:00Z")]);
+                PanoramaEnv::set_storage(SCHEMA_VERSION_STORAGE_KEY, Some(&SCHEMA_VERSION))
+                    .await
+                    .unwrap();
+                async fn put<T: serde::Serialize>(
+                    key: &str,
+                    broken: bool,
+                    junk: &serde_json::Value,
+                    value: T,
+                ) {
+                    let written = if broken {
+                        PanoramaEnv::set_storage(key, Some(junk)).await
+                    } else {
+                        PanoramaEnv::set_storage(key, Some(&value)).await
+                    };
+                    written.unwrap();
+                }
+                put(PROFILE_STORAGE_KEY, broken(0), &junk[0], &profile).await;
+                put(LIBRARY_RECENT_STORAGE_KEY, broken(1), &junk[1], &recent).await;
+                put(LIBRARY_STORAGE_KEY, broken(2), &junk[2], &older).await;
+                put(STREAMS_STORAGE_KEY, broken(3), &junk[3], StreamsBucket::new(marker())).await;
+                put(
+                    STREAMING_SERVER_URLS_STORAGE_KEY,
+                    broken(4),
+                    &junk[4],
+                    ServerUrlsBucket::new::<PanoramaEnv>(marker()),
+                )
+                .await;
+                put(
+                    NOTIFICATIONS_STORAGE_KEY,
+                    broken(5),
+                    &junk[5],
+                    NotificationsBucket::new::<PanoramaEnv>(marker(), vec![]),
+                )
+                .await;
+                put(
+                    SEARCH_HISTORY_STORAGE_KEY,
+                    broken(6),
+                    &junk[6],
+                    SearchHistoryBucket::new(marker()),
+                )
+                .await;
+                put(
+                    DISMISSED_EVENTS_STORAGE_KEY,
+                    broken(7),
+                    &junk[7],
+                    DismissedEventsBucket::new(marker()),
+                )
+                .await;
+                (model::rehydrate().await.unwrap(), profile)
+            });
+            let (ctx, profile) = loaded;
+            let kept = |index: usize| !broken(index);
+            let expected = if kept(0) { profile } else { model::defaults().profile };
+            prop_assert_eq!(&ctx.profile, &expected);
+            prop_assert_eq!(ctx.library.items.contains_key("recent"), kept(1));
+            prop_assert_eq!(ctx.library.items.contains_key("older"), kept(2));
+            let uid = |saved: bool| if saved { marker() } else { None };
+            prop_assert_eq!(&ctx.streams.uid, &uid(kept(3)));
+            prop_assert_eq!(&ctx.streaming_server_urls.uid, &uid(kept(4)));
+            prop_assert_eq!(&ctx.notifications.uid, &uid(kept(5)));
+            prop_assert_eq!(&ctx.search_history.uid, &uid(kept(6)));
+            prop_assert_eq!(&ctx.dismissed_events.uid, &uid(kept(7)));
         }
-        let loaded = model::rehydrate().await.unwrap();
-        assert_eq!(loaded.profile, ctx.profile);
-        assert!(loaded.library.items.is_empty());
-    });
+    }
 }

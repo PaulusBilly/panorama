@@ -522,6 +522,7 @@ fn card_height(width: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     fn ep(season: u32, number: u32) -> Episode {
         Episode {
@@ -585,9 +586,63 @@ mod tests {
         );
         let all = HashSet::from(["s2e1".to_owned()]);
         assert_eq!(id(target(&episodes, None, &all, at)), Some("s1e1".into()));
-        assert_eq!(id(target(&[], None, &none, at)), None);
-        let mut coming = ep(1, 1);
-        coming.released = Some("2099-01-01".into());
-        assert_eq!(id(target(&[coming], None, &none, at)), None);
+    }
+
+    /// A show as the addon lists it, seasons in order and specials last, with air dates on
+    /// either side of the day the test calls today.
+    fn show() -> impl Strategy<Value = Vec<Episode>> {
+        let date = prop_oneof![
+            2 => Just(None),
+            3 => proptest::sample::select(vec!["2025-12-31", "2026-01-01"]).prop_map(Some),
+            3 => proptest::sample::select(vec!["2026-01-02", "2099-01-01"]).prop_map(Some),
+        ];
+        proptest::collection::btree_map((0..4u32, 1..5u32), date, 0..10).prop_map(|listed| {
+            let mut episodes: Vec<Episode> = listed
+                .into_iter()
+                .map(|((season, number), date)| Episode {
+                    released: date.map(str::to_owned),
+                    ..ep(season, number)
+                })
+                .collect();
+            episodes.sort_by_key(|ep| ep.season == 0);
+            episodes
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        /// Play pointed at an episode that had not aired (2990c7812, 615196c48).
+        #[test]
+        fn play_picks_an_aired_episode(
+            episodes in show(),
+            resume in proptest::option::of(any::<prop::sample::Index>()),
+            stale_resume in any::<bool>(),
+            seen in proptest::collection::vec(any::<bool>(), 10),
+        ) {
+            let today = "2026-01-01";
+            let aired =
+                |ep: &&Episode| ep.released.as_deref().is_none_or(|date| date <= today);
+            let resume = match resume {
+                Some(at) if !episodes.is_empty() => Some(at.get(&episodes).id.clone()),
+                _ => stale_resume.then(|| "gone".to_owned()),
+            };
+            let watched: HashSet<String> = episodes
+                .iter()
+                .zip(&seen)
+                .filter(|(_, seen)| **seen)
+                .map(|(ep, _)| ep.id.clone())
+                .collect();
+            let found = target(&episodes, resume.as_deref(), &watched, today);
+            if let Some(resuming) = episodes.iter().find(|ep| resume.as_ref() == Some(&ep.id)) {
+                prop_assert_eq!(found, Some(resuming));
+            } else {
+                prop_assert!(found.is_none_or(|ep| aired(&ep)), "{found:?} has not aired");
+                prop_assert_eq!(found.is_none(), !episodes.iter().any(|ep| aired(&ep)));
+            }
+        }
     }
 }

@@ -391,6 +391,32 @@ async fn low_free_space_evicts_inactive_torrents_but_protects_open_leases() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn films_opened_one_after_another_keep_only_the_latest_paused() {
+    let swarm = Swarm::new().await;
+    let cache = swarm.dir.path().join("cache");
+    let engine = swarm.engine(cache.clone(), 8 * 1024 * 1024);
+    let mut sources = Vec::new();
+    for film in 0..4 {
+        let (source, _) = swarm.video(&format!("film-{film}.mp4"), 64 * 1024).await;
+        let stream = engine
+            .open(source.clone(), CancellationToken::new())
+            .await
+            .unwrap();
+        stream.close().await.unwrap();
+        sources.push(source);
+    }
+    let host = engine.host_for_test().await;
+    let kept = host.shared.state.lock().await.torrents.len();
+    // The two closed before the last, and the last.
+    assert_eq!(kept, 3);
+    let root = &host.shared.directory.path;
+    assert!(!root.join(sources[0].info_hash()).exists());
+    assert!(root.join(sources[3].info_hash()).exists());
+    engine.shutdown().await.unwrap();
+    swarm.seeder.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn metadata_deadline_includes_waiting_for_previous_runtime_teardown() {
     let swarm = Swarm::new().await;
     let (source, _) = swarm.video("deadline.mp4", 64 * 1024).await;

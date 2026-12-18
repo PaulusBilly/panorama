@@ -9,15 +9,37 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
 };
 
+/// Shows remembered at once. Past it the longest asked is forgotten, and asked again if its card
+/// comes back.
+const REMEMBERED: usize = 500;
+
 #[derive(Default)]
 struct Lookup {
     known: HashMap<String, Arc<[String]>>,
     asked: HashSet<String>,
+    /// `asked`, oldest first.
+    order: VecDeque<String>,
     queue: VecDeque<(Kind, String)>,
     running: bool,
 }
 
-// ponytail: one process-wide table, unbounded; a session sees a few hundred shows at most.
+impl Lookup {
+    /// Whether `id` is new, remembering it as asked.
+    fn ask(&mut self, id: &str) -> bool {
+        if !self.asked.insert(id.to_owned()) {
+            return false;
+        }
+        self.order.push_back(id.to_owned());
+        while self.order.len() > REMEMBERED {
+            if let Some(oldest) = self.order.pop_front() {
+                self.asked.remove(&oldest);
+                self.known.remove(&oldest);
+            }
+        }
+        true
+    }
+}
+
 static LOOKUP: LazyLock<Mutex<Lookup>> = LazyLock::new(Mutex::default);
 
 fn lookup() -> std::sync::MutexGuard<'static, Lookup> {
@@ -43,7 +65,7 @@ pub fn want(film: &FilmDetails, services: Option<&Arc<Services>>, cx: &mut App) 
         return;
     }
     let mut table = lookup();
-    if !table.asked.insert(film.id.clone()) {
+    if !table.ask(&film.id) {
         return;
     }
     table.queue.push_back((film.kind, film.id.clone()));
@@ -69,10 +91,36 @@ pub fn want(film: &FilmDetails, services: Option<&Arc<Services>>, cx: &mut App) 
                 .flatten()
                 .map(|titles| titles.directors);
             if let Some(directors) = directors.filter(|names| !names.is_empty()) {
-                lookup().known.insert(id, directors.into());
+                let mut table = lookup();
+                if table.asked.contains(&id) {
+                    table.known.insert(id, directors.into());
+                }
+                drop(table);
                 cx.update(|cx| cx.refresh_windows());
             }
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forgets_the_longest_asked_shows_past_its_limit() {
+        let mut table = Lookup::default();
+        for show in 0..REMEMBERED + 10 {
+            assert!(table.ask(&format!("tt{show}")));
+            table.known.insert(format!("tt{show}"), Arc::from([]));
+        }
+        assert!(!table.ask("tt20"));
+        assert_eq!(
+            (table.asked.len(), table.known.len()),
+            (REMEMBERED, REMEMBERED)
+        );
+        assert!(!table.known.contains_key("tt0"));
+        // Forgotten, so asked again.
+        assert!(table.ask("tt0"));
+    }
 }

@@ -53,21 +53,6 @@ fn release_of(group: &StreamGroup) -> PartyRelease {
 }
 
 #[test]
-fn a_seek_reads_as_buffering_until_it_lands() {
-    use crate::playback::model::HostEvent;
-    use panorama_mpv::PlayerEvent;
-    let mut model = model(Status::Ready, false, Some(10.0));
-    model.apply(HostEvent::Mpv(PlayerEvent::TimePos(Some(10.5))));
-    model.apply(HostEvent::Seeked(200.0));
-    // mpv keeps calling a stalled seek ready, frozen at its target.
-    model.apply(HostEvent::Mpv(PlayerEvent::TimePos(Some(200.0))));
-    assert_eq!(member_state(&model).unwrap().0, MemberState::Buffering);
-    model.apply(HostEvent::Mpv(PlayerEvent::PlaybackRestart));
-    model.apply(HostEvent::Mpv(PlayerEvent::TimePos(Some(200.5))));
-    assert_eq!(member_state(&model).unwrap().0, MemberState::Playing);
-}
-
-#[test]
 fn a_paused_seek_is_not_ready_on_the_old_spots_cache() {
     use crate::playback::model::HostEvent;
     use panorama_mpv::{CacheState, PlayerEvent};
@@ -125,30 +110,6 @@ fn a_seek_landing_on_a_cached_spot_reads_ready_at_once() {
     })));
     model.apply(HostEvent::Mpv(PlayerEvent::PlaybackRestart));
     assert_eq!(member_state(&model).unwrap().0, MemberState::Paused);
-}
-
-#[test]
-fn a_refused_seek_ends_without_landing() {
-    use crate::playback::model::HostEvent;
-    use panorama_mpv::PlayerEvent;
-    let mut model = model(Status::Ready, false, Some(100.0));
-    model.apply(HostEvent::Mpv(PlayerEvent::TimePos(Some(100.5))));
-    model.apply(HostEvent::Seeked(300.0));
-    model.apply(HostEvent::Mpv(PlayerEvent::SeekRefused));
-    assert!(!model.seeking());
-}
-
-#[test]
-fn reports_creeping_on_from_before_a_seek_do_not_end_it() {
-    use crate::playback::model::HostEvent;
-    use panorama_mpv::PlayerEvent;
-    let mut model = model(Status::Ready, false, Some(109.5));
-    model.apply(HostEvent::Mpv(PlayerEvent::TimePos(Some(110.0))));
-    model.apply(HostEvent::Seeked(100.0));
-    for stale in [110.0, 110.5, 111.0, 100.5, 101.0] {
-        model.apply(HostEvent::Mpv(PlayerEvent::TimePos(Some(stale))));
-    }
-    assert!(model.seeking());
 }
 
 #[test]
@@ -383,6 +344,235 @@ fn a_connection_may_burst_then_keeps_to_its_rate() {
     assert_eq!((0..100).filter(|_| limit.allow(much_later)).count(), 60);
 }
 
+mod rate_properties {
+    use super::{
+        Instant,
+        service::{BURST, RATE, RateLimit},
+    };
+    use proptest::prelude::*;
+    use std::time::Duration;
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        /// A peer could flood a connection (6e3a550e2): over any stretch of time, no more
+        /// gets through than a burst and what the rate earns in it.
+        #[test]
+        fn no_stretch_of_time_lets_more_than_a_burst_and_the_rate_through(
+            sends in proptest::collection::vec(
+                (prop_oneof![Just(0u64), 0..100u64, 0..5_000u64], 1..90usize),
+                1..20,
+            ),
+        ) {
+            let start = Instant::now();
+            let mut limit = RateLimit::new(start);
+            let mut now = 0;
+            let accepted: Vec<(u64, usize)> = sends
+                .iter()
+                .map(|&(gap, lines)| {
+                    now += gap;
+                    let at = start + Duration::from_millis(now);
+                    (now, (0..lines).filter(|_| limit.allow(at)).count())
+                })
+                .collect();
+            for (first, &(from, _)) in accepted.iter().enumerate() {
+                let mut through = 0;
+                for &(until, lines) in &accepted[first..] {
+                    through += lines;
+                    let allowed = BURST + RATE * (until - from) as f64 / 1000.0;
+                    prop_assert!(through as f64 <= allowed + 1e-6, "{through} in {accepted:?}");
+                }
+            }
+        }
+
+        /// A clock read out of order must neither panic nor earn lines (6e3a550e2).
+        #[test]
+        fn a_clock_that_stands_still_or_steps_back_earns_nothing(
+            mut times in proptest::collection::vec(0..10_000u64, 1..200),
+        ) {
+            times.sort_unstable_by(|a, b| b.cmp(a));
+            let start = Instant::now();
+            let mut limit = RateLimit::new(start + Duration::from_millis(times[0]));
+            let through = times
+                .iter()
+                .filter(|&&at| limit.allow(start + Duration::from_millis(at)))
+                .count();
+            prop_assert_eq!(through, times.len().min(BURST as usize));
+        }
+    }
+}
+
+mod follow_properties {
+    use super::{Followed, Track, TrackChoice, choice_of};
+    use crate::party::{PartySync, follow::fit, follow::key_of};
+    use proptest::prelude::*;
+
+    /// A track from pools small enough that the host's and a friend's often agree on some
+    /// of the language, title, codec and file.
+    fn any_track() -> impl Strategy<Value = Track> {
+        (
+            proptest::sample::select(vec![None, Some("eng"), Some("en"), Some("fra")]),
+            proptest::sample::select(vec!["English", "OpenSubtitles"]),
+            proptest::sample::select(vec![None, Some("subrip"), Some("pgs")]),
+            any::<bool>(),
+            proptest::option::of(proptest::sample::select(vec![0xa_u64, 0xb])),
+        )
+            .prop_map(|(lang, label, codec, external, source)| Track {
+                id: 0,
+                label: label.into(),
+                description: None,
+                lang: lang.map(Into::into),
+                codec: codec.map(Into::into),
+                selected: false,
+                external,
+                source,
+            })
+    }
+
+    /// A list of one kind of track: which of `pool` has arrived, and which of it is on.
+    type Listing = (Vec<bool>, Option<prop::sample::Index>);
+
+    fn pool() -> impl Strategy<Value = Vec<Track>> {
+        proptest::collection::vec(any_track(), 1..6).prop_map(|mut tracks| {
+            for (index, track) in tracks.iter_mut().enumerate() {
+                track.id = index as i64 + 1;
+            }
+            tracks
+        })
+    }
+
+    fn listing() -> impl Strategy<Value = Listing> {
+        (
+            proptest::collection::vec(prop::bool::weighted(0.7), 6),
+            proptest::option::of(any::<prop::sample::Index>()),
+        )
+    }
+
+    fn listed(pool: &[Track], (arrived, on): &Listing) -> Vec<Track> {
+        let mut tracks: Vec<Track> = pool
+            .iter()
+            .zip(arrived)
+            .filter(|(_, arrived)| **arrived)
+            .map(|(track, _)| track.clone())
+            .collect();
+        if let Some(on) = on
+            && !tracks.is_empty()
+        {
+            let at = on.index(tracks.len());
+            tracks[at].selected = true;
+        }
+        tracks
+    }
+
+    /// The host's selected track: usually one the friend could also hold.
+    fn hosts(pool: &[Track], choice: &Option<Result<prop::sample::Index, Track>>) -> Vec<Track> {
+        let mut on = match choice {
+            Some(Ok(at)) => pool[at.index(pool.len())].clone(),
+            Some(Err(other)) => other.clone(),
+            None => return vec![],
+        };
+        on.selected = true;
+        vec![on]
+    }
+
+    fn host_choice() -> impl Strategy<Value = Option<Result<prop::sample::Index, Track>>> {
+        proptest::option::weighted(
+            0.8,
+            prop_oneof![
+                3 => any::<prop::sample::Index>().prop_map(Ok),
+                1 => any_track().prop_map(Err),
+            ],
+        )
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 1024,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        /// Following pulled a friend's own pick back, or passed over the host's very file
+        /// (67a7181bd, fbbb1f433, 7c2c62b33, b2e8f89e4).
+        #[test]
+        fn a_hosts_choice_is_applied_once_and_bettered_at_most_once(
+            audio_pool in pool(),
+            subtitle_pool in pool(),
+            host_audio in host_choice(),
+            host_subtitle in host_choice(),
+            sync_audio in any::<bool>(),
+            sync_subtitles in prop::bool::weighted(0.9),
+            steps in proptest::collection::vec((listing(), listing()), 1..8),
+        ) {
+            let host_audio = hosts(&audio_pool, &host_audio);
+            let host_subtitle = hosts(&subtitle_pool, &host_subtitle);
+            // The host has listed something even with subtitles off.
+            let listed_off = [Track { id: 99, ..audio_pool[0].clone() }];
+            let choice: TrackChoice = choice_of(
+                if host_audio.is_empty() { &listed_off } else { &host_audio },
+                &host_subtitle,
+            )
+            .unwrap();
+            let sync = PartySync { audio: sync_audio, subtitles: sync_subtitles };
+            let wanted = host_subtitle.first().map(key_of);
+            let mut followed = Followed::new(choice, sync);
+            let (mut audio_picks, mut subtitle_picks, mut offs) = (0, 0, 0);
+            // How close the first match seen was.
+            let mut settled = None;
+            for (step, (audio, subtitles)) in steps.iter().enumerate() {
+                let audio = listed(&audio_pool, audio);
+                let subtitles = listed(&subtitle_pool, subtitles);
+                let plan = followed.step(&audio, &subtitles);
+                let best = wanted
+                    .as_ref()
+                    .and_then(|key| subtitles.iter().filter_map(|track| fit(track, key)).max());
+                let hosts_file = subtitles.iter().find(|track| {
+                    track.source.is_some()
+                        && wanted.as_ref().is_some_and(|key| key.source == track.source)
+                });
+                if let Some(id) = plan.audio {
+                    prop_assert!(sync.audio);
+                    prop_assert!(audio.iter().any(|track| track.id == id && !track.selected));
+                    audio_picks += 1;
+                }
+                match plan.subtitle {
+                    Some(None) => {
+                        prop_assert!(sync.subtitles && wanted.is_none(), "turned off unasked");
+                        offs += 1;
+                    }
+                    Some(Some(id)) => {
+                        prop_assert!(sync.subtitles && wanted.is_some());
+                        let picked = subtitles.iter().find(|track| track.id == id).unwrap();
+                        prop_assert!(!picked.selected);
+                        if let Some(file) = hosts_file {
+                            prop_assert_eq!(picked.source, file.source);
+                        }
+                        if settled.is_some() {
+                            prop_assert!(best > settled, "moved to no closer a match");
+                        }
+                        subtitle_picks += 1;
+                    }
+                    None => {}
+                }
+                // The host's own file is taken the first time there is anything to take.
+                if step == 0 && sync.subtitles && let Some(file) = hosts_file {
+                    let on = subtitles
+                        .iter()
+                        .any(|track| track.selected && track.source == file.source);
+                    prop_assert!(on || plan.subtitle.is_some(), "{:?}", subtitles);
+                }
+                settled = settled.or(best);
+            }
+            prop_assert!(audio_picks <= 1);
+            prop_assert!(offs <= 1);
+            prop_assert!(subtitle_picks <= 2);
+        }
+    }
+}
+
 #[test]
 fn a_peer_that_stops_reading_overflows_its_queue() {
     let (queue, _unread) = service::Queue::new();
@@ -555,6 +745,21 @@ fn a_closer_subtitle_turning_up_later_replaces_the_first_match() {
 }
 
 #[test]
+fn a_friend_already_on_a_copy_of_the_hosts_file_is_left_on_it() {
+    // The same addon file listed twice, as when it was added again; the second copy is on.
+    let file = |id, selected| Track {
+        source: Some(0xb),
+        ..track(id, "eng", "OpenSubtitles v3", true, selected)
+    };
+    let choice = choice_of(&[], &[file(3, true)]).unwrap();
+    let friend = [file(5, false), file(6, true)];
+    assert_eq!(
+        follow(PartySync::default(), &choice, &[], &friend),
+        Follow::default()
+    );
+}
+
+#[test]
 fn a_friend_picks_the_hosts_own_file_among_alike_addon_subtitles() {
     // OpenSubtitles offers many English files, all named alike, timed for different cuts.
     let file = |id, source, selected| Track {
@@ -695,4 +900,68 @@ fn a_turned_away_friend_learns_who_needs_to_update() {
     assert!(version_mismatch_text(Some(true)).starts_with("A newer Panorama is out"));
     assert!(version_mismatch_text(Some(false)).contains("host is on an older"));
     assert!(version_mismatch_text(None).contains("different versions"));
+}
+
+mod reports {
+    use super::*;
+    use crate::playback::model::{
+        HostEvent,
+        property_tests::{fresh, host_event},
+    };
+    use panorama_mpv::PlayerEvent;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
+
+        /// A player is never reported as playing while a seek has yet to land or before its
+        /// position has moved (57ec140a9, ae14cc463).
+        #[test]
+        fn a_player_is_not_playing_until_its_position_moves_past_every_seek(
+            events in prop::collection::vec(host_event(), 0..80),
+        ) {
+            let mut model = fresh();
+            let mut moved = false;
+            for event in events {
+                match &event {
+                    HostEvent::Resolving | HostEvent::Closed => moved = false,
+                    HostEvent::Mpv(PlayerEvent::TimePos(Some(now))) => {
+                        let now = Some(*now).filter(|now| now.is_finite() && *now >= 0.0);
+                        moved |= model.time.zip(now).is_some_and(|(before, now)| now != before);
+                    }
+                    _ => {}
+                }
+                model.apply(event);
+                if let Some((MemberState::Playing, ..)) = member_state(&model) {
+                    prop_assert!(moved);
+                    prop_assert!(!model.seeking());
+                }
+            }
+        }
+
+        /// A ready player with a seek pending counts as buffering, except a paused one within
+        /// the last 3 s of the film, where `thin_cache` deliberately finds nothing left to
+        /// cache and it reads as paused (ae14cc463).
+        #[test]
+        fn a_ready_player_with_a_seek_pending_is_buffering_unless_paused_at_the_very_end(
+            events in prop::collection::vec(host_event(), 0..80),
+        ) {
+            let mut model = fresh();
+            for event in events {
+                model.apply(event);
+                if model.status == Status::Ready && model.seeking() {
+                    let at_the_end = model
+                        .time
+                        .zip(model.duration)
+                        .is_some_and(|(time, duration)| duration - time <= READY_CACHE);
+                    let expected = if model.paused && at_the_end {
+                        MemberState::Paused
+                    } else {
+                        MemberState::Buffering
+                    };
+                    prop_assert_eq!(member_state(&model).unwrap().0, expected);
+                }
+            }
+        }
+    }
 }

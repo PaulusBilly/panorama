@@ -232,7 +232,8 @@ impl Player {
         let addons = state.installed.clone();
         let (kind, id) = (selection.film.kind, selection.video_id.clone());
         let runtime = services.runtime.clone();
-        let lookup = runtime.spawn(async move {
+        // A `Job`, so the lookup stops with the player or once the auto-pick stops waiting.
+        let mut lookup = crate::services::Job(runtime.spawn(async move {
             let Some(client) = &services.addons else {
                 return vec![];
             };
@@ -243,10 +244,10 @@ impl Player {
                 .at(chosen)
                 .subtitles_for(&addons, kind, &id, &file)
                 .await
-        });
+        }));
         self.subtitle_match = Some(cx.spawn(async move |entity, cx| {
             let timer = cx.background_executor().timer(MATCH_WAIT);
-            let matched = match futures::future::select(lookup, Box::pin(timer)).await {
+            let matched = match futures::future::select(&mut lookup.0, Box::pin(timer)).await {
                 futures::future::Either::Left((Ok(files), _)) => files,
                 _ => vec![],
             };

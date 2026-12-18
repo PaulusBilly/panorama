@@ -28,6 +28,7 @@ impl Session {
         Self::for_window(hwnd, presses).map_err(|error| error.to_string())
     }
 
+    #[allow(unsafe_code)]
     fn for_window(hwnd: HWND, presses: UnboundedSender<Press>) -> windows::core::Result<Self> {
         let interop =
             factory::<SystemMediaTransportControls, ISystemMediaTransportControlsInterop>()?;

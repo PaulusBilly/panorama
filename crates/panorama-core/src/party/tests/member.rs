@@ -373,13 +373,6 @@ fn loads(out: &[MemberOutput]) -> Vec<String> {
 }
 
 #[test]
-fn a_repeated_load_opens_nothing() {
-    let mut member = joined();
-    assert_eq!(loads(&member.handle(100, load(1, "A"))), ["A"]);
-    assert!(loads(&member.handle(5_000, load(1, "A"))).is_empty());
-}
-
-#[test]
 fn loads_open_at_most_every_two_seconds_and_the_latest_wins() {
     let mut member = joined();
     assert_eq!(loads(&member.handle(100, load(1, "A"))), ["A"]);

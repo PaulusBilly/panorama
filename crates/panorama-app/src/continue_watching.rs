@@ -87,6 +87,7 @@ impl ContinueWatching {
         };
         let keep: HashSet<&str> = items.iter().map(|item| item.film.id.as_str()).collect();
         self.requested.retain(|id, _| keep.contains(id.as_str()));
+        self.details.retain(|id, _| keep.contains(id.as_str()));
         self.items = items.into();
         for id in wanted {
             let kind = self

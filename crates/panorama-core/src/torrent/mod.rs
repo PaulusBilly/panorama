@@ -9,6 +9,9 @@ mod server;
 mod source;
 mod stream;
 
+#[cfg(test)]
+pub(crate) use server::client_range;
+
 pub use engine::TorrentEngine;
 pub use source::TorrentSource;
 pub use stream::TorrentStream;

@@ -116,21 +116,6 @@ fn rejects_unknown_fields() {
 }
 
 #[test]
-fn rejects_non_finite_or_out_of_range_position() {
-    let report = |position: &str| {
-        decode_up(&format!(
-            r#"{{"t":"report","state":"playing","position":{position},"duration":null,"release_matched":true}}"#
-        ))
-    };
-    assert_eq!(report("-1"), Err(ProtocolError::Invalid("position")));
-    assert_eq!(report("86401"), Err(ProtocolError::Invalid("position")));
-    assert!(report("1e999").is_err());
-    assert!(report("86400").is_ok());
-    let seek = r#"{"t":"request","action":{"t":"seek","to":-0.5}}"#;
-    assert_eq!(decode_up(seek), Err(ProtocolError::Invalid("position")));
-}
-
-#[test]
 fn trims_and_caps_name() {
     let hello = |name: &str| {
         decode_up(&format!(
@@ -203,42 +188,6 @@ fn roster_is_capped_at_party_size() {
         decode_down(&encode(&roster)),
         Err(ProtocolError::Invalid("roster"))
     );
-}
-
-#[test]
-fn rejects_times_outside_a_safe_range() {
-    let pong = |sent_ms: i64, host_ms: i64| {
-        decode_down(&encode(&Down::Pong {
-            id: 1,
-            sent_ms,
-            host_ms,
-        }))
-    };
-    let invalid = Err(ProtocolError::Invalid("time"));
-    assert_eq!(pong(0, i64::MAX), invalid);
-    assert_eq!(pong(i64::MIN, 0), invalid);
-    assert_eq!(pong(0, -1), invalid);
-    assert!(pong(0, 1 << 53).is_ok());
-    let state = |anchor_host_ms: i64| {
-        decode_down(&encode(&Down::State {
-            revision: 1,
-            playback: PlaybackState {
-                playing: true,
-                anchor_position: 0.0,
-                anchor_host_ms,
-            },
-            anyone_controls: false,
-            gate: Gate::Ready,
-            tracks: None,
-        }))
-    };
-    assert_eq!(state(i64::MIN), invalid);
-    assert_eq!(state((1 << 53) + 1), invalid);
-    let ping = encode(&Up::Ping {
-        id: 1,
-        sent_ms: i64::MAX,
-    });
-    assert_eq!(decode_up(&ping), Err(ProtocolError::Invalid("time")));
 }
 
 #[test]
@@ -353,4 +302,120 @@ fn a_problem_crosses_and_a_report_without_one_still_reads() {
         })
         .contains("problem")
     );
+}
+
+mod ranges {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn time() -> impl Strategy<Value = i64> {
+        prop_oneof![
+            3 => 0i64..=1 << 53,
+            1 => Just(-1),
+            1 => Just((1 << 53) + 1),
+            1 => Just(1 << 53),
+            1 => any::<i64>(),
+        ]
+    }
+
+    fn position() -> impl Strategy<Value = f64> {
+        prop_oneof![
+            3 => 0.0..=86_400.0f64,
+            1 => Just(-0.001),
+            1 => Just(86_400.001),
+            1 => Just(86_400.0),
+            1 => any::<f64>(),
+            1 => Just(f64::NAN),
+            1 => Just(f64::INFINITY),
+        ]
+    }
+
+    fn is_time(ms: i64) -> bool {
+        (0..=1 << 53).contains(&ms)
+    }
+
+    fn is_position(at: f64) -> bool {
+        (0.0..=86_400.0).contains(&at)
+    }
+
+    /// Every message that carries a time or a position, and whether all of its are in range.
+    fn up() -> impl Strategy<Value = (Up, bool)> {
+        prop_oneof![
+            time().prop_map(|sent_ms| (Up::Ping { id: 1, sent_ms }, is_time(sent_ms))),
+            (position(), proptest::option::of(position())).prop_map(|(position, duration)| {
+                // Not-a-number and infinity travel as null, which only a duration may be.
+                let fits = is_position(position)
+                    && duration.is_none_or(|d| !d.is_finite() || is_position(d));
+                let report = Up::Report {
+                    state: MemberState::Playing,
+                    position,
+                    duration,
+                    release_matched: true,
+                    problem: None,
+                    aside: None,
+                };
+                (report, fits)
+            }),
+            position().prop_map(|to| {
+                let action = Action::Seek { to };
+                (Up::Request { action }, is_position(to))
+            }),
+        ]
+    }
+
+    fn down() -> impl Strategy<Value = (Down, bool)> {
+        prop_oneof![
+            (time(), time()).prop_map(|(sent_ms, host_ms)| {
+                let pong = Down::Pong {
+                    id: 1,
+                    sent_ms,
+                    host_ms,
+                };
+                (pong, is_time(sent_ms) && is_time(host_ms))
+            }),
+            (position(), time()).prop_map(|(anchor_position, anchor_host_ms)| {
+                let state = Down::State {
+                    revision: 1,
+                    playback: PlaybackState {
+                        playing: true,
+                        anchor_position,
+                        anchor_host_ms,
+                    },
+                    anyone_controls: true,
+                    gate: Gate::Ready,
+                    tracks: None,
+                };
+                (
+                    state,
+                    is_position(anchor_position) && is_time(anchor_host_ms),
+                )
+            }),
+            proptest::option::of(position()).prop_map(|at| {
+                let fits = at.is_none_or(|at| !at.is_finite() || is_position(at));
+                let notice = Down::Notice(Notice {
+                    kind: NoticeKind::Seeked,
+                    by: "Sam".into(),
+                    at,
+                });
+                (notice, fits)
+            }),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        /// Guards the wire refusing times and positions no honest peer sends (5e992ac43).
+        #[test]
+        fn a_message_decodes_only_with_times_and_positions_in_range(
+            (up, up_fits) in up(),
+            (down, down_fits) in down(),
+        ) {
+            prop_assert_eq!(decode_up(&encode(&up)).is_ok(), up_fits, "{:?}", up);
+            prop_assert_eq!(decode_down(&encode(&down)).is_ok(), down_fits, "{:?}", down);
+        }
+    }
 }

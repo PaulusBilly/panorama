@@ -138,8 +138,8 @@ impl State {
         }
         self.active += 1;
     }
-    pub fn rate(&mut self) -> Option<f64> {
-        let now = Instant::now();
+    /// Lets go of reads older than the five seconds the rate covers.
+    pub fn forget_old_samples(&mut self, now: Instant) {
         while self
             .samples
             .front()
@@ -147,6 +147,10 @@ impl State {
         {
             self.samples.pop_front();
         }
+    }
+    pub fn rate(&mut self) -> Option<f64> {
+        let now = Instant::now();
+        self.forget_old_samples(now);
         let elapsed = now
             .duration_since(self.sampling_since)
             .min(Duration::from_secs(5));

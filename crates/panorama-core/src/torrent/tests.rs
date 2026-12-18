@@ -117,25 +117,8 @@ fn tracker_filter_caps_encoding_round_trip_and_debug_redaction() {
 }
 
 #[test]
-fn ranges_and_peer_host_checks() {
-    use super::server::{authorized, client_range};
-    assert_eq!(client_range(None, 10), Ok((0, 10, false)));
-    for (range, expected) in [
-        ("bytes=0-3", (0, 4, true)),
-        ("bytes=5-", (5, 5, true)),
-        ("bytes=-3", (7, 3, true)),
-        ("bytes=9-999", (9, 1, true)),
-        ("bytes=4-2", (0, 10, false)),
-        ("bytes=0-1,2-3", (0, 10, false)),
-        ("wat", (0, 10, false)),
-    ] {
-        assert_eq!(client_range(Some(range), 10), Ok(expected));
-    }
-    for range in ["bytes=10-", "bytes=-0", "bytes=999-"] {
-        assert_eq!(client_range(Some(range), 10), Err(()));
-    }
-    assert_eq!(client_range(None, 0), Ok((0, 0, false)));
-    assert_eq!(client_range(Some("bytes=0-"), 0), Err(()));
+fn only_a_local_peer_asking_for_this_server_by_one_host_is_served() {
+    use super::server::authorized;
     let mut headers = http::HeaderMap::new();
     headers.insert("host", "127.0.0.1:1234".parse().unwrap());
     let uri = "/torrent/token".parse().unwrap();

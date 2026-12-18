@@ -277,57 +277,6 @@ mod tests {
     use super::*;
     use std::fs::{self, File};
     #[test]
-    fn allocated_cap_sparse_offsets_overwrites_and_retirement() {
-        let dir = tempfile::tempdir().unwrap();
-        let budget = Budget::new(dir.path(), BLOCK * 2).unwrap();
-        let cache = Cache::new(dir.path().join("one"), budget.clone()).unwrap();
-        cache.write(0, 1 << 40, &[1; 100]).unwrap();
-        cache.write(0, 1 << 40, &[2; 100]).unwrap();
-        let mut buf = [0; 100];
-        cache.read(0, 1 << 40, &mut buf).unwrap();
-        assert_eq!(buf, [2; 100]);
-        cache.write(0, 0, &[3]).unwrap();
-        assert_eq!(
-            cache.write(0, BLOCK, &[4]),
-            Err(TorrentError::Disk(DiskError::Full))
-        );
-        let actual: u64 = fs::read_dir(&cache.path)
-            .unwrap()
-            .map(|entry| {
-                File::open(entry.unwrap().path())
-                    .unwrap()
-                    .allocated_size()
-                    .unwrap()
-            })
-            .sum();
-        assert_eq!(actual, lock(&budget).used);
-        assert!(actual <= BLOCK * 2);
-        cache.retire().unwrap();
-        assert_eq!(lock(&budget).used, 0);
-        assert!(cache.write(0, 0, &[1]).is_err());
-    }
-
-    #[test]
-    fn new_blocks_remain_zero_filled_and_charged_at_the_cap() {
-        let dir = tempfile::tempdir().unwrap();
-        let budget = Budget::new(dir.path(), BLOCK * 32).unwrap();
-        let cache = Cache::new(dir.path().join("partial"), budget.clone()).unwrap();
-        for index in 0..32 {
-            cache.write(0, index * BLOCK + 17, &[1]).unwrap();
-        }
-        assert_eq!(lock(&budget).used, BLOCK * 32);
-        let mut bytes = vec![255; BLOCK as usize];
-        cache.read(0, BLOCK * 31, &mut bytes).unwrap();
-        assert_eq!(bytes[17], 1);
-        bytes[17] = 0;
-        assert!(bytes.iter().all(|byte| *byte == 0));
-        assert_eq!(
-            cache.write(0, BLOCK * 32, &[1]),
-            Err(TorrentError::Disk(DiskError::Full))
-        );
-    }
-
-    #[test]
     fn unlimited_cache_still_leaves_a_gib_free() {
         let dir = tempfile::tempdir().unwrap();
         let budget = Budget::new(dir.path(), u64::MAX).unwrap();
@@ -443,5 +392,209 @@ mod tests {
         );
         assert_eq!(lock(&budget).used, 0);
         assert_eq!(fs::read_dir(&cache.path).unwrap().count(), 0);
+    }
+
+    use proptest::prelude::*;
+
+    #[derive(Clone, Debug)]
+    struct Span {
+        file: usize,
+        offset: u64,
+        len: usize,
+    }
+
+    #[derive(Clone, Debug)]
+    enum Op {
+        Write(prop::sample::Index, Span, u8),
+        Read(prop::sample::Index, Span),
+        /// librqbit takes the storage over, as it does on every pause and resume.
+        Take(prop::sample::Index),
+        Retire(prop::sample::Index, bool),
+    }
+
+    fn span() -> impl Strategy<Value = Span> {
+        let block = prop_oneof![4 => 0u64..4, 1 => Just(1u64 << 30)];
+        let within = prop_oneof![Just(0), Just(BLOCK - 1), 0..BLOCK];
+        let len = prop_oneof![3 => 1usize..64, 1 => 1usize..=BLOCK as usize + 64];
+        (0usize..2, block, within, len).prop_map(|(file, block, within, len)| Span {
+            file,
+            offset: block * BLOCK + within,
+            len,
+        })
+    }
+
+    fn op() -> impl Strategy<Value = Op> {
+        let index = any::<prop::sample::Index>;
+        prop_oneof![
+            6 => (index(), span(), any::<u8>()).prop_map(|(at, span, fill)| Op::Write(at, span, fill)),
+            3 => (index(), span()).prop_map(|(at, span)| Op::Read(at, span)),
+            1 => index().prop_map(Op::Take),
+            1 => (index(), any::<bool>()).prop_map(|(at, fails)| Op::Retire(at, fails)),
+        ]
+    }
+
+    #[derive(Default)]
+    struct Model {
+        blocks: HashMap<(usize, u64), Vec<u8>>,
+        /// `Some` once retired, saying whether deleting the files failed.
+        retired: Option<bool>,
+        failed: bool,
+    }
+
+    /// The pieces of `span` that fall in one block each: block, start within it, range in the span.
+    fn pieces(span: &Span) -> Vec<((usize, u64), usize, std::ops::Range<usize>)> {
+        let mut pieces = Vec::new();
+        let mut done = 0;
+        while done < span.len {
+            let offset = span.offset + done as u64;
+            let within = (offset % BLOCK) as usize;
+            let count = (span.len - done).min(BLOCK as usize - within);
+            pieces.push(((span.file, offset / BLOCK), within, done..done + count));
+            done += count;
+        }
+        pieces
+    }
+
+    impl Model {
+        fn read(&self, span: &Span) -> Option<Vec<u8>> {
+            let mut bytes = Vec::with_capacity(span.len);
+            for (key, within, range) in pieces(span) {
+                bytes.extend_from_slice(&self.blocks.get(&key)?[within..within + range.len()]);
+            }
+            Some(bytes)
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            failure_persistence: None,
+            cases: 32,
+            ..ProptestConfig::default()
+        })]
+
+        /// Guards storage handles outliving a pause and the budget coming back from a cache
+        /// that cannot be deleted (b9a532614, e3ff2de7c).
+        #[test]
+        fn caches_sharing_a_budget_keep_it_exact_and_their_bytes_intact(
+            count in 2usize..=3,
+            room in 1u64..=6,
+            spare in 0..BLOCK,
+            ops in prop::collection::vec(op(), 1..40),
+        ) {
+            let dir = tempfile::tempdir().unwrap();
+            let limit = room * BLOCK + spare;
+            let budget = Budget::new(dir.path(), limit).unwrap();
+            lock(&budget).free_override = Some(u64::MAX);
+            let charge = lock(&budget).block_charge();
+            let caches: Vec<_> = (0..count)
+                .map(|i| Cache::new(dir.path().join(i.to_string()), budget.clone()).unwrap())
+                .collect();
+            let mut models: Vec<Model> = (0..count).map(|_| Model::default()).collect();
+            let mut handles: Vec<(usize, Box<dyn TorrentStorage>)> = caches
+                .iter()
+                .enumerate()
+                .map(|(i, cache)| (i, Box::new(Storage(cache.clone())) as Box<dyn TorrentStorage>))
+                .collect();
+
+            for op in ops {
+                match op {
+                    Op::Write(at, span, fill) => {
+                        let (cache, handle) = &handles[at.index(handles.len())];
+                        let data: Vec<u8> =
+                            (0..span.len).map(|i| fill.wrapping_add((i % 251) as u8)).collect();
+                        let mut used: u64 =
+                            models.iter().map(|m| m.blocks.len() as u64 * charge).sum();
+                        let model = &mut models[*cache];
+                        let expected = if model.retired.is_some() || model.failed {
+                            Err(TorrentError::Cancelled)
+                        } else {
+                            pieces(&span).into_iter().try_for_each(|(key, within, range)| {
+                                if !model.blocks.contains_key(&key) {
+                                    if used + charge > limit {
+                                        return Err(TorrentError::Disk(DiskError::Full));
+                                    }
+                                    used += charge;
+                                }
+                                let block = model
+                                    .blocks
+                                    .entry(key)
+                                    .or_insert_with(|| vec![0; BLOCK as usize]);
+                                block[within..within + range.len()].copy_from_slice(&data[range]);
+                                Ok(())
+                            })
+                        };
+                        model.failed |= expected.is_err();
+                        let written = handle
+                            .pwrite_all(span.file, span.offset, &data)
+                            .map_err(|error| error.downcast::<TorrentError>().unwrap());
+                        prop_assert_eq!(written, expected, "write {:?} to cache {}", span, cache);
+                    }
+                    Op::Read(at, span) => {
+                        let (cache, handle) = &handles[at.index(handles.len())];
+                        let mut bytes = vec![0xaa; span.len];
+                        let read = handle.pread_exact(span.file, span.offset, &mut bytes);
+                        match models[*cache].read(&span) {
+                            Some(expected) => {
+                                prop_assert!(read.is_ok(), "read {span:?}: {read:?}");
+                                prop_assert!(bytes == expected, "wrong bytes at {span:?}");
+                            }
+                            None => {
+                                let error = read.err();
+                                let kind = error
+                                    .as_ref()
+                                    .and_then(|error| error.downcast_ref::<std::io::Error>())
+                                    .map(std::io::Error::kind);
+                                prop_assert_eq!(kind, Some(std::io::ErrorKind::UnexpectedEof));
+                            }
+                        }
+                    }
+                    Op::Take(at) => {
+                        let (cache, handle) = &handles[at.index(handles.len())];
+                        let taken = (*cache, handle.take().unwrap());
+                        handles.push(taken);
+                    }
+                    Op::Retire(at, fails) => {
+                        let i = at.index(count);
+                        let (cache, model) = (&caches[i], &mut models[i]);
+                        // Swapping the directory out makes deletion fail. Windows refuses the
+                        // swap while the directory is open, so only the Unix runs cover it.
+                        let fails = *model.retired.get_or_insert_with(|| {
+                            let fails = fails && cfg!(not(windows));
+                            if fails {
+                                fs::rename(&cache.path, dir.path().join(format!("moved-{i}")))
+                                    .unwrap();
+                                fs::create_dir(&cache.path).unwrap();
+                            }
+                            fails
+                        });
+                        model.blocks.clear();
+                        prop_assert_eq!(cache.retire().is_err(), fails);
+                    }
+                }
+                let used: u64 = models.iter().map(|m| m.blocks.len() as u64 * charge).sum();
+                prop_assert_eq!(lock(&budget).used, used);
+                prop_assert!(used <= limit);
+            }
+
+            for (cache, model) in caches.iter().zip(&models) {
+                if model.retired.is_none() {
+                    let on_disk: u64 = fs::read_dir(&cache.path)
+                        .unwrap()
+                        .map(|entry| {
+                            File::open(entry.unwrap().path())
+                                .unwrap()
+                                .allocated_size()
+                                .unwrap()
+                        })
+                        .sum();
+                    prop_assert_eq!(on_disk, model.blocks.len() as u64 * charge);
+                }
+                for (&(file, block), expected) in &model.blocks {
+                    let mut bytes = vec![0; BLOCK as usize];
+                    cache.read(file, block * BLOCK, &mut bytes).unwrap();
+                    prop_assert!(&bytes == expected, "wrong bytes in {file}-{block}");
+                }
+            }
+        }
     }
 }

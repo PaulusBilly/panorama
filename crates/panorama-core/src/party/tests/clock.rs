@@ -1,4 +1,5 @@
 use super::*;
+use proptest::prelude::*;
 
 #[test]
 fn symmetric_delay_gives_exact_offset() {
@@ -43,16 +44,60 @@ fn stale_samples_are_dropped_after_gap() {
     assert_eq!(clock.offset_ms(), None);
 }
 
-#[test]
-fn extreme_times_do_not_overflow() {
-    let mut clock = ClockSync::new();
-    clock.record(i64::MIN, i64::MAX, 0);
-    clock.record(0, i64::MIN, i64::MAX);
-    let _ = clock.host_now(i64::MAX);
-    let playback = PlaybackState {
-        playing: true,
-        anchor_position: 0.0,
-        anchor_host_ms: i64::MIN,
-    };
-    assert!(playback.expected_at(i64::MAX).is_finite());
+fn time() -> impl Strategy<Value = i64> {
+    prop_oneof![
+        2 => any::<i64>(),
+        1 => Just(i64::MIN),
+        1 => Just(i64::MAX),
+        2 => -20_000i64..20_000,
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    /// Guards clock and timeline arithmetic against hostile times overflowing (5e992ac43).
+    #[test]
+    fn any_times_keep_the_clock_and_timeline_in_range(
+        samples in proptest::collection::vec((time(), time(), time()), 0..20),
+        local in time(),
+        anchor in 0.0..86_400.0f64,
+        anchor_ms in time(),
+        playing in any::<bool>(),
+        later in time(),
+    ) {
+        let mut clock = ClockSync::new();
+        let mut kept = Vec::new();
+        for &(sent, host, recv) in &samples {
+            clock.note_local_time(sent);
+            clock.record(sent, host, recv);
+            if recv.saturating_sub(sent) >= 0 {
+                // The offset lies between the two one-way differences.
+                let (a, b) = (
+                    i128::from(host) - i128::from(sent),
+                    i128::from(host) - i128::from(recv),
+                );
+                let clamp = |v: i128| v.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
+                kept.push((clamp(a.min(b)), clamp(a.max(b))));
+            }
+            if let Some(offset) = clock.offset_ms() {
+                prop_assert!(
+                    kept.iter().any(|&(low, high)| (low..=high).contains(&offset)),
+                    "offset {} from no sample", offset
+                );
+            }
+        }
+        clock.host_now(local);
+        let playback = PlaybackState {
+            playing,
+            anchor_position: anchor,
+            anchor_host_ms: anchor_ms,
+        };
+        let here = playback.expected_at(later);
+        prop_assert!(here.is_finite());
+        prop_assert!(playback.expected_at(later.saturating_add(1_000)) >= here);
+    }
 }

@@ -315,3 +315,152 @@ fn burst_covers_about_three_seconds_within_bounds() {
     assert_eq!(burst_chunks(Some(6_000_000.0), 2_097_152), 9);
     assert_eq!(burst_chunks(Some(100_000_000.0), 2_097_152), 24);
 }
+
+use proptest::prelude::*;
+
+/// Mostly ordinary readings, with the ones no player should send.
+fn reading(typical: std::ops::Range<f64>) -> impl Strategy<Value = f64> {
+    prop_oneof![
+        12 => typical,
+        1 => Just(f64::NAN),
+        1 => Just(f64::INFINITY),
+        1 => Just(f64::NEG_INFINITY),
+        1 => Just(-1.0),
+        1 => Just(0.0),
+        1 => any::<f64>(),
+    ]
+}
+
+/// A step in time and a sample, leaning towards a starved transfer so that probes happen.
+fn step() -> impl Strategy<Value = (u64, BufferingSample)> {
+    let player = (
+        prop::option::weighted(0.9, reading(0.0..60.0)),
+        prop::option::weighted(0.95, prop_oneof![4 => Just(8.0), 1 => reading(1.0..30.0)]),
+        prop::option::weighted(0.95, reading(1.0..30.0)),
+        prop_oneof![6 => Just(1.0), 1 => reading(0.0..4.0)],
+    );
+    let flags = (
+        prop::bool::weighted(0.95),
+        prop::bool::weighted(0.15),
+        prop::bool::weighted(0.05),
+        prop::bool::weighted(0.05),
+    );
+    (0u64..8_000, player, flags).prop_map(
+        |(wait, (buffered, source, download, speed), (demanded, buffering, paused, throttled))| {
+            let sample = BufferingSample {
+                now_ms: 0,
+                buffered_seconds: buffered,
+                source_mbps: source,
+                download_mbps: download,
+                transfer_demanded: demanded,
+                buffering,
+                paused,
+                playback_speed: speed,
+                throttled,
+            };
+            (wait, sample)
+        },
+    )
+}
+
+/// The download was measured as barely keeping up with the film.
+fn falls_short(sample: &BufferingSample) -> bool {
+    let demand = sample
+        .source_mbps
+        .map(|rate| rate * sample.playback_speed.max(0.25));
+    let measured = |rate: &f64| rate.is_finite() && *rate > 0.0;
+    sample.transfer_demanded
+        && !sample.throttled
+        && sample
+            .download_mbps
+            .filter(measured)
+            .zip(demand.filter(measured))
+            .is_some_and(|(rate, demand)| rate < demand * 1.1)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    /// Guards one connection being the default, and every extra one being earned and given
+    /// back (f6c66f60b, 8c4a56996, 0e45388af).
+    #[test]
+    fn connections_are_added_only_while_they_help(
+        start in prop_oneof![9 => Just(0u64), 1 => Just(u64::MAX - 100_000)],
+        steps in prop::collection::vec(step(), 1..120),
+    ) {
+        let mut policy = BufferingPolicy::new();
+        let mut now = start;
+        // Whether a shortfall was measured since the buffer was last short or full enough.
+        let mut refilling = false;
+        for (index, (wait, mut sample)) in steps.into_iter().enumerate() {
+            now = now.saturating_add(wait);
+            sample.now_ms = now;
+            let decision = policy.update(&sample);
+
+            prop_assert!((1..=MAX_PARALLEL).contains(&decision.parallel), "{decision:?}");
+            prop_assert!((60..=120).contains(&decision.target_ahead_seconds), "{decision:?}");
+
+            let ahead = sample
+                .buffered_seconds
+                .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+                .map(|seconds| seconds / sample.playback_speed.max(0.25));
+            if !decision.comfortable || sample.paused || ahead.is_some_and(|s| s >= 50.0) {
+                refilling = false;
+            } else {
+                refilling |= falls_short(&sample);
+            }
+            if decision.comfortable && !refilling {
+                prop_assert_eq!(decision.parallel, 1, "comfortable at sample {}", index);
+            }
+            if index == 0 && !refilling {
+                prop_assert_eq!(decision.parallel, 1, "first decision");
+            }
+            if sample.throttled {
+                prop_assert!(decision.parallel <= 2, "throttled: {decision:?}");
+            }
+        }
+    }
+
+    /// Guards the opening burst and the background keeping to one connection (f6c66f60b).
+    #[test]
+    fn any_transfer_plan_stays_within_its_limits(
+        buffered in prop::option::of(reading(0.0..40.0)),
+        speed in reading(0.0..4.0),
+        rate in prop::option::of(reading(0.0..2e7)),
+        flags in any::<[bool; 5]>(),
+        chunk_bytes in prop_oneof![8 => 1u64..8_388_608, 1 => Just(0u64), 1 => any::<u64>()],
+    ) {
+        let [buffering, background, bursting, was_idle, unsteady] = flags;
+        let input = TransferInput {
+            buffered_seconds: buffered,
+            playback_speed: speed,
+            buffering,
+            background,
+            bursting,
+            was_idle,
+            media_bytes_per_second: rate,
+            unsteady,
+        };
+        let plan = plan_transfer(&input, chunk_bytes);
+        prop_assert!((1..=2).contains(&plan.parallel), "{plan:?}");
+        if bursting || background {
+            prop_assert_eq!(plan.parallel, 1, "{:?}", plan);
+        }
+        prop_assert!((1..=16).contains(&plan.run_chunks), "{plan:?}");
+        if plan.idle {
+            let scale = if unsteady { 2.0 } else { 1.0 };
+            let low = if background { 6.0 } else { TRANSFER_LOW_SECONDS * scale };
+            let speed = if speed.is_finite() { speed.max(0.25) } else { 1.0 };
+            let needed = if was_idle { low } else { f64::from(plan.goal_seconds) };
+            prop_assert!(!bursting && !buffering, "idle while waited on: {plan:?}");
+            prop_assert!(
+                buffered.is_some_and(|seconds| seconds.is_finite() && seconds / speed >= needed),
+                "idle with less than {needed} s ahead: {plan:?}"
+            );
+        }
+        prop_assert!((6..=24).contains(&burst_chunks(rate, chunk_bytes)));
+    }
+}

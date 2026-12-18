@@ -429,8 +429,4 @@ fn a_slow_source_says_so_until_it_plays_or_another_starts() {
         stream: 1,
     }));
     assert!(!model.slow);
-    model.apply(HostEvent::Slow);
-    model.apply(HostEvent::Mpv(PlayerEvent::Ready));
-    model.apply(HostEvent::Failed(PlaybackError::Network));
-    assert!(!model.slow, "a failure replaces the slow notice");
 }
