@@ -18,7 +18,12 @@ struct Directory {
     name: OsString,
     dir: Dir,
     identity: Handle,
+    /// The locked claim file of a live session's directory.
+    claim: Option<std::fs::File>,
 }
+
+/// A live session holds this file locked, so a sweep never clears its directory.
+const CLAIM: &str = ".claim";
 
 impl OwnedDir {
     #[cfg(test)]
@@ -124,14 +129,7 @@ impl OwnedDir {
         self.remove_owned()?;
         if let Some(root) = lock(&self.root).take() {
             // Best effort: another launch may still own a child of the root.
-            let Directory {
-                parent,
-                name,
-                dir,
-                identity,
-            } = root;
-            drop(identity);
-            drop(dir);
+            let (parent, name) = root.close();
             let _ = parent.remove_dir(name);
         }
         Ok(())
@@ -144,17 +142,7 @@ impl OwnedDir {
         };
         directory.verify()?;
         directory.clear()?;
-        directory.verify()?;
-        let directory = inner.take().ok_or(TorrentError::Engine)?;
-        let Directory {
-            parent,
-            name,
-            dir,
-            identity,
-        } = directory;
-        drop(identity);
-        drop(dir);
-        parent.remove_dir(name)?;
+        inner.take().ok_or(TorrentError::Engine)?.remove()?;
         Ok(())
     }
 }
@@ -172,6 +160,7 @@ impl Directory {
             name,
             dir,
             identity,
+            claim: None,
         })
     }
 
@@ -187,13 +176,16 @@ impl Directory {
 
     /// Opens a session directory just created, or `None` if a concurrent sweep took it first.
     fn claim_new(parent: Dir, name: OsString) -> std::io::Result<Option<Self>> {
-        let directory = match Self::open(parent, name) {
+        let mut directory = match Self::open(parent, name) {
             Ok(directory) => directory,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        if !directory.try_claim()? {
-            return Ok(None);
+        match directory.try_claim() {
+            Ok(true) => {}
+            Ok(false) => return Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
         }
         match directory.verify() {
             Ok(()) => Ok(Some(directory)),
@@ -202,21 +194,47 @@ impl Directory {
         }
     }
 
-    /// Unix deletes a directory that is still open, so a live session holds a lock the sweep
-    /// must win first. The lock lives as long as `self.dir` and dies with the process.
-    #[cfg(unix)]
-    fn try_claim(&self) -> std::io::Result<bool> {
-        match self.dir.try_clone()?.into_std_file().try_lock() {
-            Ok(()) => Ok(true),
+    /// Locks the directory's claim file, which a sweep must win before it clears anything.
+    /// The lock lasts as long as `self` and dies with the process.
+    fn try_claim(&mut self) -> std::io::Result<bool> {
+        let file = self
+            .dir
+            .open_with(
+                CLAIM,
+                cap_std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true),
+            )?
+            .into_std();
+        match file.try_lock() {
+            Ok(()) => {
+                self.claim = Some(file);
+                Ok(true)
+            }
             Err(std::fs::TryLockError::WouldBlock) => Ok(false),
             Err(std::fs::TryLockError::Error(error)) => Err(error),
         }
     }
 
-    /// Windows refuses to delete a directory another handle holds open.
-    #[cfg(not(unix))]
-    fn try_claim(&self) -> std::io::Result<bool> {
-        Ok(true)
+    /// Empties the directory and removes it. A held claim file goes last, while still locked.
+    fn remove(self) -> std::io::Result<()> {
+        self.clear()?;
+        self.verify()?;
+        if self.claim.is_some() {
+            match self.dir.remove_file(CLAIM) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                removed => removed?,
+            }
+        }
+        let (parent, name) = self.close();
+        parent.remove_dir(name)
+    }
+
+    /// Closes every handle on the directory, which Windows needs before it removes one.
+    fn close(self) -> (Dir, OsString) {
+        let Self { parent, name, .. } = self;
+        (parent, name)
     }
 
     /// Best-effort removal of stale token-named children. Never follows links
@@ -239,24 +257,12 @@ impl Directory {
             let Ok(clone) = self.dir.try_clone() else {
                 continue;
             };
-            let Ok(child) = Self::open(clone, name) else {
+            let Ok(mut child) = Self::open(clone, name) else {
                 continue;
             };
-            if !child.try_claim().unwrap_or(false)
-                || child.clear().is_err()
-                || child.verify().is_err()
-            {
-                continue;
+            if child.try_claim().unwrap_or(false) {
+                let _ = child.remove();
             }
-            let Self {
-                parent,
-                name,
-                dir,
-                identity,
-            } = child;
-            drop(identity);
-            drop(dir);
-            let _ = parent.remove_dir(name);
         }
     }
 
@@ -265,6 +271,9 @@ impl Directory {
         for entry in self.dir.entries()? {
             let entry = entry?;
             let name = entry.file_name();
+            if self.claim.is_some() && name == CLAIM {
+                continue;
+            }
             // On exFAT and FAT, macOS keeps a file's attributes in a `._` companion and
             // deletes it with the file, so an entry listed a moment ago may be gone already.
             let metadata = match self.dir.symlink_metadata(&name) {
@@ -273,18 +282,7 @@ impl Directory {
             };
             reject_link(&metadata)?;
             if metadata.is_dir() {
-                let child = Self::open(self.dir.try_clone()?, name)?;
-                child.clear()?;
-                child.verify()?;
-                let Self {
-                    parent,
-                    name,
-                    dir,
-                    identity,
-                } = child;
-                drop(identity);
-                drop(dir);
-                parent.remove_dir(name)?;
+                Self::open(self.dir.try_clone()?, name)?.remove()?;
             } else {
                 match self.dir.remove_file(name) {
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
