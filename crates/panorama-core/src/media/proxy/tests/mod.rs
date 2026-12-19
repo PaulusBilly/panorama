@@ -296,6 +296,18 @@ async fn cancels_a_queued_tail_warm_up_within_the_connection_cap() {
     tokio::time::advance(Duration::from_millis(50)).await;
     assert_eq!(fixture.ranges().len(), 1, "{:?}", fixture.ranges());
 }
+/// The probe's response is an open connection from the moment it arrives, so it takes the only
+/// slot before anything else can, however long its chunk's own disk check takes.
+#[tokio::test(start_paused = true)]
+async fn the_probes_response_holds_its_connection_slot_at_once() {
+    let fixture = Fixture::new();
+    lock(&fixture.0.faults).pending_all = true;
+    let (_dir, mut proxy, handle) = drive(setup(&fixture, true)).await;
+    assert!(drive(handle.session.prepare()).await.is_ok());
+    assert_eq!(lock(&handle.session.state).active, 1);
+    drive(proxy.close()).await;
+    assert_eq!(lock(&handle.session.state).active, 0);
+}
 #[tokio::test(start_paused = true)]
 async fn reuses_an_in_progress_range_across_a_brief_gap_between_player_reads() {
     let fixture = Fixture::new();
