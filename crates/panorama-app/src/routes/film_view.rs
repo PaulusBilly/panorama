@@ -8,7 +8,7 @@ use crate::{
     theme::{
         DURATION_STANDARD, EASE_EDITORIAL, Typography,
         scrim::{Edge, scrim},
-        typography::{BODY, LABEL, PROSE},
+        typography::{BODY, LABEL, PROSE, TypeStyle},
     },
     titlebar::SAFE_TOP,
     transition::bezier,
@@ -21,9 +21,10 @@ const GENRE_GAP: gpui::Rems = space::MD;
 const SPLIT_MIN: f32 = 960.0;
 use crate::hero::FILM_LOGO;
 use std::time::Duration;
-/// Width of the left column when the synopsis is split out.
+/// Width of the left column when the synopsis is split out. At least what the action row
+/// needs on one line with Continue and Start over showing (about 390).
 fn info_width(view: ViewSettings) -> f32 {
-    (view.column().width * 0.3).clamp(380.0, 460.0)
+    (view.column().width * 0.3).clamp(420.0, 460.0)
 }
 const SYNOPSIS_WIDTH: f32 = 620.0;
 /// The page holds its reveal for the title logo and original title, never longer than this.
@@ -361,12 +362,7 @@ impl Render for Film {
                     .opacity(reveal),
             );
         } else {
-            content = content.child(
-                div()
-                    .id("film-loading")
-                    .role(gpui::Role::Status)
-                    .aria_label("Loading film metadata"),
-            );
+            content = content.child(loading(view));
         }
         page = page.child(content);
         if self.revealed.is_some()
@@ -446,6 +442,66 @@ fn host_on_open(playable: bool, settled: bool) -> HostOnOpen {
         (false, true) => HostOnOpen::GiveUp,
         (false, false) => HostOnOpen::Wait,
     }
+}
+
+/// The film page's skeleton, in the geometry the details arrive in: title, credits, genre,
+/// quality badges, then the action row.
+fn loading(view: ViewSettings) -> gpui::Stateful<Div> {
+    let theme = view.theme;
+    // One line of `style`, holding a bar of `width` at about the text's x-height and up.
+    let line = |style: TypeStyle, width: f32, gap: gpui::Rems| {
+        div()
+            .mt(gap)
+            .h(px(style.size * style.line_height))
+            .flex()
+            .items_center()
+            .child(div().w(px(width)).h(relative(0.6)).bg(theme.surface_strong))
+    };
+    let title = crate::theme::typography::display(view.width);
+    let round = || {
+        div()
+            .size(px(crate::button::Size::Regular.height()))
+            .rounded_full()
+            .bg(theme.surface_strong)
+    };
+    div()
+        .id("film-loading")
+        .role(gpui::Role::Status)
+        .aria_label("Loading film metadata")
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .h(px(title.size * title.line_height))
+                .w(px(TITLE_WIDTH * 0.6))
+                .bg(theme.surface_strong),
+        )
+        .child(line(PROSE, 200.0, space::LG))
+        .child(line(PROSE, 56.0, space::XS))
+        .child(line(LABEL, 88.0, space::LG))
+        .child(
+            div()
+                .mt(space::LG)
+                .flex()
+                .gap(space::SM)
+                .children((0..2).map(|_| div().w(px(32.0)).h(px(BADGE)).bg(theme.surface_strong))),
+        )
+        .child(
+            div()
+                .mt(space::XL)
+                .flex()
+                .items_center()
+                .gap(space::MD)
+                .child(
+                    div()
+                        .w(px(200.0))
+                        .h(px(crate::button::Size::Regular.height()))
+                        .rounded_full()
+                        .bg(theme.surface_strong),
+                )
+                .child(round())
+                .child(round()),
+        )
 }
 
 #[cfg(test)]
