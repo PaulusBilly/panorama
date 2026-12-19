@@ -15,6 +15,9 @@ const WAIT_LIMIT_MS: i64 = 30_000;
 const LOAD_EVERY_MS: i64 = 2_000;
 const ROSTER_EVERY_MS: i64 = 250;
 const READY_TIMEOUT_MS: i64 = 20_000;
+/// The longest a friend's report from before it heard of a seek takes to reach the host: the
+/// slowest friend's lag both ways, and the steps it is handled in.
+const CROSSING_MS: i64 = 2 * 250 + 2 * STEP;
 /// How far from the spot a paused friend still counts as there, in seconds.
 const OFF_SPOT: f64 = 3.0;
 
@@ -201,6 +204,8 @@ struct Sim {
     was_paused: bool,
     /// When the latest seek or play was asked for, until something else can release the party.
     asked: Option<i64>,
+    /// When the party last moved to a spot so near that a report from before passes for there.
+    nudged: Option<i64>,
 }
 
 fn numbered(number: u32) -> PartyMedia {
@@ -281,6 +286,7 @@ impl Sim {
             roster_sent: BTreeMap::new(),
             was_paused: false,
             asked: None,
+            nudged: None,
         };
         for index in 0..friends.len() {
             sim.join(index);
@@ -478,14 +484,19 @@ impl Sim {
 
     /// A seek starts a wait over unless the party is paused; a play starts one only if it is.
     /// `from` is where the party was: a report from there passes for one from a spot that
-    /// near, so such a seek shows nothing.
+    /// near, so such a seek shows nothing, nor does a play while those reports are on their way.
     fn asked_for(&mut self, action: Action, from: f64) {
         match action {
             Action::Seek { to } => {
-                let tells = !self.was_paused && (to - from).abs() > OFF_SPOT;
+                let near = (to - from).abs() <= OFF_SPOT;
+                self.nudged = near.then_some(self.now);
+                let tells = !self.was_paused && !near;
                 self.asked = tells.then_some(self.now);
             }
-            Action::Play if self.was_paused => self.asked = Some(self.now),
+            Action::Play if self.was_paused => {
+                let crossing = self.nudged.is_some_and(|at| self.now - at <= CROSSING_MS);
+                self.asked = (!crossing).then_some(self.now);
+            }
             Action::Play => {}
             Action::Pause => self.asked = None,
         }
@@ -1145,6 +1156,22 @@ mod found {
 
     const QUICK: (i64, i64, i64) = (0, 200, 100);
     const FAR: (i64, i64, i64) = (200, 200, 100);
+
+    #[test]
+    fn a_play_right_after_a_small_seek_takes_a_friend_that_near_for_there() {
+        let mut sim = Sim::new(&[(150, 200, 4_000)]);
+        sim.run(30_000);
+        for (op, gap) in [
+            (Seek(100.0), 50),
+            (Seek(100.0), 50),
+            (Pause, 50),
+            (Seek(1_001.839_420_501_286_4), 3_001),
+        ] {
+            sim.act(op);
+            sim.run(gap);
+        }
+        sim.settles();
+    }
 
     #[test]
     fn play_does_not_start_while_the_hosts_player_has_failed() {
