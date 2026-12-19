@@ -41,6 +41,10 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      # Without libmpv the panorama-mpv integration tests skip themselves.
+      - run: pwsh scripts/stage-windows-libmpv.ps1
+      - run: Add-Content $env:GITHUB_ENV "PANORAMA_LIBMPV_DIR=$PWD\.cache\panorama\windows-libmpv\current"
+        shell: pwsh
       - run: cargo test --workspace --locked
 
   release:
