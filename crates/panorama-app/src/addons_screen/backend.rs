@@ -54,7 +54,7 @@ pub struct Snapshot {
 pub struct Done {
     /// Whether the core accepted the change.
     pub result: Result<(), AddonError>,
-    /// Fresh state, also after a failure so the screen can resync.
+    /// Fresh state, also after a failure so the screen can resync. `None` keeps what is shown.
     pub snapshot: Option<Snapshot>,
 }
 
@@ -98,7 +98,9 @@ async fn lock_for_change(
     Ok(session.lock().await)
 }
 
-/// Runs one collection change and reads the list back, whether or not the change happened.
+/// Runs one collection change and reads the list back, whether or not the change happened. A
+/// change the account didn't take leaves the core's list ahead of it until the next pull, so
+/// that list is withheld: the screen keeps the one a retry will start from.
 async fn change<T>(
     session: &Mutex<CoreSession>,
     change: impl AsyncFnOnce(&mut CoreSession) -> Result<T, InstallError>,
@@ -106,7 +108,11 @@ async fn change<T>(
     match lock_for_change(session).await {
         Ok(mut session) => {
             let result = change(&mut session).await.map(|_| ()).map_err(Into::into);
-            done(&mut session, result).await
+            let mut done = done(&mut session, result).await;
+            if matches!(done.result, Err(AddonError::Core(InstallError::ApiPush))) {
+                done.snapshot = None;
+            }
+            done
         }
         Err(error) => done(&mut *session.lock().await, Err(error.into())).await,
     }

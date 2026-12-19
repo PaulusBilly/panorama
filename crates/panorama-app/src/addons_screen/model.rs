@@ -56,7 +56,7 @@ pub fn error_copy(error: &AddonError) -> &'static str {
                 "Couldn't reach your account, so nothing changed. Check your connection and try again."
             }
             E::Core => "Your addons are busy. Try again in a moment.",
-            E::ApiPush => "Saved on this computer, but not to your Stremio account. Try again.",
+            E::ApiPush => "Couldn't save that to your Stremio account. Try again.",
             E::Storage => "Panorama couldn't save that on this computer. Try again.",
         },
     }

@@ -373,7 +373,7 @@ impl CoreSession {
                 .spawn(async move {
                     tokio::time::timeout(fetch::TIMEOUT, pulling.wait_for(|pulling| !pulling))
                         .await
-                        .map_err(|_| InstallError::Timeout)?
+                        .map_err(|_| InstallError::AccountUnavailable)?
                         .map_err(|_| InstallError::Core)?;
                     let model = model.upgrade().ok_or(InstallError::Core)?;
                     let model = model.model().unwrap_or_else(|p| p.into_inner());

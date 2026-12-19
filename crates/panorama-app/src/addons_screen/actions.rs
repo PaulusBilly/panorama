@@ -258,6 +258,10 @@ impl Addons {
                 state::visible_order(&snapshot.rows, &this.leaving)
             });
             this.apply_order(&settled);
+            // The account may hold addons this screen hasn't shown, or no longer hold one it has.
+            if let Some(snapshot) = done.snapshot {
+                this.take_snapshot(snapshot);
+            }
             if let Some(row) = this.row_mut(&key) {
                 row.pending = failure.map_or(RowPending::None, RowPending::Error);
             }
@@ -292,11 +296,11 @@ impl Addons {
                     fade.retarget(0.0, DURATION_STANDARD, Some(EASE_EDITORIAL), Instant::now());
                     this.present.insert(key.clone(), fade);
                     this.leaving.insert(key);
-                    if let Some(snapshot) = done.snapshot {
-                        this.meta.take(snapshot.choices, snapshot.meta);
-                    }
                 }
                 Err(error) => this.set_pending(&key, RowPending::Error(error), cx),
+            }
+            if let Some(snapshot) = done.snapshot {
+                this.take_snapshot(snapshot);
             }
             cx.notify();
         });

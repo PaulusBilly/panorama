@@ -628,6 +628,18 @@ fn a_change_keeps_what_another_device_did_during_the_session() {
             .unwrap();
         let shown = keys(&mut session).await;
 
+        // Another device swaps the two addons: the order asked for here is no longer a move
+        // of the account's, even though it holds the same addons.
+        *api.collection.lock().unwrap() = vec![addon("first"), addon("second")];
+        assert_eq!(
+            session.reorder(&shown, shown.clone()).await.unwrap_err(),
+            InstallError::InvalidOrder
+        );
+        assert!(api.pushed.lock().unwrap().is_empty());
+        let refreshed = keys(&mut session).await;
+        session.reorder(&refreshed, shown.clone()).await.unwrap();
+        assert_eq!(api.pushed.lock().unwrap().len(), 1);
+
         // Another device swaps the two addons and installs a third.
         *api.collection.lock().unwrap() = vec![addon("first"), addon("second"), addon("elsewhere")];
         let order = shown.iter().rev().cloned().collect();
@@ -635,7 +647,7 @@ fn a_change_keeps_what_another_device_did_during_the_session() {
             session.reorder(&shown, order).await.unwrap_err(),
             InstallError::InvalidOrder
         );
-        assert!(api.pushed.lock().unwrap().is_empty());
+        assert_eq!(api.pushed.lock().unwrap().len(), 1);
         assert_eq!(
             ids(&session.installed_addons()),
             ["first", "second", "elsewhere"]
