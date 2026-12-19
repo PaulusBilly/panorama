@@ -206,7 +206,8 @@ proptest! {
         }
         model.apply(HostEvent::Mpv(PlayerEvent::PlaybackRestart));
         let near = held.as_ref().and_then(|cache| {
-            let (end, ahead) = (cache.cache_end_seconds?, cache.buffered_seconds?);
+            // Negative, infinite and unknown readings are nonsense the model never keeps.
+            let (end, ahead) = (finite(cache.cache_end_seconds)?, finite(cache.buffered_seconds)?);
             ((end - ahead - to).abs() <= 2.0).then_some((end, ahead))
         });
         match near {

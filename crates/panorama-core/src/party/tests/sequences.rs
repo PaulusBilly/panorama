@@ -827,6 +827,11 @@ impl Sim {
                 {
                     let friend = &mut self.friends[index];
                     let number = numbered_as(media);
+                    // The session forgets its offset on any newer media, even one it never
+                    // loads: it is away, or was sent elsewhere and back.
+                    if friend.offered.is_none_or(|(held, _)| *revision > held) {
+                        friend.offset = 0;
+                    }
                     if friend.offered.is_none_or(|(held, _)| *revision >= held) {
                         friend.offered = Some((*revision, number));
                     }
@@ -1198,6 +1203,33 @@ mod found {
                 Source,
                 Wait(700),
                 Offset(0, -600),
+            ],
+        );
+    }
+
+    #[test]
+    fn an_offset_set_while_away_is_gone_after_a_source_and_back() {
+        play_out(
+            &[QUICK, QUICK],
+            vec![Play, Away(1, false), Offset(1, -551), Source, SourceBack],
+        );
+    }
+
+    #[test]
+    fn a_friend_given_up_on_hands_the_wait_to_a_stalled_host() {
+        play_out(
+            &[(0, 3_100, 3_700), QUICK, QUICK, QUICK],
+            vec![
+                Wait(3_800),
+                Switch(4),
+                Wait(2_300),
+                Wait(6_400),
+                StallHost(29_801),
+                Wait(2_600),
+                Wait(11_100),
+                Wait(11_300),
+                StallHost(4_601),
+                Wait(4_500),
             ],
         );
     }
