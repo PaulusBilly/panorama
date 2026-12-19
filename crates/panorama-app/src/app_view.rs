@@ -279,19 +279,34 @@ impl Render for AppShell {
                 images.update(cx, |images, _| images.drawing(&zoom.card.image));
                 zoom.render(window.viewport_size(), self.theme, window, cx)
             }))
-            // Drawn last on both platforms, taking no layout space.
-            .when(!window.is_fullscreen(), |shell| {
-                shell.child(
-                    self.titlebar
-                        .render(self.theme, self.keyboard_navigation, window),
-                )
-            })
+            // On macOS the strip only drags the window, and sits under the dialogs and the
+            // lobby so it can't take their top edge.
+            .when(
+                cfg!(target_os = "macos") && !window.is_fullscreen(),
+                |shell| {
+                    shell.child(
+                        self.titlebar
+                            .render(self.theme, self.keyboard_navigation, window),
+                    )
+                },
+            )
             .when_some(self.lobby.clone(), |shell, lobby| shell.child(lobby))
             .when_some(self.login.clone(), |shell, login| shell.child(login))
             .when_some(self.update_dialog.clone(), |shell, dialog| {
                 shell.child(dialog)
             })
             .when_some(self.prompt.clone(), |shell, prompt| shell.child(prompt))
+            // Elsewhere it holds the window buttons, so it goes above every layer, which all
+            // keep their content below it (`below_titlebar`), and the buttons always work.
+            .when(
+                !cfg!(target_os = "macos") && !window.is_fullscreen(),
+                |shell| {
+                    shell.child(
+                        self.titlebar
+                            .render(self.theme, self.keyboard_navigation, window),
+                    )
+                },
+            )
             .when(self.state.read(cx).closing, |shell| {
                 shell.child(
                     div()

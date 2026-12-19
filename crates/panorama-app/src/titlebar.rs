@@ -1,6 +1,9 @@
 use crate::theme::Theme;
 #[cfg(not(target_os = "macos"))]
-use crate::theme::focus_ring;
+use crate::theme::{
+    focus_ring,
+    scrim::{Edge, scrim},
+};
 #[cfg(not(target_os = "macos"))]
 use gpui::{App, FocusHandle, MouseButton, WindowControlArea, svg};
 use gpui::{Context, Div, Window, div, prelude::*, px};
@@ -38,6 +41,9 @@ impl Titlebar {
         let maximized = window.is_maximized();
         strip()
             .flex()
+            // Keeps the buttons legible over a bright still and over content scrolled under
+            // them; on the plain canvas it doesn't show.
+            .child(scrim(theme, Edge::Top, px(SAFE_TOP * 2.0), 0.6))
             .when(!cfg!(target_os = "windows"), |bar| {
                 bar.on_mouse_down(MouseButton::Left, |event, window, _| {
                     if event.click_count == 2 {
