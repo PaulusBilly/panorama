@@ -26,6 +26,10 @@ pub(crate) const OPTIONS: &[(&str, &str, bool)] = &[
     // party; mpv's own would pause it behind the party's back. Older libmpv lacks both.
     ("media-controls", "no", true),
     ("input-media-keys", "no", true),
+    // Newer libmpv (the pinned Windows build) opens HTTP through its own curl backend, which
+    // ignores `stream-lavf-o`, so `DIRECT_HTTP_OPTIONS` would neither retry nor drop the
+    // proxy there. FFmpeg's HTTP is what both platforms are built and tested against.
+    ("curl-enabled", "no", true),
 ];
 
 /// Night mode: quiet dialogue comes up and loud scenes come down, so one low volume does for
