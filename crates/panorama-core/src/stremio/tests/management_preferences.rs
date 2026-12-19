@@ -222,6 +222,9 @@ fn protected_reorder_allowed_official_unprotected_remove_allowed() {
             .reorder(vec![official.clone(), protected.clone()])
             .await
             .unwrap();
+        let reordered = session.installed_addons();
+        assert_eq!(session.addon_key(&reordered[0]).await.unwrap(), official);
+        assert_eq!(session.addon_key(&reordered[1]).await.unwrap(), protected);
         assert_eq!(
             session.remove(protected).await.unwrap_err(),
             InstallError::Protected

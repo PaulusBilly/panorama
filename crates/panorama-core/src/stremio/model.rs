@@ -10,7 +10,7 @@ use stremio_core::{
         player::Player,
     },
     runtime::{
-        Effects, Env, EnvError, Update,
+        EffectFuture, Effects, Env, EnvError, EnvFutureExt, Update,
         msg::{Action, ActionCtx, Event, Internal, Msg},
     },
     types::{
@@ -19,6 +19,7 @@ use stremio_core::{
         server_urls::ServerUrlsBucket, streams::StreamsBucket,
     },
 };
+use tokio::sync::watch;
 
 use super::{CoreError, CoreErrorKind, env::PanoramaEnv};
 
@@ -35,6 +36,9 @@ pub(super) struct SessionCtx {
     pub(super) active: Arc<AtomicBool>,
     pub(super) order: Arc<Mutex<Option<Vec<CoreDescriptor>>>>,
     pub(super) replacement: Arc<Mutex<Option<CoreDescriptor>>>,
+    /// Whether the account's collection is still being pulled. Cleared once the result is
+    /// applied and stored.
+    pub(super) pulling: Arc<watch::Sender<bool>>,
 }
 
 // The derived model passes `&self.ctx` to child models that expect the core `Ctx`.
@@ -114,7 +118,24 @@ impl Update<PanoramaEnv> for SessionCtx {
                     }
                 }
             }
-            Update::<PanoramaEnv>::update(&mut self.inner, msg)
+            let effects = Update::<PanoramaEnv>::update(&mut self.inner, msg);
+            if !matches!(msg, Msg::Internal(Internal::AddonsAPIResult(..))) {
+                return effects;
+            }
+            // Last in the storage queue, so a change released by this is stored after the pull.
+            let pulling = Arc::clone(&self.pulling);
+            effects.join(
+                Effects::future(EffectFuture::Sequential(
+                    async move {
+                        pulling.send_replace(false);
+                        Msg::Event(Event::AddonsPulledFromAPI {
+                            transport_urls: vec![],
+                        })
+                    }
+                    .boxed_env(),
+                ))
+                .unchanged(),
+            )
         } else {
             Effects::none().unchanged()
         }

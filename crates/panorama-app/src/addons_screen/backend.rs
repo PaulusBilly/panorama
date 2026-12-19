@@ -20,7 +20,10 @@ use std::{
     sync::{Arc, Mutex as StdMutex},
     time::Duration,
 };
-use tokio::{runtime::Handle, sync::Mutex};
+use tokio::{
+    runtime::Handle,
+    sync::{Mutex, MutexGuard},
+};
 use url::Url;
 
 /// A confirmation the core or the fixture store will accept once.
@@ -82,6 +85,15 @@ fn run<T: Send + 'static>(
         let _ = sender.send(work.await);
     });
     receiver
+}
+
+/// Locks the session for a change to the addon collection. The start-up pull is waited out
+/// first, without the lock, so a slow one doesn't hold up sign-out or playback. Its result is
+/// left to the change itself, which checks again.
+async fn lock_for_change(session: &Mutex<CoreSession>) -> MutexGuard<'_, CoreSession> {
+    let pulled = session.lock().await.collection_pulled();
+    let _ = pulled.await;
+    session.lock().await
 }
 
 async fn snapshot(session: &mut CoreSession) -> Result<Snapshot, AddonError> {
@@ -209,7 +221,10 @@ impl Backend {
                     // which can take its full timeout, runs without it.
                     let fetch = session.lock().await.begin_preview(url).await?;
                     let fetched = fetch.run().await?;
-                    let preview = session.lock().await.finish_preview(fetched).await?;
+                    let preview = lock_for_change(&session)
+                        .await
+                        .finish_preview(fetched)
+                        .await?;
                     let card = card(&preview);
                     let AddonPreview { token, .. } = preview;
                     Ok((card, Token::Live(token)))
@@ -229,7 +244,7 @@ impl Backend {
             (Self::Live(session, runtime), Token::Live(token)) => {
                 let session = session.clone();
                 run(runtime, async move {
-                    let mut session = session.lock().await;
+                    let mut session = lock_for_change(&session).await;
                     let result = session.install(token).await.map(|_| ()).map_err(Into::into);
                     done(&mut session, result).await
                 })
@@ -279,7 +294,7 @@ impl Backend {
             Self::Live(session, runtime) => {
                 let session = session.clone();
                 run(runtime, async move {
-                    let mut session = session.lock().await;
+                    let mut session = lock_for_change(&session).await;
                     let result = session.remove(key).await.map(|_| ()).map_err(Into::into);
                     done(&mut session, result).await
                 })
@@ -305,7 +320,7 @@ impl Backend {
             Self::Live(session, runtime) => {
                 let session = session.clone();
                 run(runtime, async move {
-                    let mut session = session.lock().await;
+                    let mut session = lock_for_change(&session).await;
                     let result = session.reorder(order).await.map(|_| ()).map_err(Into::into);
                     done(&mut session, result).await
                 })

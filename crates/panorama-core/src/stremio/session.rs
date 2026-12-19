@@ -15,7 +15,7 @@ use stremio_core::{
     types::{addon::Descriptor as CoreDescriptor, api::AuthRequest},
 };
 use tokio::{
-    sync::{OwnedMutexGuard, broadcast},
+    sync::{OwnedMutexGuard, broadcast, watch},
     task::JoinHandle,
 };
 use tracing::subscriber::{NoSubscriber, with_default};
@@ -51,6 +51,7 @@ pub(super) struct Running {
     pub(super) progress: broadcast::Sender<Progress>,
     pub(super) order: Arc<std::sync::Mutex<Option<Vec<CoreDescriptor>>>>,
     pub(super) replacement: Arc<std::sync::Mutex<Option<CoreDescriptor>>>,
+    pub(super) pulling: Arc<watch::Sender<bool>>,
     pump: JoinHandle<()>,
 }
 
@@ -80,6 +81,7 @@ impl Running {
         let previous_library = ctx.library.clone();
         let order = Arc::new(std::sync::Mutex::new(None));
         let replacement = Arc::new(std::sync::Mutex::new(None));
+        let pulling = Arc::new(watch::Sender::new(false));
         let (runtime, events) = Runtime::new(
             CoreModel {
                 ctx: SessionCtx {
@@ -87,6 +89,7 @@ impl Running {
                     active: Arc::clone(&active),
                     order: Arc::clone(&order),
                     replacement: Arc::clone(&replacement),
+                    pulling: Arc::clone(&pulling),
                 },
                 player: Default::default(),
             },
@@ -110,6 +113,7 @@ impl Running {
             progress,
             order,
             replacement,
+            pulling,
             pump,
         }
     }
@@ -190,8 +194,10 @@ impl CoreSession {
         let (changes, _) = broadcast::channel(64);
         let running = Running::new(ctx, &state, changes.clone());
         // The stored collection is only this device's last copy: another device on the same
-        // account may have changed it since. The pull lands as `AddonsChanged`.
+        // account may have changed it since. The pull lands as `AddonsChanged`, and changes to
+        // the collection wait for it (`settle_collection`).
         if signed_in {
+            running.pulling.send_replace(true);
             running.dispatch(ActionCtx::PullAddonsFromAPI);
         }
         Ok(Self {
