@@ -23,10 +23,22 @@ fn traffic_lights(window: &Window) -> bool {
     cfg!(target_os = "macos") && !window.is_fullscreen()
 }
 
+/// Space above the top bar's controls, and their height.
+const TOP_BAR_INSET: f32 = 16.0;
+const TOP_CONTROL: f32 = 40.0;
+
 /// Below this window width the volume range hides (`max-[540px]:hidden`).
 const VOLUME_HIDDEN_AT: f32 = 540.0;
 
 impl Player {
+    /// Where the top bar's controls end, from the top of the window.
+    pub(super) fn top_controls_bottom(&self, window: &Window) -> f32 {
+        self.video_top(window)
+            + TOP_BAR_INSET
+            + TRAFFIC_LIGHTS_ROW * f32::from(traffic_lights(window))
+            + TOP_CONTROL
+    }
+
     pub(super) fn top_bar(
         &self,
         theme: Theme,
@@ -41,7 +53,7 @@ impl Player {
                 id: "player-close",
                 label: "Close",
                 icon: "player-x.svg",
-                size: 40.0,
+                size: TOP_CONTROL,
                 icon_size: 20.0,
                 fill: Fill::Pill,
                 on: false,
@@ -62,7 +74,7 @@ impl Player {
             .px(space::LG)
             // design-system: clears the traffic lights when the window shows them
             .pt(px(
-                16.0 + TRAFFIC_LIGHTS_ROW * f32::from(traffic_lights(window))
+                TOP_BAR_INSET + TRAFFIC_LIGHTS_ROW * f32::from(traffic_lights(window))
             ))
             .pb(space::X3L)
             .opacity(fade)
@@ -170,7 +182,7 @@ impl Player {
                     } else {
                         "maximize-player.svg"
                     },
-                    size: 40.0,
+                    size: TOP_CONTROL,
                     icon_size: 20.0,
                     fill: if fullscreen { Fill::Active } else { Fill::Pill },
                     on: false,

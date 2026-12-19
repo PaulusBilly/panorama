@@ -4,13 +4,11 @@ use crate::ui;
 use crate::{
     addons_screen::model::{CatalogGroup, NAME_CAP, display_text},
     assets::Weighted,
-    catalog_switcher::{BLOCK_HEIGHT, current, flatten, offers_choice, step},
+    catalog_switcher::{BLOCK_HEIGHT, TRIGGER_HEIGHT, current, flatten, offers_choice, step},
     theme::{Typography, focus_ring},
 };
 use gpui::{Div, KeyDownEvent, Transformation, deferred, div, svg};
 use panorama_core::addons::CatalogRef;
-
-const TRIGGER_HEIGHT: f32 = 44.0;
 
 impl Home {
     pub(crate) fn switcher_visible(&self, cx: &Context<Self>) -> bool {
