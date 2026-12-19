@@ -69,7 +69,7 @@ impl Session {
         self: &Arc<Self>,
         index: u64,
         chunk: &Arc<Chunk>,
-        mut initial: Option<FetchResponse>,
+        initial: Option<(FetchResponse, Active)>,
         length: u64,
     ) -> Result<(), MediaError> {
         let start = index * CHUNK_BYTES;
@@ -77,8 +77,12 @@ impl Session {
         let mut attempt = 0_u32;
         let mut trouble_since: Option<Instant> = None;
         let mut trouble = Troubled::new(self);
+        let (mut initial, mut held) = initial.unzip();
         loop {
             let active = loop {
+                if let Some(active) = held.take() {
+                    break (active, Connected::new(chunk));
+                }
                 self.cooldown().await?;
                 let capacity = self.capacity.notified();
                 // A stop and freed capacity can wake this together: check the stop first,

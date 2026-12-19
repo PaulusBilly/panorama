@@ -2,6 +2,7 @@
 
 use super::{
     CHUNK_BYTES, HttpTransfer,
+    download::Active,
     session::{Chunk, ChunkState, Reader, Session, cancelled},
 };
 use crate::media::{MediaError, fetch::FetchResponse, lock};
@@ -49,6 +50,11 @@ impl Session {
         });
         state.chunks.insert(index, chunk.clone());
         state.chunk_order.push_back(index);
+        // Already an open connection, so it counts as one before another chunk can start.
+        let initial = initial.map(|response| {
+            state.start_transfer();
+            (response, Active(self.clone()))
+        });
         drop(state);
         let session = self.clone();
         let work = chunk.clone();
@@ -84,7 +90,7 @@ impl Session {
         self: &Arc<Self>,
         index: u64,
         chunk: &Arc<Chunk>,
-        initial: Option<FetchResponse>,
+        initial: Option<(FetchResponse, Active)>,
     ) -> Result<(), MediaError> {
         let start = index * CHUNK_BYTES;
         let length = lock(&self.state)
