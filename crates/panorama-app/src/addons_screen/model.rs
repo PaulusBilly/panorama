@@ -46,14 +46,17 @@ pub fn error_copy(error: &AddonError) -> &'static str {
             E::ImpersonatesProtected => {
                 "This addon claims to be a built-in addon, so it wasn't installed."
             }
-            E::InvalidOrder => "That order didn't work. Try moving the addon again.",
+            E::InvalidOrder => "Your addon list changed. Try moving the addon again.",
             E::InvalidSelection => "That choice isn't available anymore. Pick another one.",
             E::InvalidToken => "This preview is no longer valid. Preview the addon again.",
             E::ConfigurationRequired => {
                 "This addon must be configured first. Finish its setup page, then paste the link it gives you."
             }
+            E::AccountUnavailable => {
+                "Couldn't reach your account, so nothing changed. Check your connection and try again."
+            }
             E::Core => "Your addons are busy. Try again in a moment.",
-            E::ApiPush => "Saved on this computer, but not to your Stremio account. Try again.",
+            E::ApiPush => "Couldn't save that to your Stremio account. Try again.",
             E::Storage => "Panorama couldn't save that on this computer. Try again.",
         },
     }

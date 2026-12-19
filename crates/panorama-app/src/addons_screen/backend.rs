@@ -11,7 +11,7 @@ use futures::channel::oneshot;
 use panorama_core::{
     addons::{
         AddonKey,
-        manage::{AddonPreview, AddonUrl, PreviewToken},
+        manage::{AddonPreview, AddonUrl, InstallError, PreviewToken},
     },
     stremio::CoreSession,
 };
@@ -54,7 +54,7 @@ pub struct Snapshot {
 pub struct Done {
     /// Whether the core accepted the change.
     pub result: Result<(), AddonError>,
-    /// Fresh state, also after a failure so the screen can resync.
+    /// Fresh state, also after a failure so the screen can resync. `None` keeps what is shown.
     pub snapshot: Option<Snapshot>,
 }
 
@@ -87,13 +87,35 @@ fn run<T: Send + 'static>(
     receiver
 }
 
-/// Locks the session for a change to the addon collection. The start-up pull is waited out
-/// first, without the lock, so a slow one doesn't hold up sign-out or playback. Its result is
-/// left to the change itself, which checks again.
-async fn lock_for_change(session: &Mutex<CoreSession>) -> MutexGuard<'_, CoreSession> {
-    let pulled = session.lock().await.collection_pulled();
-    let _ = pulled.await;
-    session.lock().await
+/// Locks the session for a change to the addon collection, which starts by pulling the account's
+/// current list. A first pull runs here without the lock, so an account that doesn't answer
+/// fails the change without holding up sign-out or playback.
+async fn lock_for_change(
+    session: &Mutex<CoreSession>,
+) -> Result<MutexGuard<'_, CoreSession>, InstallError> {
+    let pulled = session.lock().await.refresh_collection().await?;
+    pulled.await?;
+    Ok(session.lock().await)
+}
+
+/// Runs one collection change and reads the list back, whether or not the change happened. A
+/// change the account didn't take leaves the core's list ahead of it until the next pull, so
+/// that list is withheld: the screen keeps the one a retry will start from.
+async fn change<T>(
+    session: &Mutex<CoreSession>,
+    change: impl AsyncFnOnce(&mut CoreSession) -> Result<T, InstallError>,
+) -> Done {
+    match lock_for_change(session).await {
+        Ok(mut session) => {
+            let result = change(&mut session).await.map(|_| ()).map_err(Into::into);
+            let mut done = done(&mut session, result).await;
+            if matches!(done.result, Err(AddonError::Core(InstallError::ApiPush))) {
+                done.snapshot = None;
+            }
+            done
+        }
+        Err(error) => done(&mut *session.lock().await, Err(error.into())).await,
+    }
 }
 
 async fn snapshot(session: &mut CoreSession) -> Result<Snapshot, AddonError> {
@@ -219,10 +241,10 @@ impl Backend {
                 run(runtime, async move {
                     // The session is held only to start and to finish; the download,
                     // which can take its full timeout, runs without it.
-                    let fetch = session.lock().await.begin_preview(url).await?;
+                    let fetch = lock_for_change(&session).await?.begin_preview(url).await?;
                     let fetched = fetch.run().await?;
                     let preview = lock_for_change(&session)
-                        .await
+                        .await?
                         .finish_preview(fetched)
                         .await?;
                     let card = card(&preview);
@@ -244,9 +266,7 @@ impl Backend {
             (Self::Live(session, runtime), Token::Live(token)) => {
                 let session = session.clone();
                 run(runtime, async move {
-                    let mut session = lock_for_change(&session).await;
-                    let result = session.install(token).await.map(|_| ()).map_err(Into::into);
-                    done(&mut session, result).await
+                    change(&session, async |session| session.install(token).await).await
                 })
             }
             (Self::Fixture(state, runtime), _) => {
@@ -279,9 +299,7 @@ impl Backend {
             }
             (backend, _) => run(backend.runtime(), async {
                 Done {
-                    result: Err(AddonError::Core(
-                        panorama_core::addons::manage::InstallError::InvalidToken,
-                    )),
+                    result: Err(AddonError::Core(InstallError::InvalidToken)),
                     snapshot: None,
                 }
             }),
@@ -294,9 +312,7 @@ impl Backend {
             Self::Live(session, runtime) => {
                 let session = session.clone();
                 run(runtime, async move {
-                    let mut session = lock_for_change(&session).await;
-                    let result = session.remove(key).await.map(|_| ()).map_err(Into::into);
-                    done(&mut session, result).await
+                    change(&session, async |session| session.remove(key).await).await
                 })
             }
             Self::Fixture(state, runtime) => {
@@ -314,15 +330,16 @@ impl Backend {
         }
     }
 
-    /// Persist a complete account order.
-    pub fn reorder(&self, order: Vec<AddonKey>) -> Reply<Done> {
+    /// Persist a complete account order, moved from the one on screen.
+    pub fn reorder(&self, from: Vec<AddonKey>, order: Vec<AddonKey>) -> Reply<Done> {
         match self {
             Self::Live(session, runtime) => {
                 let session = session.clone();
                 run(runtime, async move {
-                    let mut session = lock_for_change(&session).await;
-                    let result = session.reorder(order).await.map(|_| ()).map_err(Into::into);
-                    done(&mut session, result).await
+                    change(&session, async |session| {
+                        session.reorder(&from, order).await
+                    })
+                    .await
                 })
             }
             Self::Fixture(state, runtime) => {

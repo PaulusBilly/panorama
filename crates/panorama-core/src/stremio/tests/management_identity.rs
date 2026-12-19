@@ -201,7 +201,10 @@ fn protected_transport_collision_is_rejected_and_reorder_keeps_descriptors_cache
         assert_addons(&session.installed_addons(), &profile.addons);
         let expected = vec![profile.addons[1].clone(), profile.addons[0].clone()];
         assert_addons(
-            &session.reorder(vec![second, first]).await.unwrap(),
+            &session
+                .reorder(&[first.clone(), second.clone()], vec![second, first])
+                .await
+                .unwrap(),
             &expected,
         );
         assert_eq!(

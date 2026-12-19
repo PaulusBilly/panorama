@@ -219,7 +219,10 @@ fn protected_reorder_allowed_official_unprotected_remove_allowed() {
         let protected = session.addon_key(&addons[0]).await.unwrap();
         let official = session.addon_key(&addons[1]).await.unwrap();
         session
-            .reorder(vec![official.clone(), protected.clone()])
+            .reorder(
+                &[protected.clone(), official.clone()],
+                vec![official.clone(), protected.clone()],
+            )
             .await
             .unwrap();
         let reordered = session.installed_addons();

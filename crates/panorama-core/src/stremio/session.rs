@@ -118,6 +118,16 @@ impl Running {
         }
     }
 
+    /// Pulls the account's collection unless a pull is already running.
+    pub(super) fn pull_addons(&self) {
+        let start = self
+            .pulling
+            .send_if_modified(|pulling| !std::mem::replace(pulling, true));
+        if start {
+            self.dispatch(ActionCtx::PullAddonsFromAPI);
+        }
+    }
+
     pub(super) fn dispatch(&self, action: ActionCtx) {
         self.dispatch_to(None, Action::Ctx(action));
     }
@@ -194,11 +204,10 @@ impl CoreSession {
         let (changes, _) = broadcast::channel(64);
         let running = Running::new(ctx, &state, changes.clone());
         // The stored collection is only this device's last copy: another device on the same
-        // account may have changed it since. The pull lands as `AddonsChanged`, and changes to
-        // the collection wait for it (`settle_collection`).
+        // account may have changed it since. The pull lands as `AddonsChanged`, and a change made
+        // meanwhile joins it (`refresh_collection`).
         if signed_in {
-            running.pulling.send_replace(true);
-            running.dispatch(ActionCtx::PullAddonsFromAPI);
+            running.pull_addons();
         }
         Ok(Self {
             sign_in_deadline: TIMEOUT,
