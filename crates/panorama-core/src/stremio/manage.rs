@@ -348,13 +348,36 @@ impl CoreSession {
     async fn settle_collection(&mut self) -> Result<(), InstallError> {
         self.require_addon_account()?;
         self.settle_addons().await?;
-        let running = self.running.as_ref().ok_or(InstallError::Core)?;
-        let mut pulling = running.pulling.subscribe();
-        tokio::time::timeout(fetch::TIMEOUT, pulling.wait_for(|pulling| !pulling))
-            .await
-            .map_err(|_| InstallError::Timeout)?
-            .map_err(|_| InstallError::Core)?;
+        self.collection_pulled().await?;
         self.require_addon_account()
+    }
+
+    /// Resolves once the start-up pull has landed, or at once when there is none. It borrows
+    /// nothing, so a caller sharing the session can wait here before locking it for a change.
+    pub fn collection_pulled(
+        &self,
+    ) -> impl Future<Output = Result<(), InstallError>> + Send + use<> {
+        let pulling = self
+            .running
+            .as_ref()
+            .map(|running| running.pulling.subscribe());
+        let runtime = self.state.runtime.clone();
+        async move {
+            let Some(mut pulling) = pulling else {
+                return Err(InstallError::Core);
+            };
+            // Spawned because the timer needs the core's runtime; callers may have none.
+            runtime
+                .spawn(async move {
+                    tokio::time::timeout(fetch::TIMEOUT, pulling.wait_for(|pulling| !pulling))
+                        .await
+                        .map_err(|_| InstallError::Timeout)?
+                        .map(|_| ())
+                        .map_err(|_| InstallError::Core)
+                })
+                .await
+                .unwrap_or(Err(InstallError::Core))
+        }
     }
 
     async fn change_addons(

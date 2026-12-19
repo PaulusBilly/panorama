@@ -1,7 +1,13 @@
-use std::sync::atomic::Ordering;
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use serde_json::{Value, json};
-use stremio_core::{constants::PROFILE_STORAGE_KEY, runtime::Env};
+use stremio_core::{constants::PROFILE_STORAGE_KEY, runtime::Env, types::profile::Profile};
 
 use super::{
     TestEnv,
@@ -10,7 +16,7 @@ use super::{
 };
 use crate::{
     addons::manage::{AddonUrl, InstallError, PreviewToken},
-    stremio::{CoreSession, env::PanoramaEnv},
+    stremio::{CoreSession, Descriptor, env::PanoramaEnv},
 };
 
 pub(super) fn body(id: &str) -> Value {
@@ -480,10 +486,22 @@ async fn restart_with_stalled_pull(fixture: &TestEnv, api: &MockApi) -> CoreSess
     CoreSession::start().await.unwrap()
 }
 
-/// Long enough for a change that doesn't wait for the pull to reach the mock first.
-async fn release_pull(api: &MockApi) {
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+/// Runs `change` while the pull is held back, checks nothing reaches the account, then lets the
+/// pull land and returns the change's result.
+async fn change_during_pull<T>(api: &MockApi, change: impl Future<Output = T>) -> T {
+    let mut change = std::pin::pin!(change);
+    let early = tokio::time::timeout(Duration::from_millis(200), &mut change).await;
+    assert!(early.is_err(), "the change did not wait for the pull");
+    assert!(api.pushed.lock().unwrap().is_empty());
     api.stall_pull.store(false, Ordering::Relaxed);
+    change.await
+}
+
+fn ids(addons: &[Descriptor]) -> Vec<&str> {
+    addons
+        .iter()
+        .map(|addon| addon.as_core().manifest.id.as_str())
+        .collect()
 }
 
 #[test]
@@ -496,14 +514,11 @@ fn a_change_before_the_start_up_pull_lands_keeps_what_another_device_added() {
         let second = session.installed_addons().remove(0);
         let second = session.addon_key(&second).await.unwrap();
 
-        let (removed, ()) = tokio::join!(session.remove(second), release_pull(&api));
+        let removed = change_during_pull(&api, session.remove(second))
+            .await
+            .unwrap();
 
-        let ids = removed
-            .unwrap()
-            .iter()
-            .map(|addon| addon.as_core().manifest.id.clone())
-            .collect::<Vec<_>>();
-        assert_eq!(ids, ["first", "elsewhere"]);
+        assert_eq!(ids(&removed), ["first", "elsewhere"]);
         let account = api.collection.lock().unwrap().clone();
         let account = account
             .iter()
@@ -513,6 +528,7 @@ fn a_change_before_the_start_up_pull_lands_keeps_what_another_device_added() {
     });
 }
 
+/// A reorder, because the core itself refuses to remove from a locked collection but not to push.
 #[test]
 fn a_change_is_refused_when_the_start_up_pull_fails() {
     let api = MockApi::start();
@@ -520,13 +536,66 @@ fn a_change_is_refused_when_the_start_up_pull_fails() {
     fixture.runtime.block_on(async {
         let mut session = restart_with_stalled_pull(&fixture, &api).await;
         api.reject_addons.store(true, Ordering::Relaxed);
+        let mut order = vec![];
+        for addon in session.installed_addons().iter().rev() {
+            order.push(session.addon_key(addon).await.unwrap());
+        }
+
+        let reordered = change_during_pull(&api, session.reorder(order)).await;
+
+        assert_eq!(reordered.unwrap_err(), InstallError::Core);
+        assert!(api.pushed.lock().unwrap().is_empty());
+        assert_eq!(ids(&session.installed_addons()), ["second", "first"]);
+    });
+}
+
+#[test]
+fn the_start_up_pull_is_never_stored_over_a_later_change() {
+    let api = MockApi::start();
+    let fixture = TestEnv::memory(Some(api.base.clone()));
+    fixture.runtime.block_on(async {
+        let mut session = restart_with_stalled_pull(&fixture, &api).await;
+        api.collection.lock().unwrap().push(addon("elsewhere"));
         let second = session.installed_addons().remove(0);
         let second = session.addon_key(&second).await.unwrap();
 
-        let (removed, ()) = tokio::join!(session.remove(second), release_pull(&api));
+        // Holds the pull just before it queues its copy of the profile for storage.
+        let armed = AtomicBool::new(true);
+        let (entered, held) = tokio::sync::oneshot::channel();
+        let entered = Mutex::new(Some(entered));
+        let (release, resume) = std::sync::mpsc::channel();
+        let resume = Mutex::new(resume);
+        *fixture.state.before_sequential.lock().unwrap() = Some(Arc::new(move || {
+            if armed.swap(false, Ordering::SeqCst) {
+                entered.lock().unwrap().take().unwrap().send(()).unwrap();
+                resume.lock().unwrap().recv().unwrap();
+            }
+        }));
+        api.stall_pull.store(false, Ordering::Relaxed);
+        held.await.unwrap();
 
-        assert_eq!(removed.unwrap_err(), InstallError::Core);
-        assert!(api.pushed.lock().unwrap().is_empty());
-        assert_eq!(session.installed_addons().len(), 2);
+        {
+            let mut remove = std::pin::pin!(session.remove(second));
+            let early = tokio::time::timeout(Duration::from_millis(300), &mut remove).await;
+            release.send(()).unwrap();
+            match early {
+                Ok(removed) => removed.unwrap(),
+                Err(_) => remove.await.unwrap(),
+            };
+        }
+        *fixture.state.before_sequential.lock().unwrap() = None;
+        drop(session);
+        drop(fixture.state.session_gate.lock().await);
+
+        let stored = PanoramaEnv::get_storage::<Profile>(PROFILE_STORAGE_KEY)
+            .await
+            .unwrap()
+            .unwrap();
+        let stored = stored
+            .addons
+            .iter()
+            .map(|addon| addon.manifest.id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(stored, ["first", "elsewhere"]);
     });
 }

@@ -33,6 +33,9 @@ fn session_api_runs_without_a_tokio_context_on_callers_thread() {
             .await
             .unwrap();
         assert!(session.is_signed_in());
+        let addon = session.installed_addons().remove(0);
+        let addon = session.addon_key(&addon).await.unwrap();
+        session.remove(addon).await.unwrap();
         session.sign_out().await.unwrap();
         assert!(!session.is_signed_in());
     });
