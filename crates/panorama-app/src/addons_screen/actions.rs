@@ -246,7 +246,7 @@ impl Addons {
         let Some(backend) = &self.backend else {
             return;
         };
-        let reply = backend.reorder(next.clone());
+        let reply = backend.reorder(order.clone(), next.clone());
         self.apply_order(&next);
         if let Some(row) = self.row_mut(&key) {
             row.pending = RowPending::Moving;

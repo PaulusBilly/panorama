@@ -32,7 +32,9 @@ pub enum InstallError {
     InvalidToken,
     /// Configuration must be completed before installation.
     ConfigurationRequired,
-    /// Core collection is locked or action was rejected.
+    /// The account's collection couldn't be read, so nothing was changed.
+    AccountUnavailable,
+    /// The action was rejected.
     Core,
     /// Collection API push failed; core retains its local change.
     ApiPush,

@@ -15,7 +15,10 @@ use super::{
     tls::TlsMock,
 };
 use crate::{
-    addons::manage::{AddonUrl, InstallError, PreviewToken},
+    addons::{
+        AddonKey,
+        manage::{AddonUrl, InstallError, PreviewToken},
+    },
     stremio::{CoreSession, Descriptor, env::PanoramaEnv},
 };
 
@@ -196,7 +199,7 @@ fn signed_out_management_is_read_only_and_tokens_cannot_be_forged() {
             InstallError::SignedOut
         );
         assert_eq!(
-            session.reorder(vec![]).await.unwrap_err(),
+            session.reorder(&[], vec![]).await.unwrap_err(),
             InstallError::SignedOut
         );
         let key = session
@@ -262,11 +265,11 @@ fn confirmation_expires_is_single_use_and_rejects_forgery() {
         let expired = session.preview(url.clone()).await.unwrap();
         tokio::time::pause();
         tokio::time::advance(std::time::Duration::from_secs(600)).await;
+        tokio::time::resume();
         assert_eq!(
             session.install(expired.token).await.unwrap_err(),
             InstallError::InvalidToken
         );
-        tokio::time::resume();
         let foreign = session.preview(url.clone()).await.unwrap();
         drop(session);
         let mut session = CoreSession::start().await.unwrap();
@@ -373,7 +376,8 @@ fn push_failure_is_sanitized_and_core_keeps_local_install() {
         assert!(!format!("{error:?} {error}").contains("SECRET"));
         api.reject_push.store(false, Ordering::Relaxed);
         let retry = session.preview(url).await.unwrap();
-        assert!(retry.already_installed);
+        // The retry starts from the account's list, which the failed push never reached.
+        assert!(!retry.already_installed);
         session.install(retry.token).await.unwrap();
         assert_eq!(api.pushed.lock().unwrap().len(), 2);
     });
@@ -392,17 +396,18 @@ fn reorder_checks_permutation_and_persists_across_session_restart() {
         let addons = session.installed_addons();
         let first = session.addon_key(&addons[0]).await.unwrap();
         let second = session.addon_key(&addons[1]).await.unwrap();
+        let shown = [first.clone(), second.clone()];
         for order in [
             vec![],
             vec![first.clone()],
             vec![first.clone(), first.clone()],
         ] {
             assert_eq!(
-                session.reorder(order).await.unwrap_err(),
+                session.reorder(&shown, order).await.unwrap_err(),
                 InstallError::InvalidOrder
             );
         }
-        session.reorder(vec![second, first]).await.unwrap();
+        session.reorder(&shown, vec![second, first]).await.unwrap();
         assert_eq!(
             api.pushed.lock().unwrap().last().unwrap()[0]["manifest"]["id"],
             "first"
@@ -497,6 +502,14 @@ async fn change_during_pull<T>(api: &MockApi, change: impl Future<Output = T>) -
     change.await
 }
 
+async fn keys(session: &mut CoreSession) -> Vec<AddonKey> {
+    let mut keys = vec![];
+    for addon in session.installed_addons() {
+        keys.push(session.addon_key(&addon).await.unwrap());
+    }
+    keys
+}
+
 fn ids(addons: &[Descriptor]) -> Vec<&str> {
     addons
         .iter()
@@ -530,22 +543,25 @@ fn a_change_before_the_start_up_pull_lands_keeps_what_another_device_added() {
 
 /// A reorder, because the core itself refuses to remove from a locked collection but not to push.
 #[test]
-fn a_change_is_refused_when_the_start_up_pull_fails() {
+fn a_change_is_refused_while_the_account_cannot_be_read() {
     let api = MockApi::start();
     let fixture = TestEnv::memory(Some(api.base.clone()));
     fixture.runtime.block_on(async {
         let mut session = restart_with_stalled_pull(&fixture, &api).await;
         api.reject_addons.store(true, Ordering::Relaxed);
-        let mut order = vec![];
-        for addon in session.installed_addons().iter().rev() {
-            order.push(session.addon_key(addon).await.unwrap());
-        }
+        let shown = keys(&mut session).await;
+        let order = shown.iter().rev().cloned().collect::<Vec<_>>();
 
-        let reordered = change_during_pull(&api, session.reorder(order)).await;
+        let reordered = change_during_pull(&api, session.reorder(&shown, order.clone())).await;
 
-        assert_eq!(reordered.unwrap_err(), InstallError::Core);
+        assert_eq!(reordered.unwrap_err(), InstallError::AccountUnavailable);
         assert!(api.pushed.lock().unwrap().is_empty());
         assert_eq!(ids(&session.installed_addons()), ["second", "first"]);
+
+        // Once the account answers again, the same change goes through without a restart.
+        api.reject_addons.store(false, Ordering::Relaxed);
+        let reordered = session.reorder(&shown, order).await.unwrap();
+        assert_eq!(ids(&reordered), ["first", "second"]);
     });
 }
 
@@ -597,5 +613,38 @@ fn the_start_up_pull_is_never_stored_over_a_later_change() {
             .map(|addon| addon.manifest.id.as_str())
             .collect::<Vec<_>>();
         assert_eq!(stored, ["first", "elsewhere"]);
+    });
+}
+
+#[test]
+fn a_change_keeps_what_another_device_did_during_the_session() {
+    let api = MockApi::start();
+    let fixture = TestEnv::memory(Some(api.base.clone()));
+    fixture.runtime.block_on(async {
+        let mut session = CoreSession::start().await.unwrap();
+        session
+            .sign_in(EMAIL.into(), PASSWORD.into())
+            .await
+            .unwrap();
+        let shown = keys(&mut session).await;
+
+        // Another device swaps the two addons and installs a third.
+        *api.collection.lock().unwrap() = vec![addon("first"), addon("second"), addon("elsewhere")];
+        let order = shown.iter().rev().cloned().collect();
+        assert_eq!(
+            session.reorder(&shown, order).await.unwrap_err(),
+            InstallError::InvalidOrder
+        );
+        assert!(api.pushed.lock().unwrap().is_empty());
+        assert_eq!(
+            ids(&session.installed_addons()),
+            ["first", "second", "elsewhere"]
+        );
+
+        // It swaps them back; removing one here keeps the rest as the account has them.
+        *api.collection.lock().unwrap() = vec![addon("elsewhere"), addon("second"), addon("first")];
+        let removed = session.remove(shown[0].clone()).await.unwrap();
+        assert_eq!(ids(&removed), ["elsewhere", "first"]);
+        assert_eq!(api.collection.lock().unwrap().len(), 2);
     });
 }

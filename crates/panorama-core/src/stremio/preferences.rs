@@ -122,7 +122,7 @@ pub(super) async fn cleanup(
 impl CoreSession {
     /// Persists a movie metadata source; `None` selects Automatic. Requires sign-in.
     pub async fn set_meta_source(&mut self, source: Option<AddonKey>) -> Result<(), InstallError> {
-        self.require_addon_account()?;
+        self.require_signed_in()?;
         self.settle_addons().await?;
         let client = self.addon_client().await?;
         if source
@@ -146,7 +146,7 @@ impl CoreSession {
         &mut self,
         catalog: Option<CatalogRef>,
     ) -> Result<(), InstallError> {
-        self.require_addon_account()?;
+        self.require_signed_in()?;
         self.settle_addons().await?;
         let client = self.addon_client().await?;
         let current = match catalog {

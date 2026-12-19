@@ -94,14 +94,12 @@ impl CoreSession {
         Ok(client)
     }
 
-    pub(super) fn require_addon_account(&self) -> Result<(), InstallError> {
-        if !self.is_signed_in() {
-            return Err(InstallError::SignedOut);
+    pub(super) fn require_signed_in(&self) -> Result<(), InstallError> {
+        if self.is_signed_in() {
+            Ok(())
+        } else {
+            Err(InstallError::SignedOut)
         }
-        if self.profile().as_core().addons_locked {
-            return Err(InstallError::Core);
-        }
-        Ok(())
     }
 
     /// Fetches a bounded manifest and returns a ten-minute immutable confirmation.
@@ -115,7 +113,7 @@ impl CoreSession {
     /// First step of a preview: checks the account and returns the fetch, which owns
     /// everything it needs so a caller can run it without holding the session.
     pub async fn begin_preview(&mut self, url: AddonUrl) -> Result<PreviewFetch, InstallError> {
-        self.require_addon_account()?;
+        self.require_signed_in()?;
         self.settle_addons().await?;
         Ok(PreviewFetch {
             state: Arc::clone(&self.state),
@@ -263,8 +261,14 @@ impl CoreSession {
         Ok(self.installed_addons())
     }
 
-    /// Persists a complete permutation; pinned core imposes no protected order rule.
-    pub async fn reorder(&mut self, order: Vec<AddonKey>) -> Result<Vec<Descriptor>, InstallError> {
+    /// Moves the addons from the order the user saw to a complete permutation of it. Refused
+    /// when the account no longer holds `from`, so another device's change is never undone.
+    /// Pinned core imposes no protected order rule.
+    pub async fn reorder(
+        &mut self,
+        from: &[AddonKey],
+        order: Vec<AddonKey>,
+    ) -> Result<Vec<Descriptor>, InstallError> {
         self.settle_collection().await?;
         let client = self.addon_client().await?;
         let installed = self.installed_addons();
@@ -276,7 +280,8 @@ impl CoreSession {
                     .map_err(|_| InstallError::InvalidOrder)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        if order.len() != keys.len()
+        if keys != from
+            || order.len() != keys.len()
             || order.iter().collect::<HashSet<_>>() != keys.iter().collect::<HashSet<_>>()
             || order.iter().collect::<HashSet<_>>().len() != order.len()
         {
@@ -341,43 +346,45 @@ impl CoreSession {
         result
     }
 
-    /// Waits until the account's collection is safe to change: earlier changes are done and the
-    /// start-up pull has landed. A change pushes the whole list, so one made from the stored copy
-    /// would undo what another device did, and the late pull would then undo the change here.
-    /// A failed pull locks the addons, so the account is checked again afterwards.
+    /// Brings the collection up to date before a change. A change pushes the whole list, so one
+    /// made from an old copy would undo what another device did.
     async fn settle_collection(&mut self) -> Result<(), InstallError> {
-        self.require_addon_account()?;
-        self.settle_addons().await?;
-        self.collection_pulled().await?;
-        self.require_addon_account()
+        self.refresh_collection().await?.await
     }
 
-    /// Resolves once the start-up pull has landed, or at once when there is none. It borrows
-    /// nothing, so a caller sharing the session can wait here before locking it for a change.
-    pub fn collection_pulled(
-        &self,
-    ) -> impl Future<Output = Result<(), InstallError>> + Send + use<> {
-        let pulling = self
-            .running
-            .as_ref()
-            .map(|running| running.pulling.subscribe());
+    /// Starts pulling the account's collection, or joins a pull already running, and returns
+    /// the wait for it. The wait borrows nothing, so a caller sharing the session can release
+    /// it meanwhile. Fails when the pull does: the core then locks the collection until a
+    /// later pull succeeds.
+    pub async fn refresh_collection(
+        &mut self,
+    ) -> Result<impl Future<Output = Result<(), InstallError>> + Send + use<>, InstallError> {
+        self.require_signed_in()?;
+        // A pull started while a push is in flight could bring the old list back.
+        self.settle_addons().await?;
+        let running = self.running.as_ref().ok_or(InstallError::Core)?;
+        running.pull_addons();
+        let mut pulling = running.pulling.subscribe();
+        let model = Arc::downgrade(&running.runtime);
         let runtime = self.state.runtime.clone();
-        async move {
-            let Some(mut pulling) = pulling else {
-                return Err(InstallError::Core);
-            };
+        Ok(async move {
             // Spawned because the timer needs the core's runtime; callers may have none.
             runtime
                 .spawn(async move {
                     tokio::time::timeout(fetch::TIMEOUT, pulling.wait_for(|pulling| !pulling))
                         .await
                         .map_err(|_| InstallError::Timeout)?
-                        .map(|_| ())
-                        .map_err(|_| InstallError::Core)
+                        .map_err(|_| InstallError::Core)?;
+                    let model = model.upgrade().ok_or(InstallError::Core)?;
+                    let model = model.model().unwrap_or_else(|p| p.into_inner());
+                    if model.ctx.inner.profile.addons_locked {
+                        return Err(InstallError::AccountUnavailable);
+                    }
+                    Ok(())
                 })
                 .await
                 .unwrap_or(Err(InstallError::Core))
-        }
+        })
     }
 
     async fn change_addons(
