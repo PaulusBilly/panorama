@@ -27,6 +27,7 @@ pub(super) struct MockApi {
     pub(super) stall_login: Arc<AtomicBool>,
     pub(super) released_logins: Arc<AtomicUsize>,
     pub(super) stall_logout: Arc<AtomicBool>,
+    pub(super) stall_pull: Arc<AtomicBool>,
     pub(super) reject_logout: Arc<AtomicBool>,
     pub(super) redirect_target: Arc<Mutex<Option<Url>>>,
     pub(super) calls: Arc<Mutex<Vec<String>>>,
@@ -69,6 +70,8 @@ impl MockApi {
         let worker_released = released_logins.clone();
         let stall_logout = Arc::new(AtomicBool::new(false));
         let worker_stall_logout = stall_logout.clone();
+        let stall_pull = Arc::new(AtomicBool::new(false));
+        let worker_stall_pull = stall_pull.clone();
         let reject_logout = Arc::new(AtomicBool::new(false));
         let worker_reject_logout = reject_logout.clone();
         let redirect_target: Arc<Mutex<Option<Url>>> = Arc::new(Mutex::new(None));
@@ -89,6 +92,7 @@ impl MockApi {
                 let released = stalled.iter().position(|request| match request.url() {
                     "/api/login" => !worker_stall.load(Ordering::Relaxed),
                     "/api/logout" => !worker_stall_logout.load(Ordering::Relaxed),
+                    "/api/addonCollectionGet" => !worker_stall_pull.load(Ordering::Relaxed),
                     _ => false,
                 });
                 let mut request = match released {
@@ -104,6 +108,8 @@ impl MockApi {
                 }
                 if (path == "/api/login" && worker_stall.load(Ordering::Relaxed))
                     || (path == "/api/logout" && worker_stall_logout.load(Ordering::Relaxed))
+                    || (path == "/api/addonCollectionGet"
+                        && worker_stall_pull.load(Ordering::Relaxed))
                 {
                     stalled.push(request);
                     continue;
@@ -213,6 +219,7 @@ impl MockApi {
             stall_login,
             released_logins,
             stall_logout,
+            stall_pull,
             reject_logout,
             redirect_target,
             calls,

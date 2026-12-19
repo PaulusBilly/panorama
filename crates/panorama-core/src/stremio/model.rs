@@ -19,6 +19,7 @@ use stremio_core::{
         server_urls::ServerUrlsBucket, streams::StreamsBucket,
     },
 };
+use tokio::sync::watch;
 
 use super::{CoreError, CoreErrorKind, env::PanoramaEnv};
 
@@ -35,6 +36,8 @@ pub(super) struct SessionCtx {
     pub(super) active: Arc<AtomicBool>,
     pub(super) order: Arc<Mutex<Option<Vec<CoreDescriptor>>>>,
     pub(super) replacement: Arc<Mutex<Option<CoreDescriptor>>>,
+    /// Whether the account's collection is still being pulled. Cleared once the result is applied.
+    pub(super) pulling: Arc<watch::Sender<bool>>,
 }
 
 // The derived model passes `&self.ctx` to child models that expect the core `Ctx`.
@@ -114,7 +117,11 @@ impl Update<PanoramaEnv> for SessionCtx {
                     }
                 }
             }
-            Update::<PanoramaEnv>::update(&mut self.inner, msg)
+            let effects = Update::<PanoramaEnv>::update(&mut self.inner, msg);
+            if matches!(msg, Msg::Internal(Internal::AddonsAPIResult(..))) {
+                self.pulling.send_replace(false);
+            }
+            effects
         } else {
             Effects::none().unchanged()
         }

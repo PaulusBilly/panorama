@@ -5,7 +5,7 @@ use stremio_core::{constants::PROFILE_STORAGE_KEY, runtime::Env};
 
 use super::{
     TestEnv,
-    mock::{EMAIL, MockApi, PASSWORD},
+    mock::{EMAIL, MockApi, PASSWORD, addon},
     tls::TlsMock,
 };
 use crate::{
@@ -464,5 +464,69 @@ fn configuration_required_is_not_installed_and_same_url_upgrade_preserves_flags(
             session.install(preview.token).await.unwrap_err(),
             InstallError::Protected
         );
+    });
+}
+
+/// Signs in, then restarts with the start-up pull held back by the mock.
+async fn restart_with_stalled_pull(fixture: &TestEnv, api: &MockApi) -> CoreSession {
+    let mut session = CoreSession::start().await.unwrap();
+    session
+        .sign_in(EMAIL.into(), PASSWORD.into())
+        .await
+        .unwrap();
+    drop(session);
+    drop(fixture.state.session_gate.lock().await);
+    api.stall_pull.store(true, Ordering::Relaxed);
+    CoreSession::start().await.unwrap()
+}
+
+/// Long enough for a change that doesn't wait for the pull to reach the mock first.
+async fn release_pull(api: &MockApi) {
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    api.stall_pull.store(false, Ordering::Relaxed);
+}
+
+#[test]
+fn a_change_before_the_start_up_pull_lands_keeps_what_another_device_added() {
+    let api = MockApi::start();
+    let fixture = TestEnv::memory(Some(api.base.clone()));
+    fixture.runtime.block_on(async {
+        let mut session = restart_with_stalled_pull(&fixture, &api).await;
+        api.collection.lock().unwrap().push(addon("elsewhere"));
+        let second = session.installed_addons().remove(0);
+        let second = session.addon_key(&second).await.unwrap();
+
+        let (removed, ()) = tokio::join!(session.remove(second), release_pull(&api));
+
+        let ids = removed
+            .unwrap()
+            .iter()
+            .map(|addon| addon.as_core().manifest.id.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["first", "elsewhere"]);
+        let account = api.collection.lock().unwrap().clone();
+        let account = account
+            .iter()
+            .map(|addon| addon["manifest"]["id"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(account, ["first", "elsewhere"]);
+    });
+}
+
+#[test]
+fn a_change_is_refused_when_the_start_up_pull_fails() {
+    let api = MockApi::start();
+    let fixture = TestEnv::memory(Some(api.base.clone()));
+    fixture.runtime.block_on(async {
+        let mut session = restart_with_stalled_pull(&fixture, &api).await;
+        api.reject_addons.store(true, Ordering::Relaxed);
+        let second = session.installed_addons().remove(0);
+        let second = session.addon_key(&second).await.unwrap();
+
+        let (removed, ()) = tokio::join!(session.remove(second), release_pull(&api));
+
+        assert_eq!(removed.unwrap_err(), InstallError::Core);
+        assert!(api.pushed.lock().unwrap().is_empty());
+        assert_eq!(session.installed_addons().len(), 2);
     });
 }

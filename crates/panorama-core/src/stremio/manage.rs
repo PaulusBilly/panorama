@@ -128,8 +128,7 @@ impl CoreSession {
         &mut self,
         fetched: FetchedManifest,
     ) -> Result<AddonPreview, InstallError> {
-        self.require_addon_account()?;
-        self.settle_addons().await?;
+        self.settle_collection().await?;
         let FetchedManifest { url, bytes } = fetched;
         let manifest = parse_manifest(&bytes)?;
         let descriptor = Descriptor::from_core(CoreDescriptor {
@@ -173,8 +172,7 @@ impl CoreSession {
     /// Installs exactly the previewed manifest, without another addon fetch.
     /// Core keeps local changes on API failure; returns `ApiPush` in that case.
     pub async fn install(&mut self, token: PreviewToken) -> Result<Vec<Descriptor>, InstallError> {
-        self.require_addon_account()?;
-        self.settle_addons().await?;
+        self.settle_collection().await?;
         let confirmation = self
             .management
             .tokens
@@ -243,8 +241,7 @@ impl CoreSession {
     /// Removes an unprotected installation and clears its cache and stale preferences.
     /// Cleanup also completes when core retains a local removal after API failure.
     pub async fn remove(&mut self, key: AddonKey) -> Result<Vec<Descriptor>, InstallError> {
-        self.require_addon_account()?;
-        self.settle_addons().await?;
+        self.settle_collection().await?;
         let client = self.addon_client().await?;
         let addon = self
             .installed_addons()
@@ -268,8 +265,7 @@ impl CoreSession {
 
     /// Persists a complete permutation; pinned core imposes no protected order rule.
     pub async fn reorder(&mut self, order: Vec<AddonKey>) -> Result<Vec<Descriptor>, InstallError> {
-        self.require_addon_account()?;
-        self.settle_addons().await?;
+        self.settle_collection().await?;
         let client = self.addon_client().await?;
         let installed = self.installed_addons();
         let keys = installed
@@ -343,6 +339,22 @@ impl CoreSession {
         let result = pending.await.unwrap_or(Err(InstallError::Core));
         self.management.pending = None;
         result
+    }
+
+    /// Waits until the account's collection is safe to change: earlier changes are done and the
+    /// start-up pull has landed. A change pushes the whole list, so one made from the stored copy
+    /// would undo what another device did, and the late pull would then undo the change here.
+    /// A failed pull locks the addons, so the account is checked again afterwards.
+    async fn settle_collection(&mut self) -> Result<(), InstallError> {
+        self.require_addon_account()?;
+        self.settle_addons().await?;
+        let running = self.running.as_ref().ok_or(InstallError::Core)?;
+        let mut pulling = running.pulling.subscribe();
+        tokio::time::timeout(fetch::TIMEOUT, pulling.wait_for(|pulling| !pulling))
+            .await
+            .map_err(|_| InstallError::Timeout)?
+            .map_err(|_| InstallError::Core)?;
+        self.require_addon_account()
     }
 
     async fn change_addons(
