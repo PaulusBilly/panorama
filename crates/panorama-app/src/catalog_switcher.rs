@@ -1,11 +1,22 @@
 //! State of Home's catalog switcher: menu presence, keyboard cursor and the grid swap.
-use crate::{addons_screen::model::CatalogGroup, theme::motion::*, transition::Tween};
+use crate::{
+    addons_screen::model::CatalogGroup,
+    theme::{
+        motion::*,
+        typography::{CAPTION, TITLE},
+    },
+    transition::Tween,
+};
 use gpui::FocusHandle;
 use panorama_core::addons::CatalogRef;
 use std::time::{Duration, Instant};
 
-/// Height of the switcher row: 48 above, 44 of content, 24 below.
-pub const BLOCK_HEIGHT: f32 = 116.0;
+/// Height of the catalog trigger: the title line with its 1 px underline, the 2 px gap
+/// (`space::XXS`) and the caption line naming the add-on.
+pub const TRIGGER_HEIGHT: f32 =
+    TITLE.size * TITLE.line_height + 1.0 + 2.0 + CAPTION.size * CAPTION.line_height;
+/// Height of the switcher row: 48 above, the trigger, 24 below.
+pub const BLOCK_HEIGHT: f32 = 48.0 + TRIGGER_HEIGHT + 24.0;
 
 /// Whether an account has enough eligible catalogs to offer a choice.
 pub fn offers_choice(groups: &[CatalogGroup]) -> bool {

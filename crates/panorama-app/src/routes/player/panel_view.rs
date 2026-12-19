@@ -172,7 +172,12 @@ impl Player {
             PanelId::Settings => 548.0,
             _ => 448.0,
         };
-        let max_height = tallest.min(window_height - 160.0);
+        // Never up over the top bar's volume and fullscreen controls on a short window.
+        let room = window_height
+            - self.panel_motion.bottom
+            - self.top_controls_bottom(window)
+            - f32::from(space::LG.to_pixels(window.rem_size()));
+        let max_height = tallest.min(room);
         let page = div()
             .id(("player-panel-page", id as usize))
             .role(gpui::Role::Dialog)
