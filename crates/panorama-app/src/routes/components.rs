@@ -326,7 +326,13 @@ impl Components {
             .aria_toggled(toggled(on))
             .rounded_full()
             .child(switch(on));
-        section("Switch", "ui/switch.rs", "", row, Some(div().child(live)))
+        section(
+            "Switch",
+            "ui/switch.rs",
+            "",
+            row,
+            Some(div().flex().child(live)),
+        )
     }
 
     fn segments(&mut self, view: ViewSettings, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -845,6 +851,6 @@ impl Render for Components {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .child(page)
+            .child(crate::theme::keep_focus_in_view(&self.scroll, page))
     }
 }

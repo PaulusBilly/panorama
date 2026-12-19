@@ -384,6 +384,6 @@ impl Render for Addons {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .child(page)
+            .child(crate::theme::keep_focus_in_view(&self.scroll, page))
     }
 }

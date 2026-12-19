@@ -410,7 +410,7 @@ impl Render for Film {
                 // request_animation_frame panics outside render; notify schedules the frame instead.
                 cx.notify();
             }))
-            .child(page);
+            .child(crate::theme::keep_focus_in_view(&self.scroll, page));
         // Outside the scroller so it stays put; level with the logo, on the content's left edge.
         let back = div()
             .absolute()

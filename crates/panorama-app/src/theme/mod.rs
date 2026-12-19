@@ -12,7 +12,7 @@ pub mod space;
 pub mod typography;
 
 pub use color::{hex, oklch};
-pub use focus::{RING_ROOM, focus_ring};
+pub use focus::{RING_ROOM, focus_ring, keep_focus_in_view};
 use gpui::Rgba;
 pub use layout::{Column, Place, SIDEBAR_WIDTH};
 pub use motion::{DURATION_DELIBERATE, DURATION_FAST, DURATION_STANDARD, EASE_EDITORIAL};

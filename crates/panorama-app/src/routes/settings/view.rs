@@ -546,13 +546,14 @@ impl Render for Page {
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
-                            .child(
+                            .child(crate::theme::keep_focus_in_view(
+                                &self.scroll,
                                 div()
                                     .in_column(col)
                                     .pb(crate::theme::layout::PAGE_END)
                                     .text_color(theme.ink)
                                     .child(content),
-                            ),
+                            )),
                     )
                     .into_any_element();
             }
@@ -563,7 +564,7 @@ impl Render for Page {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .child(page)
+            .child(crate::theme::keep_focus_in_view(&self.scroll, page))
             .into_any_element()
     }
 }

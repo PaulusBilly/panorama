@@ -490,7 +490,7 @@ impl Render for Search {
                     cx.stop_propagation();
                 }
             }))
-            .child(section)
+            .child(crate::theme::keep_focus_in_view(&self.scroll, section))
             .child(crate::home_layout::footer())
             .child(crate::a11y::status("search-status", status))
     }
