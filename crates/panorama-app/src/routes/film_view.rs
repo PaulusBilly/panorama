@@ -156,7 +156,7 @@ impl Film {
                 .items_end()
                 .gap(space::X4L)
                 .child(column.flex_none().w(px(info_width(view))))
-                .child(synopsis.flex_1().max_w(px(SYNOPSIS_WIDTH))),
+                .child(synopsis.flex_1().min_w_0().max_w(px(SYNOPSIS_WIDTH))),
         )
     }
     fn finish_column(
