@@ -160,6 +160,7 @@ async fn uses_one_connection_when_the_player_has_plenty_buffered_and_several_whe
     );
     assert_eq!(fixture.0.peak.load(Ordering::SeqCst), 1);
     fixture.0.peak.store(0, Ordering::SeqCst);
+    lock(&fixture.0.faults).gather = 3;
     let handle = drive(proxy.create_session(Fixture::source()))
         .await
         .unwrap();

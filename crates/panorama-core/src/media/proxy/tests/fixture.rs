@@ -17,6 +17,9 @@ pub struct Faults {
     pub failed: bool,
     pub changed_size: bool,
     pub delay: bool,
+    /// Requests past the first chunk answer only once this many have been open together.
+    /// Each one follows a real disk lookup, which a simulated delay can't wait for.
+    pub gather: usize,
     /// Every 64 KiB of every response takes this long.
     pub part_time: Duration,
 }
@@ -112,6 +115,7 @@ impl MediaFetch for Fixture {
                 failed,
                 changed_size,
                 delay,
+                gather,
                 part_time,
             ) = {
                 let fault = lock(&fixture.0.faults);
@@ -127,6 +131,7 @@ impl MediaFetch for Fixture {
                     fault.failed,
                     fault.changed_size,
                     fault.delay,
+                    fault.gather,
                     fault.part_time,
                 )
             };
@@ -168,6 +173,9 @@ impl MediaFetch for Fixture {
                     .is_ok()
             {
                 futures::future::pending::<()>().await;
+            }
+            while start > 0 && fixture.0.peak.load(Ordering::SeqCst) < gather {
+                tokio::time::sleep(Duration::from_millis(1)).await;
             }
             if delay {
                 tokio::time::sleep(Duration::from_millis(20)).await;
