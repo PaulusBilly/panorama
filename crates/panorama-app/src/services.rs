@@ -510,15 +510,23 @@ impl Services {
     /// cache. The page then decodes the cached originals at its own size.
     pub fn warm_artwork(self: &Arc<Self>, film: &FilmDetails, banner: u32) -> Job<()> {
         let loader = self.images.clone();
-        let wanted = |url: Option<&url::Url>, width| {
-            let url = ImageUrl::parse(url?.as_str()).ok()?;
-            Some((url.sized_for(width), width))
-        };
-        let wanted = [
-            wanted(film.background.as_ref().or(film.poster.as_ref()), banner),
-            wanted(film.logo.as_ref(), 768),
-        ];
+        let mut art = crate::artwork::askable(&film.id, self)
+            .then(|| self.artwork(Priority::Speculative, film.kind, film.id.clone()));
+        let film = film.clone();
         Job(self.runtime.spawn(async move {
+            let art = match &mut art {
+                Some(art) => (&mut art.0).await.ok().flatten().flatten(),
+                None => None,
+            };
+            let still = crate::artwork::stills(art.as_ref(), [Some(&film)]).next();
+            let wanted = |url: Option<&url::Url>, width| {
+                let url = ImageUrl::parse(url?.as_str()).ok()?;
+                Some((url.sized_for(width), width))
+            };
+            let wanted = [
+                wanted(still.map(|(url, _)| url), banner),
+                wanted(film.logo.as_ref(), 768),
+            ];
             if let Some(loader) = loader {
                 let wanted = wanted.iter().flatten();
                 futures::future::join_all(wanted.map(|(url, width)| loader.warm(url, *width)))
@@ -530,7 +538,10 @@ impl Services {
     /// What this computer plays well, under the output the user chose.
     pub fn taste(&self) -> crate::performance::Taste {
         let output = crate::playback::prefs::load(self.store.as_deref()).output;
-        self.performance.taste(output.video)
+        crate::performance::Taste {
+            sources: self.settings().sources,
+            ..self.performance.taste(output.video)
+        }
     }
 
     /// The source `video_id` last played from, kept in the local store.
@@ -627,6 +638,38 @@ impl Services {
                 }
                 None => fetch.await,
             }
+        }))
+    }
+
+    /// A title's TMDB artwork, kept in the local store: `Some(None)` when TMDB has none for it,
+    /// `None` when it could not be asked.
+    pub fn artwork(
+        self: &Arc<Self>,
+        priority: Priority,
+        kind: Kind,
+        id: String,
+    ) -> Job<Option<Option<panorama_core::tmdb::Artwork>>> {
+        let services = self.clone();
+        let class = self.network.class(priority);
+        Job(self.runtime.spawn(async move {
+            let tmdb = services.tmdb.as_ref()?;
+            let key = panorama_core::store::Key::tmdb_artwork(kind.stremio(), &id).ok();
+            let kept = services.store.as_ref().zip(key.as_ref());
+            if let Some(cached) = kept
+                .and_then(|(store, key)| store.get(key).ok().flatten())
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            {
+                return Some(cached);
+            }
+            let found = tmdb
+                .at(class)
+                .artwork(&services.tmdb_access(), kind, &id)
+                .await
+                .ok()?;
+            if let (Some((store, key)), Ok(bytes)) = (kept, serde_json::to_vec(&found)) {
+                let _ = store.set(key, &bytes);
+            }
+            Some(found)
         }))
     }
 

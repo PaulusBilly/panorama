@@ -52,6 +52,8 @@ film|--screenshot $FILM
 film-show|--screenshot $SHOW
 film-show-resume|--film-resume --screenshot $SHOW
 film-loading|--film-loading --screenshot $FILM
+film-sources|--open-panel sources --screenshot $FILM
+film-sources-filtered|--open-panel sources --source-filters --screenshot $FILM
 film-no-sources|--no-sources --screenshot $FILM
 search|--screenshot search
 search-results|--screenshot search:after

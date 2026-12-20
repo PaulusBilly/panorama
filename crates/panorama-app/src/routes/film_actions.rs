@@ -23,6 +23,36 @@ impl Film {
             self.open_player(selection, window, cx);
         }
     }
+    /// What the Sources sheet lists: the sources of what Play would play.
+    pub(crate) fn listed(&self) -> crate::source_sheet::Listed {
+        crate::source_sheet::Listed {
+            groups: self.groups.clone(),
+            selected: self.selected,
+            loading: self.sources_loading,
+            taste: self.taste.clone(),
+        }
+    }
+    /// Play a source picked by hand, from where the film was left.
+    pub(crate) fn play_source(
+        &mut self,
+        source: crate::playback::selection::SourceRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected = Some(source);
+        if let Some(selection) = self.selection() {
+            self.open_player(selection, window, cx);
+        }
+        cx.notify();
+    }
+    pub(super) fn open_sources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let film = cx.entity();
+        let shell = self.shell.clone();
+        // The sheet reads this page as it opens, so it opens once the page is free.
+        window.defer(cx, move |window, cx| {
+            let _ = shell.update(cx, |shell, cx| shell.open_sources(film, window, cx));
+        });
+    }
     /// Play what Play would, from its beginning instead of where it was left.
     fn start_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(mut selection) = self.selection() {
@@ -97,7 +127,11 @@ impl Film {
                 .iter()
                 .any(|group| matches!(group.state, panorama_core::addons::StreamState::Failed(_)));
         let problem = (primary == Primary::Unavailable)
-            .then(|| crate::film_display::sources_problem(&self.groups, failed))
+            .then(|| match self.playable {
+                0 => crate::film_display::sources_problem(&self.groups, failed),
+                // Something could play, so only the user's own filters rule it out.
+                _ => Some("Your source settings hide every source for this film.".to_owned()),
+            })
             .flatten();
         let episode = self.target_episode().map(super::episodes::code);
         let remaining = (primary == Primary::Play)
@@ -185,6 +219,11 @@ impl Film {
             .focus(&self.watch_together, view.keyboard)
             .tab_stop(view.active)
             .on_click(cx.listener(|film, _, window, cx| film.watch_together(window, cx)));
+        let sources = Button::round("film-sources", Icon::List, "Choose a source")
+            .disabled(self.playable == 0 || !matches!(self.account, Account::SignedIn(_)))
+            .focus(&self.sources_button, view.keyboard)
+            .tab_stop(view.active)
+            .on_click(cx.listener(|film, _, window, cx| film.open_sources(window, cx)));
         // Only beside a Continue: with nothing to resume, Play already starts at the beginning.
         let start_over = remaining.is_some().then(|| {
             let name = match &episode {
@@ -203,6 +242,7 @@ impl Film {
             .gap(space::MD)
             .child(button)
             .children(start_over)
+            .child(sources)
             .child(watchlist)
             .child(together)
             .child(crate::a11y::status("film-primary-status", label));

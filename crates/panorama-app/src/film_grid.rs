@@ -1,6 +1,7 @@
 use crate::theme::Place;
 use crate::theme::space;
 use crate::{
+    artwork::{self, Lookup},
     button::{Button, Icon},
     film_card::{self, CardProps},
     home_layout::{Grid, TILE_RATIO, ViewSettings},
@@ -812,7 +813,8 @@ fn stub(top: f32, line: f32, theme: Theme, lift: f32) -> impl IntoElement {
     .bottom_0()
 }
 
-/// Pick a film's backdrop, falling back to its poster, and request it when `visible`.
+/// Pick a film's backdrop, TMDB's before its addon's, falling back to its poster, and request
+/// it when `visible`.
 /// Returns the image, whether it is the poster, and whether no artwork exists.
 pub fn artwork(
     images: &Entity<ImageCache>,
@@ -826,30 +828,32 @@ pub fn artwork(
     let Some(services) = services else {
         return (None, false, true);
     };
-    for (url, poster) in [(&film.background, false), (&film.poster, true)] {
-        if let Some(url) = url {
-            if !visible {
-                return (
-                    images.update(cx, |images, _| {
-                        images.cached(url.as_str(), bounds, window.scale_factor())
-                    }),
-                    poster,
-                    false,
-                );
-            }
-            if images.update(cx, |images, _| {
-                images.failed(url.as_str(), bounds, window.scale_factor())
-            }) {
-                continue;
-            }
+    let art = match artwork::lookup((film.kind, &film.id), visible, Some(services), cx) {
+        Lookup::Pending => return (None, false, false),
+        Lookup::Settled(art) => art,
+    };
+    for (url, poster) in artwork::stills(art.as_deref(), [Some(film)]) {
+        if !visible {
             return (
-                images.update(cx, |images, cx| {
-                    images.request(url.as_str(), bounds, services, window, cx)
+                images.update(cx, |images, _| {
+                    images.cached(url.as_str(), bounds, window.scale_factor())
                 }),
                 poster,
                 false,
             );
         }
+        if images.update(cx, |images, _| {
+            images.failed(url.as_str(), bounds, window.scale_factor())
+        }) {
+            continue;
+        }
+        return (
+            images.update(cx, |images, cx| {
+                images.request(url.as_str(), bounds, services, window, cx)
+            }),
+            poster,
+            false,
+        );
     }
     (None, false, true)
 }

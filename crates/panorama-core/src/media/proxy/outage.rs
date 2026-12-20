@@ -93,14 +93,16 @@ impl Session {
     /// one that answered the player's first reads and then stopped.
     pub(super) fn outlasts(&self, error: &MediaError) -> bool {
         lock(&self.state).played
-            && matches!(
-                error,
-                MediaError::Transport
-                    | MediaError::Timeout
-                    | MediaError::ResolverFailed
-                    | MediaError::ResolveLimit
-                    | MediaError::Status(401 | 403 | 404 | 410 | 429 | 500..=599)
-            )
+            && (error.link_refused()
+                || matches!(
+                    error,
+                    MediaError::Transport
+                        | MediaError::Timeout
+                        | MediaError::ResolverFailed
+                        | MediaError::ResolveLimit
+                        | MediaError::Notice(_)
+                        | MediaError::Status(429 | 500..=599)
+                ))
     }
 
     /// A try on chunk `index` failed. Returns whether the transfer goes on past its usual

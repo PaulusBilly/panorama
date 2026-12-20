@@ -32,6 +32,8 @@ pub struct Film {
     id: String,
     scroll: ScrollHandle,
     metadata: Option<FilmDetails>,
+    /// TMDB's artwork, once settled for this visit: a later answer never changes the banner.
+    art: Option<Option<Arc<panorama_core::tmdb::Artwork>>>,
     loading: bool,
     details_error: bool,
     groups: Arc<Vec<StreamGroup>>,
@@ -111,6 +113,12 @@ pub struct Film {
     images: Entity<ImageCache>,
     details_task: Option<Task<()>>,
     sources_seen: Option<Arc<Vec<panorama_core::addons::StreamGroup>>>,
+    /// What `selected` was picked by, the user's preferences with it.
+    taste: crate::performance::Taste,
+    /// How many of `groups`' sources Panorama can play, whatever the preferences hide.
+    playable: usize,
+    /// The Sources button.
+    sources_button: FocusHandle,
     subtitles_task: Option<Task<()>>,
     library_task: Option<Task<()>>,
     save_task: Option<Task<()>>,
@@ -137,20 +145,21 @@ impl Film {
         cx: &mut Context<Self>,
     ) -> Self {
         let current = state.read(cx);
-        let metadata = current
+        let preview = current
             .film_preview
             .as_ref()
-            .filter(|film| film.id == id)
-            .cloned()
-            .or_else(|| {
-                current
-                    .catalog
-                    .as_ref()?
-                    .films
-                    .iter()
-                    .find(|film| film.id == id)
-                    .cloned()
-            });
+            .filter(|preview| preview.film.id == id);
+        // `card` holds the artwork already on screen, so nothing is left to look up.
+        let art = preview.is_some_and(|preview| preview.shown).then_some(None);
+        let metadata = preview.map(|preview| preview.film.clone()).or_else(|| {
+            current
+                .catalog
+                .as_ref()?
+                .films
+                .iter()
+                .find(|film| film.id == id)
+                .cloned()
+        });
         let card = metadata.clone();
         let host_on_open = current.host_on_open.as_ref() == Some(&id);
         let images = current.images.clone();
@@ -204,6 +213,7 @@ impl Film {
             id,
             scroll: ScrollHandle::new(),
             metadata,
+            art,
             loading: true,
             details_error: false,
             groups: Arc::default(),
@@ -233,6 +243,9 @@ impl Film {
             watchlist: cx.focus_handle(),
             watch_together: cx.focus_handle(),
             start_over: cx.focus_handle(),
+            taste: Default::default(),
+            playable: 0,
+            sources_button: cx.focus_handle(),
             retry_details: cx.focus_handle(),
             launched: Instant::now(),
             revealed: None,

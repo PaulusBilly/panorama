@@ -19,6 +19,8 @@ pub enum PlaybackError {
     ChooseCopy,
     SourceUnavailable,
     SourceExpired,
+    /// The provider is still fetching the file.
+    SourceNotReady,
     RateLimited,
     VideoServerUnavailable,
     NoPeers,
@@ -48,6 +50,9 @@ impl PlaybackError {
                 "The video server is temporarily unavailable. Try another source."
             }
             Self::SourceExpired => "This source has expired. Try another source.",
+            Self::SourceNotReady => {
+                "Your provider is still getting this source ready. Try another source, or come back in a few minutes."
+            }
             Self::NoPeers => "No one is sharing this torrent right now. Try another source.",
             Self::NoVideoFile => "This source does not contain a video. Try another source.",
             Self::TorrentCache => {

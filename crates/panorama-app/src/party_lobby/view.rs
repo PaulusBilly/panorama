@@ -6,6 +6,7 @@ use crate::theme::Place;
 use crate::theme::space;
 use crate::ui::choice_row;
 use crate::{
+    artwork::{self, Lookup},
     button::{Button, Icon},
     party::{Blocked, Link, PartySync, PartyView},
     theme::typography::CAPTION,
@@ -327,16 +328,24 @@ impl PartyLobby {
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = look.theme;
-        let art = film.and_then(|film| film.background.clone().or_else(|| film.poster.clone()));
-        let poster = film.is_some_and(|film| film.background.is_none());
+        let services = self.state.read(cx).services.clone();
+        let still = film.and_then(|film| {
+            let title = (film.kind, film.id.as_str());
+            let Lookup::Settled(art) = artwork::lookup(title, true, services.as_ref(), cx) else {
+                return None;
+            };
+            let (url, poster) = artwork::stills(art.as_deref(), [Some(film)]).next()?;
+            Some((url.clone(), poster))
+        });
+        let (art, poster) = still.map_or((None, false), |(url, poster)| (Some(url), poster));
         let image = art.as_ref().and_then(|url| {
-            let services = self.state.read(cx).services.clone()?;
+            let services = services.as_ref()?;
             let scale = window.scale_factor();
             let images = self.state.read(cx).images.clone();
             let first = self.art.as_ref() != Some(url);
             images.update(cx, |images, cx| {
                 if first {
-                    images.prefetch(url.as_str(), bounds, &services, window, cx);
+                    images.prefetch(url.as_str(), bounds, services, window, cx);
                 }
                 images.cached(url.as_str(), bounds, scale).or_else(|| {
                     Some(crate::image_cache::CachedImage {

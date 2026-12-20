@@ -103,7 +103,7 @@ async fn recovers_a_throttled_probe_within_the_same_playback_request() {
 #[tokio::test(start_paused = true)]
 async fn refreshes_an_expired_redirect_target_once_instead_of_per_range() {
     let fixture = Fixture::new();
-    lock(&fixture.0.faults).expire = true;
+    lock(&fixture.0.faults).expire = Some(403);
     let (_dir, mut proxy, handle) = drive(setup(&fixture, false)).await;
     assert_eq!(
         drive(read(&handle, 0, fixture.0.bytes.len() as u64 - 1))
@@ -160,6 +160,7 @@ async fn uses_one_connection_when_the_player_has_plenty_buffered_and_several_whe
     );
     assert_eq!(fixture.0.peak.load(Ordering::SeqCst), 1);
     fixture.0.peak.store(0, Ordering::SeqCst);
+    lock(&fixture.0.faults).gather = 3;
     let handle = drive(proxy.create_session(Fixture::source()))
         .await
         .unwrap();

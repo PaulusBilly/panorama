@@ -10,6 +10,34 @@ pub mod retry;
 
 use std::fmt;
 
+/// What an addon's server says by redirecting a play to a short clip of its own, such as
+/// `/static/downloading.mp4`. The clip plays like any video, so it must never be taken for one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// The provider is still fetching the file.
+    NotReady,
+    /// The provider or the addon is limiting requests.
+    Limited,
+    /// The addon's server failed.
+    ServerError,
+    /// The file can't be had: gone, refused, or a notice this version doesn't know.
+    Unavailable,
+}
+
+impl Notice {
+    /// The notice at `path`, a clip in an addon server's own `/static/` folder.
+    fn at(path: &str) -> Option<Self> {
+        let name = path.strip_prefix("/static/")?.strip_suffix(".mp4")?;
+        let name = name.rsplit('/').next().unwrap_or(name);
+        Some(match name {
+            "downloading" => Self::NotReady,
+            "429" | "store_limit_exceeded" | "content_proxy_limit_reached" => Self::Limited,
+            "500" => Self::ServerError,
+            _ => Self::Unavailable,
+        })
+    }
+}
+
 /// Sanitized failures; transport diagnostics never retain source URLs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MediaError {
@@ -27,6 +55,8 @@ pub enum MediaError {
     Admission,
     MemoryBudget,
     ChunkTooLarge,
+    /// The addon answered with a notice clip instead of the video.
+    Notice(Notice),
     /// Upstream returned an unexpected status.
     Status(u16),
     /// Representation integrity failed.
@@ -37,6 +67,13 @@ pub enum MediaError {
     ResolveLimit,
 }
 
+impl MediaError {
+    /// Whether the host turned down the link itself, so a fresh one may work. Some file hosts
+    /// answer 400 once a link runs out, to the same request they served a moment before.
+    pub fn link_refused(&self) -> bool {
+        matches!(self, Self::Status(400 | 401 | 403 | 404 | 410))
+    }
+}
 impl fmt::Display for MediaError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -50,6 +87,7 @@ impl fmt::Display for MediaError {
                 f.write_str("Media cache memory budget must be at least 2097152 bytes")
             }
             Self::ChunkTooLarge => f.write_str("Media chunk exceeds cache memory budget"),
+            Self::Notice(notice) => write!(f, "Media replaced by a notice ({notice:?})"),
             Self::Status(status) => write!(f, "Unexpected media response {status}"),
             Self::Representation(reason) => f.write_str(reason),
             Self::ResolverFailed => f.write_str("Media resolver failed"),

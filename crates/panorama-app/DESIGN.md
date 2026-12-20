@@ -258,7 +258,7 @@ Elevation explains stacking, not importance. Each layer has exactly one treatmen
 | --- | --- | --- | --- | --- |
 | Canvas | `canvas` | none | none | none |
 | In-page panel | `surface` | none (fill contrast separates it) | none | none |
-| Sheet (party lobby) | `surface` | none | `DIM_SHEET` (scrim 40%) | `sheet_shadow()` |
+| Sheet (party lobby, Sources) | `surface` | none | `DIM_SHEET` (scrim 40%) | `sheet_shadow()` |
 | Dialog | `surface` | none | `DIM_DIALOG` (scrim 72%) | `dialog_shadow()` |
 | Menu and popover | `surface` | 1px ring inside the shadow stack (never border plus shadow) | none | `menu_shadow()` |
 
@@ -414,6 +414,17 @@ player's source and track lists, the addon details source.
 | `check(selected)` | Fixed 16 trailing lane; a check on the chosen row, empty on the rest, so nothing shifts |
 | Caller owns | Id, role and toggled state, focus, click and arrow keys, fading for unavailable rows, and the horizontal inset that lines the row up with its list. No hover on the element |
 | Don't | Draw a radio circle, or rules between rows: the wash and the check mark the choice |
+
+**`SourceSheet`** (`src/source_sheet.rs`). The film page's Sources: a sheet at the window's
+trailing edge, up to 560 wide, listing what Play could play in the order the user's source
+preferences put it.
+
+| | |
+| --- | --- |
+| Row | `choice_row`, 64 high so a long list draws only what shows. Quality and size (`label`, `ink`) over addon, seeders and release (`body`, `ink_muted`, one line); a state lane (`Ready`, `Not ready`, `Torrent`); the check marks what Play plays |
+| Choosing | A click or Enter plays the source straight away, from where the film was left |
+| Hidden sources | Counted in a footer button that shows them after the rest. With everything hidden, the sheet and the film page say the settings did it |
+| Keyboard | Opens on the source Play would play; arrows, Home and End move; Tab reaches close and the footer; Esc closes and returns focus |
 
 **`ui::field`**. A text field: login, joining a party, addon links, the TMDB and TorBox keys.
 

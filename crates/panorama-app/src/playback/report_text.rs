@@ -176,6 +176,7 @@ fn category(error: PlaybackError) -> &'static str {
         PlaybackError::ChooseCopy => "Waiting for a choice of copy",
         PlaybackError::SourceUnavailable => "Source unavailable",
         PlaybackError::SourceExpired => "Source expired",
+        PlaybackError::SourceNotReady => "Source not ready yet",
         PlaybackError::RateLimited => "Rate limited",
         PlaybackError::VideoServerUnavailable => "Video server unavailable",
         PlaybackError::NoPeers => "No torrent peers",

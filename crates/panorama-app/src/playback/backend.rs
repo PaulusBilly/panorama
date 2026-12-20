@@ -11,7 +11,7 @@ use super::{
 use futures::future::BoxFuture;
 use panorama_core::{
     media::{
-        MediaError,
+        MediaError, Notice,
         direct::{self, DirectSource},
         fetch::{HttpMediaFetch, MediaSource},
         policy::BufferingSample,
@@ -453,10 +453,14 @@ impl Backend for NativeBackend {
 
 fn media_error(error: MediaError) -> PlaybackError {
     match error {
-        MediaError::Status(401 | 403 | 404 | 410)
-        | MediaError::ResolverFailed
-        | MediaError::ResolveLimit
-        | MediaError::Representation(_) => PlaybackError::SourceExpired,
+        MediaError::Notice(Notice::NotReady) => PlaybackError::SourceNotReady,
+        MediaError::Notice(Notice::Limited) => PlaybackError::RateLimited,
+        MediaError::Notice(Notice::ServerError) => PlaybackError::VideoServerUnavailable,
+        MediaError::Notice(Notice::Unavailable) => PlaybackError::SourceUnavailable,
+        refused if refused.link_refused() => PlaybackError::SourceExpired,
+        MediaError::ResolverFailed | MediaError::ResolveLimit | MediaError::Representation(_) => {
+            PlaybackError::SourceExpired
+        }
         MediaError::Status(429) => PlaybackError::RateLimited,
         MediaError::Status(500..=599) => PlaybackError::VideoServerUnavailable,
         MediaError::InvalidDestination => PlaybackError::SourceUnavailable,
@@ -489,6 +493,10 @@ fn provider_errors_are_distinct_from_link_loss() {
     assert_eq!(
         media_error(MediaError::Status(503)),
         PlaybackError::VideoServerUnavailable
+    );
+    assert_eq!(
+        media_error(MediaError::Status(400)),
+        PlaybackError::SourceExpired
     );
     assert_eq!(media_error(MediaError::Transport), PlaybackError::Network);
 }

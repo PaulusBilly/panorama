@@ -381,6 +381,28 @@ async fn a_play_is_reported_through_its_fallback_without_what_it_played() {
     assert!(text.contains("Result: Closed before the end"), "{text}");
 }
 
+/// An addon answers with a "downloading" clip instead of the film: the next source plays.
+#[tokio::test]
+async fn a_source_that_is_not_ready_moves_on_to_the_next_one() {
+    let (mut runner, backend, _) = setup();
+    lock(&backend.scripts).extend([
+        Script {
+            error: Some(PlaybackError::SourceNotReady),
+            ..Default::default()
+        },
+        Script::default(),
+    ]);
+    runner
+        .control(Command::Headless(Box::new(selection())))
+        .await;
+    resolve(&mut runner).await;
+    assert_eq!(runner.fallback_due, Some(PlaybackError::SourceNotReady));
+    runner.fall_back().await;
+    resolve(&mut runner).await;
+    assert!(runner.fallback_due.is_none());
+    assert!(!matches!(runner.model.status, Status::Error(_)));
+}
+
 /// A source that fails while another is left is not an error report; the last one is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_a_play_that_ran_out_of_sources_is_sent_as_an_error() {

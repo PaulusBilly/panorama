@@ -49,6 +49,13 @@ pub struct TmdbEpisode {
     pub runtime: Option<u32>,
 }
 
+/// A title's artwork on TMDB, full size; the image cache sizes it to its card.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Artwork {
+    pub backdrop: Option<url::Url>,
+    pub poster: Option<url::Url>,
+}
+
 /// Which key a TMDB lookup uses.
 #[derive(Clone, PartialEq, Eq)]
 pub enum TmdbAccess {
@@ -121,13 +128,18 @@ impl TmdbClient {
         if let Some(id) = film_id.strip_prefix("tmdb:") {
             return id.parse().map(Some).map_err(|_| TmdbError::Invalid);
         }
-        if !is_imdb(film_id) {
+        Ok(self.find(access, kind, film_id).await?["id"].as_u64())
+    }
+
+    /// What TMDB lists under an IMDb id; null when it knows none of that kind.
+    async fn find(&self, access: &TmdbAccess, kind: Kind, imdb: &str) -> Result<Value, TmdbError> {
+        if !is_imdb(imdb) {
             return Err(TmdbError::Invalid);
         }
-        let found = self
+        let mut found = self
             .get(
                 access,
-                &format!("/find/{film_id}"),
+                &format!("/find/{imdb}"),
                 &[("external_source", "imdb_id")],
             )
             .await?;
@@ -136,7 +148,30 @@ impl TmdbClient {
         } else {
             "tv_results"
         };
-        Ok(found[results][0]["id"].as_u64())
+        Ok(found
+            .get_mut(results)
+            .and_then(|results| results.get_mut(0))
+            .map(Value::take)
+            .unwrap_or_default())
+    }
+
+    /// A title's artwork; `None` when TMDB has neither a backdrop nor a poster for it.
+    pub async fn artwork(
+        &self,
+        access: &TmdbAccess,
+        kind: Kind,
+        film_id: &str,
+    ) -> Result<Option<Artwork>, TmdbError> {
+        let listed = match film_id.strip_prefix("tmdb:") {
+            Some(id) => {
+                let id: u64 = id.parse().map_err(|_| TmdbError::Invalid)?;
+                let path = if kind == Kind::Movie { "movie" } else { "tv" };
+                self.get(access, &format!("/{path}/{id}"), &[("language", "en-US")])
+                    .await?
+            }
+            None => self.find(access, kind, film_id).await?,
+        };
+        Ok(artwork_from(&listed))
     }
 
     /// A series' episodes in `seasons`, as TMDB lists them; `None` when TMDB does not know it.
@@ -244,6 +279,21 @@ impl TmdbClient {
     }
 }
 
+/// The full-size address of an image path TMDB sent.
+fn image(path: &Value) -> Option<String> {
+    let path = path.as_str().filter(|path| path.starts_with('/'))?;
+    Some(format!("https://image.tmdb.org/t/p/original{path}"))
+}
+
+fn artwork_from(listed: &Value) -> Option<Artwork> {
+    let found = |path: &str| image(&listed[path])?.parse().ok();
+    let artwork = Artwork {
+        backdrop: found("backdrop_path"),
+        poster: found("poster_path"),
+    };
+    (artwork != Artwork::default()).then_some(artwork)
+}
+
 /// Every episode of the `season/N` responses appended to a show's details.
 pub fn episodes_from_details(details: &Value) -> Vec<TmdbEpisode> {
     let Some(details) = details.as_object() else {
@@ -264,10 +314,7 @@ pub fn episodes_from_details(details: &Value) -> Vec<TmdbEpisode> {
                     .map(str::trim)
                     .filter(|overview| !overview.is_empty())
                     .map(str::to_owned),
-                still: episode["still_path"]
-                    .as_str()
-                    .filter(|path| path.starts_with('/'))
-                    .map(|path| format!("https://image.tmdb.org/t/p/original{path}")),
+                still: image(&episode["still_path"]),
                 air_date: text(&episode["air_date"]),
                 runtime: episode["runtime"]
                     .as_u64()
@@ -457,6 +504,20 @@ mod tests {
             .unwrap();
         assert_eq!(token.headers()["authorization"], "Bearer eyJ.read.token");
         assert_eq!(format!("{:?}", TmdbAccess::Own(key.into())), "Own(..)");
+    }
+
+    #[test]
+    fn artwork_is_full_size_and_a_title_without_any_has_none() {
+        let listed = json!({ "id": 278, "backdrop_path": "/a.jpg", "poster_path": null });
+        let art = artwork_from(&listed).unwrap();
+        assert_eq!(
+            art.backdrop.unwrap().as_str(),
+            "https://image.tmdb.org/t/p/original/a.jpg"
+        );
+        assert_eq!(art.poster, None);
+        let elsewhere = json!({ "backdrop_path": "@example.com/a.jpg", "poster_path": null });
+        assert_eq!(artwork_from(&elsewhere), None);
+        assert_eq!(artwork_from(&Value::Null), None);
     }
 
     #[test]

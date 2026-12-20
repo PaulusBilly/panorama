@@ -79,7 +79,7 @@ fn quality(row: &Row) -> Option<String> {
 }
 
 /// Addons stack size, codec and seeders on separate lines; the lobby has one.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     text.chars()
         .filter(|c| !is_pictograph(*c))
         .collect::<String>()

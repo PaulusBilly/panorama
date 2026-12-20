@@ -339,6 +339,8 @@ impl SourceLookups {
 pub struct FixtureSources {
     pub hold: bool,
     pub none: bool,
+    /// A full list, for the Sources sheet.
+    pub many: bool,
 }
 
 impl AppState {
@@ -481,7 +483,11 @@ fn lookup_task(
                     }
                 }
             } else {
-                let _ = sender.unbounded_send(crate::fixtures::streams(fixture.none));
+                let _ = sender.unbounded_send(if fixture.many {
+                    StreamsEvent::Groups(Arc::new(crate::fixtures::player_groups()))
+                } else {
+                    crate::fixtures::streams(fixture.none)
+                });
             }
         }
     }));

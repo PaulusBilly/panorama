@@ -107,6 +107,8 @@ pub struct Args {
     pub addon_trouble: bool,
     /// Hold fixture metadata in its initial loading state.
     pub film_loading: bool,
+    /// Fixture runs hide torrents and files over 10 GB, as Settings can.
+    pub source_filters: bool,
     /// Open a player panel before capture.
     pub open_panel: Option<crate::routes::player::panel::PanelId>,
     /// Show the seek range in its hovered look.
@@ -208,6 +210,7 @@ impl Args {
             no_sources: false,
             addon_trouble: false,
             film_loading: false,
+            source_filters: false,
             open_panel: None,
             hover_seek: false,
             fullscreen: false,
@@ -442,6 +445,7 @@ impl Args {
                 "--no-sources" => result.no_sources = true,
                 "--addon-trouble" => result.addon_trouble = true,
                 "--film-loading" => result.film_loading = true,
+                "--source-filters" => result.source_filters = true,
                 "--hover-seek" => result.hover_seek = true,
                 "--fullscreen" => result.fullscreen = true,
                 "--open-control" => {
@@ -814,6 +818,7 @@ mod tests {
         "--no-sources",
         "--addon-trouble",
         "--film-loading",
+        "--source-filters",
         "--hover-seek",
         "--fullscreen",
         "--open-control",

@@ -84,6 +84,7 @@ impl Failure {
     }
 
     /// `None` for what a person can fix or wait out: nothing to play, a choice still to make,
+    /// a source the provider is still fetching,
     /// Panorama run from a zip, or a torrent nobody is sharing yet.
     pub fn playback_cause(error: PlaybackError) -> Option<&'static str> {
         Some(match error {
@@ -94,7 +95,10 @@ impl Failure {
                 RuntimeProblem::WrongVersion => "player library version",
                 RuntimeProblem::Unsupported => "unsupported system",
             },
-            PlaybackError::NoSource | PlaybackError::ChooseCopy | PlaybackError::NoPeers => {
+            PlaybackError::NoSource
+            | PlaybackError::ChooseCopy
+            | PlaybackError::SourceNotReady
+            | PlaybackError::NoPeers => {
                 return None;
             }
             PlaybackError::SourceUnavailable => "source unavailable",

@@ -22,9 +22,9 @@ const SPLIT_MIN: f32 = 960.0;
 use crate::hero::FILM_LOGO;
 use std::time::Duration;
 /// Width of the left column when the synopsis is split out. At least what the action row
-/// needs on one line with Continue and Start over showing (about 390).
+/// needs on one line with Continue and Start over showing (about 445).
 fn info_width(view: ViewSettings) -> f32 {
-    (view.column().width * 0.3).clamp(420.0, 460.0)
+    (view.column().width * 0.3).clamp(472.0, 512.0)
 }
 const SYNOPSIS_WIDTH: f32 = 620.0;
 /// The page holds its reveal for the title logo and original title, never longer than this.
@@ -242,6 +242,13 @@ impl Render for Film {
                 HostOnOpen::GiveUp => self.host_on_open = false,
                 HostOnOpen::Wait => {}
             }
+        }
+        if self.args.open_panel == Some(crate::routes::player::panel::PanelId::Sources)
+            && self.revealed.is_some()
+            && self.selected.is_some()
+        {
+            self.args.open_panel = None;
+            self.open_sources(window, cx);
         }
         let mut page = div()
             .relative()

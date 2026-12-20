@@ -1,4 +1,5 @@
 use super::*;
+use crate::app_state::FilmPreview;
 use crate::zoom::{CardArt, Direction, Quiet, Returning, Zoom};
 use panorama_core::addons::FilmDetails;
 
@@ -132,8 +133,9 @@ impl AppShell {
     fn open_film(&mut self, film: FilmDetails, window: &mut Window, cx: &mut Context<Self>) {
         self.zoom = None;
         let (id, kind) = (film.id.clone(), film.kind);
-        self.state
-            .update(cx, |state, _| state.film_preview = Some(film));
+        self.state.update(cx, |state, _| {
+            state.film_preview = Some(FilmPreview { film, shown: true })
+        });
         self.navigate(Route::Film { id, kind }, window, cx);
     }
     pub fn navigate(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
@@ -259,6 +261,7 @@ impl AppShell {
     pub(super) fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu.dismiss();
         self.join.dismiss();
+        self.sources = None;
         self.zoom = None;
         self.stop_playback_test(cx);
         window.focus(&self.focus, cx);
@@ -312,7 +315,11 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.login.is_some() || self.lobby.is_some() || self.prompt.is_some() {
+        if self.login.is_some()
+            || self.lobby.is_some()
+            || self.prompt.is_some()
+            || self.sources.is_some()
+        {
             return;
         }
         if self.test.is_some() {

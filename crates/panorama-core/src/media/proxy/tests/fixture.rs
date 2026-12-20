@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Default)]
 pub struct Faults {
     pub ranged: bool,
-    pub expire: bool,
+    /// The first link answers this status past the first chunk.
+    pub expire: Option<u16>,
     pub slow: bool,
     pub drop_range: bool,
     pub stalls: usize,
@@ -17,6 +18,9 @@ pub struct Faults {
     pub failed: bool,
     pub changed_size: bool,
     pub delay: bool,
+    /// Requests past the first chunk answer only once this many have been open together.
+    /// Each one follows a real disk lookup, which a simulated delay can't wait for.
+    pub gather: usize,
     /// Every 64 KiB of every response takes this long.
     pub part_time: Duration,
 }
@@ -112,6 +116,7 @@ impl MediaFetch for Fixture {
                 failed,
                 changed_size,
                 delay,
+                gather,
                 part_time,
             ) = {
                 let fault = lock(&fixture.0.faults);
@@ -127,6 +132,7 @@ impl MediaFetch for Fixture {
                     fault.failed,
                     fault.changed_size,
                     fault.delay,
+                    fault.gather,
                     fault.part_time,
                 )
             };
@@ -148,8 +154,11 @@ impl MediaFetch for Fixture {
                 })
                 .unwrap();
             }
-            if expire && source.as_str().contains("/old") && start > 0 {
-                status = 403;
+            if let Some(refusal) = expire
+                && source.as_str().contains("/old")
+                && start > 0
+            {
+                status = refusal;
             }
             if probe_throttle && start == 0 && opening == 0 && end > 0 {
                 status = 503;
@@ -168,6 +177,9 @@ impl MediaFetch for Fixture {
                     .is_ok()
             {
                 futures::future::pending::<()>().await;
+            }
+            while start > 0 && fixture.0.peak.load(Ordering::SeqCst) < gather {
+                tokio::time::sleep(Duration::from_millis(1)).await;
             }
             if delay {
                 tokio::time::sleep(Duration::from_millis(20)).await;
