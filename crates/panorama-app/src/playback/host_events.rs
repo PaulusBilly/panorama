@@ -1,5 +1,5 @@
 use super::*;
-use crate::playback::traits::Traits;
+use crate::playback::{source_prefs::SourcePrefs, traits::Traits};
 
 /// Automatic source changes allowed in one play before its failure is shown.
 pub(super) const MAX_FALLBACKS: u8 = 3;
@@ -273,9 +273,13 @@ impl Runner {
     pub(super) fn next_source(&self) -> Option<SourceRef> {
         let selection = self.selection.as_ref()?;
         let mut taste = self.backend.taste();
-        // A party friend's only choices are copies of the host's file, whatever they prefer.
+        // A party friend's only choices are copies of the host's file, whatever they prefer,
+        // but never a torrent they asked to avoid.
         if self.party.is_some() {
-            taste.sources = Default::default();
+            taste.sources = SourcePrefs {
+                hide_torrents: taste.sources.hide_torrents,
+                ..Default::default()
+            };
         }
         crate::playback::selection::recommended(&selection.groups, &taste)
             .into_iter()

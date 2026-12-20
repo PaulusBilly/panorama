@@ -44,11 +44,14 @@ pub fn rate(bytes_per_second: u64) -> String {
     )
 }
 
-/// Whether an addon stream is a torrent (carries an info hash).
+/// Whether an addon stream is a torrent: an info hash, or a link to a magnet.
 pub fn is_torrent(stream: &StreamSource) -> bool {
-    serde_json::to_value(&stream.stream)
-        .ok()
-        .is_some_and(|value| value.get("infoHash").is_some())
+    use panorama_core::addons::CoreSource as Source;
+    match &stream.stream.source {
+        Source::Torrent { .. } => true,
+        Source::Url { url } => url.scheme() == "magnet",
+        _ => false,
+    }
 }
 
 const SCAN_LIMIT: usize = 1000;

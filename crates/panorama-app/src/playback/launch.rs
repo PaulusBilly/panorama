@@ -66,7 +66,7 @@ impl Pick {
                 },
                 _,
             ) => crate::party::copies::find(mine, groups),
-            (Self::Party { host, .. }, _) => hosts_file(host, groups),
+            (Self::Party { host, .. }, _) => hosts_file(host, groups, advice),
             (Self::Ranked, Some(last)) => last.resumes(groups, &advice.taste),
             (Self::Ranked, None) => automatic(groups, advice),
         }
@@ -84,7 +84,7 @@ impl Pick {
             Self::Party { host, .. } => {
                 return self
                     .early(groups, last, advice)
-                    .or_else(|| hosts_file(host, groups));
+                    .or_else(|| hosts_file(host, groups, advice));
             }
             Self::Ranked | Self::Binge(_) => {
                 last.and_then(|last| last.release(groups, &advice.taste))
@@ -113,7 +113,8 @@ impl Pick {
 impl Pick {
     /// Like [`Pick::last`], for when no more addons will answer. A party release none of this
     /// install's addons offer, but whose host plays a torrent, plays that torrent from a group of
-    /// its own appended to `groups`, which are copied only then if anyone else holds them.
+    /// its own appended to `groups`, which are copied only then if anyone else holds them. With
+    /// torrents hidden the group is still added, for the guest to choose, but not played.
     pub fn settle(
         &self,
         groups: &mut Arc<Vec<StreamGroup>>,
@@ -122,10 +123,11 @@ impl Pick {
     ) -> Option<SourceRef> {
         if let Self::Party { host, .. } = self
             && self.last(groups, last, advice).is_none()
+            && panorama_core::party::find_exact(host, groups).is_none()
             && let Some(group) = host_copy(host)
         {
             Arc::make_mut(groups).push(group);
-            return Some(SourceRef {
+            return (!advice.taste.sources.hide_torrents).then_some(SourceRef {
                 group: groups.len() - 1,
                 stream: 0,
             });
@@ -134,9 +136,12 @@ impl Pick {
     }
 }
 
-fn hosts_file(host: &PartyRelease, groups: &[StreamGroup]) -> Option<SourceRef> {
-    panorama_core::party::find_exact(host, groups)
-        .map(|(group, stream)| SourceRef { group, stream })
+/// The host's own file among `groups`, unless it is a torrent and the guest hides those.
+fn hosts_file(host: &PartyRelease, groups: &[StreamGroup], advice: &Advice) -> Option<SourceRef> {
+    let prefs = &advice.taste.sources;
+    panorama_core::party::exact(host, groups)
+        .find(|(.., source)| prefs.resumes(source))
+        .map(|(group, stream, _)| SourceRef { group, stream })
 }
 
 /// The host's torrent as a source of its own, when the release names one.

@@ -228,6 +228,13 @@ mod tests {
             }),
             [0, 1, 2, 3]
         );
+        let magnet = format!("magnet:?xt=urn:btih:{}", "a".repeat(40));
+        let magnet = source(serde_json::json!({ "url": magnet }), "Addon", "Film");
+        let hidden = SourcePrefs {
+            hide_torrents: true,
+            ..any
+        };
+        assert!(any.keeps(&magnet) && !hidden.keeps(&magnet) && !hidden.resumes(&magnet));
         let unlabelled = link("Addon", "Film");
         assert!(SourcePrefs { max_gb: 1, ..any }.keeps(&unlabelled));
     }
