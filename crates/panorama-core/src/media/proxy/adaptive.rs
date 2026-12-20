@@ -633,15 +633,15 @@ impl Session {
             if self.stopped() || *run.stop.borrow() {
                 return Err(MediaError::Closed);
             }
-            let refresh = matches!(
-                error,
-                MediaError::Status(401 | 403 | 404 | 410)
-                    | MediaError::Representation(
+            let refresh = error.link_refused()
+                || matches!(
+                    error,
+                    MediaError::Representation(
                         "Media representation changed"
                             | "Media validator changed"
                             | "Media range changed"
                     )
-            );
+                );
             if matches!(error, MediaError::Representation(_)) && !refresh {
                 return Err(error);
             }

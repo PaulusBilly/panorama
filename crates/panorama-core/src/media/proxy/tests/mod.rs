@@ -103,7 +103,7 @@ async fn recovers_a_throttled_probe_within_the_same_playback_request() {
 #[tokio::test(start_paused = true)]
 async fn refreshes_an_expired_redirect_target_once_instead_of_per_range() {
     let fixture = Fixture::new();
-    lock(&fixture.0.faults).expire = true;
+    lock(&fixture.0.faults).expire = Some(403);
     let (_dir, mut proxy, handle) = drive(setup(&fixture, false)).await;
     assert_eq!(
         drive(read(&handle, 0, fixture.0.bytes.len() as u64 - 1))

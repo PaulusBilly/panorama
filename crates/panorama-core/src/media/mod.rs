@@ -67,6 +67,13 @@ pub enum MediaError {
     ResolveLimit,
 }
 
+impl MediaError {
+    /// Whether the host turned down the link itself, so a fresh one may work. Some file hosts
+    /// answer 400 once a link runs out, to the same request they served a moment before.
+    pub fn link_refused(&self) -> bool {
+        matches!(self, Self::Status(400 | 401 | 403 | 404 | 410))
+    }
+}
 impl fmt::Display for MediaError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

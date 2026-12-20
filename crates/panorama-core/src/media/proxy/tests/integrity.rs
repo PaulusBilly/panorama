@@ -13,7 +13,7 @@ async fn with_resolver(
     SessionHandle,
     Arc<std::sync::atomic::AtomicUsize>,
 ) {
-    lock(&fixture.0.faults).expire = true;
+    lock(&fixture.0.faults).expire.get_or_insert(403);
     lock(&fixture.0.faults).changed_size = different_size;
     let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = hits.clone();
@@ -44,17 +44,21 @@ async fn with_resolver(
 }
 #[tokio::test(start_paused = true)]
 async fn link_expires_mid_stream_playback_bytes_continue_and_are_byte_identical() {
-    let fixture = Fixture::new();
-    let (_dir, mut proxy, handle, hits) = drive(with_resolver(&fixture, false, false)).await;
-    assert_eq!(
-        drive(read(&handle, 0, fixture.0.bytes.len() as u64 - 1))
-            .await
-            .unwrap(),
-        fixture.0.bytes
-    );
-    assert_eq!(hits.load(Ordering::SeqCst), 1);
-    assert!(handle.stats().error.is_none());
-    drive(proxy.close()).await;
+    for refusal in [403, 400] {
+        let fixture = Fixture::new();
+        lock(&fixture.0.faults).expire = Some(refusal);
+        let (_dir, mut proxy, handle, hits) = drive(with_resolver(&fixture, false, false)).await;
+        assert_eq!(
+            drive(read(&handle, 0, fixture.0.bytes.len() as u64 - 1))
+                .await
+                .unwrap(),
+            fixture.0.bytes,
+            "{refusal}"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(handle.stats().error.is_none());
+        drive(proxy.close()).await;
+    }
 }
 #[tokio::test(start_paused = true)]
 async fn a_refusing_resolver_does_not_end_a_session_that_has_played() {
