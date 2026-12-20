@@ -225,12 +225,14 @@ impl Film {
         let fixture = crate::source_lookup::FixtureSources {
             hold: self.args.fixtures && self.args.film_loading,
             none: self.args.no_sources,
+            many: self.args.open_panel == Some(crate::routes::player::panel::PanelId::Sources),
         };
         self.sources_seen = None;
         self.sources_loading = true;
         self.sources_error = false;
         self.groups = Arc::default();
         self.selected = None;
+        self.playable = 0;
         let kind = self.kind;
         self.state.update(cx, |state, cx| {
             state.open_sources(kind, &id, again, fixture, cx);
@@ -248,17 +250,24 @@ impl Film {
         let seen = self
             .sources_seen
             .as_ref()
-            .is_some_and(|seen| Arc::ptr_eq(seen, &lookup.groups));
+            .is_some_and(|seen| Arc::ptr_eq(seen, &lookup.groups))
+            && self.taste.sources == state.source_prefs;
         if !seen {
             self.sources_seen = Some(lookup.groups.clone());
             self.groups = lookup.groups.clone();
+            self.playable = crate::playback::selection::ranked(&self.groups).len();
+            let mut advice = state.advice();
+            advice.taste.sources = state.source_prefs;
+            self.taste = advice.taste.clone();
             // The source this video last played from, while its addon still offers it.
             let last = self.target.as_ref().and_then(|id| {
                 let services = state.services.as_ref()?;
-                services.last_source(id)?.find(&self.groups)
+                services
+                    .last_source(id)?
+                    .resumes(&self.groups, &advice.taste)
             });
-            self.selected = last
-                .or_else(|| crate::playback::selection::automatic(&self.groups, &state.advice()));
+            self.selected =
+                last.or_else(|| crate::playback::selection::automatic(&self.groups, &advice));
         }
         self.sources_error = lookup.failed
             || self

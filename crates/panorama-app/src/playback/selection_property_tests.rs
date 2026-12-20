@@ -133,6 +133,7 @@ fn taste() -> impl Strategy<Value = Taste> {
             decoders,
             hdr,
             strained,
+            sources: Default::default(),
         })
 }
 
@@ -213,7 +214,7 @@ proptest! {
             prop_assert!(ranked(&after).contains(&found));
         }
         let binge = &was.stream.behavior_hints.binge_group;
-        match last.release(&after) {
+        match last.release(&after, &Taste::default()) {
             Some(found) => {
                 let source = streams(&after, &[found])[0];
                 prop_assert!(binge.is_some());

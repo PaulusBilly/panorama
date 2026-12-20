@@ -395,6 +395,8 @@ pub struct Taste {
     pub hdr: Option<bool>,
     /// Sources that dropped frames here.
     pub strained: Vec<Traits>,
+    /// What the user asked for.
+    pub sources: crate::playback::source_prefs::SourcePrefs,
 }
 
 /// Which half of playback fell behind.
@@ -606,6 +608,7 @@ impl Current {
     pub fn taste(&self, output: Video) -> Taste {
         let live = self.live();
         Taste {
+            sources: Default::default(),
             profile: live.decision().profile,
             decoders: if live.hardware {
                 live.device.decoders

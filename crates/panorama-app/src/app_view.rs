@@ -290,6 +290,7 @@ impl Render for AppShell {
                     )
                 },
             )
+            .when_some(self.sources.clone(), |shell, sheet| shell.child(sheet))
             .when_some(self.lobby.clone(), |shell, lobby| shell.child(lobby))
             .when_some(self.login.clone(), |shell, login| shell.child(login))
             .when_some(self.update_dialog.clone(), |shell, dialog| {

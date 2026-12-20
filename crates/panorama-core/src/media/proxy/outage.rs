@@ -99,6 +99,7 @@ impl Session {
                     | MediaError::Timeout
                     | MediaError::ResolverFailed
                     | MediaError::ResolveLimit
+                    | MediaError::Notice(_)
                     | MediaError::Status(401 | 403 | 404 | 410 | 429 | 500..=599)
             )
     }

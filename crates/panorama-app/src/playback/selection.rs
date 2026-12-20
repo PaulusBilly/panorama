@@ -212,9 +212,18 @@ impl LastSource {
             .map(|(at, _)| at)
     }
 
+    /// [`Self::find`], unless the user has since hidden that kind of source.
+    pub fn resumes(&self, groups: &[StreamGroup], taste: &Taste) -> Option<SourceRef> {
+        let at = self.find(groups)?;
+        let StreamState::Ready(streams) = &groups.get(at.group)?.state else {
+            return None;
+        };
+        taste.sources.resumes(streams.get(at.stream)?).then_some(at)
+    }
+
     /// The best stream from the same release, when the stream itself is gone.
-    pub fn release(&self, groups: &[StreamGroup]) -> Option<SourceRef> {
-        binge_source(groups, self.binge_group.as_deref()?)
+    pub fn release(&self, groups: &[StreamGroup], taste: &Taste) -> Option<SourceRef> {
+        binge_source(groups, self.binge_group.as_deref()?, taste)
     }
 }
 
@@ -241,11 +250,14 @@ pub struct Advice {
 }
 
 /// The source to start with when nothing was chosen: the best [`recommended`] one, unless it is
-/// a direct link that exceeds the recent budget. A label without an explicit bitrate is
+/// a direct link that exceeds the recent budget and the user set no order of their own. A label without an explicit bitrate is
 /// insufficient evidence to demote a source.
 pub fn automatic(groups: &[StreamGroup], advice: &Advice) -> Option<SourceRef> {
     let choices = recommended(groups, &advice.taste);
-    match (advice.capacity).and_then(|c| c.budget(std::time::Instant::now())) {
+    let budget = (advice.capacity)
+        .filter(|_| advice.taste.sources.order == super::source_prefs::Order::Recommended)
+        .and_then(|c| c.budget(std::time::Instant::now()));
+    match budget {
         Some(limit) => within_budget(groups, choices, limit),
         None => choices.first().copied(),
     }
@@ -308,8 +320,8 @@ fn label_mbps(label: &str) -> Option<f64> {
 }
 
 /// The best stream in an addon's binge group, so an episode continues the last one's release.
-pub fn binge_source(groups: &[StreamGroup], group: &str) -> Option<SourceRef> {
-    ranked(groups).into_iter().find(|source| {
+pub fn binge_source(groups: &[StreamGroup], group: &str, taste: &Taste) -> Option<SourceRef> {
+    recommended(groups, taste).into_iter().find(|source| {
         match groups.get(source.group).map(|item| &item.state) {
             Some(StreamState::Ready(streams)) => streams.get(source.stream).is_some_and(|item| {
                 item.stream.behavior_hints.binge_group.as_deref() == Some(group)
@@ -319,18 +331,26 @@ pub fn binge_source(groups: &[StreamGroup], group: &str) -> Option<SourceRef> {
     })
 }
 
-/// Every playable stream, most reliable first: direct links, then torrents by seeders, with
+/// Every playable stream, most reliable first: direct links the provider has ready, then
+/// torrents by seeders and links still to be fetched, with
 /// 1080p ahead of 4K unless the 4K stream is healthy, oversized files pushed down and dead
 /// torrents last. Ties keep the account's addon order.
 pub fn ranked(groups: &[StreamGroup]) -> Vec<SourceRef> {
-    ordered(groups, |_| 0)
+    ordered(groups, |_, _, score| Some(score))
 }
 
 /// [`ranked`], moved by what this computer plays well. Reliability still comes first: no
 /// preference lifts a dead torrent, or puts a torrent above a direct link that [`ranked`]
-/// puts ahead of it (an oversized link can already sit below a torrent there).
+/// puts ahead of it (an oversized link can already sit below a torrent there). The user's own
+/// order and filters, when they set any, come before all of it.
 pub fn recommended(groups: &[StreamGroup], taste: &Taste) -> Vec<SourceRef> {
-    ordered(groups, |source| preference(Traits::of(source), taste))
+    ordered(groups, |source, direct, score| {
+        let prefs = &taste.sources;
+        let score = score + preference(Traits::of(source), taste);
+        prefs
+            .keeps(source)
+            .then(|| prefs.rank(source, direct, score))
+    })
 }
 
 /// Points for or against a source on this computer. A trait the label leaves out, or support
@@ -367,8 +387,13 @@ fn preference(video: Traits, taste: &Taste) -> i32 {
     points.max(-500)
 }
 
-fn ordered(groups: &[StreamGroup], adjust: impl Fn(&StreamSource) -> i32) -> Vec<SourceRef> {
-    let adjust = &adjust;
+/// Every playable source `rank` keeps, highest first. It is given whether the source is a
+/// direct link, and its [`score`].
+fn ordered<R: Ord>(
+    groups: &[StreamGroup],
+    rank: impl Fn(&StreamSource, bool, i32) -> Option<R>,
+) -> Vec<SourceRef> {
+    let rank = &rank;
     let mut scored = groups
         .iter()
         .enumerate()
@@ -383,14 +408,12 @@ fn ordered(groups: &[StreamGroup], adjust: impl Fn(&StreamSource) -> i32) -> Vec
                 .filter_map(move |(stream, source)| {
                     let resolved = super::source::resolve(source).ok()?;
                     let direct = matches!(resolved, super::source::ResolvedSource::Http(_));
-                    Some((
-                        score(source, direct) + adjust(source),
-                        SourceRef { group, stream },
-                    ))
+                    let rank = rank(source, direct, score(source, direct))?;
+                    Some((rank, SourceRef { group, stream }))
                 })
         })
         .collect::<Vec<_>>();
-    scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    scored.sort_by(|(a, _), (b, _)| b.cmp(a));
     scored.into_iter().map(|(_, source)| source).collect()
 }
 
@@ -412,6 +435,7 @@ fn score(source: &StreamSource, direct: bool) -> i32 {
         }
     });
     let transport = match (direct, seeders) {
+        (true, _) if ready(source) == Some(false) => 0,
         (true, _) => 1000,
         (false, Some(0)) => -10_000,
         (false, Some(seeders)) => seeders.min(200) as i32 * 2,
@@ -439,6 +463,27 @@ fn score(source: &StreamSource, direct: bool) -> i32 {
         _ => 0,
     };
     transport + resolution + weight
+}
+
+/// Whether the provider already has the file, from the mark addons print beside its name
+/// ("[TB⚡]", "[RD+]" against "[TB⏳]", "[RD download]"); `None` without one. Only the name is
+/// read: a description may use the same symbols for a running time or a speed.
+pub fn ready(source: &StreamSource) -> Option<bool> {
+    let name = source.name.as_ref()?.to_uppercase();
+    let marked = |marks: &[&str]| marks.iter().any(|mark| name.contains(mark));
+    if marked(&["⏳", "UNCACHED", " DOWNLOAD]"]) {
+        Some(false)
+    } else {
+        marked(&["⚡", "CACHED", "+]"]).then_some(true)
+    }
+}
+
+/// Whether the labels count no seeders at all.
+pub(super) fn dead(source: &StreamSource) -> bool {
+    [&source.name, &source.title, &source.description]
+        .into_iter()
+        .flatten()
+        .any(|label| after(label, "👤") == Some(0.0))
 }
 
 /// The number printed after `marker`, as in "👤 140" or "💾 4.1 GB".
@@ -516,6 +561,22 @@ mod ranking {
 
     pub(super) fn at(group: usize, stream: usize) -> SourceRef {
         SourceRef { group, stream }
+    }
+
+    #[test]
+    fn a_source_the_provider_still_has_to_fetch_waits_behind_the_ready_ones() {
+        let named = |name: &str, label: &str| StreamSource {
+            name: Some(name.into()),
+            ..link(label)
+        };
+        let sources = groups(vec![vec![
+            named("[TB⏳] AIOStreams 2160p", "2160p"),
+            named("[TB⚡] AIOStreams 720p", "720p"),
+            named("[RD download] Torrentio", "1080p"),
+            named("Addon", "480p ⏳ 2h 22m"),
+        ]]);
+        let order: Vec<_> = ranked(&sources).iter().map(|at| at.stream).collect();
+        assert_eq!(order, [1, 3, 0, 2]);
     }
 
     #[test]

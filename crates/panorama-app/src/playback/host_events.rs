@@ -151,7 +151,9 @@ impl Runner {
             ) && let Some(
                 error @ (PlaybackError::RateLimited
                 | PlaybackError::VideoServerUnavailable
-                | PlaybackError::SourceExpired),
+                | PlaybackError::SourceExpired
+                | PlaybackError::SourceNotReady
+                | PlaybackError::SourceUnavailable),
             ) = self.active.as_ref().and_then(|active| active.error())
             {
                 self.emit(HostEvent::Failed(error));
@@ -258,6 +260,7 @@ impl Runner {
                 error,
                 SourceUnavailable
                     | SourceExpired
+                    | SourceNotReady
                     | VideoServerUnavailable
                     | NoPeers
                     | NoVideoFile
@@ -269,7 +272,12 @@ impl Runner {
 
     pub(super) fn next_source(&self) -> Option<SourceRef> {
         let selection = self.selection.as_ref()?;
-        crate::playback::selection::recommended(&selection.groups, &self.backend.taste())
+        let mut taste = self.backend.taste();
+        // A party friend's only choices are copies of the host's file, whatever they prefer.
+        if self.party.is_some() {
+            taste.sources = Default::default();
+        }
+        crate::playback::selection::recommended(&selection.groups, &taste)
             .into_iter()
             .filter(|source| {
                 self.party.as_ref().is_none_or(|host| {

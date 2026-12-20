@@ -855,16 +855,20 @@ mod properties {
         OriginalTitle,
         TmdbTitles,
         TmdbEpisodes,
+        FilmArtwork,
+        ShowArtwork,
         LastSource,
     }
 
-    const FAMILIES: [Family; 7] = [
+    const FAMILIES: [Family; 9] = [
         Family::Movie,
         Family::Series,
         Family::Awards,
         Family::OriginalTitle,
         Family::TmdbTitles,
         Family::TmdbEpisodes,
+        Family::FilmArtwork,
+        Family::ShowArtwork,
         Family::LastSource,
     ];
 
@@ -876,6 +880,8 @@ mod properties {
             Family::OriginalTitle => Key::original_title(id),
             Family::TmdbTitles => Key::tmdb_titles(id),
             Family::TmdbEpisodes => Key::tmdb_episodes(id),
+            Family::FilmArtwork => Key::tmdb_artwork("movie", id),
+            Family::ShowArtwork => Key::tmdb_artwork("series", id),
             Family::LastSource => Key::last_source(id),
         }
     }
@@ -889,6 +895,7 @@ mod properties {
                 "foreign|",
                 "tmdb3|",
                 "tmdbeps2|",
+                "tmdbart|",
                 "source|",
                 "series|",
                 "series:",
@@ -912,13 +919,14 @@ mod properties {
     /// unrelated ids would almost never meet.
     fn pair() -> impl Strategy<Value = (Family, String, Family, String)> {
         let family = || prop::sample::select(FAMILIES.to_vec());
-        (family(), film_id(), family(), film_id(), 0u8..4, 0usize..7).prop_map(
+        (family(), film_id(), family(), film_id(), 0u8..4, 0usize..8).prop_map(
             |(f1, a, f2, other, how, prefix)| {
                 let prefix = [
                     "awards|",
                     "foreign|",
                     "tmdb3|",
                     "tmdbeps2|",
+                    "tmdbart|",
                     "source|",
                     "series|",
                     "series:",

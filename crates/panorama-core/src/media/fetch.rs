@@ -1,6 +1,6 @@
 //! Manual HTTP redirects.
 
-use super::MediaError;
+use super::{MediaError, Notice};
 use bytes::Bytes;
 use futures::{Stream, StreamExt, future::BoxFuture};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
@@ -98,6 +98,13 @@ impl MediaSource {
             .cloned()
             .collect();
         Ok(next)
+    }
+    /// The notice clip `next`, where this source redirects, is; `None` when it's the video. Only
+    /// the addon's own server sends one, so a file host's `/static/` folder is left alone.
+    fn notice(&self, next: &Self) -> Option<Notice> {
+        (next.url.origin() == self.url.origin())
+            .then(|| Notice::at(next.url.path()))
+            .flatten()
     }
     /// Returns the secret transport URL for the HTTP client or resolver only.
     pub fn as_str(&self) -> &str {
@@ -255,7 +262,11 @@ impl MediaFetch for HttpMediaFetch {
                     if hops == 10 {
                         return Err(MediaError::RedirectLimit);
                     }
-                    source = source.redirect(location)?;
+                    let next = source.redirect(location)?;
+                    if let Some(notice) = source.notice(&next) {
+                        return Err(MediaError::Notice(notice));
+                    }
+                    source = next;
                     continue;
                 }
                 let headers = response.headers().clone();

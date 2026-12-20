@@ -58,7 +58,7 @@ impl Pick {
         advice: &Advice,
     ) -> Option<SourceRef> {
         match (self, last) {
-            (Self::Binge(group), _) => binge_source(groups, group),
+            (Self::Binge(group), _) => binge_source(groups, group, &advice.taste),
             (
                 Self::Party {
                     accepted: Some(mine),
@@ -67,7 +67,7 @@ impl Pick {
                 _,
             ) => crate::party::copies::find(mine, groups),
             (Self::Party { host, .. }, _) => hosts_file(host, groups),
-            (Self::Ranked, Some(last)) => last.find(groups),
+            (Self::Ranked, Some(last)) => last.resumes(groups, &advice.taste),
             (Self::Ranked, None) => automatic(groups, advice),
         }
     }
@@ -86,7 +86,9 @@ impl Pick {
                     .early(groups, last, advice)
                     .or_else(|| hosts_file(host, groups));
             }
-            Self::Ranked | Self::Binge(_) => last.and_then(|last| last.release(groups)),
+            Self::Ranked | Self::Binge(_) => {
+                last.and_then(|last| last.release(groups, &advice.taste))
+            }
         };
         found.or_else(|| automatic(groups, advice))
     }

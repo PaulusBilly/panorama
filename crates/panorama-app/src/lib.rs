@@ -6,6 +6,7 @@ pub mod app;
 pub mod app_menu;
 pub mod app_state;
 pub mod args;
+pub mod artwork;
 pub mod assets;
 #[allow(unsafe_code)]
 pub mod awake;
@@ -47,6 +48,7 @@ mod settings_metrics;
 mod settings_prefs;
 pub mod sidebar;
 pub mod source_lookup;
+pub mod source_sheet;
 pub mod tab_strip;
 pub mod theme;
 pub mod ticket;

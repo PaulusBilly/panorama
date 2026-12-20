@@ -415,7 +415,11 @@ pub(crate) fn open_film<V: 'static>(
     cx: &mut Context<V>,
 ) {
     let (id, kind) = (film.id.clone(), film.kind);
-    state.update(cx, |state, _| state.film_preview = Some(film));
+    let preview = crate::app_state::FilmPreview {
+        film: crate::artwork::dressed(film),
+        shown: false,
+    };
+    state.update(cx, |state, _| state.film_preview = Some(preview));
     let _ = shell.update(cx, |shell, cx| {
         shell.navigate(Route::Film { id, kind }, window, cx)
     });
@@ -425,11 +429,17 @@ pub(crate) fn open_film<V: 'static>(
 pub(crate) fn zoom_film<V: 'static>(
     state: &Entity<AppState>,
     shell: &WeakEntity<AppShell>,
-    film: FilmDetails,
-    card: crate::zoom::CardArt,
+    mut film: FilmDetails,
+    mut card: crate::zoom::CardArt,
     window: &mut Window,
     cx: &mut Context<V>,
 ) {
+    // The page opens on the picture the card shows. A festival card shows its own still, under
+    // an id of its own, and its film already carries that.
+    if card.film.id == film.id {
+        film = crate::artwork::dressed(film);
+        card.film = crate::artwork::dressed(card.film);
+    }
     state.update(cx, |state, cx| {
         state.prefetch_sources(film.kind, &film.id, cx)
     });

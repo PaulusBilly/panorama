@@ -11,7 +11,7 @@ use super::{
 use futures::future::BoxFuture;
 use panorama_core::{
     media::{
-        MediaError,
+        MediaError, Notice,
         direct::{self, DirectSource},
         fetch::{HttpMediaFetch, MediaSource},
         policy::BufferingSample,
@@ -453,6 +453,10 @@ impl Backend for NativeBackend {
 
 fn media_error(error: MediaError) -> PlaybackError {
     match error {
+        MediaError::Notice(Notice::NotReady) => PlaybackError::SourceNotReady,
+        MediaError::Notice(Notice::Limited) => PlaybackError::RateLimited,
+        MediaError::Notice(Notice::ServerError) => PlaybackError::VideoServerUnavailable,
+        MediaError::Notice(Notice::Unavailable) => PlaybackError::SourceUnavailable,
         MediaError::Status(401 | 403 | 404 | 410)
         | MediaError::ResolverFailed
         | MediaError::ResolveLimit

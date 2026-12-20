@@ -236,6 +236,38 @@ fn reach_tells_an_answering_server_from_one_that_cannot_be_reached() {
 }
 
 #[test]
+fn an_addon_that_answers_is_reported_before_a_slow_one() {
+    use crate::addons::{AddonClient, CoreAddonTransport, Health};
+    use futures::StreamExt;
+    use std::{sync::Arc, time::Duration};
+    let api = MockApi::start();
+    let mut fixture = TestEnv::memory(Some(api.base.clone()));
+    let server = fixture.runtime.block_on(TlsMock::start());
+    fixture.trust_tls(&[&server]);
+    // Accepts the connection and never says a word.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent = format!("https://{}/manifest.json", silent.local_addr().unwrap());
+    let addons = [silent.as_str(), server.base.as_str()].map(|url| {
+        crate::stremio::Descriptor::from_core(
+            serde_json::from_value(serde_json::json!({
+                "transportUrl": url,
+                "manifest": {"id": "addon.test", "version": "1.0.0", "name": "Addon",
+                    "types": ["movie"], "resources": ["stream"], "catalogs": []}
+            }))
+            .unwrap(),
+        )
+    });
+    fixture.runtime.block_on(async {
+        let store = Arc::new(crate::store::Store::open_in_memory().unwrap());
+        let client = AddonClient::new(store, CoreAddonTransport).await.unwrap();
+        let mut checks = std::pin::pin!(client.health(&addons));
+        let first = tokio::time::timeout(Duration::from_secs(10), checks.next()).await;
+        let key = client.addon_key(&addons[1]).unwrap();
+        assert_eq!(first.unwrap(), Some((key, Health::Reachable)));
+    });
+}
+
+#[test]
 fn a_connection_that_never_opens_is_unreachable_not_slow() {
     use crate::addons::Health;
     use crate::stremio::fetch::failure;
