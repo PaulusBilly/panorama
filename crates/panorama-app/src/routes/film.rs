@@ -97,6 +97,7 @@ pub struct Film {
     launched: Instant,
     /// When everything was in, or the wait ran out; the page holds on its banner until then.
     revealed: Option<Instant>,
+    reserve_ratings: bool,
     /// The foreign title lookup is still out.
     original_pending: bool,
     /// The title in the film's own language, when its metadata has none.
@@ -249,6 +250,7 @@ impl Film {
             retry_details: cx.focus_handle(),
             launched: Instant::now(),
             revealed: None,
+            reserve_ratings: false,
             original_pending: false,
             original_title: None,
             english_title: None,

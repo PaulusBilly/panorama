@@ -128,7 +128,7 @@ impl MdbListClient {
                     .query(&[("apikey", key)])
                     .json(&json!({ "ids": batch }));
                 let answer = self.send(request).await?;
-                found.extend(scores(&answer, provider));
+                found.extend(scores(&answer, provider)?);
             }
         }
         Ok(found)
@@ -223,11 +223,11 @@ fn shared_scores(answer: &Value) -> HashMap<String, Scores> {
         .collect()
 }
 
-fn scores(answer: &Value, provider: Provider) -> HashMap<String, Scores> {
-    answer
+fn scores(answer: &Value, provider: Provider) -> Result<HashMap<String, Scores>, MdbListError> {
+    Ok(answer
         .as_array()
-        .into_iter()
-        .flatten()
+        .ok_or(MdbListError::Invalid)?
+        .iter()
         .filter_map(|title| {
             let ratings = title["ratings"].as_array()?;
             // `score` is out of 100 for every source; `value` is Letterboxd's doubled.
@@ -238,7 +238,7 @@ fn scores(answer: &Value, provider: Provider) -> HashMap<String, Scores> {
             let scores = Scores::of(score("letterboxd"), score("imdb"), score("tomatoes"))?;
             Some((provider.asked_by(title)?, scores))
         })
-        .collect()
+        .collect())
 }
 
 #[cfg(test)]
@@ -267,14 +267,15 @@ mod tests {
             imdb,
             tomatoes,
         };
-        let imdb = scores(&answer, Provider::Imdb);
+        let imdb = scores(&answer, Provider::Imdb).unwrap();
         assert_eq!(imdb.len(), 3);
         assert_eq!(imdb["tt0133093"], title(Some(4.2), Some(8.7), Some(83)));
         assert_eq!(imdb["tt2"], title(Some(3.5), None, None));
         assert_eq!(imdb["tt4"], title(None, None, Some(96)));
-        let tmdb = scores(&answer, Provider::Tmdb);
+        let tmdb = scores(&answer, Provider::Tmdb).unwrap();
         assert_eq!(tmdb["tmdb:603"], title(Some(4.2), Some(8.7), Some(83)));
-        assert!(scores(&json!({"error": "limit"}), Provider::Imdb).is_empty());
+        assert!(scores(&json!({"error": "limit"}), Provider::Imdb).is_err());
+        assert!(scores(&json!([]), Provider::Imdb).unwrap().is_empty());
     }
 
     #[test]

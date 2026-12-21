@@ -329,7 +329,8 @@ impl ServicesHost {
 }
 
 /// How long a title's ratings are reused. MDBList allows keeping one for up to seven days.
-const RATING_FRESH: std::time::Duration = std::time::Duration::from_secs(3 * 24 * 60 * 60);
+pub(crate) const RATING_FRESH: std::time::Duration =
+    std::time::Duration::from_secs(3 * 24 * 60 * 60);
 
 /// Screen-facing page including its paging cursor.
 #[derive(Clone)]
@@ -701,16 +702,11 @@ impl Services {
         }))
     }
 
-    /// MDBList's scores for `titles`, each kept in the local store for [`RATING_FRESH`], one
-    /// without any included. A title left out has none; `None` when MDBList could not be asked.
+    /// Include empty scores for confirmed misses. Omitted titles need another attempt.
     pub fn ratings(
         self: &Arc<Self>,
         titles: Vec<crate::ratings::RatingKey>,
-    ) -> Job<
-        Option<
-            std::collections::HashMap<crate::ratings::RatingKey, panorama_core::mdblist::Scores>,
-        >,
-    > {
+    ) -> Job<Option<crate::ratings::Answers>> {
         let services = self.clone();
         Job(self.runtime.spawn(async move {
             let (client, access) = (services.mdblist.as_ref()?, services.mdblist_access());
@@ -724,14 +720,27 @@ impl Services {
                     .zip(store)
                     .and_then(|(key, store)| store.get_entry(&key).ok().flatten())
                     .filter(|entry| entry.updated_at > oldest)
-                    .and_then(|entry| serde_json::from_slice::<Option<_>>(&entry.value).ok());
+                    .and_then(|entry| {
+                        serde_json::from_slice::<Option<panorama_core::mdblist::Scores>>(
+                            &entry.value,
+                        )
+                        .ok()
+                        .map(|scores| (scores.unwrap_or_default(), entry.updated_at))
+                    });
                 match kept {
-                    Some(scores) => found.extend(scores.map(|scores| ((kind, id), scores))),
+                    Some(kept) => {
+                        found.insert((kind, id), kept);
+                    }
                     None => missing.entry(kind).or_default().push(id),
                 }
             }
             for (kind, ids) in missing {
-                let answer = client.scores(&access, kind, &ids).await.ok()?;
+                let Ok(answer) = client.scores(&access, kind, &ids).await else {
+                    break;
+                };
+                if services.mdblist_access() != access {
+                    break;
+                }
                 for id in ids {
                     let scores = answer.get(&id).copied();
                     if let (Ok(key), Some(store), Ok(bytes)) = (
@@ -741,7 +750,7 @@ impl Services {
                     ) {
                         let _ = store.set(&key, &bytes);
                     }
-                    found.extend(scores.map(|scores| ((kind, id), scores)));
+                    found.insert((kind, id), (scores.unwrap_or_default(), now_ms()));
                 }
             }
             Some(found)
