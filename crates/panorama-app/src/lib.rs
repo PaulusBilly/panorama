@@ -40,6 +40,7 @@ pub mod performance;
 pub mod playback;
 pub mod playback_test;
 pub mod prefetch;
+pub mod ratings;
 pub mod router;
 pub mod routes;
 pub mod series_directors;

@@ -5,8 +5,9 @@ use crate::{
     hero,
     home_layout::{Grid, ViewSettings},
     image_cache::CachedImage,
-    theme::{Theme, Typography, focus_ring},
+    theme::{Theme, Typography, focus_ring, typography::CARD_CREDITS},
     transition::bezier,
+    ui::{film_credit, film_title},
     zoom::CardArt,
 };
 use gpui::{
@@ -198,21 +199,21 @@ fn a_series_shows_only_the_year_it_began() {
 
 /// Title and credits pinned to the bottom of a tile, at fixed sizes like MUBI's cards, with
 /// an optional `note` over the title; a series without one is labelled "Series" there.
-/// `shown` is the opacity of the director and year line under the title.
+/// `shown` is how far the director and year line under the title is out: its opacity and height.
 pub fn caption(film: &FilmDetails, note: Option<&str>, shown: f32, theme: Theme) -> Div {
     let note = note.or((film.kind != panorama_core::addons::Kind::Movie).then_some("Series"));
     let credits = div()
         .flex()
         .min_w_0()
         .gap(space::XS)
-        .body()
+        .card_credits()
         .when_some(crate::series_directors::names(film), |row, names| {
             row.child(
                 div()
                     .min_w_0()
                     .truncate()
                     .weight(FontWeight::MEDIUM)
-                    .child(names.join(", ")),
+                    .child(film_credit(&names.join(", "))),
             )
         })
         .when_some(
@@ -228,7 +229,7 @@ pub fn caption(film: &FilmDetails, note: Option<&str>, shown: f32, theme: Theme)
                             ("tnum".into(), 1),
                             ("kern".into(), 1),
                         ])))
-                        .child(country.clone()),
+                        .child(film_credit(&country)),
                 )
             },
         )
@@ -241,7 +242,7 @@ pub fn caption(film: &FilmDetails, note: Option<&str>, shown: f32, theme: Theme)
                         ("tnum".into(), 1),
                         ("kern".into(), 1),
                     ])))
-                    .child(year),
+                    .child(film_credit(&year)),
             )
         });
     div()
@@ -261,9 +262,14 @@ pub fn caption(film: &FilmDetails, note: Option<&str>, shown: f32, theme: Theme)
         })
         .child(
             div()
-                .title()
+                .card_title()
                 .line_clamp(2)
-                .child(crate::ui::film_title(&film.name)),
+                .child(film_title(&film.name)),
         )
-        .child(credits.opacity(shown))
+        // Hidden credits give up their line, so the title settles onto whatever is below.
+        .child(
+            credits
+                .max_h(px(CARD_CREDITS.size * CARD_CREDITS.line_height * shown))
+                .opacity(shown),
+        )
 }

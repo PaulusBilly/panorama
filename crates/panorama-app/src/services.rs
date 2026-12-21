@@ -83,6 +83,8 @@ pub struct Services {
     pub mubi: Option<panorama_core::mubi::MubiClient>,
     /// TMDB titles, used once the user saves their own key; absent in fixture mode.
     pub tmdb: Option<panorama_core::tmdb::TmdbClient>,
+    /// Letterboxd, IMDb and Rotten Tomatoes scores; absent in fixture mode.
+    pub mdblist: Option<panorama_core::mdblist::MdbListClient>,
     /// Trailer lookups for the lift card; absent in fixture mode, which never touches YouTube.
     pub trailers: Option<Arc<panorama_core::trailer::TrailerClient>>,
     /// libmpv for trailer clips, loaded on the first one.
@@ -149,6 +151,7 @@ impl ServicesHost {
     pub async fn start(&self) -> Result<Arc<Services>, StartupError> {
         if self.fixtures {
             let fixture_file = FixtureFile::unique();
+            crate::ratings::seed(crate::fixtures::ratings());
             return Ok(Arc::new(Services {
                 runtime: self.runtime.clone(),
                 network: Network::default(),
@@ -181,6 +184,7 @@ impl ServicesHost {
                 credits: None,
                 mubi: None,
                 tmdb: None,
+                mdblist: None,
                 trailers: None,
                 clips: tokio::sync::OnceCell::new(),
             }));
@@ -312,6 +316,9 @@ impl ServicesHost {
                 .map(|client| client.at(visible.clone())),
             tmdb: panorama_core::tmdb::TmdbClient::new()
                 .ok()
+                .map(|client| client.at(visible.clone())),
+            mdblist: panorama_core::mdblist::MdbListClient::new()
+                .ok()
                 .map(|client| client.at(visible)),
             trailers: panorama_core::trailer::TrailerClient::new()
                 .ok()
@@ -320,6 +327,9 @@ impl ServicesHost {
         }))
     }
 }
+
+/// How long a title's ratings are reused. MDBList allows keeping one for up to seven days.
+const RATING_FRESH: std::time::Duration = std::time::Duration::from_secs(3 * 24 * 60 * 60);
 
 /// Screen-facing page including its paging cursor.
 #[derive(Clone)]
@@ -590,9 +600,27 @@ impl Services {
 
     /// The user's TMDB key, stored locally under `pref:tmdbKey` and never logged.
     pub fn tmdb_key(&self) -> Option<String> {
-        let key = panorama_core::store::Key::pref("tmdbKey").ok()?;
+        self.saved_key("tmdbKey")
+    }
+
+    /// The user's MDBList key, stored locally under `pref:mdblistKey` and never logged.
+    pub fn mdblist_key(&self) -> Option<String> {
+        self.saved_key("mdblistKey")
+    }
+
+    fn saved_key(&self, name: &str) -> Option<String> {
+        let key = panorama_core::store::Key::pref(name).ok()?;
         let bytes = self.store.as_ref()?.get(&key).ok()??;
         String::from_utf8(bytes).ok().filter(|key| !key.is_empty())
+    }
+
+    /// The key rating lookups use: the user's own when saved, else Panorama's, which the invite
+    /// service adds.
+    pub fn mdblist_access(&self) -> panorama_core::mdblist::MdbListAccess {
+        self.mdblist_key().map_or(
+            panorama_core::mdblist::MdbListAccess::Shared,
+            panorama_core::mdblist::MdbListAccess::Own,
+        )
     }
 
     /// The key TMDB calls use: the user's own when saved, else Panorama's, which the invite
@@ -670,6 +698,75 @@ impl Services {
                 let _ = store.set(key, &bytes);
             }
             Some(found)
+        }))
+    }
+
+    /// MDBList's scores for `titles`, each kept in the local store for [`RATING_FRESH`], one
+    /// without any included. A title left out has none; `None` when MDBList could not be asked.
+    pub fn ratings(
+        self: &Arc<Self>,
+        titles: Vec<crate::ratings::RatingKey>,
+    ) -> Job<
+        Option<
+            std::collections::HashMap<crate::ratings::RatingKey, panorama_core::mdblist::Scores>,
+        >,
+    > {
+        let services = self.clone();
+        Job(self.runtime.spawn(async move {
+            let (client, access) = (services.mdblist.as_ref()?, services.mdblist_access());
+            let store = services.store.as_ref();
+            let oldest = now_ms() - RATING_FRESH.as_millis() as i64;
+            let mut found = std::collections::HashMap::new();
+            let mut missing = std::collections::HashMap::<Kind, Vec<String>>::new();
+            for (kind, id) in titles {
+                let kept = panorama_core::store::Key::ratings(kind.stremio(), &id)
+                    .ok()
+                    .zip(store)
+                    .and_then(|(key, store)| store.get_entry(&key).ok().flatten())
+                    .filter(|entry| entry.updated_at > oldest)
+                    .and_then(|entry| serde_json::from_slice::<Option<_>>(&entry.value).ok());
+                match kept {
+                    Some(scores) => found.extend(scores.map(|scores| ((kind, id), scores))),
+                    None => missing.entry(kind).or_default().push(id),
+                }
+            }
+            for (kind, ids) in missing {
+                let answer = client.scores(&access, kind, &ids).await.ok()?;
+                for id in ids {
+                    let scores = answer.get(&id).copied();
+                    if let (Ok(key), Some(store), Ok(bytes)) = (
+                        panorama_core::store::Key::ratings(kind.stremio(), &id),
+                        store,
+                        serde_json::to_vec(&scores),
+                    ) {
+                        let _ = store.set(&key, &bytes);
+                    }
+                    found.extend(scores.map(|scores| ((kind, id), scores)));
+                }
+            }
+            Some(found)
+        }))
+    }
+
+    /// Check a key with MDBList, then keep it; `None` forgets the saved key.
+    pub fn set_mdblist_key(
+        self: &Arc<Self>,
+        value: Option<String>,
+    ) -> Job<Result<(), panorama_core::mdblist::MdbListError>> {
+        use panorama_core::mdblist::MdbListError;
+        let (mdblist, store) = (self.mdblist.clone(), self.store.clone());
+        Job(self.runtime.spawn(async move {
+            let store = store.ok_or(MdbListError::Invalid)?;
+            let key =
+                panorama_core::store::Key::pref("mdblistKey").map_err(|_| MdbListError::Invalid)?;
+            match value {
+                Some(value) => {
+                    mdblist.ok_or(MdbListError::Network)?.check(&value).await?;
+                    store.set(&key, value.trim().as_bytes())
+                }
+                None => store.remove(&key),
+            }
+            .map_err(|_| MdbListError::Invalid)
         }))
     }
 

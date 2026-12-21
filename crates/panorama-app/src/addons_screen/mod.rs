@@ -1,5 +1,5 @@
 //! The Addons screen: install from a link, reorder and remove, pick the film details source,
-//! and keep a TMDB key for film titles.
+//! and keep a TMDB key for film titles and an MDBList key for ratings.
 use crate::theme::Place;
 mod actions;
 mod backend;
@@ -7,6 +7,7 @@ mod choices;
 pub mod fixture;
 mod install_view;
 mod installed_view;
+mod key_view;
 pub mod model;
 #[cfg(test)]
 mod model_tests;
@@ -14,7 +15,6 @@ mod source_view;
 mod state;
 #[cfg(test)]
 mod state_tests;
-mod tmdb_view;
 mod widgets;
 
 use crate::theme::space;
@@ -61,8 +61,8 @@ enum Slot {
     ConfirmRemove(AddonKey),
     Keep(AddonKey),
     Radio(Option<AddonKey>),
-    TmdbSave,
-    TmdbRemove,
+    KeySave(key_view::Provider),
+    KeyRemove(key_view::Provider),
 }
 
 /// Retained Addons entry with its own scroll, focus and in-flight work.
@@ -98,8 +98,9 @@ pub struct Addons {
     handles: HashMap<Slot, FocusHandle>,
     launched: Instant,
     signed_in: bool,
-    tmdb: tmdb_view::TmdbKey,
-    _subscriptions: [Subscription; 4],
+    tmdb: key_view::SavedKey,
+    mdblist: key_view::SavedKey,
+    _subscriptions: [Subscription; 5],
 }
 
 fn signed_in(state: &AppState) -> bool {
@@ -132,9 +133,20 @@ impl Addons {
         });
         let tmdb_events = cx.subscribe_in(&tmdb_input, window, |this, _, event, window, cx| {
             if let InputEvent::PressEnter { .. } = event {
-                this.save_tmdb_key(false, window, cx);
+                this.save_key(key_view::Provider::Tmdb, false, window, cx);
             }
         });
+        let mdblist_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("Paste your API key")
+        });
+        let mdblist_events =
+            cx.subscribe_in(&mdblist_input, window, |this, _, event, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.save_key(key_view::Provider::MdbList, false, window, cx);
+                }
+            });
         let account = cx.observe(&state, |this, state, cx| {
             let now = signed_in(state.read(cx));
             if now != this.signed_in {
@@ -176,6 +188,10 @@ impl Addons {
             .services
             .as_ref()
             .and_then(|services| services.tmdb_key());
+        let mdblist_key = current
+            .services
+            .as_ref()
+            .and_then(|services| services.mdblist_key());
         let is_signed_in = signed_in(current);
         let mut addons = Self {
             shell,
@@ -208,8 +224,15 @@ impl Addons {
             handles: HashMap::new(),
             launched: Instant::now(),
             signed_in: is_signed_in,
-            tmdb: tmdb_view::TmdbKey::new(tmdb_input, tmdb_key.as_deref()),
-            _subscriptions: [input_events, account, shell_observer, tmdb_events],
+            tmdb: key_view::SavedKey::new(tmdb_input, tmdb_key.as_deref()),
+            mdblist: key_view::SavedKey::new(mdblist_input, mdblist_key.as_deref()),
+            _subscriptions: [
+                input_events,
+                account,
+                shell_observer,
+                tmdb_events,
+                mdblist_events,
+            ],
         };
         if is_signed_in {
             addons.reload(cx);
@@ -366,7 +389,9 @@ impl Render for Addons {
             self.images
                 .update(cx, |images, cx| images.finish_frame(window, cx));
         }
-        page = page.child(self.tmdb_section(view, window, cx));
+        page = page
+            .child(self.key_section(key_view::Provider::MdbList, view, window, cx))
+            .child(self.key_section(key_view::Provider::Tmdb, view, window, cx));
         // Debug scrolls (`--scroll`), once the list has laid out.
         let max = f32::from(self.scroll.max_offset().y);
         let debug_scroll =

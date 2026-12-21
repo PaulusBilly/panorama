@@ -39,7 +39,6 @@ type Subscriber = UnboundedSender<(Weak<()>, StreamsEvent)>;
 pub struct SourceLookup {
     /// The same rows every consumer holds; one that changes them copies them first.
     pub groups: Arc<Vec<StreamGroup>>,
-    pub(crate) quality: std::cell::OnceCell<crate::ticket::SourceQuality>,
     pub finished: bool,
     /// The lookup itself failed, as when offline.
     pub failed: bool,
@@ -198,7 +197,6 @@ impl SourceLookups {
             key,
             SourceLookup {
                 groups: Arc::default(),
-                quality: Default::default(),
                 finished: false,
                 failed: false,
                 failure: None,
@@ -221,7 +219,6 @@ impl SourceLookups {
         let Some(lookup) = self.films.get_mut(key).filter(|l| l.token == token) else {
             return false;
         };
-        lookup.quality.take();
         lookup.subscribers.retain(|subscriber| {
             subscriber
                 .unbounded_send((Rc::downgrade(&self.generation), event.clone()))
@@ -253,7 +250,6 @@ impl SourceLookups {
         let mut fault = None;
         if let Some(lookup) = self.films.get_mut(key).filter(|l| l.token == token) {
             fault = lookup.fault();
-            lookup.quality.take();
             lookup.finished = true;
             lookup.took = Some(lookup.started.elapsed());
             lookup.subscribers.clear();
