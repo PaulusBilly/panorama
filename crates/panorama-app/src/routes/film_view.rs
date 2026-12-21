@@ -15,7 +15,7 @@ use crate::{
 };
 use gpui::{Div, Render, div, img, point, prelude::*, px, relative, svg};
 
-/// Space above and below the genre line, so it sits centred between origin and quality.
+/// Space above the genre, ratings and quality lines, so each sits evenly under the last.
 const GENRE_GAP: gpui::Rems = space::MD;
 /// Windows wider than this split the synopsis into its own column, as MUBI does.
 const SPLIT_MIN: f32 = 960.0;
@@ -27,7 +27,7 @@ fn info_width(view: ViewSettings) -> f32 {
     (view.column().width * 0.3).clamp(472.0, 512.0)
 }
 const SYNOPSIS_WIDTH: f32 = 620.0;
-/// The page holds its reveal for the title logo and original title, never longer than this.
+/// The page holds its reveal for the title logo, original title and ratings, never longer than this.
 /// It never holds for sources: Play shows "Loading sources" until one is found.
 const REVEAL_LIMIT: Duration = Duration::from_secs(4);
 /// A text title wraps here. On wide windows it has its own row, so it never moves the synopsis.
@@ -101,6 +101,14 @@ impl Film {
                         .child(meta.genres.join(", ")),
                 )
             });
+        let ratings = crate::ratings::shown(meta);
+        if !ratings.is_empty() || self.reserve_ratings {
+            column = column.child(
+                crate::ui::rating::row(&ratings, theme)
+                    .min_h(px(BODY.size * BODY.line_height))
+                    .mt(GENRE_GAP),
+            );
+        }
         let mut facts = LABEL
             .apply(div())
             .flex()
@@ -206,14 +214,27 @@ impl Render for Film {
             self.images.update(cx, |images, _| images.begin_frame());
         }
         let (artwork, poster) = self.artwork(view, window, cx);
+        let services = self.state.read(cx).services.clone();
+        // The details may know the title by another id than the page was opened with.
+        let (kind, id) = self
+            .metadata
+            .as_ref()
+            .map_or((self.kind, self.id.clone()), |meta| {
+                (meta.kind, meta.id.clone())
+            });
+        if view.active {
+            crate::ratings::want_id(kind, &id, services.as_ref(), cx);
+        }
         if self.revealed.is_none() {
             let logo = self.metadata.as_ref().and_then(|meta| meta.logo.clone());
             let logo_pending = logo.is_some_and(|url| {
                 matches!(self.image(&url, FILM_LOGO, view, window, cx), (None, false))
             });
-            let waiting = logo_pending || self.original_pending;
+            let ratings_pending = crate::ratings::pending(kind, &id);
+            let waiting = logo_pending || self.original_pending || ratings_pending;
             if view.active && !self.loading && (!waiting || self.launched.elapsed() >= REVEAL_LIMIT)
             {
+                self.reserve_ratings = ratings_pending;
                 self.revealed = Some(Instant::now());
             }
         }
@@ -452,7 +473,7 @@ fn host_on_open(playable: bool, settled: bool) -> HostOnOpen {
 }
 
 /// The film page's skeleton, in the geometry the details arrive in: title, credits, genre,
-/// quality badges, then the action row.
+/// ratings, quality badges, then the action row.
 fn loading(view: ViewSettings) -> gpui::Stateful<Div> {
     let theme = view.theme;
     // One line of `style`, holding a bar of `width` at about the text's x-height and up.
@@ -486,6 +507,7 @@ fn loading(view: ViewSettings) -> gpui::Stateful<Div> {
         .child(line(PROSE, 200.0, space::LG))
         .child(line(PROSE, 56.0, space::XS))
         .child(line(LABEL, 88.0, space::LG))
+        .child(line(BODY, 200.0, GENRE_GAP))
         .child(
             div()
                 .mt(space::LG)

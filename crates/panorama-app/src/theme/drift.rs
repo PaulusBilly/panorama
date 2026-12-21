@@ -111,7 +111,7 @@ const RULES: &[Rule] = &[
     Rule {
         name: "uppercase on screen",
         ceiling: 0,
-        instead: "natural case; only ui::film_title sets capitals, for film titles",
+        instead: "natural case; only the helpers in ui::film_title set capitals, for film titles, cards and tickets",
         components_may: true,
         count: |line, _| usize::from(line.contains(".child(") && line.contains("to_uppercase()")),
     },

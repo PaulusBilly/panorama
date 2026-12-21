@@ -47,6 +47,14 @@ TMDB's body passes through as `200`. A film TMDB doesn't know is `404 not_found`
 
 Answers are kept in the edge cache by lookup, never by client: a week, a day for a show's seasons (so new episodes appear) and for a film TMDB doesn't know. Failures aren't cached. Each client network may make 300 lookups a minute (the `TMDB_LIMIT` rate-limit binding, counted by the same hashed client key as invites).
 
+## Ratings
+
+`GET /v1/ratings/{movie|show}?ids=tt0133093,tmdb:603` answers with `{"tt0133093":{"letterboxd":4.2,"imdb":8.7,"tomatoes":83}}` from MDBList with Panorama's key: Letterboxd's average out of five, IMDb's out of ten and Rotten Tomatoes' critics percentage. The key is the `MDBLIST_KEY` secret and never leaves the Worker. A score a title doesn't have is left out, and so is a title with none.
+
+`ids` holds 1 to 20 IMDb (`tt{digits}`) or TMDB (`tmdb:{digits}`) ids and is the only parameter; anything else is `400 bad_request` before MDBList is asked. A spent MDBList allowance is `429 rate_limited` with `Retry-After`; a refused key, an error or a timeout is `503 unavailable`.
+
+Each title is kept in the edge cache for three days, one without scores included, so MDBList is asked only for titles nobody nearby has looked at. Failures aren't cached. A free MDBList key allows 1,000 requests a day across everyone. Each client network may make 60 requests a minute (`RATINGS_LIMIT`).
+
 ## Pages
 
 - `GET /{code}`: the invite page, with an **Open Panorama** button (`panorama://join/{code}`) and a download link. It never touches storage, so a chat app fetching a link preview has no effect, and it shows any well-formed code whether or not it exists.
@@ -69,6 +77,7 @@ npm run dev        # wrangler dev on http://localhost:8787
 ```sh
 npx wrangler login
 npx wrangler secret put TMDB_KEY   # once, and again to rotate the key
+npx wrangler secret put MDBLIST_KEY
 npm run deploy
 ```
 

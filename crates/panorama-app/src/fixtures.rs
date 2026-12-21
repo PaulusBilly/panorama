@@ -1,3 +1,4 @@
+use panorama_core::mdblist::Scores;
 use panorama_core::{
     addons::{
         AddonKey, Episode, FilmDetails, Kind, StreamGroup, StreamSource, StreamState, StreamsEvent,
@@ -86,6 +87,18 @@ pub fn films() -> Vec<FilmDetails> {
             episodes: vec![],
         })
         .collect()
+}
+
+/// Scores for the preview films; every third has only Rotten Tomatoes'.
+pub fn ratings() -> impl Iterator<Item = (crate::ratings::RatingKey, Scores)> {
+    films().into_iter().enumerate().map(|(index, film)| {
+        let scores = Scores {
+            letterboxd: [Some(4.2), None, Some(4.1)][index % 3],
+            imdb: None,
+            tomatoes: Some(96),
+        };
+        ((film.kind, film.id), scores)
+    })
 }
 
 /// Match by name containment or complete director equality.

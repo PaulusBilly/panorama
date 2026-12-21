@@ -2,15 +2,16 @@ use gpui::{Rems, Styled, px, rems};
 
 /// Width of the navigation sidebar every route except the player reserves.
 pub const SIDEBAR_WIDTH: f32 = 80.0;
-/// Each margin's share of the window, as on MUBI: the page is one centred column.
-const MARGIN_SHARE: f32 = 0.115;
 /// The narrowest margin: the sidebar, which sits inside the left one, and room beside it.
-const MARGIN_MIN: f32 = SIDEBAR_WIDTH + 24.0;
+const MARGIN_MIN: f32 = SIDEBAR_WIDTH + 12.0;
+/// Every film card's width. As on MUBI, a wider window adds cards instead of stretching them, so
+/// a title always has the same size against its card. Three fit the default 1280 window.
+pub const CARD_WIDTH: f32 = 360.0;
 /// The hairline between cards side by side.
 const GAP: f32 = 6.0;
 
-/// The content column every route aligns to: centred in the window between equal margins, the
-/// sidebar sitting inside the left one, so the page is balanced against the window's edges.
+/// The content column every route aligns to: as many whole cards as fit, centred in the window
+/// between equal margins, the sidebar sitting inside the left one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Column {
     pub left: f32,
@@ -23,10 +24,17 @@ pub struct Column {
 impl Column {
     /// Place the column for a window width.
     pub fn at(window_width: f32) -> Self {
-        let margin = (window_width * MARGIN_SHARE).round().max(MARGIN_MIN);
+        let room = (window_width - MARGIN_MIN * 2.0).max(0.0);
+        let cards = ((room + GAP) / (CARD_WIDTH + GAP)).floor();
+        // The app's smallest window holds two cards; only a narrower capture fills its room.
+        let width = if cards >= 2.0 {
+            cards * (CARD_WIDTH + GAP) - GAP
+        } else {
+            room
+        };
         Self {
-            left: margin,
-            width: (window_width - margin * 2.0).max(0.0),
+            left: ((window_width - width) / 2.0).floor().max(MARGIN_MIN),
+            width,
             gap: GAP,
         }
     }
@@ -79,13 +87,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_column_is_centred_with_margins_that_hold_the_sidebar() {
+    fn the_column_holds_whole_cards_between_margins_that_hold_the_sidebar() {
         for (window, left, width) in [
-            (100.0, 104.0, 0.0),
-            (800.0, 104.0, 592.0),
-            (1280.0, 147.0, 986.0),
-            (1440.0, 166.0, 1108.0),
-            (1920.0, 221.0, 1478.0),
+            (100.0, 92.0, 0.0),
+            (800.0, 92.0, 616.0),
+            (960.0, 117.0, 726.0),
+            (1275.0, 274.0, 726.0),
+            (1276.0, 92.0, 1092.0),
+            (1280.0, 94.0, 1092.0),
+            (1440.0, 174.0, 1092.0),
+            (1920.0, 231.0, 1458.0),
+            (2560.0, 185.0, 2190.0),
         ] {
             let col = Column::at(window);
             assert_eq!(

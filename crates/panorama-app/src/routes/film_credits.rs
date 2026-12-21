@@ -152,7 +152,8 @@ pub(super) fn rail(
         .flex()
         .items_start()
         .when(stretch, |row| row.items_stretch())
-        .card_gap()
+        // design-system: the caller's gap, which the end spacers and resting positions assume
+        .gap(px(gap))
         .ring_room()
         .w(px(view.width))
         .overflow_x_scroll()

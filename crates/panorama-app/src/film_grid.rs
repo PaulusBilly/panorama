@@ -6,9 +6,10 @@ use crate::{
     film_card::{self, CardProps},
     home_layout::{Grid, TILE_RATIO, ViewSettings},
     image_cache::{CachedImage, ImageCache},
+    ratings::Rating,
     services::Services,
     theme::{Column, Theme, motion::*},
-    ticket::{self, SourceQuality},
+    ticket,
     trailer_preview::{Handoff, TrailerPreview},
     transition::Tween,
     zoom::CardArt,
@@ -131,13 +132,12 @@ pub struct FilmGrid {
     origin: Rc<Cell<Point<Pixels>>>,
     /// The card a film page just landed on, set by the host each frame.
     pub quiet: Option<crate::zoom::Quiet>,
-    /// Best quality the source lookup has found for the previewed film, set by the host each
-    /// frame through [`FilmGrid::sync_quality`].
-    quality: SourceQuality,
-    /// The card [`FilmGrid::quality`] belongs to, and whether its quality arrived after the
-    /// preview opened. Quality already known on opening shows with the rest of the ticket;
-    /// only a late one fades in.
-    quality_for: Option<(usize, bool)>,
+    /// The previewed film's ratings, read each frame by [`FilmGrid::sync_rating`].
+    ratings: Vec<Rating>,
+    /// The card [`FilmGrid::rating`] belongs to, and whether its rating arrived after the
+    /// preview opened. One already known on opening shows with the rest of the ticket; only a
+    /// late one fades in.
+    rating_for: Option<(usize, bool)>,
     /// The open or settling preview's trailer, by card index.
     trailer: Option<(usize, TrailerPreview)>,
     /// The card whose trailer went on to its film page; it starts no other while still open.
@@ -150,21 +150,18 @@ pub struct FilmGrid {
 }
 
 impl FilmGrid {
-    /// Read the source lookup for the film whose preview is open or settling.
-    pub fn sync_quality(&mut self, state: &crate::app_state::AppState) {
+    /// Read the rating of the film whose preview is open or settling.
+    pub fn sync_rating(&mut self) {
         let index = match self.preview {
             Preview::Open { index, .. } => Some(index),
             _ => self.fading.map(|(index, _)| index),
         };
-        self.quality =
-            index
-                .and_then(|index| self.films.get(index))
-                .map_or(SourceQuality::Unasked, |film| {
-                    let id = crate::source_lookup::sources_id(film.kind, &film.id);
-                    SourceQuality::of(state.source_lookups.get(film.kind, &id))
-                });
-        let found = matches!(self.quality, SourceQuality::Found(_));
-        self.quality_for = index.map(|index| match self.quality_for {
+        self.ratings = index
+            .and_then(|index| self.films.get(index))
+            .map(crate::ratings::shown)
+            .unwrap_or_default();
+        let found = !self.ratings.is_empty();
+        self.rating_for = index.map(|index| match self.rating_for {
             Some((current, late)) if current == index => (index, late),
             _ => (index, !found),
         });
@@ -190,8 +187,8 @@ impl FilmGrid {
             pinned: hover_first,
             origin: Rc::default(),
             quiet: None,
-            quality: SourceQuality::Unasked,
-            quality_for: None,
+            ratings: vec![],
+            rating_for: None,
             trailer: None,
             handed: None,
             capture_trailer: false,
@@ -333,6 +330,7 @@ impl FilmGrid {
                 let film = films.get(index);
                 if visible && let Some(film) = film {
                     crate::series_directors::want(film, services, cx);
+                    crate::ratings::want(film, services, cx);
                 }
                 let (image, poster, unavailable) = film.map_or((None, false, false), |film| {
                     artwork(
@@ -609,11 +607,11 @@ impl FilmGrid {
             .flex()
             .flex_col()
             .opacity(lift)
-            // Fade only a quality that arrived while this preview was open.
+            // Fade only a rating that arrived while this preview was open.
             .child(ticket::fields(
                 film,
-                self.quality,
-                view.reduced || !self.quality_for.is_some_and(|(_, late)| late),
+                &self.ratings,
+                view.reduced || !self.rating_for.is_some_and(|(_, late)| late),
                 theme,
             ))
             .child(

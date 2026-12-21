@@ -5,6 +5,7 @@ mod destination;
 pub mod discord;
 pub mod http;
 pub mod images;
+pub mod mdblist;
 pub mod media;
 pub mod mubi;
 pub mod net;

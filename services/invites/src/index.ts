@@ -1,5 +1,6 @@
 import { networkOf } from "./network";
 import { normaliseCode } from "./code";
+import { ratingsLookup, ratingsRequest } from "./mdblist";
 import { homePage, invitePage, notFoundPage, PAGE_CSP } from "./pages";
 import { tmdbLookup, tmdbRequest } from "./tmdb";
 
@@ -13,6 +14,9 @@ export default {
     const url = new URL(request.url);
     if (url.pathname.startsWith("/v1/tmdb/")) {
       return handleTmdb(request, env, ctx, url);
+    }
+    if (url.pathname.startsWith("/v1/ratings/")) {
+      return handleRatings(request, env, ctx, url);
     }
     if (url.pathname === "/v1" || url.pathname.startsWith("/v1/")) {
       return handleApi(request, env, url.pathname);
@@ -108,6 +112,21 @@ async function handleTmdb(request: Request, env: Env, ctx: ExecutionContext, url
     case "unavailable":
       return error(503, "unavailable");
   }
+}
+
+async function handleRatings(request: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response> {
+  if (request.method !== "GET") return methodNotAllowed("GET");
+  const lookup = ratingsRequest(url.pathname.slice("/v1/ratings/".length), url.searchParams);
+  if (lookup === null) return error(400, "bad_request");
+  const { success } = await env.RATINGS_LIMIT.limit({ key: await clientKey(request) });
+  if (!success) return error(429, "rate_limited", { "Retry-After": "60" });
+
+  const result = await ratingsLookup(lookup, env.MDBLIST_KEY, ctx);
+  if (result.ok) return json(200, result.ratings);
+  if (result.error === "rate_limited") {
+    return error(429, "rate_limited", { "Retry-After": String(result.retry_after ?? 60) });
+  }
+  return error(503, "unavailable");
 }
 
 type Failure =

@@ -1,8 +1,10 @@
+use crate::theme::CARD_WIDTH;
+
 /// Height of a tile as a share of its width: 16:9.
 pub const TILE_RATIO: f32 = 9.0 / 16.0;
 
-/// Columns on the widest screens, so tiles never shrink to thumbnails.
-const MAX_COLUMNS: usize = 8;
+/// Narrowest tile two to a row, for a capture smaller than the app's smallest window.
+const NARROW_TILE: f32 = 280.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Grid {
@@ -14,23 +16,26 @@ pub struct Grid {
     pub gap: f32,
 }
 impl Grid {
-    /// The most columns whose tiles stay wide enough: 280 up to three, 360 for four, and 400
-    /// from five on, up to eight. Tiles stretch so the grid's right edge meets the column's.
+    /// As many whole cards as the column holds; it is sized to end on one. A column too narrow
+    /// for two full cards splits its width instead.
     pub fn fit(col: crate::theme::Column) -> Self {
-        let (column_width, gap) = (col.width.max(0.0), col.gap);
-        let min_tile = |columns: usize| match columns {
-            0..=3 => 280.0,
-            4 => 360.0,
-            _ => 400.0,
+        let (width, gap) = (col.width.max(0.0), col.gap);
+        let columns = ((width + gap) / (CARD_WIDTH + gap)).floor() as usize;
+        if columns >= 2 {
+            return Self {
+                columns,
+                width: CARD_WIDTH,
+                gap,
+            };
+        }
+        let columns = if width >= NARROW_TILE * 2.0 + gap {
+            2
+        } else {
+            1
         };
-        let columns = (2..=MAX_COLUMNS)
-            .take_while(|&n| column_width >= n as f32 * min_tile(n) + (n - 1) as f32 * gap)
-            .last()
-            .unwrap_or(1);
-        let gaps = gap * (columns - 1) as f32;
         Self {
             columns,
-            width: ((column_width - gaps) / columns as f32).floor(),
+            width: ((width - gap * (columns - 1) as f32) / columns as f32).floor(),
             gap,
         }
     }
@@ -82,31 +87,35 @@ impl ViewSettings {
 mod tests {
     use super::*;
     #[test]
-    fn grid_fits_the_column() {
-        for (column, columns, width) in [
-            (280.0, 1, 280.0),
-            (565.0, 1, 565.0),
-            (566.0, 2, 280.0),
-            (851.0, 2, 422.0),
-            (852.0, 3, 280.0),
-            (920.0, 3, 302.0),
-            (1270.0, 3, 419.0),
-            (1457.0, 3, 481.0),
-            (1458.0, 4, 360.0),
-            (1500.0, 4, 370.0),
-            (1720.0, 4, 425.0),
-            (2023.0, 4, 501.0),
-            (2024.0, 5, 400.0),
-            (2200.0, 5, 435.0),
-            (3640.0, 8, 449.0),
-            (6000.0, 8, 744.0),
+    fn a_wider_window_adds_cards_and_never_stretches_them() {
+        for (window, columns) in [
+            (960.0, 2),
+            (1280.0, 3),
+            (1440.0, 3),
+            (1728.0, 4),
+            (1920.0, 4),
+            (2560.0, 6),
+            (3840.0, 10),
         ] {
+            let col = crate::theme::Column::at(window);
+            let grid = Grid::fit(col);
+            assert_eq!(
+                (grid.columns, grid.width),
+                (columns, CARD_WIDTH),
+                "{window}"
+            );
+            assert_eq!(grid.total_width(), col.width, "{window}");
+        }
+    }
+    #[test]
+    fn a_column_too_narrow_for_two_cards_is_split() {
+        for (width, columns, tile) in [(280.0, 1, 280.0), (565.0, 1, 565.0), (566.0, 2, 280.0)] {
             let grid = Grid::fit(crate::theme::Column {
                 left: 0.0,
-                width: column,
+                width,
                 gap: 6.0,
             });
-            assert_eq!((grid.columns, grid.width), (columns, width), "{column}");
+            assert_eq!((grid.columns, grid.width), (columns, tile), "{width}");
         }
     }
     #[test]

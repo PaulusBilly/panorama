@@ -2,12 +2,12 @@
 //! the perforation, then the stub with Watch and the synopsis as its fine print.
 use crate::theme::space;
 use crate::{
-    film_display::Quality,
-    source_lookup::SourceLookup,
+    ratings::Rating,
     theme::{DURATION_DELIBERATE, Theme, Typography, motion::EASE_OUT, typography},
     transition::bezier,
+    ui,
 };
-use gpui::{Animation, AnimationExt, AnyElement, Div, div, prelude::*, px};
+use gpui::{Animation, AnimationExt, Div, div, prelude::*, px};
 use panorama_core::addons::FilmDetails;
 
 /// Field label over each value, and the value: the caption and body roles, whose sizes the
@@ -16,16 +16,20 @@ const LABEL: typography::TypeStyle = typography::CAPTION;
 const VALUE: typography::TypeStyle = typography::BODY;
 /// One label line.
 const LABEL_HEIGHT: f32 = LABEL.size * LABEL.line_height;
-/// Space between a label and its value.
-const LABEL_GAP: f32 = space::px(space::XS);
 /// Space between the two rows of fields.
 const ROW_GAP: f32 = space::px(space::LG);
 /// Below the second row, down to the perforation.
 const BOTTOM: f32 = space::px(space::XL);
 /// Space between columns.
-const COLUMN_GAP: f32 = space::px(space::XXL);
-/// The narrowest the date column gets: both quality badges and the space between them.
-const QUALITY_WIDTH: f32 = 96.0;
+const COLUMN_GAP: f32 = space::px(space::LG);
+/// The date column: the widest date ("Aug 30, 2000" is 84).
+const DATE_WIDTH: f32 = 88.0;
+/// The runtime column: its label in capitals (52), wider than any runtime.
+const RUNTIME_WIDTH: f32 = 56.0;
+/// The ratings, under Date and Runtime together, in three equal columns of their own: each holds a
+/// star and a number (36) or "100%".
+const RATINGS_WIDTH: f32 = DATE_WIDTH + COLUMN_GAP + RUNTIME_WIDTH;
+const RATING_WIDTH: f32 = (RATINGS_WIDTH - 2.0 * COLUMN_GAP) / 3.0;
 
 /// One value line.
 const VALUE_HEIGHT: f32 = VALUE.size * VALUE.line_height;
@@ -43,58 +47,13 @@ fn directors(film: &FilmDetails) -> Vec<String> {
 
 /// Height of the first row: a label over as many lines as there are directors.
 fn first_row(film: &FilmDetails) -> f32 {
-    LABEL_HEIGHT + LABEL_GAP + directors(film).len().max(1) as f32 * VALUE_HEIGHT
+    LABEL_HEIGHT + directors(film).len().max(1) as f32 * VALUE_HEIGHT
 }
 
 /// Height of the fields block, from the artwork's bottom edge to the perforation. Known before
 /// text is laid out, as every value holds to its lines, so the perforation can be drawn with it.
 pub fn fields_height(film: &FilmDetails) -> f32 {
-    first_row(film) + ROW_GAP + LABEL_HEIGHT + LABEL_GAP + VALUE_HEIGHT + BOTTOM
-}
-
-/// What the source lookup has said about a film's best quality.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SourceQuality {
-    /// No lookup for this film: a show, whose sources belong to its episodes.
-    Unasked,
-    Checking,
-    Found(Quality),
-    /// The lookup finished without a playable source, or failed.
-    Missing,
-}
-
-impl SourceQuality {
-    /// The best resolution any playable source offers, and surround if any offers it.
-    pub fn of(lookup: Option<&SourceLookup>) -> Self {
-        lookup.map_or(Self::Unasked, |lookup| {
-            *lookup
-                .quality
-                .get_or_init(|| Self::from_groups(&lookup.groups, lookup.finished || lookup.failed))
-        })
-    }
-
-    /// What `groups` say so far; `settled` once the lookup has finished or failed.
-    fn from_groups(groups: &[panorama_core::addons::StreamGroup], settled: bool) -> Self {
-        let quality = crate::film_display::playable(groups)
-            .map(Quality::from_source)
-            .fold(None, |best: Option<Quality>, quality| {
-                let best = best.unwrap_or_default();
-                Some(Quality {
-                    video: match (best.video, quality.video) {
-                        (Some("4K"), _) | (_, Some("4K")) => Some("4K"),
-                        (Some(video), _) | (_, Some(video)) => Some(video),
-                        _ => None,
-                    },
-                    surround: best.surround || quality.surround,
-                })
-            });
-        match quality {
-            Some(quality) if quality.video.is_some() || quality.surround => Self::Found(quality),
-            // Nothing playable, or no source names its resolution.
-            _ if settled => Self::Missing,
-            _ => Self::Checking,
-        }
-    }
+    first_row(film) + ROW_GAP + LABEL_HEIGHT + VALUE_HEIGHT + BOTTOM
 }
 
 const MONTHS: [&str; 12] = [
@@ -153,25 +112,39 @@ fn text(value: Option<String>, theme: Theme) -> Div {
         .child(text)
 }
 
-/// One field: its label over a single-line value.
-fn field(label: &str, value: Div, theme: Theme) -> Div {
-    div()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(LABEL_GAP))
-        .child(
-            LABEL
-                .apply(div())
-                .text_color(theme.ink_muted)
-                .whitespace_nowrap()
-                .child(label.to_string()),
-        )
-        .child(value)
+/// The rating, labelled by the logo of whose it is.
+fn rating_field(rating: &Rating, theme: Theme) -> Div {
+    labelled(
+        div()
+            .h(px(LABEL_HEIGHT))
+            .flex()
+            .items_center()
+            .child(ui::rating::logo(rating)),
+        ui::rating::value(rating, theme),
+    )
 }
 
-/// The fields, in three columns of two rows.
-pub fn fields(film: &FilmDetails, quality: SourceQuality, instant: bool, theme: Theme) -> Div {
+fn label(text: gpui::SharedString, theme: Theme) -> Div {
+    LABEL
+        .apply(div())
+        .text_color(theme.ink_muted)
+        .whitespace_nowrap()
+        .child(text)
+}
+
+/// A label directly over its value, their line heights the only space between, so the pair reads
+/// as one against the gap to the next row.
+fn labelled(label: Div, value: Div) -> Div {
+    div().min_w_0().flex().flex_col().child(label).child(value)
+}
+
+/// One field under a label in capitals.
+fn field(name: &str, value: Div, theme: Theme) -> Div {
+    labelled(label(ui::ticket_label(name), theme), value)
+}
+
+/// The fields in two rows: director, date and runtime, then genre and up to three ratings.
+pub fn fields(film: &FilmDetails, ratings: &[Rating], instant: bool, theme: Theme) -> Div {
     let genre = (!film.genres.is_empty()).then(|| {
         film.genres
             .iter()
@@ -180,40 +153,24 @@ pub fn fields(film: &FilmDetails, quality: SourceQuality, instant: bool, theme: 
             .collect::<Vec<_>>()
             .join(", ")
     });
-    // Quality (a show's from its first episode) stays out of sight until the lookup finds one,
-    // then fades in whole unless `instant`.
-    let third: AnyElement = match quality {
-        SourceQuality::Found(quality) => {
-            let badges = field(
-                "Quality",
-                // The badges sit in the value's line box, so the row height never changes.
-                div()
-                    .h(px(VALUE_HEIGHT))
-                    .flex()
-                    .items_center()
-                    .gap(space::SM)
-                    .children(quality.badges()),
-                theme,
-            );
-            if instant {
-                badges.into_any_element()
-            } else {
-                badges
-                    .with_animation(
-                        gpui::SharedString::from(format!("ticket-quality-{}", film.id)),
-                        Animation::new(DURATION_DELIBERATE)
-                            .with_easing(|time| bezier(time, EASE_OUT)),
-                        |field, delta| field.opacity(delta),
-                    )
-                    .into_any_element()
-            }
+    // Ratings still being asked for stay out of sight, then fade in whole unless `instant`.
+    let ratings = ratings.iter().enumerate().map(|(index, rating)| {
+        let rating = rating_field(rating, theme).w(px(RATING_WIDTH)).flex_none();
+        if instant {
+            return rating.into_any_element();
         }
-        _ => div().into_any_element(),
-    };
-    // Columns run top to bottom, each as wide as its widest value, so the two rows align and the
-    // gaps between columns stay even. Only the director's column gives way to a long name.
-    let column = || div().flex().flex_col().gap(px(ROW_GAP));
-    // Every first-row field takes the directors' height, so the second row stays level.
+        rating
+            .with_animation(
+                gpui::SharedString::from(format!("ticket-rating-{index}-{}", film.id)),
+                Animation::new(DURATION_DELIBERATE).with_easing(|time| bezier(time, EASE_OUT)),
+                |field, delta| field.opacity(delta),
+            )
+            .into_any_element()
+    });
+    // Date, Runtime and the ratings have fixed widths and the director's column takes the rest, so
+    // every ticket's fields start at the same place whatever the film's names say.
+    let row = || div().flex().gap(px(COLUMN_GAP));
+    // The first row takes the directors' height, so the second stays level with the perforation.
     let first = first_row(film);
     let names = directors(film);
     let director = if names.is_empty() {
@@ -229,25 +186,35 @@ pub fn fields(film: &FilmDetails, quality: SourceQuality, instant: bool, theme: 
         // Nothing above the first row: the title's caption already pads the artwork's edge.
         .h(px(fields_height(film)))
         .flex()
-        .gap(px(COLUMN_GAP))
+        .flex_col()
+        .gap(px(ROW_GAP))
         .child(
-            column()
-                .min_w_0()
-                .child(field("Director", director, theme).h(px(first)))
-                .child(field("Genre", text(genre, theme).truncate(), theme)),
+            row()
+                .h(px(first))
+                .flex_none()
+                .child(field("Director", director, theme).flex_1())
+                .child(
+                    field("Date", text(released(film), theme), theme)
+                        .flex_none()
+                        .w(px(DATE_WIDTH)),
+                )
+                .child(
+                    field("Runtime", text(runtime(film), theme).truncate(), theme)
+                        .flex_none()
+                        .w(px(RUNTIME_WIDTH)),
+                ),
         )
         .child(
-            column()
-                .flex_none()
-                // Room for both badges, so late quality never pushes Runtime aside.
-                .min_w(px(QUALITY_WIDTH))
-                .child(field("Date", text(released(film), theme), theme).h(px(first)))
-                .child(third),
-        )
-        .child(
-            column()
-                .flex_none()
-                .child(field("Runtime", text(runtime(film), theme), theme).h(px(first))),
+            row()
+                .child(field("Genre", text(genre, theme).truncate(), theme).flex_1())
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(RATINGS_WIDTH))
+                        .flex()
+                        .gap(px(COLUMN_GAP))
+                        .children(ratings),
+                ),
         )
 }
 
@@ -321,41 +288,5 @@ mod tests {
         let four = with(&["A", "B", "C", "D"]);
         assert_eq!(directors(&four), ["A", "B +2"]);
         assert_eq!(fields_height(&four), fields_height(&two));
-    }
-
-    #[test]
-    fn quality_is_the_best_any_playable_source_offers() {
-        use panorama_core::addons::{StreamGroup, StreamSource, StreamState};
-        let source = |url: &str, name: &str| StreamSource {
-            stream: serde_json::from_value(serde_json::json!({ "url": url })).expect("stream"),
-            name: Some(name.into()),
-            title: None,
-            description: None,
-        };
-        let group = |sources| StreamGroup {
-            addon: serde_json::from_value("a#0".into()).expect("key"),
-            name: "A".into(),
-            state: StreamState::Ready(sources),
-        };
-        let groups = [group(vec![
-            source("https://a.test/1", "1080p DD5.1"),
-            source("https://a.test/2", "2160p"),
-        ])];
-        assert_eq!(
-            SourceQuality::from_groups(&groups, false),
-            SourceQuality::Found(Quality {
-                video: Some("4K"),
-                surround: true
-            })
-        );
-        assert_eq!(
-            SourceQuality::from_groups(&[], false),
-            SourceQuality::Checking
-        );
-        assert_eq!(
-            SourceQuality::from_groups(&[], true),
-            SourceQuality::Missing
-        );
-        assert_eq!(SourceQuality::of(None), SourceQuality::Unasked);
     }
 }
