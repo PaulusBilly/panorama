@@ -219,7 +219,7 @@ fn performance_text(choice: Choice, view: Option<&performance::View>) -> String 
     match choice {
         Choice::Automatic => match view.filter(|view| view.choice == choice) {
             Some(view) if view.decision.budget != view.decision.profile => format!(
-                "Using {}. Low memory reduced the video buffer to {} MiB.",
+                "Using {}. Low memory limited the video buffer to {} MiB.",
                 view.decision.profile.label(),
                 view.decision.video_buffer() >> 20
             ),
@@ -714,7 +714,7 @@ impl Controls<'_, '_> {
             "Resume after buffering",
             "Wait for this much video before resuming.",
             d.pause_wait,
-            &[1, 2, 3, 5, 10],
+            &[1, 2, 3, 5, 8, 10],
             |n| Action::Device(Device { pause_wait: n, ..d }),
         );
         page.child(row(

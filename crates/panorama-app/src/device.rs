@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Audio {
     #[default]
     Auto,
@@ -58,15 +58,62 @@ impl Audio {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+/// Seconds of video to wait for after a stall, unless chosen. Longer than one 2 MiB request at
+/// ordinary bitrates, so a link that only just keeps up doesn't stop again at once.
+pub const RESUME_SECONDS: u32 = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Stored")]
 pub struct Device {
     pub primary: Audio,
     pub secondary: Audio,
     pub quit_on_close: bool,
     pub vlc: bool,
     pub cache_seconds: u32,
+    #[serde(rename = "resume_seconds")]
     pub pause_wait: u32,
+}
+
+/// As saved. Until 0.4.3 the wait was `pause_wait`, always written, with 5 as its default.
+#[derive(Deserialize)]
+#[serde(default)]
+struct Stored {
+    primary: Audio,
+    secondary: Audio,
+    quit_on_close: bool,
+    vlc: bool,
+    cache_seconds: u32,
+    resume_seconds: Option<u32>,
+    pause_wait: Option<u32>,
+}
+impl Default for Stored {
+    fn default() -> Self {
+        let device = Device::default();
+        Self {
+            primary: device.primary,
+            secondary: device.secondary,
+            quit_on_close: device.quit_on_close,
+            vlc: device.vlc,
+            cache_seconds: device.cache_seconds,
+            resume_seconds: None,
+            pause_wait: None,
+        }
+    }
+}
+impl From<Stored> for Device {
+    fn from(stored: Stored) -> Self {
+        Self {
+            primary: stored.primary,
+            secondary: stored.secondary,
+            quit_on_close: stored.quit_on_close,
+            vlc: stored.vlc,
+            cache_seconds: stored.cache_seconds,
+            pause_wait: stored
+                .resume_seconds
+                .or(stored.pause_wait.filter(|wait| *wait != 5))
+                .unwrap_or(RESUME_SECONDS),
+        }
+    }
 }
 impl Default for Device {
     fn default() -> Self {
@@ -76,7 +123,7 @@ impl Default for Device {
             quit_on_close: true,
             vlc: false,
             cache_seconds: 60,
-            pause_wait: 5,
+            pause_wait: RESUME_SECONDS,
         }
     }
 }
@@ -119,17 +166,22 @@ impl Device {
         any
     }
 
+    /// Seconds of video to wait for after a stall.
+    pub fn resume_wait(self) -> f64 {
+        f64::from(self.pause_wait.clamp(1, 10))
+    }
+
+    /// And before the first picture, or after a seek.
+    pub fn start_wait(self) -> f64 {
+        self.resume_wait()
+            .min(crate::playback::opening::START_SECONDS)
+    }
+
     pub fn mpv(self) -> Vec<(String, String)> {
-        let mut options = vec![
-            (
-                "cache-secs".into(),
-                self.cache_seconds.clamp(15, 300).to_string(),
-            ),
-            (
-                "cache-pause-wait".into(),
-                self.pause_wait.clamp(1, 10).to_string(),
-            ),
-        ];
+        let mut options = vec![(
+            "cache-secs".into(),
+            self.cache_seconds.clamp(15, 300).to_string(),
+        )];
         if self.primary != Audio::Auto {
             let mut langs = self.primary.codes().to_owned();
             if self.secondary != Audio::Auto && self.secondary != self.primary {
@@ -172,6 +224,20 @@ mod tests {
         ] {
             assert!(!d.parse_config(bad));
         }
+    }
+    #[test]
+    fn a_saved_wait_survives_unless_it_was_the_old_default() {
+        let read = |text: &str| serde_json::from_str::<Device>(text).unwrap();
+        assert_eq!(read("{}"), Device::default());
+        assert_eq!(read(r#"{"pause_wait":5}"#).pause_wait, RESUME_SECONDS);
+        assert_eq!(read(r#"{"pause_wait":2,"vlc":true}"#).pause_wait, 2);
+        // Five chosen from now on is kept.
+        let five = Device {
+            pause_wait: 5,
+            ..Default::default()
+        };
+        assert_eq!(read(&serde_json::to_string(&five).unwrap()), five);
+        assert_eq!((five.start_wait(), five.resume_wait()), (1.5, 5.0));
     }
     #[test]
     fn audio_fallback_follows_primary_and_player_options_are_allowed() {

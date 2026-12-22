@@ -374,7 +374,9 @@ impl Session {
             resume_buffer_seconds: 5,
             cache: self.cache.stats(),
             held_bytes: state.held,
-            on_disk: state.size.is_some() && self.cache.on_disk(),
+            on_disk: self.transfer == HttpTransfer::Chunked
+                && state.size.is_some()
+                && self.cache.on_disk(),
             error: state.error.clone(),
             transfer: self.transfer,
             reconnecting: state.troubled > 0,

@@ -102,15 +102,18 @@ pub const FAST_RENDER_OPTIONS: &[(&str, &str)] = &[
     ("allow-delayed-peak-detect", "yes"),
 ];
 
-/// The finest drawing, for a GPU with memory of its own and power to spare: what Stremio and
-/// Nuvio use on such GPUs (mpv's old `gpu-hq`). Debanding smooths the steps in dark
-/// gradients that compressed streams carry.
+/// Finer drawing for a computer with power to spare. Debanding smooths the steps in dark
+/// gradients that compressed streams carry. Upscaling stays mpv's own `lanczos`, which is
+/// sharper than the `spline36` of its old `gpu-hq` profile.
 pub const FINE_RENDER_OPTIONS: &[(&str, &str)] = &[
-    ("scale", "spline36"),
     ("cscale", "spline36"),
     ("dscale", "mitchell"),
     ("deband", "yes"),
 ];
+
+/// Upscaling from mpv's `high-quality` profile, over `FINE_RENDER_OPTIONS`: the sharpest, and
+/// several times the work, so for a GPU with memory of its own.
+pub const SHARP_SCALE: (&str, &str) = ("scale", "ewa_lanczossharp");
 
 /// Options for a player that fetches a remote HTTP(S) source itself instead of reading
 /// the loopback proxy. mpv already resumes a dropped transfer from its byte offset; these

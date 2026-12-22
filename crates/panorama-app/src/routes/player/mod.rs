@@ -521,7 +521,10 @@ impl Player {
         if let Some(link) = link {
             let filling = !self.background
                 && !self.model.paused
-                && self.model.cache_seconds.is_some_and(|s| s < 20.);
+                && self
+                    .model
+                    .cache_seconds
+                    .is_some_and(|s| s + link.held_seconds < 20.);
             if let Some(estimate) = self
                 .health
                 .capacity(std::time::Instant::now(), link, filling)

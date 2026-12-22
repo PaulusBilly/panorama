@@ -52,9 +52,9 @@ impl HttpTransfer {
     }
 }
 
-/// Memory budget of the adaptive transfer. It reads just behind its single stream, so
-/// completed chunks are read back from the disk cache rather than held in memory.
-pub const ADAPTIVE_MEMORY_BYTES: u64 = 32 * 1_048_576;
+/// Memory budget of the cache. Completed chunks are read back from the disk, so this holds
+/// little more than the transfers under way.
+pub const MEMORY_BYTES: u64 = 32 * 1_048_576;
 
 /// Proxy cache, policy and timeout configuration.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,12 +77,9 @@ pub struct ProxyOptions {
     pub connections: usize,
 }
 impl ProxyOptions {
-    /// Selects the upstream request pattern with the memory budget it is tuned for.
+    /// Selects the upstream request pattern.
     pub fn with_transfer(mut self, transfer: HttpTransfer) -> Self {
         self.transfer = transfer;
-        if transfer == HttpTransfer::Adaptive {
-            self.cache.max_memory_bytes = self.cache.max_memory_bytes.min(ADAPTIVE_MEMORY_BYTES);
-        }
         self
     }
 }
@@ -91,7 +88,7 @@ impl Default for ProxyOptions {
         Self {
             cache: MediaCacheOptions {
                 directory: std::env::temp_dir().join("panorama-media-cache"),
-                max_memory_bytes: 96 * 1_048_576,
+                max_memory_bytes: MEMORY_BYTES,
                 max_disk_bytes: 2 * 1_073_741_824,
                 reserve_free_bytes: 1_073_741_824,
             },
@@ -126,7 +123,7 @@ pub struct MediaProxyStats {
     pub resume_buffer_seconds: u32,
     /// Media the proxy held ahead of the player at its last sample.
     pub held_bytes: u64,
-    /// A ranged source whose chunks reach the disk, so the player need hold little itself.
+    /// The proxy reads far ahead onto the disk, so the player need hold little itself.
     pub on_disk: bool,
     /// Shared cache budget accounting.
     pub cache: CacheStats,

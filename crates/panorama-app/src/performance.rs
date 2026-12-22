@@ -354,7 +354,7 @@ pub enum Hover {
 }
 
 impl Decision {
-    /// mpv's forward buffer limit.
+    /// The most mpv may buffer ahead in memory.
     pub fn video_buffer(self) -> u64 {
         MIB * match self.budget {
             Profile::Compatibility => 64,
@@ -365,7 +365,12 @@ impl Decision {
 
     /// Decoded pictures kept once they leave the screen.
     pub fn artwork(self) -> usize {
-        self.video_buffer() as usize
+        MIB as usize
+            * match self.budget {
+                Profile::Compatibility => 64,
+                Profile::Balanced => 128,
+                Profile::High => 256,
+            }
     }
 
     /// The same while the window has been out of sight for a while. Automatic gives most of it
@@ -602,6 +607,15 @@ impl Current {
     pub fn fine(&self) -> bool {
         let live = self.live();
         live.decision().profile == Profile::High && !live.light()
+    }
+
+    /// Whether it also upscales with the costliest filter: only on a GPU that reports memory
+    /// of its own, since High performance can be chosen anywhere.
+    pub fn sharp(&self) -> bool {
+        self.fine()
+            && (self.live().device.gpu.as_ref())
+                .and_then(|gpu| gpu.dedicated)
+                .is_some_and(|bytes| bytes >= GIB)
     }
 
     /// What to recommend, given the output the user chose.

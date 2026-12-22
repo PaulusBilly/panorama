@@ -649,9 +649,6 @@ fn light_rendering_and_a_smaller_buffer_are_accepted_and_playback_is_measured() 
         return;
     };
     player.load(video.to_str().unwrap()).unwrap();
-    player
-        .set_property("demuxer-max-bytes", "134217728")
-        .unwrap();
     let (mut renderer, mut fps, mut dropped) = (None, None, None);
     wait(&events, |event| {
         match event {
@@ -668,6 +665,45 @@ fn light_rendering_and_a_smaller_buffer_are_accepted_and_playback_is_measured() 
     assert_eq!(renderer.as_deref(), Some("null"));
     assert_eq!(fps, Some(30.0));
     assert!(dropped.is_some(), "mpv counts drops once video plays");
+}
+
+/// Two minutes of 30 fps video at about a megabit a second.
+fn long_video(directory: &std::path::Path) -> PathBuf {
+    let mut video = b"YUV4MPEG2 W64 H48 F30:1 Ip A1:1 C420jpeg\n".to_vec();
+    for frame in 0..3600_u32 {
+        video.extend_from_slice(b"FRAME\n");
+        video.extend(std::iter::repeat_n((frame % 255) as u8, 64 * 48 * 3 / 2));
+    }
+    let path = directory.join("long.y4m");
+    std::fs::write(&path, video).unwrap();
+    path
+}
+
+/// Playing files, the limits decide what mpv holds: a raise must reach it, not only be queued.
+#[test]
+fn a_raised_buffer_limit_makes_the_player_hold_more() {
+    let directory = tempfile::tempdir().unwrap();
+    let video = long_video(directory.path());
+    let Some((player, events)) = player(&[("demuxer-max-bytes", "2097152")]) else {
+        return;
+    };
+    player.load(video.to_str().unwrap()).unwrap();
+    let held = |events: &Receiver<PlayerEvent>, until: f64, enough: i64| {
+        let mut most = 0;
+        wait(events, |event| {
+            if let PlayerEvent::DemuxerCacheState(cache) = event {
+                most = most.max(cache.forward_bytes.unwrap_or(0));
+            }
+            most >= enough || matches!(event, PlayerEvent::TimePos(Some(time)) if *time > until)
+        });
+        most
+    };
+    let small = held(&events, 2.0, i64::MAX);
+    assert!((1_000_000..3_000_000).contains(&small), "{small}");
+    player.set_buffer_limits(8 << 20, 1 << 20).unwrap();
+    let large = held(&events, 8.0, 7_000_000);
+    assert!(large >= 7_000_000, "still {large}");
+    close(player);
 }
 
 /// What a renderer that can't start looks like from outside: the video track is listed and left
