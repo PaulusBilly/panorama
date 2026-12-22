@@ -250,7 +250,7 @@ pub struct TransferInput {
     pub playback_speed: f64,
     /// The player is waiting for data.
     pub buffering: bool,
-    /// Another window has focus.
+    /// The window is hidden.
     pub background: bool,
     /// The opening burst after an open or seek has not been fetched yet.
     pub bursting: bool,

@@ -165,7 +165,7 @@ impl SessionHandle {
     pub fn set_read_ahead(&self, sample: BufferingSample) {
         self.session.set_read_ahead(sample);
     }
-    /// Limit new range requests while another window has focus.
+    /// Limit new range requests while the window is hidden.
     pub fn set_background(&self, background: bool) {
         lock(&self.session.state).background = background;
         self.session.capacity.notify_waiters();

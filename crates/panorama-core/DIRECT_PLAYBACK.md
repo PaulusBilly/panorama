@@ -4,8 +4,8 @@ An HTTP source reaches libmpv one of three ways:
 
 - `proxy` (default): the loopback range proxy with its chunked transfer, one upstream
   request per 2 MiB chunk, reading far ahead on one connection. A second connection, then
-  more, is added only when the download measurably falls short of the film and the extra
-  connection raises it; a host that refuses or stalls resets it to one. When the player
+  more, is added only when the download measurably falls short of the film or the buffer
+  drains, and kept only if it raises the download; a host that refuses or stalls resets it to one. When the player
   jumps (reading a file's index at open, or a seek), a chunk already downloading finishes
   so its connection is reused, and the chunk the player now needs may take one connection
   beyond the cap; nothing in flight is reset to make room.
@@ -88,9 +88,8 @@ restores your saved *Adaptive buffering* preference. Efficiency manages its own 
 For one run, `PANORAMA_HTTP_TRANSPORT=adaptive` or `=proxy` overrides this choice. With
 `PANORAMA_HTTP_TRANSPORT=direct`, a source that falls back to the proxy uses the setting.
 
-`ProxyOptions::with_transfer(HttpTransfer::Adaptive)` also lowers the proxy's memory budget
-from 96 to 32 MiB (`ADAPTIVE_MEMORY_BYTES`): the transfer reads just behind its stream, so
-completed chunks are read back from the disk cache. Chunks, the disk cache, validators,
+Both transfers keep 32 MiB in memory (`MEMORY_BYTES`) and read completed chunks back from the
+disk cache. Chunks, the disk cache, validators,
 link refresh, rate-limit cooldowns and the 8 s stall watchdog are shared with the chunked
 transfer; only the requests differ (`media/proxy/adaptive.rs`, `media::policy::plan_transfer`).
 
@@ -248,7 +247,7 @@ The chunked proxy’s 0.5 s forward seek is consistent with a cached seek. Its l
 read-ahead can cover the target on a 40 s clip. Total bytes served include repeated
 ranges and do not prove which bytes were cached at seek time. The adaptive transfer keeps 10 to 12 s ahead, so its forward
 seek is cold: mpv runs short and waits `cache-pause-wait` for data arriving on three
-64 Mbps connections. That costs about 1.35 s at a 2 s wait and 2.2 s at the app's 5 s,
+64 Mbps connections. That costs about 1.35 s at a 2 s wait and 2.2 s at 5 s, the app's until 0.4.3 (now 1.5 s before a picture),
 still well under direct playback's 2.1 s and 4.2 s. A seek target of 700 ms on a cold
 seek would need more connections or a smaller wait; this run did not test either.
 
