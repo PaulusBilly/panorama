@@ -12,7 +12,7 @@ use panorama_core::addons::CatalogRef;
 
 impl Home {
     pub(crate) fn switcher_visible(&self, cx: &Context<Self>) -> bool {
-        offers_choice(self.state.read(cx).switcher_groups())
+        offers_choice(&self.state.read(cx).switcher_groups())
     }
 
     /// Space between the hero and the first card row.
@@ -41,7 +41,7 @@ impl Home {
     }
 
     pub(crate) fn open_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let groups = self.state.read(cx).switcher_groups().to_vec();
+        let groups = self.state.read(cx).switcher_groups();
         let flat = flatten(&groups);
         let current = self.current_catalog(&flat, cx);
         self.switcher.toggle();
@@ -67,7 +67,7 @@ impl Home {
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = view.theme;
-        let groups = self.state.read(cx).switcher_groups().to_vec();
+        let groups = self.state.read(cx).switcher_groups();
         let flat = flatten(&groups);
         let current = self.current_catalog(&flat, cx);
         let is_current =
@@ -207,7 +207,7 @@ impl Home {
                 cx.notify();
             }))
             .on_key_down(cx.listener(move |home, event: &KeyDownEvent, window, cx| {
-                let flat = flatten(home.state.read(cx).switcher_groups());
+                let flat = flatten(&home.state.read(cx).switcher_groups());
                 match event.keystroke.key.as_str() {
                     "escape" => home.close_switcher(window, cx),
                     "up" => home.switcher.active = step(flat.len(), home.switcher.active, -1),

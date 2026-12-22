@@ -79,8 +79,7 @@ impl Home {
             .catalog
             .as_ref()
             .map(|p| p.films.clone())
-            .unwrap_or_default()
-            .into();
+            .unwrap_or_default();
         if args.bench_scroll {
             films = fixture_benchmark().into();
         }
@@ -91,9 +90,10 @@ impl Home {
                     .catalog
                     .as_ref()
                     .map(|p| p.films.clone())
-                    .unwrap_or_default()
-                    .into();
-                home.grid.set_films(films, cx);
+                    .unwrap_or_default();
+                if !Arc::ptr_eq(&films, &home.grid.films) {
+                    home.grid.set_films(films, cx);
+                }
             }
             cx.notify();
         });

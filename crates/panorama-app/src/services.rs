@@ -336,7 +336,7 @@ pub(crate) const RATING_FRESH: std::time::Duration =
 #[derive(Clone)]
 pub struct CatalogPage {
     /// Film cards in source order.
-    pub films: Vec<FilmDetails>,
+    pub films: Arc<[FilmDetails]>,
     /// Actual source; fixture pages have no addon source.
     pub source: Option<CatalogRef>,
     /// Next raw source offset.
@@ -408,7 +408,7 @@ impl Services {
                 }
                 let _ = sender.unbounded_send(ResourceEvent::Fresh(CatalogPage {
                     skip: if fixture_next { 18 } else { 9 },
-                    films,
+                    films: films.into(),
                     source: catalogs.get(chosen).cloned(),
                     has_more: !fixture_next,
                 }));
@@ -430,13 +430,13 @@ impl Services {
             while let Some(event) = stream.next().await {
                 let event = match event {
                     ResourceEvent::CacheHit(page) => ResourceEvent::CacheHit(CatalogPage {
-                        films: page.items,
+                        films: page.items.into(),
                         source: Some(page.catalog),
                         skip: page.next_skip,
                         has_more: page.has_more,
                     }),
                     ResourceEvent::Fresh(page) => ResourceEvent::Fresh(CatalogPage {
-                        films: page.items,
+                        films: page.items.into(),
                         source: Some(page.catalog),
                         skip: page.next_skip,
                         has_more: page.has_more,
