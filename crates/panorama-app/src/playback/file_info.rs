@@ -33,6 +33,8 @@ pub async fn read(url: &str, mut hints: VideoFile) -> VideoFile {
 
 async fn hash(url: &str) -> Option<(u64, String)> {
     let client = reqwest::Client::builder()
+        .no_gzip()
+        .no_brotli()
         .no_proxy()
         .timeout(READ_TIMEOUT)
         .build()

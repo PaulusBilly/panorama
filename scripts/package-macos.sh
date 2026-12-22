@@ -10,7 +10,8 @@ commit=$(git -C "$repo" rev-parse --short HEAD)
 
 [ -f "$icon" ] || { echo "Missing icon: $icon" >&2; exit 1; }
 
-(cd "$repo" && cargo build -p panorama-app --release --locked)
+# Function names stay in the separate symbols; see scripts/stage-macos-symbols.sh.
+(cd "$repo" && CARGO_PROFILE_RELEASE_STRIP=symbols cargo build -p panorama-app --release --locked)
 
 app="$repo/target/package/Panorama.app"
 rm -rf "$app"

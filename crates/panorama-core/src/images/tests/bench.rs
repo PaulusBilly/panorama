@@ -9,7 +9,7 @@ use futures::StreamExt;
 
 use super::*;
 
-/// About what a 256 MiB cache of card artwork holds.
+/// About half of what a full cache of card artwork holds.
 const CACHED: usize = 1500;
 /// A screen of cards, and how many the app loads at once.
 const PAGE: usize = 12;

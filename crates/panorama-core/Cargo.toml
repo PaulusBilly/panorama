@@ -46,6 +46,7 @@ rcgen.workspace = true
 tokio-rustls.workspace = true
 tempfile.workspace = true
 proptest.workspace = true
+flate2.workspace = true
 axum.workspace = true
 tokio = { workspace = true, features = ["test-util", "io-util"] }
 

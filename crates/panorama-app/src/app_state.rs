@@ -58,7 +58,7 @@ pub struct AppState {
     /// Catalog the user picked this session; `None` follows the saved or first one.
     pub remembered: Option<CatalogRef>,
     /// Home switcher groups in account order.
-    catalog_groups: Vec<CatalogGroup>,
+    catalog_groups: Arc<[CatalogGroup]>,
     /// Newest `select_catalog` save, so superseded ones are skipped.
     saves: Arc<AtomicU64>,
     /// Sanitized catalog failure.
@@ -266,7 +266,7 @@ impl AppState {
             runtime_problem: None,
             catalog: None,
             remembered: None,
-            catalog_groups: vec![],
+            catalog_groups: Arc::default(),
             saves: Arc::new(AtomicU64::new(0)),
             catalog_error: None,
             loading: false,
@@ -479,11 +479,13 @@ impl AppState {
                             ResourceEvent::CacheHit(page) | ResourceEvent::Fresh(page) => {
                                 if more {
                                     if let Some(current) = &mut state.catalog {
-                                        for film in page.films {
-                                            if !current.films.iter().any(|f| f.id == film.id) {
-                                                current.films.push(film);
+                                        let mut films = current.films.to_vec();
+                                        for film in page.films.iter() {
+                                            if !films.iter().any(|f| f.id == film.id) {
+                                                films.push(film.clone());
                                             }
                                         }
+                                        current.films = films.into();
                                         current.skip = page.skip;
                                         current.has_more = page.has_more;
                                     }
@@ -523,7 +525,7 @@ impl AppState {
 
     fn refresh_groups(&mut self) {
         self.catalog_groups = match self.services.as_ref().map(|s| s.addons.as_ref()) {
-            None => vec![],
+            None => Arc::default(),
             Some(Some(client)) => {
                 let names: Vec<_> = self
                     .installed
@@ -551,18 +553,18 @@ impl AppState {
                 })
                 .collect()
             }
-            Some(None) => crate::addons_screen::fixture::groups(),
+            Some(None) => crate::addons_screen::fixture::groups().into(),
         };
         let flat = flatten(&self.catalog_groups);
         self.remembered = reconcile(self.remembered.take(), &flat);
     }
 
     /// Catalog groups for the Home switcher; empty unless signed in.
-    pub fn switcher_groups(&self) -> &[CatalogGroup] {
+    pub fn switcher_groups(&self) -> Arc<[CatalogGroup]> {
         if matches!(self.account, Account::SignedIn(_)) {
-            &self.catalog_groups
+            self.catalog_groups.clone()
         } else {
-            &[]
+            Arc::default()
         }
     }
 

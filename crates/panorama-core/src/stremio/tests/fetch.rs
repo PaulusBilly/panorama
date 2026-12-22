@@ -24,6 +24,26 @@ fn declared_and_streamed_oversized_bodies_are_rejected_before_json_parsing() {
 }
 
 #[test]
+fn compressed_answers_are_asked_for_and_capped_at_their_full_size() {
+    let api = MockApi::start();
+    let fixture = TestEnv::memory(Some(api.base.clone()));
+    fixture.runtime.block_on(async {
+        let fetch = |path: &str| {
+            PanoramaEnv::fetch::<_, Value>(
+                Request::get(format!("https://api.strem.io/api/{path}"))
+                    .body(())
+                    .unwrap(),
+            )
+        };
+        assert_eq!(fetch("compressed").await.unwrap()["asked"], true);
+        let oversized = fetch("compressed-oversized").await;
+        assert!(
+            matches!(oversized, Err(EnvError::Fetch(message)) if message == "response exceeds 8 MiB")
+        );
+    });
+}
+
+#[test]
 fn fetch_rejects_http_cross_origin_redirects_and_direct_loopback() {
     let api = MockApi::start();
     let target = MockApi::start();
