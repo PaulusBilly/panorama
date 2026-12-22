@@ -90,7 +90,7 @@ impl Player {
             // would show a ring, so release it first.
             let _ = weak.update(cx, |player, cx| {
                 if player.focus.chrome_focused(window) && !player.keyboard_active {
-                    window.blur(cx);
+                    player.release_focus(window, cx);
                 }
             });
             hide_until_moved(window, cx);

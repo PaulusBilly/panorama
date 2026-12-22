@@ -447,7 +447,7 @@ impl Render for Search {
             let services = self.state.read(cx).services.clone();
             let images = self.images.clone();
             self.grid.quiet = self.state.read(cx).quiet.clone();
-            self.grid.sync_quality(self.state.read(cx));
+            self.grid.sync_rating();
             section = section.child(
                 self.grid
                     .render_rows(

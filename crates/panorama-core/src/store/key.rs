@@ -97,6 +97,22 @@ impl Key {
         Ok(Self(format!("meta:tmdb3|{}", &meta["meta:".len()..])))
     }
 
+    /// Identifies a title's cached TMDB artwork, under `meta:` as [`Key::awards`] is. A film
+    /// and a show can share a `tmdb:` id, so the addon type is part of it.
+    pub fn tmdb_artwork(kind: &str, film_id: &str) -> Result<Self, StoreError> {
+        let Self(meta) = Self::meta(film_id)?;
+        let id = &meta["meta:".len()..];
+        Ok(Self(format!("meta:tmdbart|{kind}/{id}")))
+    }
+
+    /// Identifies a title's cached ratings, under `meta:` as [`Key::awards`] is. A film
+    /// and a show can share a `tmdb:` id, so the addon type is part of it.
+    pub fn ratings(kind: &str, film_id: &str) -> Result<Self, StoreError> {
+        let Self(meta) = Self::meta(film_id)?;
+        let id = &meta["meta:".len()..];
+        Ok(Self(format!("meta:ratings2|{kind}/{id}")))
+    }
+
     /// Identifies a series' cached TMDB episodes, under `meta:` so they age out with the cache.
     pub fn tmdb_episodes(film_id: &str) -> Result<Self, StoreError> {
         let Self(meta) = Self::meta(film_id)?;

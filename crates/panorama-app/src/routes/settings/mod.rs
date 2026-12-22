@@ -3,7 +3,7 @@ mod view;
 use crate::{
     device::{Audio, Device},
     performance::{self, Choice},
-    playback::{controls, output::Channels},
+    playback::{controls, output::Channels, source_prefs::SourcePrefs},
     routes::player::subtitles::Lang,
     settings_prefs::TorrentProfile,
 };
@@ -94,6 +94,7 @@ enum Action {
     Controls(controls::Controls),
     TorrentCache(u64),
     Profile(TorrentProfile),
+    Sources(SourcePrefs),
     Discord,
     /// Make `stremio://` and `magnet:` links open here, or give them back.
     OpenLinks,
@@ -353,7 +354,17 @@ impl Page {
             let _ = this.update(cx, |page, cx| {
                 page.saving = false;
                 if let Ok(Ok(next)) = saved {
+                    let sources = next.sources;
                     page.settings = next;
+                    // Film pages left open pick again by the new preferences.
+                    let _ = page.shell.update(cx, |shell, cx| {
+                        shell.state.update(cx, |state, cx| {
+                            if state.source_prefs != sources {
+                                state.source_prefs = sources;
+                                cx.notify();
+                            }
+                        })
+                    });
                 } else {
                     page.error = Some(
                         "Couldn’t save settings. Check the cache drive or choose another folder.",
@@ -470,6 +481,7 @@ impl Page {
                 .detach();
             }
             Action::Device(d) => self.save(cx, |s| s.device = d),
+            Action::Sources(sources) => self.save(cx, |s| s.sources = sources),
             Action::Profile(profile) => self.save(cx, |s| s.torrent_profile = profile),
             Action::TorrentCache(n) => self.save(cx, |s| s.torrent_cache_gib = n),
             Action::Controls(c) => {

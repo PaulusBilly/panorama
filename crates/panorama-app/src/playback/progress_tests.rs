@@ -100,6 +100,7 @@ async fn core_progress(
         credits: None,
         mubi: None,
         tmdb: None,
+        mdblist: None,
         trailers: None,
         clips: tokio::sync::OnceCell::new(),
     }))

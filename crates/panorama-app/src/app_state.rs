@@ -6,7 +6,7 @@ use crate::{
 use futures::{StreamExt, channel::mpsc};
 use gpui::{AppContext, Context, Task};
 use panorama_core::{
-    addons::{CatalogRef, FailureKind, Kind, ResourceEvent},
+    addons::{CatalogRef, FailureKind, Health, Kind, ResourceEvent},
     stremio::{CoreChange, CoreErrorKind, Descriptor},
 };
 use std::sync::{
@@ -71,7 +71,7 @@ pub struct AppState {
     pub images: gpui::Entity<crate::image_cache::ImageCache>,
     pub continue_watching: gpui::Entity<crate::continue_watching::ContinueWatching>,
     /// Last selected card, shown while Film metadata arrives.
-    pub film_preview: Option<panorama_core::addons::FilmDetails>,
+    pub film_preview: Option<FilmPreview>,
     /// A film whose page should host a watch party once it has a source: Home's Watch together.
     pub host_on_open: Option<String>,
     /// Whether each addon's server answered, from the last background check.
@@ -80,6 +80,8 @@ pub struct AppState {
     /// A stream addon failed the last check; the sidebar's Addons item says so.
     pub stream_trouble: bool,
     health: Option<Task<()>>,
+    /// How the user wants sources picked, as Settings last saved it.
+    pub source_prefs: crate::playback::source_prefs::SourcePrefs,
     /// The card a film page just shrank onto.
     pub quiet: Option<crate::zoom::Quiet>,
     pub capacity: Option<crate::playback::health::Capacity>,
@@ -124,6 +126,13 @@ pub struct AppState {
     device: Option<Task<()>>,
 }
 
+/// The card a film page opens from, standing in until its details load.
+pub struct FilmPreview {
+    pub film: panorama_core::addons::FilmDetails,
+    /// The card's artwork was on screen, so the page keeps it rather than change the picture.
+    pub shown: bool,
+}
+
 impl AppState {
     /// The account or its addons changed, so an earlier check no longer describes them. It
     /// is run again only if one already ran: servers are otherwise asked only from the Addons
@@ -166,24 +175,34 @@ impl AppState {
                 .filter(|addon| panorama_core::addons::offers_streams(std::slice::from_ref(addon)))
                 .filter_map(|addon| client.addon_key(addon).ok())
                 .collect::<Vec<_>>();
-            let job = services.runtime.spawn({
-                let addons = addons.clone();
-                async move { client.health(&addons).await }
-            });
-            let mut job = Job(job);
-            let result = (&mut job.0).await;
+            let (answers, mut answered) = futures::channel::mpsc::unbounded();
+            let checks = client.health(&addons);
+            let _job = Job(services.runtime.spawn(async move {
+                let _ = checks.map(Ok).forward(answers).await;
+            }));
+            while let Some((key, health)) = answered.next().await {
+                let current = state.update(cx, |state, cx| {
+                    // The addons changed while this ran; their own check is on its way.
+                    if state.installed != addons {
+                        return false;
+                    }
+                    state.addon_health.insert(key, health);
+                    state.stream_trouble = streaming.iter().any(|key| {
+                        state
+                            .addon_health
+                            .get(key)
+                            .is_some_and(|health| *health != Health::Reachable)
+                    });
+                    cx.notify();
+                    true
+                });
+                if !current.unwrap_or(false) {
+                    break;
+                }
+            }
             let _ = state.update(cx, |state, cx| {
                 state.health = None;
                 cx.notify();
-                let Ok(results) = result else { return };
-                // The addons changed while this ran; their own check is on its way.
-                if state.installed != addons {
-                    return;
-                }
-                state.stream_trouble = results.iter().any(|(key, health)| {
-                    *health != panorama_core::addons::Health::Reachable && streaming.contains(key)
-                });
-                state.addon_health = results.into_iter().collect();
             });
         }));
     }
@@ -213,6 +232,10 @@ impl AppState {
             addon_health: Default::default(),
             stream_trouble: false,
             health: None,
+            source_prefs: services
+                .as_ref()
+                .map(|services| services.settings().sources)
+                .unwrap_or_default(),
             quiet: None,
             capacity: None,
             source_lookups: Default::default(),

@@ -245,3 +245,34 @@ fn addon_headers_are_bounded() {
     // Headers never make an invalid destination valid.
     assert!(MediaSource::with_headers("ftp://media.invalid/film", [("referer", "x")]).is_err());
 }
+
+#[tokio::test]
+async fn an_addons_notice_clip_is_a_failure_and_a_file_hosts_clip_is_not() {
+    for (location, expected) in [
+        ("/static/downloading.mp4", Some(Notice::NotReady)),
+        ("/static/429.mp4", Some(Notice::Limited)),
+        ("/static/500.mp4", Some(Notice::ServerError)),
+        ("/static/download_failed.mp4", Some(Notice::Unavailable)),
+        ("/files/downloading.mp4", None),
+        ("http://cdn.invalid/static/film.mp4", None),
+    ] {
+        let source = MediaSource::new("http://addon.invalid/playback/private").unwrap();
+        let next = source.redirect(location).unwrap();
+        assert_eq!(source.notice(&next), expected, "{location}");
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (_, task) = record_one(listener, Some("/static/downloading.mp4".into()));
+    let source =
+        MediaSource::new(&format!("http://upstream.invalid:{}/play", address.port())).unwrap();
+    let request = FetchRequest {
+        method: Method::GET,
+        headers: HeaderMap::new(),
+    };
+    let result = HttpMediaFetch::for_test(address)
+        .unwrap()
+        .fetch(source, request)
+        .await;
+    task.abort();
+    assert_eq!(result.err(), Some(MediaError::Notice(Notice::NotReady)));
+}

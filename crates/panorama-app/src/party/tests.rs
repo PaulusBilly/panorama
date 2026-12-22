@@ -872,6 +872,29 @@ fn no_match_with_a_host_torrent_plays_the_torrent() {
 }
 
 #[test]
+fn a_guest_who_hides_torrents_is_asked_before_playing_the_hosts() {
+    let mut hidden = crate::playback::selection::Advice::default();
+    hidden.taste.sources.hide_torrents = true;
+    let release = hosts_release(Some(TorrentRef {
+        info_hash: HASH.into(),
+        file_idx: Some(2),
+    }));
+    let pick = hosts(release.clone());
+
+    let mut lacks = std::sync::Arc::new(vec![group("com.other#a", vec![link("Another film")])]);
+    assert_eq!(pick.settle(&mut lacks, None, &hidden), None);
+    assert!(
+        copies::is_hosts_file(&release, &lacks, at(1, 0).unwrap()),
+        "the host's copy is listed for the guest to choose"
+    );
+
+    let mut holds = std::sync::Arc::new(vec![group("com.other#a", vec![torrent(2, "Film")])]);
+    assert_eq!(pick.early(&holds, None, &hidden), None);
+    assert_eq!(pick.settle(&mut holds, None, &hidden), None);
+    assert_eq!(holds.len(), 1, "it is already listed");
+}
+
+#[test]
 fn a_new_release_of_the_same_video_is_a_source_switch() {
     let media = |video: &str, label: &str| panorama_core::party::PartyMedia {
         film_id: "tt1".into(),

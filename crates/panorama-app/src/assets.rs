@@ -28,6 +28,11 @@ impl AssetSource for Assets {
             "color-wheel.svg" => Some(include_bytes!("../assets/icons/color-wheel.svg")),
             "loader-2.svg" => Some(include_bytes!("../assets/icons/loader-2.svg")),
             "star-filled.svg" => Some(include_bytes!("../assets/icons/star-filled.svg")),
+            // The rating sources' logos, in their own colours: draw them with `img`, not `svg`.
+            "letterboxd.svg" => Some(include_bytes!("../assets/icons/letterboxd.svg")),
+            "tomato-fresh.svg" => Some(include_bytes!("../assets/icons/tomato-fresh.svg")),
+            "tomato-rotten.svg" => Some(include_bytes!("../assets/icons/tomato-rotten.svg")),
+            "imdb.svg" => Some(include_bytes!("../assets/icons/imdb.svg")),
             "clock-filled.svg" => Some(include_bytes!("../assets/icons/clock-filled.svg")),
             // Tabler Icons "award" (MIT), the mark for an award with no bundled logo.
             "award.svg" => Some(include_bytes!("../assets/icons/award.svg")),

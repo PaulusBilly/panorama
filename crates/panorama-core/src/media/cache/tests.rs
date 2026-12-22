@@ -119,6 +119,66 @@ async fn keeps_validated_bytes_in_bounded_memory_when_its_disk_write_fails() {
         }
     );
 }
+/// The playback scheduler asks these from async tasks while it holds the session's own lock.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_slow_disk_never_holds_up_the_bookkeeping() {
+    let (_dir, cache) = disk_cache(0).await;
+    cache.put("a", Bytes::from(vec![1; 4096])).await.unwrap();
+    let file = {
+        let mut state = lock(&cache.state);
+        assert!(state.trim(16384), "the chunk is only on disk now");
+        state.entries["a"].file.clone().unwrap()
+    };
+    fs::remove_file(&file).unwrap();
+    // Reading a pipe waits until someone writes to it, like a disk that takes its time.
+    let made = std::process::Command::new("mkfifo").arg(&file).status();
+    assert!(made.unwrap().success());
+    let reading = tokio::spawn({
+        let cache = cache.clone();
+        async move { cache.get("a").await }
+    });
+    let mut pipe =
+        tokio::task::spawn_blocking(move || fs::OpenOptions::new().write(true).open(file).unwrap())
+            .await
+            .unwrap();
+    let (answered, answer) = std::sync::mpsc::channel();
+    std::thread::spawn({
+        let cache = cache.clone();
+        move || {
+            assert!(cache.has("a"));
+            cache.pin("a");
+            cache.unpin("a");
+            let lease = cache.reserve("b", 4096).unwrap().unwrap();
+            cache.release("b", lease);
+            let _ = answered.send(());
+        }
+    });
+    let answered = answer.recv_timeout(std::time::Duration::from_secs(5));
+    std::io::Write::write_all(&mut pipe, &[2; 4096]).unwrap();
+    drop(pipe);
+    assert_eq!(reading.await.unwrap(), Some(Bytes::from(vec![2; 4096])));
+    assert!(answered.is_ok(), "the bookkeeping waited for the disk");
+}
+#[tokio::test]
+async fn a_session_removed_or_closed_leaves_no_file_behind() {
+    let (_dir, cache) = disk_cache(0).await;
+    let owned = lock(&cache.state).disk.as_ref().unwrap().path.clone();
+    let chunks = || fs::read_dir(&owned).unwrap().count() - 1;
+    cache.pin("one:a");
+    cache.put("one:a", Bytes::from(vec![1; 8])).await.unwrap();
+    cache.put("two:a", Bytes::from(vec![2; 8])).await.unwrap();
+    assert_eq!(chunks(), 2);
+    cache.remove_session("two:").await;
+    cache.remove_session("one:").await;
+    assert_eq!(chunks(), 1, "the pinned chunk is still being read");
+    assert!(cache.put("one:b", Bytes::from(vec![1; 8])).await.is_err());
+    cache.unpin("one:a");
+    assert_eq!(chunks(), 0);
+    assert_eq!(cache.stats().disk_bytes, 4096);
+    cache.close().await;
+    assert!(!owned.exists());
+}
 #[tokio::test]
 async fn preserves_the_free_space_reserve_without_losing_foreground_bytes() {
     let (_dir, cache) = disk_cache(super::super::range::MAX_SAFE_INTEGER).await;

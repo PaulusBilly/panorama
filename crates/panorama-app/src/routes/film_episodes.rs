@@ -327,11 +327,11 @@ impl Film {
         let theme = view.theme;
         let height = card_height(width);
         let unaired = unaired(episode, today);
-        let backdrop = self.metadata.as_ref().and_then(|m| m.background.as_ref());
+        let backdrop = self.stills().find(|(_, poster)| !poster);
         let image = episode
             .thumbnail
             .as_ref()
-            .or(backdrop)
+            .or(backdrop.map(|(url, _)| url))
             .filter(|_| near)
             .and_then(|url| self.fading(url, (width, height), view, window, cx));
         let resume = self.resume.as_ref().filter(|point| {

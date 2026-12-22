@@ -43,7 +43,7 @@ struct Entry {
 }
 struct State {
     options: MediaCacheOptions,
-    disk: Option<Disk>,
+    disk: Option<Arc<Disk>>,
     entries: HashMap<String, Entry>,
     order: VecDeque<String>,
     pins: HashMap<String, usize>,
@@ -83,17 +83,16 @@ impl State {
             .saturating_add(needed)
             <= self.options.max_memory_bytes
     }
-    fn remove(&mut self, key: &str) {
-        if let Some(entry) = self.entries.remove(key) {
-            if let Some(file) = entry.file {
-                let _ = fs::remove_file(file);
-                self.stats.disk_bytes -= entry.allocated;
-            }
-            if entry.data.is_some() {
-                self.stats.memory_bytes -= entry.bytes;
-            }
-            self.order.retain(|old| old != key);
+    /// Forgets an entry and returns its file, for the caller to delete once unlocked.
+    #[must_use]
+    fn remove(&mut self, key: &str) -> Option<PathBuf> {
+        let entry = self.entries.remove(key)?;
+        self.stats.disk_bytes -= entry.allocated;
+        if entry.data.is_some() {
+            self.stats.memory_bytes -= entry.bytes;
         }
+        self.order.retain(|old| old != key);
+        entry.file
     }
     fn release(&mut self, key: &str, lease: u64) {
         if self
@@ -124,71 +123,78 @@ impl State {
         self.stats.reserved_bytes += bytes;
         Ok(Some(self.next_lease))
     }
-    fn put(&mut self, key: &str, bytes: Bytes) -> Result<(), MediaError> {
-        let write_key = format!("write:{key}");
-        if self.closed
-            || self.reservations.contains_key(&write_key)
-            || !self.trim(bytes.len() as u64)
-        {
+    fn is_retired(&self, key: &str) -> bool {
+        self.retired.iter().any(|prefix| key.starts_with(prefix))
+    }
+    /// Checks that `key` may be written and marks the write as under way. `false` means the
+    /// entry is already here. The mark holds no memory: the bytes still belong to the download
+    /// that made them, and counting them twice would hold back other downloads meanwhile.
+    fn begin_write(&mut self, key: &str, length: u64) -> Result<bool, MediaError> {
+        if self.closed || !self.trim(length) {
             return Err(MediaError::Admission);
         }
-        let lease = self
-            .reserve(&write_key, bytes.len() as u64)?
-            .ok_or(MediaError::Admission)?;
-        let result = self.put_reserved(key, bytes);
-        self.release(&write_key, lease);
-        result
-    }
-    fn put_reserved(&mut self, key: &str, bytes: Bytes) -> Result<(), MediaError> {
         if self.entries.contains_key(key) {
-            return Ok(());
+            return Ok(false);
         }
-        if self.retired.iter().any(|prefix| key.starts_with(prefix)) {
+        if self.is_retired(key) {
+            return Err(MediaError::Closed);
+        }
+        self.reservations.insert(format!("write:{key}"), (0, 0));
+        Ok(true)
+    }
+    /// Evicts until `allocated` more bytes fit on disk. Returns whether they do, and the
+    /// evicted files.
+    fn make_room(&mut self, allocated: u64) -> (bool, Vec<PathBuf>) {
+        let mut files = vec![];
+        let keys: Vec<_> = self.order.iter().cloned().collect();
+        for key in keys {
+            if self.disk_fits(allocated) {
+                break;
+            }
+            if !self.pins.contains_key(&key) {
+                files.extend(self.remove(&key));
+            }
+        }
+        (self.disk_fits(allocated), files)
+    }
+    fn disk_fits(&self, allocated: u64) -> bool {
+        self.stats.disk_bytes.saturating_add(allocated) <= self.options.max_disk_bytes
+    }
+    /// Admits written bytes. A file it doesn't take stays in `file`, for the caller to delete.
+    fn finish_write(
+        &mut self,
+        key: &str,
+        bytes: Bytes,
+        file: &mut Option<(PathBuf, u64)>,
+    ) -> Result<(), MediaError> {
+        self.reservations.remove(&format!("write:{key}"));
+        let retired = self.is_retired(key);
+        self.forget_retired();
+        if self.closed || retired {
             return Err(MediaError::Closed);
         }
         let length = bytes.len() as u64;
-        let mut entry = Entry {
-            bytes: length,
-            data: None,
-            file: None,
-            allocated: 0,
-        };
-        if let Some(allocated) = self
-            .disk
-            .as_ref()
-            .and_then(|disk| disk.allocation(length, self.options.reserve_free_bytes))
-        {
-            let keys: Vec<_> = self.order.iter().cloned().collect();
-            for old in keys {
-                if self.stats.disk_bytes.saturating_add(allocated) <= self.options.max_disk_bytes {
-                    break;
-                }
-                if !self.pins.contains_key(&old) {
-                    self.remove(&old);
-                }
-            }
-            if self.stats.disk_bytes.saturating_add(allocated) <= self.options.max_disk_bytes
-                && let Some(disk) = &self.disk
-                && let Ok((file, actual)) = disk.write(key, &bytes, allocated)
-            {
-                if self.stats.disk_bytes.saturating_add(actual) <= self.options.max_disk_bytes {
-                    self.stats.disk_bytes += actual;
-                    entry.allocated = actual;
-                    entry.file = Some(file);
-                } else {
-                    let _ = fs::remove_file(file);
-                }
-            }
-        }
-        // TS counts the write reservation again while deciding memory residency.
-        if self.trim(length) {
-            entry.data = Some(bytes);
-            self.stats.memory_bytes += length;
-        }
-        if entry.data.is_none() && entry.file.is_none() {
+        // The bytes are kept in memory only while there's room for them twice, as in TS.
+        let data = self.trim(length.saturating_mul(2)).then_some(bytes);
+        let stored = file.take_if(|(_, allocated)| self.disk_fits(*allocated));
+        if data.is_none() && stored.is_none() {
             return Err(MediaError::Admission);
         }
-        self.entries.insert(key.to_owned(), entry);
+        if data.is_some() {
+            self.stats.memory_bytes += length;
+        }
+        let (file, allocated) = stored.unzip();
+        let allocated = allocated.unwrap_or(0);
+        self.stats.disk_bytes += allocated;
+        self.entries.insert(
+            key.to_owned(),
+            Entry {
+                data,
+                file,
+                bytes: length,
+                allocated,
+            },
+        );
         self.order.push_back(key.to_owned());
         Ok(())
     }
@@ -205,7 +211,9 @@ impl State {
                 })
         });
     }
-    fn close(&mut self) {
+    /// Returns the owner directory, which goes once nothing is using it any more.
+    #[must_use]
+    fn close(&mut self) -> Option<Arc<Disk>> {
         self.closed = true;
         self.entries.clear();
         self.order.clear();
@@ -213,14 +221,19 @@ impl State {
         self.retired.clear();
         self.reservations.clear();
         self.stats = CacheStats::default();
-        self.disk.take();
+        self.disk.take()
     }
 }
 
 /// Serialized cache; disk operations run on Tokio's blocking pool.
+///
+/// `state` is never held while the disk is used: playback checks it from async tasks, often
+/// under its own locks, so a slow disk would hold up the whole session.
 #[derive(Clone)]
 pub struct MediaCache {
     state: Arc<Mutex<State>>,
+    /// Runs reads and writes of chunk files one at a time. Taken before `state`.
+    io: Arc<Mutex<()>>,
 }
 
 impl MediaCache {
@@ -230,7 +243,7 @@ impl MediaCache {
             return Err(MediaError::MemoryBudget);
         }
         tokio::task::spawn_blocking(move || {
-            let disk = Disk::open(&options.directory).ok();
+            let disk = Disk::open(&options.directory).ok().map(Arc::new);
             let disk_bytes = if disk.is_some() { 4096 } else { 0 };
             Self {
                 state: Arc::new(Mutex::new(State {
@@ -248,6 +261,7 @@ impl MediaCache {
                     },
                     closed: false,
                 })),
+                io: Default::default(),
             }
         })
         .await
@@ -260,43 +274,67 @@ impl MediaCache {
     }
     /// Reads and touches a completed entry. Disk reads require available memory.
     pub async fn get(&self, key: &str) -> Option<Bytes> {
-        let state = self.state.clone();
+        let cache = self.clone();
         let key = key.to_owned();
-        tokio::task::spawn_blocking(move || {
-            let mut state = lock(&state);
-            if state.closed {
-                return None;
-            }
-            let entry = state.entries.get(&key)?;
+        tokio::task::spawn_blocking(move || cache.read(&key))
+            .await
+            .ok()
+            .flatten()
+    }
+    fn read(&self, key: &str) -> Option<Bytes> {
+        let _io = lock(&self.io);
+        let (file, length) = {
+            let mut state = lock(&self.state);
+            let entry = state.entries.get(key)?;
             let (data, file, length) = (entry.data.clone(), entry.file.clone(), entry.bytes);
-            state.order.retain(|old| old != &key);
-            state.order.push_back(key.clone());
+            state.order.retain(|old| old != key);
+            state.order.push_back(key.to_owned());
             if data.is_some() {
                 return data;
             }
-            let file = file?;
-            if !state.reservations.contains_key(&key) && !state.trim(length) {
+            if !state.reservations.contains_key(key) && !state.trim(length) {
                 return None;
             }
-            match fs::read(file) {
-                Ok(bytes) if bytes.len() as u64 == length => Some(Bytes::from(bytes)),
-                _ => {
-                    state.remove(&key);
-                    None
-                }
+            (file?, length)
+        };
+        match fs::read(file) {
+            Ok(bytes) if bytes.len() as u64 == length => Some(Bytes::from(bytes)),
+            _ => {
+                let file = lock(&self.state).remove(key);
+                delete(file);
+                None
             }
-        })
-        .await
-        .ok()
-        .flatten()
+        }
     }
     /// Admits a completed chunk, respecting pins, write reservations and disk budget.
     pub async fn put(&self, key: &str, bytes: Bytes) -> Result<(), MediaError> {
-        let state = self.state.clone();
+        let cache = self.clone();
         let key = key.to_owned();
-        tokio::task::spawn_blocking(move || lock(&state).put(&key, bytes))
+        tokio::task::spawn_blocking(move || cache.write(&key, bytes))
             .await
             .map_err(|_| MediaError::Transport)?
+    }
+    fn write(&self, key: &str, bytes: Bytes) -> Result<(), MediaError> {
+        let _io = lock(&self.io);
+        let (disk, reserve) = {
+            let mut state = lock(&self.state);
+            if !state.begin_write(key, bytes.len() as u64)? {
+                return Ok(());
+            }
+            (state.disk.clone(), state.options.reserve_free_bytes)
+        };
+        let mut file = disk.and_then(|disk| {
+            let allocated = disk.allocation(bytes.len() as u64, reserve)?;
+            let (fits, evicted) = lock(&self.state).make_room(allocated);
+            delete(evicted);
+            if !fits {
+                return None;
+            }
+            disk.write(key, &bytes, allocated).ok()
+        });
+        let result = lock(&self.state).finish_write(key, bytes, &mut file);
+        delete(file.map(|(file, _)| file));
+        result
     }
     /// Adds one reader reference, including before an entry exists.
     pub fn pin(&self, key: &str) {
@@ -312,9 +350,11 @@ impl MediaCache {
             return;
         }
         state.pins.remove(key);
-        if state.retired.iter().any(|prefix| key.starts_with(prefix)) {
-            state.remove(key);
+        if state.is_retired(key) {
+            let file = state.remove(key);
             state.forget_retired();
+            drop(state);
+            delete(file);
         }
     }
     /// Reserves memory for one owner; None indicates temporary cache pressure.
@@ -338,10 +378,10 @@ impl MediaCache {
                 .filter(|key| key.starts_with(&prefix) && !state.pins.contains_key(*key))
                 .cloned()
                 .collect();
-            for key in keys {
-                state.remove(&key);
-            }
+            let files: Vec<_> = keys.iter().filter_map(|key| state.remove(key)).collect();
             state.forget_retired();
+            drop(state);
+            delete(files);
         })
         .await;
     }
@@ -351,17 +391,28 @@ impl MediaCache {
     }
     /// Removes only this cache's owner directory after queued operations finish.
     pub async fn close(&self) {
-        let state = self.state.clone();
-        let _ = tokio::task::spawn_blocking(move || lock(&state).close()).await;
+        let cache = self.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let _io = lock(&cache.io);
+            cache.close_now();
+        })
+        .await;
     }
     pub(crate) fn close_now(&self) {
-        lock(&self.state).close();
+        let disk = lock(&self.state).close();
+        drop(disk);
     }
 }
 
 impl Drop for State {
     fn drop(&mut self) {
-        self.close();
+        drop(self.close());
+    }
+}
+
+fn delete(files: impl IntoIterator<Item = PathBuf>) {
+    for file in files {
+        let _ = fs::remove_file(file);
     }
 }
 

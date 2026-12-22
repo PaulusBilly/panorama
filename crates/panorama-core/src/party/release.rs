@@ -69,12 +69,22 @@ impl PartyRelease {
 /// The member's own copy of exactly the host's file, as `(group, stream)`. Anything less
 /// certain is the member's to pick.
 pub fn find_exact(release: &PartyRelease, groups: &[StreamGroup]) -> Option<(usize, usize)> {
+    exact(release, groups)
+        .next()
+        .map(|(group, stream, _)| (group, stream))
+}
+
+/// Every stream in `groups` that is the host's own file, with where it stands.
+pub fn exact<'a>(
+    release: &PartyRelease,
+    groups: &'a [StreamGroup],
+) -> impl Iterator<Item = (usize, usize, &'a StreamSource)> {
     let host = ReleaseMetadata::from(release);
     ready(groups)
-        .find(|(.., group, source)| {
+        .filter(move |(.., group, source)| {
             ReleaseMetadata::of(group, source).against(&host) == Compatibility::Exact
         })
-        .map(|(group, stream, ..)| (group, stream))
+        .map(|(group, stream, _, source)| (group, stream, source))
 }
 
 type Candidate<'a> = (usize, usize, &'a StreamGroup, &'a StreamSource);

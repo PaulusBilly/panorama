@@ -1,4 +1,5 @@
 use super::*;
+use crate::playback::source_prefs::{Order, SourcePrefs};
 use crate::playback::subtitle_render::{Appearance, bottom_inset};
 use crate::theme::space;
 use crate::ui;
@@ -165,6 +166,7 @@ impl Controls<'_, '_> {
             "Infinite leaves 1 GiB free on the drive. Changes apply to the next video. Existing files stay in place. If the drive is disconnected, Panorama uses app storage."
         );
         div()
+            .child(self.sources(s.sources))
             .child(section("Downloads"))
             .child(row(
                 view,
@@ -186,6 +188,70 @@ impl Controls<'_, '_> {
             .child(note)
             .child(section("Watch party"))
             .child(self.torbox(torbox))
+    }
+
+    /// Which source Play starts with, and which ones it leaves out.
+    fn sources(&mut self, prefs: SourcePrefs) -> Div {
+        let view = self.view;
+        let order = self.picker(
+            "Play first",
+            "Continue keeps the source you last watched.",
+            prefs.order.label(),
+            Order::ALL.map(|order| {
+                let next = SourcePrefs { order, ..prefs };
+                (order.label().to_string(), Action::Sources(next))
+            }),
+        );
+        let size = |gb| {
+            if gb == 0 {
+                "Any size".to_string()
+            } else {
+                format!("{gb} GB")
+            }
+        };
+        let largest = self.picker(
+            "Largest file",
+            "Sources that don’t list a size still show.",
+            &size(prefs.max_gb),
+            [2, 5, 10, 20, 40, 80, 0].map(|max_gb| {
+                let next = SourcePrefs { max_gb, ..prefs };
+                (size(max_gb), Action::Sources(next))
+            }),
+        );
+        let unready = self.switch(
+            "hide-unready",
+            "Hide sources that aren’t ready",
+            prefs.hide_unready,
+            Action::Sources(SourcePrefs {
+                hide_unready: !prefs.hide_unready,
+                ..prefs
+            }),
+        );
+        let torrents = self.switch(
+            "hide-torrents",
+            "Hide torrents",
+            prefs.hide_torrents,
+            Action::Sources(SourcePrefs {
+                hide_torrents: !prefs.hide_torrents,
+                ..prefs
+            }),
+        );
+        div()
+            .child(section("Sources"))
+            .child(order)
+            .child(largest)
+            .child(row(
+                view,
+                "Hide sources that aren’t ready",
+                "Your provider still has to download these before they can play.",
+                unready,
+            ))
+            .child(row(
+                view,
+                "Hide torrents",
+                "People sharing a torrent can see your IP address.",
+                torrents,
+            ))
     }
 
     /// A friend's own TorBox, for a party film none of their addons lists.

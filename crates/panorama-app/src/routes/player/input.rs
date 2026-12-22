@@ -324,7 +324,7 @@ impl Player {
         } else if self.focus.button_focused(window) {
             if clicked {
                 // Let go of it, or the next Space would press it again.
-                window.blur(cx);
+                self.release_focus(window, cx);
                 FocusZone::Nothing
             } else {
                 FocusZone::Button

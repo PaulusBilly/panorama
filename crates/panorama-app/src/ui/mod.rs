@@ -9,12 +9,13 @@ pub mod field;
 pub mod film_title;
 pub mod menu;
 pub mod progress;
+pub mod rating;
 pub mod section_header;
 pub mod segmented;
 pub mod setting_row;
 pub mod status;
 pub mod switch;
 
-pub use film_title::film_title;
+pub use film_title::{film_credit, film_title, ticket_label};
 pub use setting_row::SettingRow;
 pub use switch::switch;

@@ -52,7 +52,20 @@ pub const HEADING: TypeStyle = TypeStyle {
     weight: 500.0,
     line_height: 1.3,
 };
-/// Page titles and film titles on cards.
+/// A card's director, country and year, under its title. Always in capitals, which is what lets
+/// it sit below the 14 floor for text over artwork.
+pub const CARD_CREDITS: TypeStyle = TypeStyle {
+    size: 12.0,
+    weight: 400.0,
+    line_height: 1.2,
+};
+/// Film titles on cards.
+pub const CARD_TITLE: TypeStyle = TypeStyle {
+    size: 22.0,
+    weight: 500.0,
+    line_height: 1.1,
+};
+/// Page titles.
 pub const TITLE: TypeStyle = TypeStyle {
     size: 24.0,
     weight: 500.0,
@@ -111,7 +124,15 @@ pub trait Typography: Styled + Sized {
     fn heading(self) -> Self {
         HEADING.apply(self)
     }
-    /// Page titles and film titles on cards.
+    /// A card's director, country and year.
+    fn card_credits(self) -> Self {
+        CARD_CREDITS.apply(self)
+    }
+    /// Film titles on cards.
+    fn card_title(self) -> Self {
+        CARD_TITLE.apply(self)
+    }
+    /// Page titles.
     fn title(self) -> Self {
         TITLE.apply(self)
     }

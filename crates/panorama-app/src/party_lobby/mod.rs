@@ -1,6 +1,6 @@
 //! The watch party lobby: who is in, what plays, and the host's Start, shown over the app
 //! before the party's film opens.
-mod source_rows;
+pub(crate) mod source_rows;
 mod view;
 
 use crate::{

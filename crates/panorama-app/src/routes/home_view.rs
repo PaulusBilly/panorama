@@ -163,7 +163,7 @@ impl Home {
         let services = self.state.read(cx).services.clone();
         let images = self.images.clone();
         let switcher = self.switcher_visible(cx);
-        self.grid.sync_quality(self.state.read(cx));
+        self.grid.sync_rating();
         self.grid
             .render_rows(
                 offset,

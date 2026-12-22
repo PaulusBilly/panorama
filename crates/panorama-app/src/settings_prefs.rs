@@ -34,6 +34,7 @@ pub struct Settings {
     pub cache_gib: u64,
     pub torrent_cache_gib: u64,
     pub torrent_profile: TorrentProfile,
+    pub sources: crate::playback::source_prefs::SourcePrefs,
 }
 
 impl Default for Settings {
@@ -49,6 +50,7 @@ impl Default for Settings {
             cache_gib: options.cache.max_disk_bytes / GIB,
             torrent_cache_gib: TorrentOptions::default().max_cache_bytes / GIB,
             torrent_profile: TorrentProfile::Default,
+            sources: Default::default(),
         }
     }
 }

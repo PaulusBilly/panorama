@@ -10,9 +10,14 @@
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["InviteRegistry"] }],
   // TMDB lookups per client network, before the edge cache: a grid of shows asks a few dozen.
-  "ratelimits": [{ "name": "TMDB_LIMIT", "namespace_id": "1001", "simple": { "limit": 300, "period": 60 } }],
+  // Ratings are asked for twenty titles at a time, from a much smaller daily allowance.
+  "ratelimits": [
+    { "name": "TMDB_LIMIT", "namespace_id": "1001", "simple": { "limit": 300, "period": 60 } },
+    { "name": "RATINGS_LIMIT", "namespace_id": "1002", "simple": { "limit": 60, "period": 60 } }
+  ],
   // Set with `npx wrangler secret put TMDB_KEY`: a TMDB v3 key or v4 read token.
-  "secrets": { "required": ["TMDB_KEY"] },
+  // `MDBLIST_KEY` is set the same way: an MDBList API key.
+  "secrets": { "required": ["TMDB_KEY", "MDBLIST_KEY"] },
   // No request logging: the Worker must never record IPs, tickets or codes.
   "observability": { "enabled": false }
 }

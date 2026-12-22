@@ -304,6 +304,7 @@ async fn only_a_session_that_has_played_outlasts_transient_failures() {
         Timeout,
         ResolverFailed,
         ResolveLimit,
+        Status(400),
         Status(401),
         Status(403),
         Status(404),
@@ -314,7 +315,6 @@ async fn only_a_session_that_has_played_outlasts_transient_failures() {
     let terminal = [
         Closed,
         Admission,
-        Status(400),
         Status(416),
         Representation("Media identity changed"),
         InvalidDestination,

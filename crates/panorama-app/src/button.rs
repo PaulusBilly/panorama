@@ -46,6 +46,7 @@ pub enum Icon {
     Close,
     Users,
     Copy,
+    List,
 }
 impl Icon {
     pub fn path(self) -> &'static str {
@@ -66,6 +67,7 @@ impl Icon {
             Self::Close => "x.svg",
             Self::Users => "users.svg",
             Self::Copy => "copy.svg",
+            Self::List => "list-details.svg",
         }
     }
 }

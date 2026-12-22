@@ -1,22 +1,5 @@
 use super::*;
-
-/// The card's artwork comes first so the banner never changes under the page, whatever the
-/// details bring. Backdrops outrank posters, and the flag marks a poster.
-fn banners<'a>(
-    card: Option<&'a FilmDetails>,
-    details: Option<&'a FilmDetails>,
-) -> impl Iterator<Item = (&'a url::Url, bool)> {
-    let backdrop = |film: Option<&'a FilmDetails>| film?.background.as_ref();
-    let poster = |film: Option<&'a FilmDetails>| film?.poster.as_ref();
-    [
-        (backdrop(card), false),
-        (backdrop(details), false),
-        (poster(card), true),
-        (poster(details), true),
-    ]
-    .into_iter()
-    .filter_map(|(url, poster)| Some((url?, poster)))
-}
+use crate::artwork::{self, Lookup};
 
 impl Film {
     pub(super) fn image(
@@ -43,14 +26,30 @@ impl Film {
         });
         (image, false)
     }
+    /// The card's artwork comes before the details', so the banner never changes under the page,
+    /// whatever the details bring.
+    pub(super) fn stills(&self) -> impl Iterator<Item = (&url::Url, bool)> {
+        artwork::stills(
+            self.art.as_ref().and_then(|art| art.as_deref()),
+            [self.card.as_ref(), self.metadata.as_ref()],
+        )
+    }
     /// The backdrop (or poster fallback), and whether it is the poster.
     pub(super) fn artwork(
-        &self,
+        &mut self,
         view: ViewSettings,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> (Option<CachedImage>, bool) {
-        for (url, poster) in banners(self.card.as_ref(), self.metadata.as_ref()) {
+        if self.art.is_none() {
+            let services = self.state.read(cx).services.clone();
+            let film = (self.kind, self.id.as_str());
+            match artwork::lookup(film, view.active, services.as_ref(), cx) {
+                Lookup::Pending => return (None, false),
+                Lookup::Settled(art) => self.art = Some(art),
+            }
+        }
+        for (url, poster) in self.stills() {
             let (image, failed) = self.image(url, (view.width, view.height), view, window, cx);
             if !failed {
                 return (image, poster);
@@ -93,7 +92,7 @@ mod tests {
         details.background = Some(url("details"));
         details.poster = Some(url("details-poster"));
         fn order(card: Option<&FilmDetails>, details: Option<&FilmDetails>) -> Vec<(String, bool)> {
-            banners(card, details)
+            artwork::stills(None, [card, details])
                 .map(|(url, poster)| (url.path().to_owned(), poster))
                 .collect()
         }
@@ -112,5 +111,14 @@ mod tests {
             order(Some(&card), Some(&details))[0],
             ("/card-poster".into(), true)
         );
+        let tmdb = panorama_core::tmdb::Artwork {
+            backdrop: None,
+            poster: Some(url("tmdb-poster")),
+        };
+        card.background = Some(url("card"));
+        let order: Vec<_> = artwork::stills(Some(&tmdb), [Some(&card)])
+            .map(|(url, _)| url.path())
+            .collect();
+        assert_eq!(order, ["/card", "/tmdb-poster", "/card-poster"]);
     }
 }

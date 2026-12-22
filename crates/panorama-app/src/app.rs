@@ -54,6 +54,8 @@ pub struct AppShell {
     pub(crate) sidebar: Sidebar,
     login: Option<Entity<LoginDialog>>,
     lobby: Option<Entity<crate::party_lobby::PartyLobby>>,
+    /// The film page's Sources sheet.
+    pub(crate) sources: Option<Entity<crate::source_sheet::SourceSheet>>,
     /// A question the party needs answered, over everything else.
     pub(crate) prompt: Option<Entity<crate::party_prompt::PartyPrompt>>,
     pub(crate) update_dialog: Option<Entity<crate::update_dialog::UpdateDialog>>,
@@ -154,6 +156,7 @@ impl AppShell {
             sidebar: Sidebar::new(cx),
             login: None,
             lobby: None,
+            sources: None,
             prompt: None,
             update_dialog: None,
             pending_invite: None,
@@ -229,6 +232,12 @@ impl AppShell {
                     };
                     let _ = services.error_reporting.set(None, allowed);
                 }
+            });
+        }
+        if args.source_filters && args.fixtures {
+            shell.state.update(cx, |state, _| {
+                state.source_prefs.max_gb = 10;
+                state.source_prefs.hide_torrents = true;
             });
         }
         if args.test_playback {

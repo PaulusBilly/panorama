@@ -31,7 +31,7 @@ pub use protocol::{
     PlaybackState, Problem, ProtocolError, TrackChoice, TrackKey, Up, WireLink, decode_down,
     decode_up, encode, is_hidden_char, link_of,
 };
-pub use release::{PartyRelease, TorrentRef, find_exact};
+pub use release::{PartyRelease, TorrentRef, exact, find_exact};
 pub use share::{Hidden, HostLink, MAX_LINK, SharedLink, sendable};
 pub use sound::{SOUND_BANDS, SoundBatch, SoundFrame, SoundPrint};
 

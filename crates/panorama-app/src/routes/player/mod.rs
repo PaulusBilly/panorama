@@ -186,6 +186,21 @@ fn current_selection(state: &AppState, id: &str, args: &Args) -> Option<Playback
 }
 
 impl Player {
+    /// Let go of a focused control by handing focus back to the shell. A bare blur leaves the
+    /// window with nothing focused, and then the shell's key handler, which runs the player's
+    /// shortcuts, never sees a key. Deferred: the shell is mid-update when it hands the player a
+    /// key, and reading it then panics.
+    pub(super) fn release_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let shell = self.shell.clone();
+        window.defer(cx, move |window, cx| match shell.upgrade() {
+            Some(shell) => {
+                let focus = shell.read(cx).focus.clone();
+                window.focus(&focus, cx);
+            }
+            None => window.blur(cx),
+        });
+    }
+
     pub fn new(
         id: String,
         entry: u64,

@@ -83,6 +83,8 @@ pub struct Services {
     pub mubi: Option<panorama_core::mubi::MubiClient>,
     /// TMDB titles, used once the user saves their own key; absent in fixture mode.
     pub tmdb: Option<panorama_core::tmdb::TmdbClient>,
+    /// Letterboxd, IMDb and Rotten Tomatoes scores; absent in fixture mode.
+    pub mdblist: Option<panorama_core::mdblist::MdbListClient>,
     /// Trailer lookups for the lift card; absent in fixture mode, which never touches YouTube.
     pub trailers: Option<Arc<panorama_core::trailer::TrailerClient>>,
     /// libmpv for trailer clips, loaded on the first one.
@@ -149,6 +151,7 @@ impl ServicesHost {
     pub async fn start(&self) -> Result<Arc<Services>, StartupError> {
         if self.fixtures {
             let fixture_file = FixtureFile::unique();
+            crate::ratings::seed(crate::fixtures::ratings());
             return Ok(Arc::new(Services {
                 runtime: self.runtime.clone(),
                 network: Network::default(),
@@ -181,6 +184,7 @@ impl ServicesHost {
                 credits: None,
                 mubi: None,
                 tmdb: None,
+                mdblist: None,
                 trailers: None,
                 clips: tokio::sync::OnceCell::new(),
             }));
@@ -312,6 +316,9 @@ impl ServicesHost {
                 .map(|client| client.at(visible.clone())),
             tmdb: panorama_core::tmdb::TmdbClient::new()
                 .ok()
+                .map(|client| client.at(visible.clone())),
+            mdblist: panorama_core::mdblist::MdbListClient::new()
+                .ok()
                 .map(|client| client.at(visible)),
             trailers: panorama_core::trailer::TrailerClient::new()
                 .ok()
@@ -320,6 +327,10 @@ impl ServicesHost {
         }))
     }
 }
+
+/// How long a title's ratings are reused. MDBList allows keeping one for up to seven days.
+pub(crate) const RATING_FRESH: std::time::Duration =
+    std::time::Duration::from_secs(3 * 24 * 60 * 60);
 
 /// Screen-facing page including its paging cursor.
 #[derive(Clone)]
@@ -510,15 +521,23 @@ impl Services {
     /// cache. The page then decodes the cached originals at its own size.
     pub fn warm_artwork(self: &Arc<Self>, film: &FilmDetails, banner: u32) -> Job<()> {
         let loader = self.images.clone();
-        let wanted = |url: Option<&url::Url>, width| {
-            let url = ImageUrl::parse(url?.as_str()).ok()?;
-            Some((url.sized_for(width), width))
-        };
-        let wanted = [
-            wanted(film.background.as_ref().or(film.poster.as_ref()), banner),
-            wanted(film.logo.as_ref(), 768),
-        ];
+        let mut art = crate::artwork::askable(&film.id, self)
+            .then(|| self.artwork(Priority::Speculative, film.kind, film.id.clone()));
+        let film = film.clone();
         Job(self.runtime.spawn(async move {
+            let art = match &mut art {
+                Some(art) => (&mut art.0).await.ok().flatten().flatten(),
+                None => None,
+            };
+            let still = crate::artwork::stills(art.as_ref(), [Some(&film)]).next();
+            let wanted = |url: Option<&url::Url>, width| {
+                let url = ImageUrl::parse(url?.as_str()).ok()?;
+                Some((url.sized_for(width), width))
+            };
+            let wanted = [
+                wanted(still.map(|(url, _)| url), banner),
+                wanted(film.logo.as_ref(), 768),
+            ];
             if let Some(loader) = loader {
                 let wanted = wanted.iter().flatten();
                 futures::future::join_all(wanted.map(|(url, width)| loader.warm(url, *width)))
@@ -530,7 +549,10 @@ impl Services {
     /// What this computer plays well, under the output the user chose.
     pub fn taste(&self) -> crate::performance::Taste {
         let output = crate::playback::prefs::load(self.store.as_deref()).output;
-        self.performance.taste(output.video)
+        crate::performance::Taste {
+            sources: self.settings().sources,
+            ..self.performance.taste(output.video)
+        }
     }
 
     /// The source `video_id` last played from, kept in the local store.
@@ -579,9 +601,27 @@ impl Services {
 
     /// The user's TMDB key, stored locally under `pref:tmdbKey` and never logged.
     pub fn tmdb_key(&self) -> Option<String> {
-        let key = panorama_core::store::Key::pref("tmdbKey").ok()?;
+        self.saved_key("tmdbKey")
+    }
+
+    /// The user's MDBList key, stored locally under `pref:mdblistKey` and never logged.
+    pub fn mdblist_key(&self) -> Option<String> {
+        self.saved_key("mdblistKey")
+    }
+
+    fn saved_key(&self, name: &str) -> Option<String> {
+        let key = panorama_core::store::Key::pref(name).ok()?;
         let bytes = self.store.as_ref()?.get(&key).ok()??;
         String::from_utf8(bytes).ok().filter(|key| !key.is_empty())
+    }
+
+    /// The key rating lookups use: the user's own when saved, else Panorama's, which the invite
+    /// service adds.
+    pub fn mdblist_access(&self) -> panorama_core::mdblist::MdbListAccess {
+        self.mdblist_key().map_or(
+            panorama_core::mdblist::MdbListAccess::Shared,
+            panorama_core::mdblist::MdbListAccess::Own,
+        )
     }
 
     /// The key TMDB calls use: the user's own when saved, else Panorama's, which the invite
@@ -627,6 +667,115 @@ impl Services {
                 }
                 None => fetch.await,
             }
+        }))
+    }
+
+    /// A title's TMDB artwork, kept in the local store: `Some(None)` when TMDB has none for it,
+    /// `None` when it could not be asked.
+    pub fn artwork(
+        self: &Arc<Self>,
+        priority: Priority,
+        kind: Kind,
+        id: String,
+    ) -> Job<Option<Option<panorama_core::tmdb::Artwork>>> {
+        let services = self.clone();
+        let class = self.network.class(priority);
+        Job(self.runtime.spawn(async move {
+            let tmdb = services.tmdb.as_ref()?;
+            let key = panorama_core::store::Key::tmdb_artwork(kind.stremio(), &id).ok();
+            let kept = services.store.as_ref().zip(key.as_ref());
+            if let Some(cached) = kept
+                .and_then(|(store, key)| store.get(key).ok().flatten())
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            {
+                return Some(cached);
+            }
+            let found = tmdb
+                .at(class)
+                .artwork(&services.tmdb_access(), kind, &id)
+                .await
+                .ok()?;
+            if let (Some((store, key)), Ok(bytes)) = (kept, serde_json::to_vec(&found)) {
+                let _ = store.set(key, &bytes);
+            }
+            Some(found)
+        }))
+    }
+
+    /// Include empty scores for confirmed misses. Omitted titles need another attempt.
+    pub fn ratings(
+        self: &Arc<Self>,
+        titles: Vec<crate::ratings::RatingKey>,
+    ) -> Job<Option<crate::ratings::Answers>> {
+        let services = self.clone();
+        Job(self.runtime.spawn(async move {
+            let (client, access) = (services.mdblist.as_ref()?, services.mdblist_access());
+            let store = services.store.as_ref();
+            let oldest = now_ms() - RATING_FRESH.as_millis() as i64;
+            let mut found = std::collections::HashMap::new();
+            let mut missing = std::collections::HashMap::<Kind, Vec<String>>::new();
+            for (kind, id) in titles {
+                let kept = panorama_core::store::Key::ratings(kind.stremio(), &id)
+                    .ok()
+                    .zip(store)
+                    .and_then(|(key, store)| store.get_entry(&key).ok().flatten())
+                    .filter(|entry| entry.updated_at > oldest)
+                    .and_then(|entry| {
+                        serde_json::from_slice::<Option<panorama_core::mdblist::Scores>>(
+                            &entry.value,
+                        )
+                        .ok()
+                        .map(|scores| (scores.unwrap_or_default(), entry.updated_at))
+                    });
+                match kept {
+                    Some(kept) => {
+                        found.insert((kind, id), kept);
+                    }
+                    None => missing.entry(kind).or_default().push(id),
+                }
+            }
+            for (kind, ids) in missing {
+                let Ok(answer) = client.scores(&access, kind, &ids).await else {
+                    break;
+                };
+                if services.mdblist_access() != access {
+                    break;
+                }
+                for id in ids {
+                    let scores = answer.get(&id).copied();
+                    if let (Ok(key), Some(store), Ok(bytes)) = (
+                        panorama_core::store::Key::ratings(kind.stremio(), &id),
+                        store,
+                        serde_json::to_vec(&scores),
+                    ) {
+                        let _ = store.set(&key, &bytes);
+                    }
+                    found.insert((kind, id), (scores.unwrap_or_default(), now_ms()));
+                }
+            }
+            Some(found)
+        }))
+    }
+
+    /// Check a key with MDBList, then keep it; `None` forgets the saved key.
+    pub fn set_mdblist_key(
+        self: &Arc<Self>,
+        value: Option<String>,
+    ) -> Job<Result<(), panorama_core::mdblist::MdbListError>> {
+        use panorama_core::mdblist::MdbListError;
+        let (mdblist, store) = (self.mdblist.clone(), self.store.clone());
+        Job(self.runtime.spawn(async move {
+            let store = store.ok_or(MdbListError::Invalid)?;
+            let key =
+                panorama_core::store::Key::pref("mdblistKey").map_err(|_| MdbListError::Invalid)?;
+            match value {
+                Some(value) => {
+                    mdblist.ok_or(MdbListError::Network)?.check(&value).await?;
+                    store.set(&key, value.trim().as_bytes())
+                }
+                None => store.remove(&key),
+            }
+            .map_err(|_| MdbListError::Invalid)
         }))
     }
 

@@ -118,10 +118,12 @@ that. The 600 and 700 faces are bundled for subtitles only.
 | Role | Size | Weight | Line height | Use |
 | --- | --- | --- | --- | --- |
 | `display` | 32–44 (3.2% of width) | 500 | 1.0 | Film titles over artwork. **Nothing else.** |
-| `title` | 24 | 500 | 1.2 | Page titles (Settings, Addons), film titles on cards |
+| `title` | 24 | 500 | 1.2 | Page titles (Settings, Addons) |
+| `card_title` | 22 | 500 | 1.1 | Film titles on cards |
 | `heading` | 18 | 500 | 1.3 | Section headings, dialog and sheet titles |
 | `subheading` | 16 | 500 | 1.3 | Group titles in a section, credited names |
 | `prose` | 16 | 400 | 1.55 | Reading text: synopsis, release notes, long help. Measure capped at about 70 characters. |
+| `card_credits` | 12 | 400 | 1.2 | Director, country and year under a card's title; the director is 500 |
 | `body` | 14 | 400 | 1.5 | Descriptions, messages, row meta, ordinary content |
 | `label` | 14 | 500 | 1.3 | Row titles, control labels, tabs, button labels (line height 1.0 inside a button) |
 | `caption` | 12 | 400 | 1.4 | Versions, counts, timestamps, secondary meta |
@@ -130,7 +132,8 @@ Rules:
 
 - **Content text is 14.** That covers body, labels, buttons and row titles (Kumo). 16 and up
   is for headings, plus reading text in `prose`.
-- **Text over artwork never drops below 14**, and sits on a scrim.
+- **Text over artwork never drops below 14**, and sits on a scrim. The one exception is
+  `card_credits` at 12: it is all capitals, which read larger than mixed case.
 - **Headings descend with level.** A section heading is never smaller than the headings below
   it, and never smaller than body text.
 - **Hierarchy comes from size and weight, then colour.** Muted text uses `ink_muted`.
@@ -142,11 +145,12 @@ Rules:
 
 ## Case and punctuation
 
-Decided 16 December 2026.
+Decided 16 December 2026; card credits added 21 December 2026.
 
-- **Uppercase is for film titles only.** It's applied by the film-title components, at any size
-  (hero `display`, card `title`). Page titles, section headings, tabs, overlines, card meta and
-  buttons use **sentence case**.
+- **Uppercase is for film titles, the director, country and year on film cards, and the hover
+  ticket's field labels.** It's applied by `ui::film_title` (hero `display`, `card_title`),
+  `ui::film_credit` (`card_credits`) and `ui::ticket_label` (`caption`). Page titles, section headings, tabs, overlines, a card's note and buttons
+  use **sentence case**.
 - **Buttons are sentence case:** "Check status", "Pick another film", "Turn away". Proper nouns
   and acronyms keep their own case: "Sign in with Stremio", "TMDB", "HD".
 - Store strings in natural case. Never rewrite copy to change how it looks. Case belongs to the
@@ -258,7 +262,7 @@ Elevation explains stacking, not importance. Each layer has exactly one treatmen
 | --- | --- | --- | --- | --- |
 | Canvas | `canvas` | none | none | none |
 | In-page panel | `surface` | none (fill contrast separates it) | none | none |
-| Sheet (party lobby) | `surface` | none | `DIM_SHEET` (scrim 40%) | `sheet_shadow()` |
+| Sheet (party lobby, Sources) | `surface` | none | `DIM_SHEET` (scrim 40%) | `sheet_shadow()` |
 | Dialog | `surface` | none | `DIM_DIALOG` (scrim 72%) | `dialog_shadow()` |
 | Menu and popover | `surface` | 1px ring inside the shadow stack (never border plus shadow) | none | `menu_shadow()` |
 
@@ -308,9 +312,12 @@ table above during migration.
 
 ## Layout
 
-- **Column.** Every route aligns to one centred column with equal margins: 11.5% of the window,
-  at least the sidebar width plus 24 (`theme::Column`). Headings, rows, empty states and footers
-  share its leading edge.
+- **Column.** Every route aligns to one centred column with equal margins, at least the
+  sidebar width plus 12 (`theme::Column`). Headings, rows, empty states and footers share its
+  leading edge.
+- **Cards are always 360 wide** (`theme::CARD_WIDTH`). The column is as wide as the whole cards
+  that fit, so a wider window adds a card and never stretches one: two from 960, three from
+  1276, four from 1642.
 - **Sidebar.** 80 wide, on every route except the player.
 - **Window sizes to verify:** 1440×900 (reference) and 1024×700 (small). The capture matrix runs
   both.
@@ -415,7 +422,18 @@ player's source and track lists, the addon details source.
 | Caller owns | Id, role and toggled state, focus, click and arrow keys, fading for unavailable rows, and the horizontal inset that lines the row up with its list. No hover on the element |
 | Don't | Draw a radio circle, or rules between rows: the wash and the check mark the choice |
 
-**`ui::field`**. A text field: login, joining a party, addon links, the TMDB and TorBox keys.
+**`SourceSheet`** (`src/source_sheet.rs`). The film page's Sources: a sheet at the window's
+trailing edge, up to 560 wide, listing what Play could play in the order the user's source
+preferences put it.
+
+| | |
+| --- | --- |
+| Row | `choice_row`, 64 high so a long list draws only what shows. Quality and size (`label`, `ink`) over addon, seeders and release (`body`, `ink_muted`, one line); a state lane (`Ready`, `Not ready`, `Torrent`); the check marks what Play plays |
+| Choosing | A click or Enter plays the source straight away, from where the film was left |
+| Hidden sources | Counted in a footer button that shows them after the rest. With everything hidden, the sheet and the film page say the settings did it |
+| Keyboard | Opens on the source Play would play; arrows, Home and End move; Tab reaches close and the footer; Esc closes and returns focus |
+
+**`ui::field`**. A text field: login, joining a party, addon links, the MDBList, TMDB and TorBox keys.
 
 | | |
 | --- | --- |
@@ -464,8 +482,22 @@ it, `MD` apart, `XXL` below what came before, on the column's leading edge. No r
 `notice` is the sentence alone, for a problem no button can fix. Search, Home, the festival
 page and Addons use it.
 
-**`ui::film_title(name)`**. The only source of capitals in the interface. Returns the title
-uppercased; style it with `display` (hero) or `title` (cards).
+**Ratings** (`ui::rating`). On the hover ticket (`ticket::rating_field`), up to three, beside the genre: they run
+from the date's leading edge to the runtime's trailing one in three equal columns of their own. The
+logo of whose rating it is stands where the other fields have a label. In order: Letterboxd's dots
+over a star and the number, out of five; IMDb's badge over a star and the number, out of ten;
+Rotten Tomatoes' critics percentage without a star, a red tomato from 60% and a green splat below. A
+missing one leaves no gap: the rest move up. The logos keep their own colours, the only coloured
+marks among the fields. All three come from MDBList; the addon's IMDb rating only fills in, since
+its lists often lack one its details have, and the ticket and the page must agree.
+
+The film page shows the same ratings in one line (`ui::rating::row`) between the genre and the
+quality badges, each logo beside its value and a sixth larger. The page waits for them before it
+reveals, within its usual limit, so they never move the title.
+
+**`ui::film_title(name)`**, **`ui::film_credit(text)`** and **`ui::ticket_label(text)`**. The only sources of capitals in the
+interface. Style a title with `display` (hero) or `card_title` (cards), a credit with
+`card_credits`.
 
 ## Enforcement
 
@@ -485,7 +517,7 @@ counts its violations outside `theme/` against a **ceiling** checked into the te
 | Raw spacing | `px(..)` passed to padding, margin or gap, unless the value is a constant defined from `space::` or carrying a note | 0 |
 | Custom radius | `rounded(px(..))` | 0 |
 | Title case | `title_case(` | 0 |
-| Uppercase on screen | `.child(..to_uppercase()..)`; only `ui::film_title` sets capitals | 0 |
+| Uppercase on screen | `.child(..to_uppercase()..)`; only `ui::film_title`, `ui::film_credit` and `ui::ticket_label` set capitals | 0 |
 
 A value that is data rather than design is an audited exception. Examples are a colour picker's
 gradient and the user's own subtitle-box radius. Mark it with a comment on the line above:
@@ -565,8 +597,8 @@ Done:
 - Player panels: one inset, `panel_widgets::INSET` (`LG`), in place of 20 in 22 places; every
   panel text is a role (`body` for rows and notes, `caption` for group names and hints). The
   "choose a copy", error and ended screens use `Button` pills with one primary.
-- No raw text size is left. Card titles are `title`, card credits `body` (text over artwork
-  stays at 14 or more), ticket fields
+- No raw text size is left. Card titles are `card_title`, card credits `card_credits` (12, in
+  capitals; other text over artwork stays at 14 or more), ticket fields
   `caption` over `body` (its height is measured from those roles), the synopsis `prose`,
   credited names `subheading`, addons section titles `heading`. The two exceptions are the
   viewer's subtitle size and the search field, which scales with the window.
