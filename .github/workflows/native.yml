@@ -53,6 +53,13 @@ jobs:
         run: cargo test -p panorama-app --locked --lib two_real_files_are_matched_by_what_their_players_heard -- --nocapture
         env:
           PANORAMA_LIBMPV_DIR: ${{ github.workspace }}/.cache/panorama/windows-libmpv/current
+      - name: Identify the faulting native module on a player crash
+        if: failure() && steps.direct.outcome != 'skipped'
+        shell: pwsh
+        run: |
+          Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000; StartTime=(Get-Date).AddHours(-1)} -ErrorAction SilentlyContinue |
+            Where-Object { $_.Message -match '(playback|panorama_app)-[a-f0-9]+\.exe' } |
+            Select-Object -First 4 -ExpandProperty Message
 
   release:
     if: github.event_name != 'pull_request'

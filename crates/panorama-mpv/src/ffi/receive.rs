@@ -5,7 +5,7 @@ use crate::{
 };
 use std::ffi::{c_char, c_int, c_void};
 
-pub(crate) const OBSERVED: &[&str] = &[
+const OBSERVED: &[&str] = &[
     "time-pos",
     "duration",
     "eof-reached",
@@ -29,6 +29,21 @@ pub(crate) const OBSERVED: &[&str] = &[
     "sub-start/full",
     "sub-end/full",
 ];
+
+pub(super) fn observed(options: &crate::PlayerOptions) -> impl Iterator<Item = &'static str> {
+    // Querying audio-device-list starts native hotplug monitoring even with ao=null.
+    // A null sink has no hardware to select, including on headless Windows runners.
+    let null_audio = options
+        .extra
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "ao")
+        .is_some_and(|(_, value)| value == "null");
+    OBSERVED
+        .iter()
+        .copied()
+        .filter(move |name| !null_audio || *name != "audio-device-list")
+}
 
 #[repr(C)]
 pub(super) struct Event {
@@ -155,6 +170,20 @@ fn end_reason(reason: i32, error: i32) -> EndReason {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_an_explicit_null_sink_skips_device_monitoring() {
+        let mut options = crate::PlayerOptions::default();
+        let monitors = |options: &crate::PlayerOptions| {
+            observed(options).any(|name| name == "audio-device-list")
+        };
+        assert!(monitors(&options));
+        options.extra.push(("ao".into(), "null".into()));
+        assert!(!monitors(&options));
+        assert_eq!(observed(&options).count(), OBSERVED.len() - 1);
+        options.extra.push(("ao".into(), "wasapi".into()));
+        assert!(monitors(&options));
+    }
+
     #[test]
     fn end_reasons_preserve_sanitized_kinds() {
         assert_eq!(end_reason(4, -13), EndReason::Error(MpvError::Loading));
