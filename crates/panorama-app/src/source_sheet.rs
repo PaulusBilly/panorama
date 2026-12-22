@@ -218,7 +218,8 @@ impl SourceSheet {
         let listed = self.film.read(cx).listed();
         let same = !self.rows.is_empty()
             && Arc::ptr_eq(&self.listed.groups, &listed.groups)
-            && self.listed.taste.sources == listed.taste.sources;
+            && self.listed.taste.sources == listed.taste.sources
+            && self.listed.taste.seconds == listed.taste.seconds;
         self.listed = listed;
         if !same {
             self.arrange();
