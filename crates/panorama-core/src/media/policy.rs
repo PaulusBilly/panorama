@@ -40,6 +40,46 @@ pub struct BufferingDecision {
     pub resume_buffer_seconds: u32,
 }
 
+/// How long the buffer must have been shrinking, and by how much, before it counts as draining:
+/// longer than one 2 MiB request takes to land.
+const DRAIN_MS: u64 = 8_000;
+const DRAIN_SECONDS: f64 = 3.0;
+/// A buffer that fell this long ago and has held since is no longer draining.
+const DRAIN_WINDOW_MS: u64 = 30_000;
+
+/// Whether the forward buffer keeps shrinking. A film's bitrate is an average, so in a heavy
+/// scene a download that matches it still falls behind; the buffer is what shows it.
+#[derive(Default)]
+struct Drain {
+    /// The most the buffer held lately, and when.
+    peak: Option<(u64, f64)>,
+    last: Option<(u64, f64)>,
+}
+
+impl Drain {
+    fn observe(&mut self, now: u64, ahead: Option<f64>) -> bool {
+        let Some(ahead) = ahead else {
+            *self = Self::default();
+            return false;
+        };
+        // Playing uses at most a second of buffer each second, so a bigger drop is a seek.
+        let sought = self.last.is_some_and(|(at, seconds)| {
+            seconds - ahead > now.saturating_sub(at) as f64 / 1000.0 * 1.5 + 1.0
+        });
+        self.last = Some((now, ahead));
+        if sought
+            || self
+                .peak
+                .is_none_or(|(at, peak)| ahead >= peak || now.saturating_sub(at) > DRAIN_WINDOW_MS)
+        {
+            self.peak = self.last;
+        }
+        self.peak.is_some_and(|(at, peak)| {
+            now.saturating_sub(at) >= DRAIN_MS && peak - ahead >= DRAIN_SECONDS
+        })
+    }
+}
+
 struct Probe {
     rate: f64,
     until: u64,
@@ -52,7 +92,9 @@ struct Probe {
 /// One connection is the default, as in other players: a host sees one viewer, and hosts
 /// that cap connections per account (TorBox was measured at 20 per server) stay clear of the
 /// cap when several people share it. A connection is added only after measurement shows the
-/// download falling short of the film and the extra connection raising it.
+/// download falling short of the film, or the buffer draining, and stays only if it raised the
+/// download. Two are the usual most: a third is tried only while two deliver less than the film
+/// itself, as on hosts that limit each connection.
 pub struct BufferingPolicy {
     /// Connections that measurement has shown the source needs.
     parallel: usize,
@@ -63,6 +105,7 @@ pub struct BufferingPolicy {
     refill: bool,
     probe: Option<Probe>,
     was_buffering: bool,
+    drain: Drain,
 }
 
 impl Default for BufferingPolicy {
@@ -76,6 +119,7 @@ impl Default for BufferingPolicy {
             refill: false,
             probe: None,
             was_buffering: false,
+            drain: Drain::default(),
         }
     }
 }
@@ -102,6 +146,7 @@ impl BufferingPolicy {
         let rate = sample
             .download_mbps
             .filter(|rate| rate.is_finite() && *rate > 0.0);
+        let draining = self.drain.observe(now, ahead.filter(|_| !sample.paused));
         let comfort_threshold = if self.comfortable || sample.paused {
             20.0
         } else {
@@ -114,9 +159,10 @@ impl BufferingPolicy {
             self.refill = false;
         } else if sample.transfer_demanded
             && !sample.throttled
-            && rate
-                .zip(demand)
-                .is_some_and(|(rate, demand)| rate < demand * 1.1)
+            && (draining
+                || rate
+                    .zip(demand)
+                    .is_some_and(|(rate, demand)| rate < demand * 1.1))
         {
             self.refill = true;
         }
@@ -144,7 +190,11 @@ impl BufferingPolicy {
                 && now >= self.next_probe
                 && now.saturating_sub(since) >= 5000
                 && ahead.is_some_and(|seconds| seconds < 20.0)
-                && rate < demand * 1.2
+                && if self.parallel == 1 {
+                    draining || rate < demand * 1.2
+                } else {
+                    rate < demand
+                }
             {
                 self.probe = Some(Probe {
                     rate,

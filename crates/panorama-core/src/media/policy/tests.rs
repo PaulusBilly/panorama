@@ -181,6 +181,41 @@ fn a_rate_limited_single_range_gets_help_before_a_network_dip() {
     }
 }
 
+/// A 42.6 Mbps film whose heavy scenes outran a download that beat its average.
+#[test]
+fn a_draining_buffer_gets_a_second_connection_though_the_average_rate_suffices() {
+    for (start, slope) in [(19.0, 0.4), (45.0, 0.4)] {
+        let mut policy = BufferingPolicy::new();
+        let helped = (0..=20u64).find(|second| {
+            let mut input = sample(second * 1000);
+            input.source_mbps = Some(42.6);
+            input.download_mbps = Some(55.0);
+            input.buffered_seconds = Some(start - slope * *second as f64);
+            policy.update(&input).parallel == 2
+        });
+        assert_eq!(helped, Some(8), "from {start} s");
+    }
+}
+
+#[test]
+fn a_buffer_that_was_sought_away_or_settled_is_not_draining() {
+    let run = |ahead: &dyn Fn(u64) -> f64| {
+        let mut policy = BufferingPolicy::new();
+        (0..=300u64)
+            .map(|second| {
+                let mut input = sample(second * 1000);
+                input.download_mbps = Some(20.0);
+                input.buffered_seconds = Some(ahead(second));
+                policy.update(&input).parallel
+            })
+            .max()
+    };
+    // A seek empties the buffer at once and it fills again.
+    assert_eq!(run(&|second| (second % 40) as f64 * 0.4), Some(1));
+    // Two seconds of sway around a full buffer.
+    assert_eq!(run(&|second| 15.0 + (second % 3) as f64), Some(1));
+}
+
 fn transfer(buffered: Option<f64>) -> TransferInput {
     TransferInput {
         buffered_seconds: buffered,
@@ -395,6 +430,7 @@ proptest! {
         let mut now = start;
         // Whether a shortfall was measured since the buffer was last short or full enough.
         let mut refilling = false;
+        let mut held: Vec<(u64, f64)> = Vec::new();
         for (index, (wait, mut sample)) in steps.into_iter().enumerate() {
             now = now.saturating_add(wait);
             sample.now_ms = now;
@@ -410,8 +446,13 @@ proptest! {
             if !decision.comfortable || sample.paused || ahead.is_some_and(|s| s >= 50.0) {
                 refilling = false;
             } else {
-                refilling |= falls_short(&sample);
+                let fell = held.iter().any(|(at, before)| {
+                    now - at >= DRAIN_MS && ahead.is_some_and(|s| before - s >= DRAIN_SECONDS)
+                });
+                refilling |= falls_short(&sample)
+                    || (fell && sample.transfer_demanded && !sample.throttled);
             }
+            held.extend(ahead.map(|seconds| (now, seconds)));
             if decision.comfortable && !refilling {
                 prop_assert_eq!(decision.parallel, 1, "comfortable at sample {}", index);
             }

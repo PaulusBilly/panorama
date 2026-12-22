@@ -124,6 +124,10 @@ pub struct MediaProxyStats {
     pub target_ahead_seconds: u32,
     /// MPV cache-pause-wait threshold.
     pub resume_buffer_seconds: u32,
+    /// Media the proxy held ahead of the player at its last sample.
+    pub held_bytes: u64,
+    /// A ranged source whose chunks reach the disk, so the player need hold little itself.
+    pub on_disk: bool,
     /// Shared cache budget accounting.
     pub cache: CacheStats,
     /// Terminal sanitized session failure.

@@ -422,6 +422,11 @@ async fn adaptive_read_ahead_limits_speculation_and_samples_only_current_burst()
     handle.set_read_ahead(sample(35.0, false));
     assert_eq!(handle.stats().parallel, 1);
     assert_eq!(lock(&handle.session.state).window, 3);
+    // With the bitrate known, plenty in the player is when three minutes are fetched.
+    let mut input = sample(35.0, false);
+    input.source_mbps = Some(8.0);
+    handle.set_read_ahead(input);
+    assert_eq!(lock(&handle.session.state).window, 86);
     let mut input = sample(10.0, false);
     input.source_mbps = Some(8.0);
     handle.set_read_ahead(input);

@@ -100,6 +100,90 @@ async fn a_healthy_buffer_paces_and_a_low_one_or_a_seek_lifts_it() {
     }
 }
 
+/// Plays an 8 Mbps film for `seconds` as mpv does, holding up to 40 s of it, and returns how
+/// long it had nothing to show. `total` and `played` are bytes.
+async fn watch(handle: &SessionHandle, total: &AtomicU64, played: &AtomicU64, seconds: u64) -> f64 {
+    let mut stalled = 0.0;
+    for tick in 0..seconds * 10 {
+        let ahead = total.load(Ordering::SeqCst) - played.load(Ordering::SeqCst);
+        if tick % 5 == 0 {
+            handle.set_read_ahead(playing(ahead as f64 / 1e6, ahead < 100_000));
+        }
+        if ahead < 100_000 {
+            stalled += 0.1;
+        } else {
+            played.fetch_add(100_000, Ordering::SeqCst);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    stalled
+}
+
+/// Reads the film into a 40 s player buffer.
+fn player(handle: &SessionHandle) -> (Arc<AtomicU64>, Arc<AtomicU64>) {
+    let (total, played) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+    let (session, read, at) = (handle.session.clone(), total.clone(), played.clone());
+    tokio::spawn(async move {
+        session.prepare().await.unwrap();
+        let mut reader = session.add_reader(0).unwrap();
+        while let Some(part) = reader.read(u64::MAX / 2).await.unwrap() {
+            read.fetch_add(part.len() as u64, Ordering::SeqCst);
+            while read.load(Ordering::SeqCst) > at.load(Ordering::SeqCst) + 40_000_000 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    });
+    (total, played)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_healthy_film_builds_minutes_on_disk_and_rides_out_an_outage() {
+    let fixture = Fixture::sized(400 * MIB as usize);
+    let (_dir, mut proxy, handle) = session(&fixture, HttpTransfer::Chunked, false).await;
+    let (total, played) = player(&handle);
+    handle.played();
+    watch(&handle, &total, &played, 60).await;
+    let held = handle.stats().held_bytes;
+    assert!((170_000_000..190_000_000).contains(&held), "held {held}");
+    assert_eq!(handle.stats().parallel, 1);
+
+    // A long outage is asked about every 30 s, so that much must be left when it ends.
+    lock(&fixture.0.faults).failed = true;
+    let stalled = watch(&handle, &total, &played, 180).await;
+    assert_eq!(stalled, 0.0);
+    lock(&fixture.0.faults).failed = false;
+    assert_eq!(watch(&handle, &total, &played, 60).await, 0.0);
+    proxy.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_full_disk_keeps_the_read_ahead_within_memory() {
+    let fixture = Fixture::sized(200 * MIB as usize);
+    lock(&fixture.0.faults).part_time = Duration::from_millis(5);
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = ProxyOptions::default();
+    options.cache.directory = dir.path().to_owned();
+    options.cache.reserve_free_bytes = u64::MAX;
+    let memory = options.cache.max_memory_bytes;
+    let mut proxy = MediaProxy::with_fetch(options, Arc::new(fixture.clone()), None)
+        .await
+        .unwrap();
+    let handle = proxy.create_session(Fixture::source()).await.unwrap();
+    let (total, played) = player(&handle);
+    assert_eq!(watch(&handle, &total, &played, 100).await.round(), 0.0);
+    let stats = handle.stats();
+    assert!(!stats.on_disk);
+    assert!(
+        stats.held_bytes <= memory / 3 + CHUNK_BYTES,
+        "{}",
+        stats.held_bytes
+    );
+    let ranges = fixture.ranges();
+    let once: std::collections::HashSet<_> = ranges.iter().collect();
+    assert_eq!(once.len(), ranges.len(), "a chunk was fetched twice");
+    proxy.close().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn silence_from_the_player_and_the_switch_both_mean_full_speed() {
     let fixture = Fixture::sized(96 * MIB as usize);
