@@ -49,6 +49,33 @@ jobs:
               }
               Ok(())
           })'''))
+      - name: Give one fixture addon a wide logo with coloured ends
+        shell: python
+        run: |
+          from pathlib import Path
+          widgets = Path('crates/panorama-app/src/addons_screen/widgets.rs')
+          code = widgets.read_text()
+          original = '    let tile = match image {'
+          assert code.count(original) == 1
+          widgets.write_text(code.replace(original, '''    static WIDE: std::sync::OnceLock<std::sync::Arc<gpui::RenderImage>> = std::sync::OnceLock::new();
+              let image = image.or_else(|| {
+                  (name == "Sourcebox").then(|| CachedImage {
+                      image: WIDE
+                          .get_or_init(|| {
+                              // BGRA: red left end, white middle, green right end.
+                              let pixels = image::RgbaImage::from_fn(400, 100, |x, _| match x {
+                                  0..40 => image::Rgba([0, 0, 255, 255]),
+                                  360.. => image::Rgba([0, 255, 0, 255]),
+                                  _ => image::Rgba([255, 255, 255, 255]),
+                              });
+                              std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(pixels)]))
+                          })
+                          .clone(),
+                      loaded: std::time::Instant::now(),
+                      tint: None,
+                  })
+              });
+          ''' + original))
       - run: cargo build --locked -p panorama-app --bin panorama
       - name: Capture each page with the app's own window handle
         shell: pwsh
@@ -56,8 +83,10 @@ jobs:
           New-Item -ItemType Directory captures
           foreach ($route in 'addons','settings:playback','components','film:tmdb:100','search:after') {
             $name = $route.Split(':')[0]
-            Write-Host "Capturing $route"
-            & target/debug/panorama.exe --fixtures --reduced-motion --size 1024x680 --screenshot $route "captures/$name.png"
+            # Short enough that the last row of results starts below the fold.
+            $size = if ($name -eq 'search') { '1024x400' } else { '1024x680' }
+            Write-Host "Capturing $route at $size"
+            & target/debug/panorama.exe --fixtures --reduced-motion --size $size --screenshot $route "captures/$name.png"
             if ($LASTEXITCODE) { throw "Panorama exited with $LASTEXITCODE on $route" }
             $frames = @(Get-ChildItem "captures/$name*.png")
             $distinct = @($frames | Get-FileHash | Select-Object -ExpandProperty Hash -Unique)
