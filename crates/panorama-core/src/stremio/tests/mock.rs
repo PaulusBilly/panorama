@@ -127,6 +127,23 @@ impl MockApi {
                     let _ = request.respond(response);
                     continue;
                 }
+                if path.starts_with("/api/compressed") {
+                    let asked = request.headers().iter().any(|header| {
+                        header.field.equiv("Accept-Encoding")
+                            && header.value.as_str().contains("gzip")
+                    });
+                    let body = if path == "/api/compressed-oversized" {
+                        vec![b'x'; 8 * 1024 * 1024 + 1]
+                    } else {
+                        json!({ "asked": asked }).to_string().into_bytes()
+                    };
+                    let mut gzip = flate2::write::GzEncoder::new(vec![], Default::default());
+                    std::io::Write::write_all(&mut gzip, &body).unwrap();
+                    let response = Response::from_data(gzip.finish().unwrap())
+                        .with_header(Header::from_bytes("Content-Encoding", "gzip").unwrap());
+                    let _ = request.respond(response);
+                    continue;
+                }
                 if path == "/api/redirect-http" || path == "/api/redirect-origin" {
                     let target = if let Some(target) = &*worker_redirect.lock().unwrap() {
                         target.to_string()
