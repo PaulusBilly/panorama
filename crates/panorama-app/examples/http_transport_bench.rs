@@ -24,8 +24,9 @@
 //!
 //! Options: `--trials N` (per path), `--seconds S` (clip length, at least 30), `--mbps R`
 //! (per-connection limit, 0 for none), `--fault drop|close|none` (`close` sends
-//! `Connection: close` before cutting), `--pause-wait S` (mpv's `cache-pause-wait`: 2 is
-//! mpv's own default, 5 the app's), `--paths direct,proxy,adaptive`.
+//! `Connection: close` before cutting), `--pause-wait S` (mpv's `cache-pause-wait`: the app
+//! waits 1.5 before a picture and after a seek), `--buffer-mib N` (mpv's forward buffer: the app
+//! allows 64 in Balanced for a film the proxy keeps on disk), `--paths direct,proxy,adaptive`.
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
@@ -83,7 +84,8 @@ mod bench {
         seconds: usize,
         mbps: f64,
         fault: Fault,
-        pause_wait: u32,
+        pause_wait: f64,
+        buffer_mib: u32,
         paths: Vec<String>,
     }
 
@@ -92,12 +94,13 @@ mod bench {
         if args.first().map(String::as_str) == Some("--child") {
             return child(&args[1..]);
         }
-        const FLAGS: [&str; 6] = [
+        const FLAGS: [&str; 7] = [
             "--trials",
             "--seconds",
             "--mbps",
             "--fault",
             "--pause-wait",
+            "--buffer-mib",
             "--paths",
         ];
         for pair in args.chunks(2) {
@@ -122,7 +125,8 @@ mod bench {
                 "close" => Fault::Close,
                 other => panic!("unknown --fault {other}"),
             },
-            pause_wait: value("--pause-wait").map_or(2, |v| v.parse().expect("--pause-wait")),
+            pause_wait: value("--pause-wait").map_or(1.5, |v| v.parse().expect("--pause-wait")),
+            buffer_mib: value("--buffer-mib").map_or(64, |v| v.parse().expect("--buffer-mib")),
             paths: value("--paths")
                 .unwrap_or_else(|| "direct,proxy,adaptive".into())
                 .split(',')
@@ -131,7 +135,7 @@ mod bench {
         };
         assert!(config.seconds >= 30, "--seconds must be at least 30");
         assert!(
-            (1..=10).contains(&config.pause_wait),
+            (1.0..=10.0).contains(&config.pause_wait),
             "--pause-wait must be 1 to 10 seconds, as the app allows"
         );
         for path in &config.paths {
@@ -151,7 +155,7 @@ mod bench {
         let server = Server::start(media.clone(), size, config.mbps, config.fault);
         let bitrate = size as f64 * 8.0 / config.seconds as f64 / 1e6;
         println!(
-            "clip: {WIDTH}x{HEIGHT} Y4M, {}s, {:.0} MB, {bitrate:.1} Mbps; per-connection limit: {}; fault: {}; cache-pause-wait: {} s; trials per path: {}",
+            "clip: {WIDTH}x{HEIGHT} Y4M, {}s, {:.0} MB, {bitrate:.1} Mbps; per-connection limit: {}; fault: {}; cache-pause-wait: {} s; buffer: {} MiB; trials per path: {}",
             config.seconds,
             size as f64 / 1e6,
             if config.mbps > 0.0 {
@@ -165,6 +169,7 @@ mod bench {
                 Fault::Close => "close",
             },
             config.pause_wait,
+            config.buffer_mib,
             config.trials,
         );
         let mut rows: Vec<(String, Value)> = Vec::new();
@@ -180,6 +185,7 @@ mod bench {
                     .args(["--child", path, &server.port.to_string()])
                     .arg(&cache)
                     .args([config.seconds.to_string(), config.pause_wait.to_string()])
+                    .arg(config.buffer_mib.to_string())
                     .output()
                     .unwrap();
                 let _ = std::fs::remove_dir_all(&cache);
@@ -629,14 +635,16 @@ mod bench {
     }
 
     /// One cold trial:
-    /// `--child <direct|proxy|adaptive> <port> <cache dir> <clip seconds> <pause wait>`.
+    /// `--child <direct|proxy|adaptive> <port> <cache dir> <clip seconds> <pause wait>
+    /// <buffer MiB>`.
     fn child(args: &[String]) {
-        let (path, port, cache, seconds, pause_wait) = (
+        let (path, port, cache, seconds, pause_wait, buffer_mib) = (
             args[0].as_str(),
             args[1].parse::<u16>().unwrap(),
             PathBuf::from(&args[2]),
             args[3].parse::<f64>().unwrap(),
-            args[4].parse::<u32>().unwrap(),
+            args[4].parse::<f64>().unwrap(),
+            args[5].parse::<u32>().unwrap(),
         );
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -683,6 +691,7 @@ mod bench {
             ("ao".to_owned(), "null".to_owned()),
             ("cache-secs".to_owned(), "60".to_owned()),
             ("cache-pause-wait".to_owned(), pause_wait.to_string()),
+            ("demuxer-max-bytes".to_owned(), format!("{buffer_mib}MiB")),
         ];
         if path == "direct" {
             extra.extend(
