@@ -77,6 +77,12 @@ stremio-watched-bitfield = { path = "vendor/stremio-watched-bitfield" }
 [profile.dev]
 debug = "line-tables-only"
 
+# Smaller downloads: unused code is dropped across crates. No `strip` here: on Windows it stops the
+# linker writing the .pdb that crash reports are read with. scripts/package-macos.sh sets it.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
 # Optimize dependencies (image decoding, JSON, GPUI) in dev builds; workspace crates stay fast to rebuild.
 # Dependencies carry no debug info: they are rarely stepped into and are most of the build.
 [profile.dev.package."*"]
