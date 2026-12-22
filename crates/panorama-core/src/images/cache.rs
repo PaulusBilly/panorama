@@ -204,6 +204,13 @@ impl Cache {
             }
             self.catch_up(index, lock)?;
             let path = self.path(key);
+            // Another loader can touch files without changing the revision. Refresh
+            // their timestamps before assigning the newest one if we need to evict.
+            let previous = index.entries.get(&path).map_or(0, |entry| entry.bytes);
+            let growth = (bytes.len() as u64).saturating_sub(previous);
+            if self.over_budget(index, growth).is_some() {
+                self.rescan(index, lock)?;
+            }
             let parent = path.parent().ok_or(ImageError::Cache)?;
             fs::create_dir_all(parent).map_err(|_| ImageError::Cache)?;
             let (temporary, mut file) = temporary(parent)?;
@@ -313,21 +320,16 @@ impl Cache {
         action(&mut index, &mut lock)
     }
 
-    fn over_budget(&self, index: &Index) -> Option<u64> {
+    fn over_budget(&self, index: &Index, growth: u64) -> Option<u64> {
         let total = index
             .entries
             .values()
-            .fold(0u64, |total, entry| total.saturating_add(entry.bytes));
+            .fold(growth, |total, entry| total.saturating_add(entry.bytes));
         (total > self.budget).then_some(total)
     }
 
     fn prune(&self, index: &mut Index, lock: &mut File) -> Result<(), ImageError> {
-        if self.over_budget(index).is_none() {
-            return Ok(());
-        }
-        // Reads elsewhere change only modified times, which decide what goes first.
-        self.rescan(index, lock)?;
-        let Some(mut total) = self.over_budget(index) else {
+        let Some(mut total) = self.over_budget(index, 0) else {
             return Ok(());
         };
         let watermark = (self.budget as u128 * 9 / 10) as u64;
