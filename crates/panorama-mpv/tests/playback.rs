@@ -20,7 +20,10 @@ fn player(extra: &[(&str, &str)]) -> Option<(Player, Receiver<PlayerEvent>)> {
         return None;
     };
     eprintln!("Running libmpv integration test with the configured runtime");
-    let library = Mpv::load_library(Some(&PathBuf::from(directory))).unwrap();
+    // Match the app's process-wide runtime lifetime across player teardown.
+    static LIBRARY: std::sync::OnceLock<panorama_mpv::MpvLibrary> = std::sync::OnceLock::new();
+    let library =
+        LIBRARY.get_or_init(|| Mpv::load_library(Some(&PathBuf::from(directory))).unwrap());
     let mut options = PlayerOptions {
         wid: None,
         extra: vec![

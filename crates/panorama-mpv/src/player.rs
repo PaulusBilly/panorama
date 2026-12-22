@@ -456,6 +456,7 @@ impl Ear {
 // commands during backoff. FILE_LOADED retires the command before playback.
 #[derive(Default)]
 struct OpenRetry {
+    entry: Option<i64>,
     args: Vec<String>,
     attempts: usize,
     due: Option<Instant>,
@@ -478,7 +479,17 @@ impl OpenRetry {
         }
     }
 
-    fn retry(&mut self, reason: crate::EndReason, now: Instant) -> bool {
+    fn loaded(&mut self, playing: Option<i64>) {
+        if playing.is_some() && self.entry == playing {
+            *self = Self::default();
+        }
+    }
+
+    fn retry(&mut self, entry: i64, reason: crate::EndReason, now: Instant) -> bool {
+        if self.entry != Some(entry) {
+            return false;
+        }
+        self.entry = None;
         if reason == crate::EndReason::Error(MpvError::Loading)
             && !self.args.is_empty()
             && let Some(&seconds) = [0, 1, 3].get(self.attempts)
@@ -531,6 +542,7 @@ fn run(
                 .iter()
                 .all(|&(key, value)| options.extra.iter().any(|(k, v)| k == key && v == value));
         let mut open = OpenRetry::default();
+        let mut playing_entry = None;
         // Only a refused load stops playback. A seek or property mpv refuses (a seek before
         // the file opens, a track that is gone) leaves the film playing.
         let mut loading = false;
@@ -621,14 +633,22 @@ fn run(
             let night_reply = received.reply && received.tag == NIGHT_REPLY;
             if received.reply && !subtitle_reply && !sound_reply && !night_reply {
                 pending = false;
+                if direct_curl && loading {
+                    open.entry = received.command_entry;
+                }
+            }
+            if received.started_entry.is_some() {
+                playing_entry = received.started_entry;
             }
             if received.file_loaded {
-                open = OpenRetry::default();
+                open.loaded(playing_entry);
             }
             for event in received.events {
-                if let PlayerEvent::EndFile { reason, .. } = &event
-                    && *reason != crate::EndReason::Stop
-                    && open.retry(*reason, Instant::now())
+                if let PlayerEvent::EndFile {
+                    reason,
+                    playlist_entry_id,
+                } = &event
+                    && open.retry(*playlist_entry_id, *reason, Instant::now())
                 {
                     continue;
                 }

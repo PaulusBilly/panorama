@@ -44,10 +44,12 @@ jobs:
       - run: cargo test --workspace --locked
       - run: pwsh scripts/stage-windows-libmpv.ps1
       - name: Exercise direct HTTP against the pinned Windows runtime
-        run: cargo test -p panorama-mpv --locked --test playback direct_playback_ -- --test-threads=1
+        id: direct
+        run: cargo test -p panorama-mpv --locked --test playback direct_playback_ -- --test-threads=1 --nocapture
         env:
           PANORAMA_LIBMPV_DIR: ${{ github.workspace }}/.cache/panorama/windows-libmpv/current
       - name: Match audio with two real players
+        if: "!cancelled() && steps.direct.outcome != 'skipped'"
         run: cargo test -p panorama-app --locked --lib two_real_files_are_matched_by_what_their_players_heard -- --nocapture
         env:
           PANORAMA_LIBMPV_DIR: ${{ github.workspace }}/.cache/panorama/windows-libmpv/current
