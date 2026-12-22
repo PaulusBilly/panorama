@@ -1,11 +1,12 @@
 //! Small elements shared by the Addons sections.
 use crate::theme::space;
 use crate::{
-    hero,
     image_cache::CachedImage,
     theme::{Theme, Typography},
 };
-use gpui::{Div, Rgba, Svg, Transformation, div, prelude::*, px, relative, svg};
+use gpui::{
+    Div, ObjectFit, Rgba, StyledImage, Svg, Transformation, div, img, prelude::*, px, relative, svg,
+};
 
 /// Per-frame settings every widget reads.
 #[derive(Clone, Copy)]
@@ -67,7 +68,14 @@ pub fn logo(size: f32, name: &str, image: Option<CachedImage>, large: bool, them
         .overflow_hidden()
         .bg(theme.surface_strong);
     let tile = match image {
-        Some(image) => tile.child(hero::cover(image.image, (size, size), false, 1.0)),
+        // Addon logos come in any shape; a wide wordmark must not lose its ends.
+        Some(image) => tile.child(
+            img(image.image)
+                .absolute()
+                .inset_0()
+                .size_full()
+                .object_fit(ObjectFit::Contain),
+        ),
         None => tile
             .flex()
             .items_center()
