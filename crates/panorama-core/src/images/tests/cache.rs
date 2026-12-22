@@ -110,6 +110,58 @@ async fn concurrent_loaders_share_budget_without_corrupting_files() {
     }
 }
 
+#[test]
+fn eviction_keeps_an_insertion_newer_than_shared_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = options(dir.path());
+    config.max_disk_bytes = 200;
+    let cache = super::super::cache::Cache::new(&config).unwrap();
+    let a = "a".repeat(64);
+    let b = "b".repeat(64);
+    let c = "c".repeat(64);
+    cache.insert(&a, &[0; 100], 0, 0).unwrap();
+    cache.insert(&b, &[0; 100], 0, 0).unwrap();
+    // Simulate another loader whose monotonic timestamps have overtaken wall time.
+    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    for key in [&a, &b] {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(config.cache_dir.join(&key[..2]).join(key))
+            .unwrap()
+            .set_modified(future)
+            .unwrap();
+    }
+    cache.insert(&c, &[1; 100], 0, 0).unwrap();
+    assert_eq!(cache.read(&c).unwrap().0, Some(vec![1; 100]));
+    assert_eq!(total(&config.cache_dir), 100);
+}
+
+#[test]
+fn additions_and_a_clear_by_another_loader_count_toward_the_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = options(dir.path());
+    config.max_disk_bytes = 300;
+    let first = super::super::cache::Cache::new(&config).unwrap();
+    let second = super::super::cache::Cache::new(&config).unwrap();
+    let insert = |cache: &super::super::cache::Cache, name: char, epoch| {
+        let key = name.to_string().repeat(64);
+        cache.insert(&key, &[0; 100], epoch, 0).unwrap();
+    };
+    insert(&first, 'a', 0);
+    insert(&second, 'b', 0);
+    insert(&second, 'c', 0);
+    assert_eq!(total(&config.cache_dir), 300);
+    // `first` never saw b and c, yet adding a fourth has to make room.
+    insert(&first, 'd', 0);
+    assert_eq!(total(&config.cache_dir), 200);
+    second.clear().unwrap();
+    // Files `first` still remembers are gone, so all three fit.
+    for name in ['a', 'b', 'c'] {
+        insert(&first, name, 1);
+    }
+    assert_eq!(total(&config.cache_dir), 300);
+}
+
 #[tokio::test]
 async fn corrupted_disk_hit_refetches_once_and_failed_refetch_stays_deleted() {
     let server = server::Server::start().await;

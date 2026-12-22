@@ -60,6 +60,12 @@ The path taken is reported per playback, with no URL: `transport=direct` or
   so a source without ranges is never restarted from byte zero, and set an empty
   `http_proxy` so the environment's proxy is ignored, as the proxy's client ignores it.
 
+On Windows the pinned curl backend ignores `stream-lavf-o`. For direct HTTP(S) only,
+the player repeats a failed load after 0, 1 and 3 seconds, preserving the requested
+start time. libmpv reports a generic loading failure, so permanent HTTP errors can
+also take these retries. Once mpv reports the file loaded, curl handles any transfer
+interruption. Stopping or replacing the file cancels pending retries.
+
 The libmpv integration tests in `crates/panorama-mpv/tests/playback.rs`
 (`direct_playback_*`) cover resuming after a cut, a bounded retry of a refused open, and no
 refetch of a source without ranges.

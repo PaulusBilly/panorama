@@ -20,7 +20,10 @@ fn player(extra: &[(&str, &str)]) -> Option<(Player, Receiver<PlayerEvent>)> {
         return None;
     };
     eprintln!("Running libmpv integration test with the configured runtime");
-    let library = Mpv::load_library(Some(&PathBuf::from(directory))).unwrap();
+    // Match the app's process-wide runtime lifetime across player teardown.
+    static LIBRARY: std::sync::OnceLock<panorama_mpv::MpvLibrary> = std::sync::OnceLock::new();
+    let library =
+        LIBRARY.get_or_init(|| Mpv::load_library(Some(&PathBuf::from(directory))).unwrap());
     let mut options = PlayerOptions {
         wid: None,
         extra: vec![
@@ -596,10 +599,6 @@ fn direct_playback_resumes_a_dropped_transfer_from_its_offset() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows libmpv opens HTTP through curl, which never retries an open: #104"
-)]
 fn direct_playback_retries_a_refused_open_a_bounded_number_of_times() {
     if std::env::var_os("PANORAMA_LIBMPV_DIR").is_none() {
         return eprintln!("SKIPPED libmpv integration test: PANORAMA_LIBMPV_DIR is unset");

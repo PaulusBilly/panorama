@@ -5,7 +5,7 @@ use crate::{
 };
 use std::ffi::{c_char, c_int, c_void};
 
-pub(crate) const OBSERVED: &[&str] = &[
+const OBSERVED: &[&str] = &[
     "time-pos",
     "duration",
     "eof-reached",
@@ -29,6 +29,21 @@ pub(crate) const OBSERVED: &[&str] = &[
     "sub-start/full",
     "sub-end/full",
 ];
+
+pub(super) fn observed(options: &crate::PlayerOptions) -> impl Iterator<Item = &'static str> {
+    // Querying audio-device-list starts native hotplug monitoring even with ao=null.
+    // A null sink has no hardware to select, including on headless Windows runners.
+    let null_audio = options
+        .extra
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "ao")
+        .is_some_and(|(_, value)| value == "null");
+    OBSERVED
+        .iter()
+        .copied()
+        .filter(move |name| !null_audio || *name != "audio-device-list")
+}
 
 #[repr(C)]
 pub(super) struct Event {
@@ -60,6 +75,9 @@ pub(crate) struct Received {
     /// The userdata the replied request was queued with; 0 unless it was tagged.
     pub tag: u64,
     pub shutdown: bool,
+    pub file_loaded: bool,
+    pub started_entry: Option<i64>,
+    pub command_entry: Option<i64>,
 }
 
 impl Client {
@@ -69,6 +87,9 @@ impl Client {
             reply: false,
             tag: 0,
             shutdown: false,
+            file_loaded: false,
+            started_entry: None,
+            command_entry: None,
         };
         // SAFETY: Only the dedicated event thread waits on this live handle. Event
         // and nested payloads remain valid until its next wait and are copied here.
@@ -79,6 +100,20 @@ impl Client {
             result.reply = matches!(event.id, 4 | 5);
             result.tag = event.userdata;
             result.shutdown = event.id == 1;
+            result.file_loaded = event.id == 8; // MPV_EVENT_FILE_LOADED
+            // mpv_event_start_file contains the playlist ID. FILE_LOADED itself
+            // carries no data and belongs to the last START_FILE.
+            if event.id == 6 {
+                result.started_entry = event.data.cast::<i64>().as_ref().copied();
+            }
+            // mpv_event_command contains a single mpv_node. loadfile returns
+            // the newly assigned playlist ID before starting the new entry.
+            if event.id == 5
+                && event.error >= 0
+                && let Some(node) = event.data.cast::<nodes::RawNode>().as_ref()
+            {
+                result.command_entry = nodes::copy(node, 0).get("playlist_entry_id").integer();
+            }
             if event.error < 0 {
                 result
                     .events
@@ -135,6 +170,20 @@ fn end_reason(reason: i32, error: i32) -> EndReason {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_an_explicit_null_sink_skips_device_monitoring() {
+        let mut options = crate::PlayerOptions::default();
+        let monitors = |options: &crate::PlayerOptions| {
+            observed(options).any(|name| name == "audio-device-list")
+        };
+        assert!(monitors(&options));
+        options.extra.push(("ao".into(), "null".into()));
+        assert!(!monitors(&options));
+        assert_eq!(observed(&options).count(), OBSERVED.len() - 1);
+        options.extra.push(("ao".into(), "wasapi".into()));
+        assert!(monitors(&options));
+    }
+
     #[test]
     fn end_reasons_preserve_sanitized_kinds() {
         assert_eq!(end_reason(4, -13), EndReason::Error(MpvError::Loading));

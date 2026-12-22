@@ -72,7 +72,7 @@ pub fn font_probe(statics: &[&[u8]], variable: &[u8]) -> Result<String, String> 
                 let set = collection.GetFontSet()?;
                 let mut variable_weights = Vec::new();
                 let mut static_weights = Vec::new();
-                for family in [crate::fonts::STATIC_FAMILY, crate::fonts::VARIABLE_FAMILY] {
+                for family in [super::fonts::STATIC_FAMILY, super::fonts::VARIABLE_FAMILY] {
                     for weight in [400, 500, 700] {
                         let matches = set.GetMatchingFonts(
                             &HSTRING::from(family),
@@ -105,7 +105,7 @@ pub fn font_probe(statics: &[&[u8]], variable: &[u8]) -> Result<String, String> 
                         println!(
                             "DirectWrite requested={family} weight={weight} actual-family={name} actual-weight={actual} axes:{axes_log}"
                         );
-                        if family == crate::fonts::VARIABLE_FAMILY {
+                        if family == super::fonts::VARIABLE_FAMILY {
                             variable_weights.push(actual);
                         } else {
                             static_weights.push(actual);

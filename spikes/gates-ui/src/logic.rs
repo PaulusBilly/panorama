@@ -72,7 +72,7 @@ impl<K: Eq + Hash + Clone, V> ByteLru<K, V> {
             clock: 0,
         }
     }
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
     pub fn contains(&self, key: &K) -> bool {

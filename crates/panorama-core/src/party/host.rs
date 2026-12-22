@@ -48,6 +48,9 @@ const ROSTER_EVERY_MS: i64 = 250;
 const OFF_SPOT: f64 = 3.0;
 /// Someone who joined a party already playing has caught up this near the timeline.
 const CAUGHT_UP: f64 = 2.0;
+/// How long they must then play in step before their stalls hold everyone: a player that has
+/// only just reached the party has little loaded, and may stop again to fetch more.
+const JOIN_SETTLE_MS: i64 = 10_000;
 const HOST_ID: u32 = 0;
 
 /// A connection, numbered by the transport.
@@ -296,8 +299,10 @@ struct Participant {
     told_length: bool,
     /// Asked for the host's sound, for as long as it stays connected.
     listens: bool,
-    /// Joined while the party played and has yet to reach it, so its stalls are its own.
+    /// Joined while the party played and has yet to settle in step, so its stalls are its own.
     joining: bool,
+    /// Since when someone joining has played in step without a break.
+    in_step_since: Option<i64>,
     /// Loading that holds nobody, as the member last said.
     aside: Option<Aside>,
 }
@@ -320,6 +325,7 @@ impl Participant {
             told_length: false,
             listens: false,
             joining: false,
+            in_step_since: None,
             aside: None,
         }
     }
@@ -653,11 +659,24 @@ impl HostSession {
                 aside,
             } => {
                 joined.aside = aside;
+                if joined.joining {
+                    // Playing members report every second. Silence isn't time in step.
+                    if now - joined.reported_ms > 3_000 {
+                        joined.in_step_since = None;
+                    }
+                    let in_step = state == MemberState::Playing
+                        && aside.is_none()
+                        && self.showing.as_ref().is_some_and(|showing| {
+                            (position - showing.playback().expected_at(now)).abs() <= CAUGHT_UP
+                        });
+                    if in_step {
+                        let since = *joined.in_step_since.get_or_insert(now);
+                        joined.joining = now - since < JOIN_SETTLE_MS;
+                    } else {
+                        joined.in_step_since = None;
+                    }
+                }
                 joined.report(now, state, position, duration);
-                joined.joining &= !(state == MemberState::Playing
-                    && self.showing.as_ref().is_some_and(|showing| {
-                        (position - showing.playback().expected_at(now)).abs() <= CAUGHT_UP
-                    }));
                 joined.release_matched = release_matched;
                 joined.problem = problem;
             }

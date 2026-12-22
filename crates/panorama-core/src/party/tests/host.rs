@@ -1430,14 +1430,37 @@ fn someone_who_joins_a_playing_party_catches_up_alone() {
     report_at(&mut host, 15_000, KIM, MemberState::Playing, 11.0);
     report_at(&mut host, 15_500, KIM, MemberState::Buffering, 15.0);
     assert_eq!(waits(&tick(&mut host, 18_000)), 0);
-    let here = host.position(19_000);
-    report_at(&mut host, 19_000, KIM, MemberState::Playing, here);
-    report_at(&mut host, 20_000, KIM, MemberState::Buffering, here + 1.0);
+    // Reaching the party on an almost empty buffer, then running dry, is still catching up.
+    let last = in_step(&mut host, 19_000, KIM, 5);
+    report_at(&mut host, 25_000, KIM, MemberState::Buffering, last);
+    assert_eq!(waits(&tick(&mut host, 28_000)), 0, "only just caught up");
+    let last = in_step(&mut host, 29_000, KIM, 10);
+    report_at(&mut host, 40_000, KIM, MemberState::Buffering, last);
     assert_eq!(
-        waits(&tick(&mut host, 22_000)),
+        waits(&tick(&mut host, 42_000)),
         1,
-        "in step, it counts again"
+        "settled in step, it counts again"
     );
+}
+
+/// `conn` plays in step with the party for `seconds`, telling it every second. Returns where
+/// it last was.
+fn in_step(host: &mut HostSession, from: i64, conn: ConnId, seconds: i64) -> f64 {
+    for now in (0..=seconds).map(|second| from + second * 1_000) {
+        let here = host.position(now);
+        report_at(host, now, conn, MemberState::Playing, here);
+    }
+    host.position(from + seconds * 1_000)
+}
+
+#[test]
+fn silence_does_not_count_as_playing_in_step() {
+    let mut host = party();
+    join(&mut host, 10_000, KIM, "Kim");
+    in_step(&mut host, 11_000, KIM, 1);
+    let last = in_step(&mut host, 23_000, KIM, 1);
+    report_at(&mut host, 25_000, KIM, MemberState::Buffering, last);
+    assert_eq!(waits(&tick(&mut host, 28_000)), 0);
 }
 
 #[test]
@@ -1446,7 +1469,6 @@ fn rejoining_earns_no_fresh_waits() {
     let mut held = 0;
     for round in 0..6i64 {
         let (now, conn) = (round * 20_000, ConnId(10 + round as u32));
-        let at = |ms: i64| ms as f64 / 1_000.0;
         if round == 0 {
             host.handle(now, HostInput::Disconnected { conn: SAM });
         } else {
@@ -1460,23 +1482,10 @@ fn rejoining_earns_no_fresh_waits() {
         join(&mut host, now, conn, "Sam");
         let here = host.position(now + 100);
         local_at(&mut host, now + 100, here);
-        let here = host.position(now + 200);
-        report_at(&mut host, now + 200, conn, MemberState::Playing, here);
-        report_at(
-            &mut host,
-            now + 300,
-            conn,
-            MemberState::Buffering,
-            here + at(100),
-        );
-        held += waits(&tick(&mut host, now + 2_000));
-        report_at(
-            &mut host,
-            now + 2_500,
-            conn,
-            MemberState::Paused,
-            here + at(100),
-        );
+        let here = in_step(&mut host, now + 200, conn, 10);
+        report_at(&mut host, now + 11_000, conn, MemberState::Buffering, here);
+        held += waits(&tick(&mut host, now + 13_000));
+        report_at(&mut host, now + 13_500, conn, MemberState::Paused, here);
     }
     assert_eq!(held, 3);
 }

@@ -1,4 +1,4 @@
-use crate::logic::Tween;
+use super::logic::Tween;
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, Div, FocusHandle, MouseButton, Window, div,
     prelude::*, px, rgb,
@@ -34,7 +34,7 @@ fn animated<E: IntoElement + 'static>(
 }
 
 impl Motion {
-    pub fn new(cx: &mut Context<crate::Gate>) -> Self {
+    pub fn new(cx: &mut Context<super::Gate>) -> Self {
         Self {
             page_b: false,
             pages: [
@@ -72,7 +72,7 @@ impl Motion {
         &mut self,
         open: bool,
         window: &mut Window,
-        cx: &mut Context<crate::Gate>,
+        cx: &mut Context<super::Gate>,
         now: Instant,
     ) {
         if self.dialog_open == open {
@@ -94,7 +94,7 @@ impl Motion {
     pub fn finish_close(
         &mut self,
         window: &mut Window,
-        cx: &mut Context<crate::Gate>,
+        cx: &mut Context<super::Gate>,
         now: Instant,
     ) {
         if self.dialog_present && !self.dialog_open && !self.panel.active(now) {
@@ -104,7 +104,7 @@ impl Motion {
             }
         }
     }
-    pub fn tab(&self, window: &mut Window, cx: &mut Context<crate::Gate>) {
+    pub fn tab(&self, window: &mut Window, cx: &mut Context<super::Gate>) {
         window.focus(
             if self.close.is_focused(window) {
                 &self.stay
@@ -114,7 +114,7 @@ impl Motion {
             cx,
         );
     }
-    pub fn render(&self, _: &Window, cx: &mut Context<crate::Gate>) -> Div {
+    pub fn render(&self, _: &Window, cx: &mut Context<super::Gate>) -> Div {
         let now = Instant::now();
         let mut surface = div().relative().size_full().overflow_hidden();
         for (index, (alpha, y)) in self.pages.iter().copied().enumerate() {
@@ -206,7 +206,7 @@ impl Motion {
         );
         surface
     }
-    pub fn overlay(&self, window: &Window, cx: &mut Context<crate::Gate>) -> Div {
+    pub fn overlay(&self, window: &Window, cx: &mut Context<super::Gate>) -> Div {
         let now = Instant::now();
         let mut surface = div().absolute().inset_0();
         if self.dialog_present {
