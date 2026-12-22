@@ -250,7 +250,7 @@ impl ServicesHost {
         let images = tokio::task::spawn_blocking(move || {
             ImageLoader::new(ImageLoaderOptions {
                 cache_dir,
-                max_disk_bytes: 256 * 1024 * 1024,
+                max_disk_bytes: 512 * 1024 * 1024,
                 ..Default::default()
             })
         })

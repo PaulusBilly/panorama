@@ -192,15 +192,16 @@ dropping the last interested future cancels a pending download.
 
 The dedicated cache stores original encoded bytes at
 `<cache_dir>/<first two hash digits>/<SHA-256(normalized URL)>`. Same-directory
-temporary writes are flushed and atomically renamed. An in-memory index is rebuilt
-on startup and refreshed under a cross-process lock to include other processes'
-inserts and reads. Modified times, touched on reads, provide restart-safe LRU order.
+temporary writes are atomically renamed, not flushed to the drive: a file a power cut
+damages fails to decode and is fetched again. An in-memory index is rebuilt on startup,
+before evicting, and when the lock file's revision shows that another process added or
+removed files. Modified times, touched on reads, provide restart-safe LRU order.
 Overflow evicts oldest files until at most 90% of the disk budget remains; startup
 also enforces a lowered budget. Originals larger than the budget are decoded without
 retention. A corrupt disk hit is deleted and fetched once.
 
-The persistent sibling `<cache_dir>.images.lock` contains a clear generation and
-serializes cache reads, publication, eviction, and clearing across processes.
+The persistent sibling `<cache_dir>.images.lock` contains a clear generation and a
+file revision, and serializes cache reads, publication, eviction, and clearing across processes.
 Readers close image handles before releasing it, so Windows deletion waits for
 cooperating readers and cannot invalidate their reads. `clear` empties the cache
 directory and prevents downloads that observed an earlier generation from inserting;
@@ -277,7 +278,7 @@ columns to the content column.
 `image_cache` requests physical sizes rounded up to 64 px, allows six visible
 loads, and cancels futures that leave the viewport. Its shared 160 MiB pixel LRU
 calls `cx.drop_image` on replacement, eviction, and teardown. Disk originals use
-`<store directory>/cache/images` with a 256 MiB budget. RGBA pixels are converted
+`<store directory>/cache/images` with a 512 MiB budget. RGBA pixels are converted
 to **straight BGRA8**, retaining alpha: GPUI 0.3.8 `src/assets.rs:42` documents
 BGRA and `src/elements/img.rs:678-681` swaps R/B without premultiplication;
 `gpui-pre-windows-0.3.8/src/directx_renderer.rs:1500-1502` uses SRC_ALPHA blending.

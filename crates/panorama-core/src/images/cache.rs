@@ -21,15 +21,59 @@ pub(super) struct Cache {
     lock_path: PathBuf,
     budget: u64,
     body_cap: u64,
-    index: Mutex<HashMap<PathBuf, Entry>>,
+    index: Mutex<Index>,
     local_generation: AtomicU64,
     #[cfg(test)]
     blocked_lock: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
+/// What is on disk, as of the lock file's `revision`.
+#[derive(Default)]
+struct Index {
+    entries: HashMap<PathBuf, Entry>,
+    /// `None` until the first scan.
+    revision: Option<u64>,
+}
+
 struct Entry {
     bytes: u64,
     modified: SystemTime,
+}
+
+/// The lock file's contents: two little-endian integers. A file that ends early reads as zeros.
+#[derive(Clone, Copy)]
+struct Shared {
+    /// Counts clears, so a download that began before one is not kept.
+    generation: u64,
+    /// Counts files added and removed, so an index that saw the latest needs no scan.
+    revision: u64,
+}
+
+impl Shared {
+    fn read(lock: &mut File) -> Result<Self, ImageError> {
+        lock.seek(SeekFrom::Start(0))
+            .map_err(|_| ImageError::Cache)?;
+        let mut bytes = Vec::with_capacity(16);
+        lock.take(16)
+            .read_to_end(&mut bytes)
+            .map_err(|_| ImageError::Cache)?;
+        bytes.resize(16, 0);
+        let (generation, revision) = bytes.split_at(8);
+        let number = |bytes: &[u8]| bytes.try_into().map(u64::from_le_bytes);
+        Ok(Self {
+            generation: number(generation).map_err(|_| ImageError::Cache)?,
+            revision: number(revision).map_err(|_| ImageError::Cache)?,
+        })
+    }
+
+    fn write(self, lock: &mut File) -> Result<(), ImageError> {
+        lock.seek(SeekFrom::Start(0))
+            .map_err(|_| ImageError::Cache)?;
+        let mut bytes = [0; 16];
+        bytes[..8].copy_from_slice(&self.generation.to_le_bytes());
+        bytes[8..].copy_from_slice(&self.revision.to_le_bytes());
+        lock.write_all(&bytes).map_err(|_| ImageError::Cache)
+    }
 }
 
 impl Cache {
@@ -46,12 +90,15 @@ impl Cache {
             lock_path: PathBuf::from(lock_name),
             budget: options.max_disk_bytes,
             body_cap: options.max_body_bytes,
-            index: Mutex::new(HashMap::new()),
+            index: Mutex::default(),
             local_generation: AtomicU64::new(0),
             #[cfg(test)]
             blocked_lock: Mutex::new(None),
         };
-        cache.with_scan(|index, _| cache.prune(index))?;
+        cache.with_lock(|index, lock| {
+            cache.rescan(index, lock)?;
+            cache.prune(index, lock)
+        })?;
         Ok(cache)
     }
 
@@ -67,7 +114,7 @@ impl Cache {
     /// the caller, so one picture never waits for another's; see [`Self::discard`].
     pub(super) fn read(&self, key: &str) -> Result<(Option<Vec<u8>>, u64), ImageError> {
         self.with_lock(|index, lock| {
-            let generation = generation(lock)?;
+            let generation = Shared::read(lock)?.generation;
             let path = self.path(key);
             let mut file = match OpenOptions::new().read(true).write(true).open(&path) {
                 Ok(file) => file,
@@ -83,12 +130,11 @@ impl Cache {
                 .map_err(|_| ImageError::Cache)?;
             if bytes.len() as u64 > self.body_cap {
                 drop(file);
-                fs::remove_file(&path).map_err(|_| ImageError::Cache)?;
-                index.remove(&path);
+                self.remove(&path, index, lock)?;
                 return Ok((None, generation));
             }
             let modified = touch(&file, index)?;
-            index.insert(
+            index.entries.insert(
                 path,
                 Entry {
                     bytes: bytes.len() as u64,
@@ -101,7 +147,7 @@ impl Cache {
 
     /// Removes an original that turned out not to decode, unless it was replaced meanwhile.
     pub(super) fn discard(&self, key: &str, bytes: &[u8]) -> Result<(), ImageError> {
-        self.with_lock(|index, _| {
+        self.with_lock(|index, lock| {
             let path = self.path(key);
             let mut file = match File::open(&path) {
                 Ok(file) => file,
@@ -120,9 +166,7 @@ impl Cache {
                 }
             }
             drop(file);
-            fs::remove_file(&path).map_err(|_| ImageError::Cache)?;
-            index.remove(&path);
-            Ok(())
+            self.remove(&path, index, lock)
         })
     }
 
@@ -151,41 +195,44 @@ impl Cache {
         epoch: u64,
         local_epoch: u64,
     ) -> Result<(), ImageError> {
-        self.with_scan(|index, lock| {
+        self.with_lock(|index, lock| {
             if self.local_generation() != local_epoch
-                || generation(lock)? != epoch
+                || Shared::read(lock)?.generation != epoch
                 || bytes.len() as u64 > self.budget
             {
                 return Ok(());
             }
+            self.catch_up(index, lock)?;
             let path = self.path(key);
             let parent = path.parent().ok_or(ImageError::Cache)?;
             fs::create_dir_all(parent).map_err(|_| ImageError::Cache)?;
             let (temporary, mut file) = temporary(parent)?;
             file.write_all(bytes).map_err(|_| ImageError::Cache)?;
-            touch(&file, index)?;
-            file.sync_all().map_err(|_| ImageError::Cache)?;
+            // Not flushed to the drive, which would hold up every other picture. One that a power
+            // cut damages fails to decode and is downloaded again.
+            let modified = touch(&file, index)?;
             drop(file);
+            self.changed(index, lock)?;
             fs::rename(&temporary.0, &path).map_err(|_| ImageError::Cache)?;
-            let metadata = fs::metadata(&path).map_err(|_| ImageError::Cache)?;
-            index.insert(
+            index.entries.insert(
                 path,
                 Entry {
-                    bytes: metadata.len(),
-                    modified: metadata.modified().map_err(|_| ImageError::Cache)?,
+                    bytes: bytes.len() as u64,
+                    modified,
                 },
             );
-            self.prune(index)
+            self.prune(index, lock)
         })
     }
 
     pub(super) fn clear(&self) -> Result<(), ImageError> {
-        self.with_scan(|index, lock| {
-            let epoch = generation(lock)?.wrapping_add(1);
-            lock.seek(SeekFrom::Start(0))
-                .map_err(|_| ImageError::Cache)?;
-            lock.write_all(&epoch.to_le_bytes())
-                .map_err(|_| ImageError::Cache)?;
+        self.with_lock(|index, lock| {
+            let shared = Shared::read(lock)?;
+            let cleared = Shared {
+                generation: shared.generation.wrapping_add(1),
+                revision: shared.revision.wrapping_add(1),
+            };
+            cleared.write(lock)?;
             lock.sync_all().map_err(|_| ImageError::Cache)?;
             for entry in fs::read_dir(&self.root).map_err(|_| ImageError::Cache)? {
                 let entry = entry.map_err(|_| ImageError::Cache)?;
@@ -195,27 +242,50 @@ impl Cache {
                     fs::remove_file(entry.path()).map_err(|_| ImageError::Cache)?;
                 }
             }
-            index.clear();
+            index.entries.clear();
+            index.revision = Some(cleared.revision);
             Ok(())
         })
     }
 
-    /// Runs `action` holding the lock, with the index rebuilt from disk. What other processes
-    /// added counts toward the budget, so whatever adds or evicts starts here.
-    fn with_scan<T>(
-        &self,
-        action: impl FnOnce(&mut HashMap<PathBuf, Entry>, &mut File) -> Result<T, ImageError>,
-    ) -> Result<T, ImageError> {
-        self.with_lock(|index, lock| {
-            *index = scan(&self.root)?;
-            action(index, lock)
-        })
+    /// Rebuilds the index from disk.
+    fn rescan(&self, index: &mut Index, lock: &mut File) -> Result<(), ImageError> {
+        index.entries = scan(&self.root)?;
+        index.revision = Some(Shared::read(lock)?.revision);
+        Ok(())
+    }
+
+    /// Rebuilds the index if another loader or process added or removed files since: what they
+    /// added counts toward the budget.
+    fn catch_up(&self, index: &mut Index, lock: &mut File) -> Result<(), ImageError> {
+        if index.revision == Some(Shared::read(lock)?.revision) {
+            return Ok(());
+        }
+        self.rescan(index, lock)
+    }
+
+    /// Tells other indexes that the files are about to change. This one stays current only if it
+    /// was: its caller makes the same change to it.
+    fn changed(&self, index: &mut Index, lock: &mut File) -> Result<(), ImageError> {
+        let mut shared = Shared::read(lock)?;
+        let current = index.revision == Some(shared.revision);
+        shared.revision = shared.revision.wrapping_add(1);
+        shared.write(lock)?;
+        index.revision = current.then_some(shared.revision);
+        Ok(())
+    }
+
+    fn remove(&self, path: &Path, index: &mut Index, lock: &mut File) -> Result<(), ImageError> {
+        self.changed(index, lock)?;
+        fs::remove_file(path).map_err(|_| ImageError::Cache)?;
+        index.entries.remove(path);
+        Ok(())
     }
 
     /// Runs `action` holding the lock. The index may miss what other processes just changed.
     fn with_lock<T>(
         &self,
-        action: impl FnOnce(&mut HashMap<PathBuf, Entry>, &mut File) -> Result<T, ImageError>,
+        action: impl FnOnce(&mut Index, &mut File) -> Result<T, ImageError>,
     ) -> Result<T, ImageError> {
         let mut index = self.index.lock().unwrap_or_else(|e| e.into_inner());
         let mut lock = OpenOptions::new()
@@ -243,25 +313,37 @@ impl Cache {
         action(&mut index, &mut lock)
     }
 
-    fn prune(&self, index: &mut HashMap<PathBuf, Entry>) -> Result<(), ImageError> {
-        let mut total = index
+    fn over_budget(&self, index: &Index) -> Option<u64> {
+        let total = index
+            .entries
             .values()
             .fold(0u64, |total, entry| total.saturating_add(entry.bytes));
-        if total <= self.budget {
+        (total > self.budget).then_some(total)
+    }
+
+    fn prune(&self, index: &mut Index, lock: &mut File) -> Result<(), ImageError> {
+        if self.over_budget(index).is_none() {
             return Ok(());
         }
+        // Reads elsewhere change only modified times, which decide what goes first.
+        self.rescan(index, lock)?;
+        let Some(mut total) = self.over_budget(index) else {
+            return Ok(());
+        };
         let watermark = (self.budget as u128 * 9 / 10) as u64;
         let mut oldest: Vec<_> = index
+            .entries
             .iter()
             .map(|(path, entry)| (entry.modified, path.clone(), entry.bytes))
             .collect();
         oldest.sort();
+        self.changed(index, lock)?;
         for (_, path, bytes) in oldest {
             if total <= watermark {
                 break;
             }
             fs::remove_file(&path).map_err(|_| ImageError::Cache)?;
-            index.remove(&path);
+            index.entries.remove(&path);
             total = total.saturating_sub(bytes);
         }
         Ok(())
@@ -311,19 +393,8 @@ fn hex_name(name: &str, length: usize) -> bool {
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
-fn generation(lock: &mut File) -> Result<u64, ImageError> {
-    lock.seek(SeekFrom::Start(0))
-        .map_err(|_| ImageError::Cache)?;
-    if lock.metadata().map_err(|_| ImageError::Cache)?.len() == 0 {
-        return Ok(0);
-    }
-    let mut bytes = [0; 8];
-    lock.read_exact(&mut bytes).map_err(|_| ImageError::Cache)?;
-    Ok(u64::from_le_bytes(bytes))
-}
-
-fn touch(file: &File, index: &HashMap<PathBuf, Entry>) -> Result<SystemTime, ImageError> {
-    let latest = index.values().map(|entry| entry.modified).max();
+fn touch(file: &File, index: &Index) -> Result<SystemTime, ImageError> {
+    let latest = index.entries.values().map(|entry| entry.modified).max();
     let now = SystemTime::now();
     let time = latest
         .and_then(|time| time.checked_add(Duration::from_millis(1)))
