@@ -133,7 +133,7 @@ mod tests {
     use super::*;
     use crate::{
         performance::Taste,
-        playback::selection::{Advice, SourceRef, automatic, recommended},
+        playback::selection::{SourceRef, automatic, recommended},
     };
     use panorama_core::addons::{StreamGroup, StreamState};
 
@@ -241,12 +241,9 @@ mod tests {
 
     #[test]
     fn a_chosen_order_is_what_play_starts_with() {
-        let advice = Advice {
-            taste: Taste {
-                sources: SourcePrefs {
-                    order: Order::UltraHd,
-                    ..Default::default()
-                },
+        let taste = Taste {
+            sources: SourcePrefs {
+                order: Order::UltraHd,
                 ..Default::default()
             },
             ..Default::default()
@@ -255,7 +252,7 @@ mod tests {
             group: 0,
             stream: 2,
         });
-        assert_eq!(automatic(&listed(), &advice), first);
+        assert_eq!(automatic(&listed(), &taste), first);
     }
 
     #[test]

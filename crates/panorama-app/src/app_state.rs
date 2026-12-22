@@ -337,15 +337,14 @@ impl AppState {
         }));
     }
 
-    /// What automatic source picks go by.
-    pub fn advice(&self) -> crate::playback::selection::Advice {
-        crate::playback::selection::Advice {
-            capacity: self.capacity,
-            taste: self
-                .services
-                .as_ref()
+    /// What automatic picks go by for a video that plays `seconds`.
+    pub fn taste(&self, seconds: Option<f64>) -> crate::performance::Taste {
+        crate::performance::Taste {
+            seconds,
+            budget: (self.capacity).and_then(|capacity| capacity.budget(std::time::Instant::now())),
+            ..(self.services.as_ref())
                 .map(|services| services.taste())
-                .unwrap_or_default(),
+                .unwrap_or_default()
         }
     }
 

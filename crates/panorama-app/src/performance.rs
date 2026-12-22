@@ -400,6 +400,10 @@ pub struct Taste {
     pub hdr: Option<bool>,
     /// Sources that dropped frames here.
     pub strained: Vec<Traits>,
+    /// How long the video plays, which tells a source's bitrate from its size.
+    pub seconds: Option<f64>,
+    /// Mbps the connection was recently measured to sustain, with some to spare.
+    pub budget: Option<f64>,
     /// What the user asked for.
     pub sources: crate::playback::source_prefs::SourcePrefs,
 }
@@ -622,6 +626,8 @@ impl Current {
     pub fn taste(&self, output: Video) -> Taste {
         let live = self.live();
         Taste {
+            seconds: None,
+            budget: None,
             sources: Default::default(),
             profile: live.decision().profile,
             decoders: if live.hardware {

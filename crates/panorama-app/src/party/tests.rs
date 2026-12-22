@@ -873,8 +873,8 @@ fn no_match_with_a_host_torrent_plays_the_torrent() {
 
 #[test]
 fn a_guest_who_hides_torrents_is_asked_before_playing_the_hosts() {
-    let mut hidden = crate::playback::selection::Advice::default();
-    hidden.taste.sources.hide_torrents = true;
+    let mut hidden = crate::performance::Taste::default();
+    hidden.sources.hide_torrents = true;
     let release = hosts_release(Some(TorrentRef {
         info_hash: HASH.into(),
         file_idx: Some(2),

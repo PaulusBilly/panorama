@@ -1,5 +1,5 @@
 use panorama_core::{
-    addons::{FailureKind, StreamGroup, StreamSource, StreamState},
+    addons::{Episode, FailureKind, StreamGroup, StreamSource, StreamState},
     party::Problem,
 };
 
@@ -180,19 +180,36 @@ pub fn rating(score: Option<&str>, votes: Option<u64>) -> Option<String> {
     (score.is_finite() && score > 0.0 && votes != Some(0)).then(|| format!("{score:.1}"))
 }
 
-/// Addon runtimes ("173 min", "2h53min", "PT2H53M") as "2h 53m"; "45 min" becomes "45m".
-/// Shapes it cannot read pass through untouched.
-pub fn runtime(text: &str) -> String {
+/// The minutes in an addon's runtime ("173 min", "2h53min", "PT2H53M").
+fn minutes(text: &str) -> Option<u32> {
     let lower = text.to_ascii_lowercase();
     let numbers: Vec<u32> = lower
         .split(|c: char| !c.is_ascii_digit())
         .filter_map(|n| n.parse().ok())
         .collect();
-    let minutes = match (lower.contains('h'), numbers.as_slice()) {
-        (true, [hours]) => hours * 60,
-        (true, [hours, minutes]) => hours * 60 + minutes,
-        (false, [minutes]) => *minutes,
-        _ => return text.to_string(),
+    match (lower.contains('h'), numbers.as_slice()) {
+        (true, [hours]) => hours.checked_mul(60),
+        (true, [hours, minutes]) => hours.checked_mul(60)?.checked_add(*minutes),
+        (false, [minutes]) => Some(*minutes),
+        _ => None,
+    }
+}
+
+/// How long `video_id` plays, in seconds: the episode's own length, or the title's.
+pub fn seconds(runtime: Option<&str>, episodes: &[Episode], video_id: &str) -> Option<f64> {
+    let episode = episodes.iter().find(|episode| episode.id == video_id);
+    episode
+        .and_then(|episode| episode.runtime)
+        .or_else(|| minutes(runtime?))
+        .filter(|minutes| *minutes > 0)
+        .map(|minutes| f64::from(minutes) * 60.0)
+}
+
+/// An addon's runtime as "2h 53m"; "45 min" becomes "45m". Shapes it cannot read pass through
+/// untouched.
+pub fn runtime(text: &str) -> String {
+    let Some(minutes) = minutes(text) else {
+        return text.to_string();
     };
     match (minutes / 60, minutes % 60) {
         (0, minutes) => format!("{minutes}m"),
