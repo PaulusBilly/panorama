@@ -10,7 +10,7 @@ use panorama_core::{
         transport::PartySecret,
     },
 };
-use panorama_mpv::{Mpv, Player, PlayerEvent, PlayerOptions};
+use panorama_mpv::{Mpv, MpvLibrary, Player, PlayerEvent, PlayerOptions};
 use std::{
     f32::consts::TAU,
     path::{Path, PathBuf},
@@ -21,12 +21,7 @@ use std::{
 const SPEED: f64 = 8.0;
 const GUEST: ConnId = ConnId(1);
 
-fn player(file: &Path, start: f64) -> Option<(Player, Receiver<PlayerEvent>)> {
-    let Some(directory) = std::env::var_os("PANORAMA_LIBMPV_DIR") else {
-        eprintln!("SKIPPED libmpv integration test: PANORAMA_LIBMPV_DIR is unset");
-        return None;
-    };
-    let library = Mpv::load_library(Some(&PathBuf::from(directory))).unwrap();
+fn player(library: &MpvLibrary, file: &Path, start: f64) -> (Player, Receiver<PlayerEvent>) {
     let extra = [("vo", "null"), ("ao", "null")].map(|(name, value)| (name.into(), value.into()));
     let mut player = library
         .create(PlayerOptions {
@@ -38,7 +33,7 @@ fn player(file: &Path, start: f64) -> Option<(Player, Receiver<PlayerEvent>)> {
     player.set_property("speed", SPEED).unwrap();
     player.listen(true).unwrap();
     player.load_at(file.to_str().unwrap(), Some(start)).unwrap();
-    Some((player, events))
+    (player, events)
 }
 
 /// Plays both files from `start` through `seconds` of film, and returns each thing matching
@@ -49,8 +44,12 @@ fn matched(
     start: f64,
     seconds: f64,
 ) -> Option<Vec<(i64, SoundMatch)>> {
-    let (_host_player, host_events) = player(host_file, start)?;
-    let (_guest_player, guest_events) = player(guest_file, start)?;
+    // Keep the DLL loaded across successive pairs, as the app does.
+    static LIBRARY: std::sync::OnceLock<MpvLibrary> = std::sync::OnceLock::new();
+    let directory = std::env::var_os("PANORAMA_LIBMPV_DIR")?;
+    let library = LIBRARY.get_or_init(|| Mpv::load_library(Some(Path::new(&directory))).unwrap());
+    let (host_player, host_events) = player(library, host_file, start);
+    let (guest_player, guest_events) = player(library, guest_file, start);
     let secret = PartySecret::from_hex(&"5".repeat(32)).unwrap();
     let mut host = HostSession::new("Alex".into(), secret.clone(), HostSettings::default());
     let mut guest = MemberSession::new("Sam".into(), secret);
@@ -123,6 +122,14 @@ fn matched(
     loop {
         let now = (began.elapsed().as_secs_f64() * SPEED * 1_000.0) as i64;
         if now as f64 > seconds * 1_000.0 {
+            // Drop alone starts asynchronous cleanup. Finish before rewriting either WAV.
+            for player in [host_player, guest_player] {
+                player
+                    .close()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap()
+                    .unwrap();
+            }
             return Some(found);
         }
         for event in host_events.try_iter() {

@@ -193,3 +193,75 @@ fn a_resume_opens_the_file_at_its_position_in_one_command() {
         completed.send(Ok(())).unwrap();
     }
 }
+
+#[test]
+fn direct_open_retries_keep_the_resume_position_and_stop_after_three() {
+    let mut open = OpenRetry::default();
+    let args = [
+        "loadfile",
+        "https://media.invalid/a",
+        "replace",
+        "-1",
+        "start=125",
+    ]
+    .map(String::from);
+    open.command(&args);
+    let mut now = Instant::now();
+    let failed = crate::EndReason::Error(MpvError::Loading);
+    for delay in [0, 1, 3] {
+        open.entry = Some(7);
+        assert!(open.retry(7, failed, now));
+        if delay > 0 {
+            assert!(open.ready(now).is_none());
+        }
+        now += Duration::from_secs(delay);
+        assert_eq!(open.ready(now), Some(args.as_slice()));
+        assert!(open.ready(now).is_none());
+    }
+    open.entry = Some(7);
+    assert!(!open.retry(7, failed, now));
+}
+
+#[test]
+fn a_stop_or_replacement_cancels_backoff_and_local_files_never_retry() {
+    let now = Instant::now();
+    let failed = crate::EndReason::Error(MpvError::Loading);
+    let mut open = OpenRetry::default();
+    for command in [
+        vec!["stop".into()],
+        vec!["loadfile".into(), "movie.mkv".into()],
+    ] {
+        open.command(&["loadfile".into(), "http://media.invalid/a".into()]);
+        open.entry = Some(7);
+        assert!(open.retry(7, failed, now));
+        open.command(&command);
+        assert!(open.ready(now).is_none());
+        assert!(!open.retry(7, failed, now));
+    }
+    open.command(&["loadfile".into(), "https://media.invalid/a".into()]);
+    open.entry = Some(7);
+    assert!(!open.retry(7, crate::EndReason::Error(MpvError::Demuxer), now));
+}
+
+#[test]
+fn previous_file_events_do_not_cancel_or_replay_the_replacement() {
+    let mut open = OpenRetry::default();
+    let now = Instant::now();
+    let failed = crate::EndReason::Error(MpvError::Loading);
+    open.command(&["loadfile".into(), "https://media.invalid/a".into()]);
+    open.entry = Some(1);
+    let replacement = ["loadfile".into(), "https://media.invalid/b".into()];
+    open.command(&replacement);
+    open.loaded(Some(1));
+    assert!(!open.retry(1, failed, now));
+    open.entry = Some(2);
+    open.loaded(Some(1));
+    assert!(!open.retry(1, failed, now));
+    assert!(open.ready(now).is_none());
+    assert!(open.retry(2, failed, now));
+    assert!(!open.retry(2, failed, now));
+    assert_eq!(open.ready(now), Some(replacement.as_slice()));
+    open.entry = Some(3);
+    open.loaded(Some(3));
+    assert!(!open.retry(3, failed, now));
+}

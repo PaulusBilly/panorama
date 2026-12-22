@@ -129,7 +129,7 @@ impl Client {
             None => error,
         });
         started?;
-        for (index, name) in receive::OBSERVED.iter().enumerate() {
+        for (index, name) in receive::observed(options).enumerate() {
             let name = cstring(name)?;
             // SAFETY: mpv copies the name; format NODE provides typed, owned event copying.
             check(unsafe {

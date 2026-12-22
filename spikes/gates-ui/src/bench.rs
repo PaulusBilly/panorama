@@ -1,4 +1,4 @@
-use crate::win32::{Memory, memory};
+use super::win32::{Memory, memory};
 use std::{
     sync::{Arc, Mutex},
     time::Instant,

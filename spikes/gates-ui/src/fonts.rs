@@ -76,7 +76,7 @@ pub fn register(cx: &mut App) -> Result<String, String> {
             .filter(|name| name.starts_with("DM"))
             .collect::<Vec<_>>()
     );
-    let result = crate::win32::font_probe(&STATIC, alias)?;
+    let result = super::win32::font_probe(&STATIC, alias)?;
     for family in [STATIC_FAMILY, VARIABLE_FAMILY, "Segoe UI"] {
         for weight in [400.0, 500.0, 700.0] {
             let mut requested = font(family);
