@@ -187,11 +187,7 @@ impl Session {
             .map(|(id, reader)| (*id, reader.position / CHUNK_BYTES, reader.foreground))
             .collect();
         readers.sort_by_key(|(id, _, foreground)| (!foreground, *id));
-        let window = if state.background {
-            state.window.min(3)
-        } else {
-            state.window
-        };
+        let window = self.window(&state);
         let removed: Vec<_> = state
             .chunks
             .iter()

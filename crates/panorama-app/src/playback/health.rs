@@ -15,8 +15,8 @@ impl Capacity {
     }
 }
 
-/// Media that must be buffered ahead before mpv resumes (`cache-pause-wait`).
-const RESUME_BUFFER_SECONDS: f64 = 5.0;
+/// Media that must be buffered ahead before mpv resumes, unless the player says otherwise.
+const RESUME_BUFFER_SECONDS: f64 = crate::device::RESUME_SECONDS as f64;
 const RATE_SAMPLES: usize = 10;
 const HEAVY_MIN_SAMPLES: usize = 8;
 /// Only a clear, repeated shortfall warrants the notice; brief dips recover on their own.
@@ -34,6 +34,10 @@ pub struct LinkHealth {
     pub download_mbps: Option<f64>,
     /// Whether the proxy has readers waiting for bytes.
     pub transfer_demanded: Option<bool>,
+    /// Video the proxy holds beyond what the player has buffered.
+    pub held_seconds: f64,
+    /// What the player waits for now (`cache-pause-wait`), if known.
+    pub wait_for: Option<f64>,
 }
 
 /// Average of the most recent download samples.
@@ -47,12 +51,14 @@ pub fn estimate_buffer_wait(
     cache_seconds: Option<f64>,
     source_mbps: Option<f64>,
     download_mbps: Option<f64>,
+    wait_for: Option<f64>,
 ) -> Option<f64> {
     let (source, download) = (source_mbps?, download_mbps?);
     if download <= 0.0 {
         return None;
     }
-    let missing = (RESUME_BUFFER_SECONDS - cache_seconds.unwrap_or(0.0)).max(0.0);
+    let missing =
+        (wait_for.unwrap_or(RESUME_BUFFER_SECONDS) - cache_seconds.unwrap_or(0.0)).max(0.0);
     Some(missing * source / download)
 }
 
@@ -160,7 +166,14 @@ impl Health {
         self.download_mbps = average_rate(&self.samples);
         self.too_heavy = is_source_too_heavy(&self.samples, self.source_mbps, rebuffers);
         self.wait_seconds = buffering
-            .then(|| estimate_buffer_wait(cache_seconds, self.source_mbps, self.download_mbps))
+            .then(|| {
+                estimate_buffer_wait(
+                    cache_seconds,
+                    self.source_mbps,
+                    self.download_mbps,
+                    link.wait_for,
+                )
+            })
             .flatten();
     }
 
@@ -225,13 +238,18 @@ mod tests {
             assert!((value.unwrap() - expected).abs() < 0.05, "{value:?}");
         };
         close(
-            estimate_buffer_wait(Some(0.0), Some(37.6), Some(1.4)),
-            134.3,
+            estimate_buffer_wait(Some(0.0), Some(37.6), Some(1.4), None),
+            214.9,
         );
-        close(estimate_buffer_wait(Some(4.0), Some(20.0), Some(10.0)), 2.0);
-        close(estimate_buffer_wait(Some(8.0), Some(20.0), Some(10.0)), 0.0);
-        assert_eq!(estimate_buffer_wait(Some(0.0), None, Some(10.0)), None);
-        assert_eq!(estimate_buffer_wait(Some(0.0), Some(20.0), Some(0.0)), None);
+        let at = |cache, source, download, wait| {
+            estimate_buffer_wait(Some(cache), source, Some(download), wait)
+        };
+        close(at(4.0, Some(20.0), 10.0, None), 8.0);
+        close(at(8.0, Some(20.0), 10.0, None), 0.0);
+        // Opening a film waits for less.
+        close(at(0.0, Some(20.0), 10.0, Some(1.5)), 3.0);
+        assert_eq!(at(0.0, None, 10.0, None), None);
+        assert_eq!(at(0.0, Some(20.0), 0.0, None), None);
     }
 
     #[test]
@@ -268,11 +286,13 @@ mod tests {
             source_mbps: Some(8.0),
             download_mbps: Some(2.0),
             transfer_demanded: Some(true),
+            held_seconds: 0.0,
+            wait_for: None,
         };
         health.observe(link, true, Some(0.0), 0);
-        assert_eq!(health.buffering_label(), "Buffering · about 20 s");
+        assert_eq!(health.buffering_label(), "Buffering · about 32 s");
         assert!(!health.too_heavy);
-        health.observe(link, true, Some(4.5), 0);
+        health.observe(link, true, Some(7.0), 0);
         assert_eq!(health.buffering_label(), "Buffering");
         for _ in 0..8 {
             health.observe(link, false, Some(1.0), 3);
@@ -294,6 +314,8 @@ mod tests {
             source_mbps: Some(8.0),
             download_mbps: Some(0.1),
             transfer_demanded: None,
+            held_seconds: 0.0,
+            wait_for: None,
         };
         health.observe(idle, false, Some(60.0), 1);
         assert_eq!(health.download_mbps, None);

@@ -521,7 +521,10 @@ impl Player {
         if let Some(link) = link {
             let filling = !self.background
                 && !self.model.paused
-                && self.model.cache_seconds.is_some_and(|s| s < 20.);
+                && self
+                    .model
+                    .cache_seconds
+                    .is_some_and(|s| s + link.held_seconds < 20.);
             if let Some(estimate) = self
                 .health
                 .capacity(std::time::Instant::now(), link, filling)
@@ -771,10 +774,14 @@ impl Player {
             crate::playback::runtime::RuntimeProblem::Unsupported,
         )));
         self.background = !window.is_window_active();
-        self.send(Command::Background(self.background), cx);
+        // Another app in front doesn't mean nobody watches, so only a hidden window downloads
+        // less.
+        let hidden = !window.visibility().is_visible();
+        self.send(Command::Background(hidden), cx);
         self.visibility = Some(cx.observe_window_visibility(
             window,
             |player, visibility, window, cx| {
+                player.send(Command::Background(!visibility.is_visible()), cx);
                 // An occluded window also becomes hidden when switching to another app.
                 if !visibility.is_visible()
                     && player.controls.pause_on_minimize(
@@ -789,7 +796,6 @@ impl Player {
         ));
         self.activation = Some(cx.observe_window_activation(window, |player, window, cx| {
             player.background = !window.is_window_active();
-            player.send(Command::Background(player.background), cx);
             player.tap_party(None, cx);
             cx.notify();
         }));

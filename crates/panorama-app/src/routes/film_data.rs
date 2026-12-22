@@ -47,6 +47,7 @@ impl Film {
                                 }
                                 film.metadata = Some(meta);
                                 film.details_error = false;
+                                film.rank_again(cx);
                             }
                             ResourceEvent::Failed(_) => {
                                 film.details_error = film.metadata.is_none()
@@ -171,9 +172,15 @@ impl Film {
                 film.set_episodes((*film.episodes).clone());
                 // TMDB's air date can make an episode the addon left undated unaired.
                 film.sync_target(cx);
+                film.rank_again(cx);
                 cx.notify();
             });
         }));
+    }
+    /// Sources found before a film's length was known were judged as two hours long.
+    fn rank_again(&mut self, cx: &Context<Self>) {
+        let state = self.state.clone();
+        self.sync_sources(state.read(cx));
     }
     fn load_original_title(&mut self, cx: &mut Context<Self>) {
         let Some(services) = self.state.read(cx).services.clone() else {
@@ -247,27 +254,33 @@ impl Film {
         else {
             return;
         };
+        let film = self.metadata.as_ref();
+        let seconds = crate::film_display::seconds(
+            film.and_then(|film| film.runtime.as_deref()),
+            &self.episodes,
+            self.target.as_deref().unwrap_or_default(),
+        );
         let seen = self
             .sources_seen
             .as_ref()
             .is_some_and(|seen| Arc::ptr_eq(seen, &lookup.groups))
-            && self.taste.sources == state.source_prefs;
+            && self.taste.sources == state.source_prefs
+            && self.taste.seconds == seconds;
         if !seen {
             self.sources_seen = Some(lookup.groups.clone());
             self.groups = lookup.groups.clone();
             self.playable = crate::playback::selection::ranked(&self.groups).len();
-            let mut advice = state.advice();
-            advice.taste.sources = state.source_prefs;
-            self.taste = advice.taste.clone();
+            self.taste = crate::performance::Taste {
+                sources: state.source_prefs,
+                ..state.taste(seconds)
+            };
             // The source this video last played from, while its addon still offers it.
             let last = self.target.as_ref().and_then(|id| {
                 let services = state.services.as_ref()?;
-                services
-                    .last_source(id)?
-                    .resumes(&self.groups, &advice.taste)
+                services.last_source(id)?.resumes(&self.groups, &self.taste)
             });
             self.selected =
-                last.or_else(|| crate::playback::selection::automatic(&self.groups, &advice));
+                last.or_else(|| crate::playback::selection::automatic(&self.groups, &self.taste));
         }
         self.sources_error = lookup.failed
             || self

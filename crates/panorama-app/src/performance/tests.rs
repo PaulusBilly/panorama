@@ -276,12 +276,12 @@ fn automatic_draws_light_on_an_integrated_gpu_and_fine_only_on_high() {
         ..capable()
     });
     assert!(!discrete.setup(Video::Auto).1);
-    assert!(discrete.fine());
+    assert!(discrete.fine() && discrete.sharp());
 
     // A chosen profile is kept as chosen.
     current.choose(Choice::High, true);
     assert!(!current.setup(Video::Auto).1);
-    assert!(current.fine());
+    assert!(current.fine() && !current.sharp());
     current.choose(Choice::Balanced, true);
     assert!(!current.fine());
 }

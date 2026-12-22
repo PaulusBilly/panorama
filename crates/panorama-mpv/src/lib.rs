@@ -24,6 +24,7 @@ pub use ffi::clip::{Clip, ClipFrame, ClipState, MAX_CLIP_HEIGHT, MAX_CLIP_WIDTH}
 pub use macos::{VideoSurface, displays_hdr};
 pub use options::{
     DIRECT_HTTP_OPTIONS, FAST_RENDER_OPTIONS, FINE_RENDER_OPTIONS, LOOPBACK_HTTP_OPTIONS,
+    SHARP_SCALE,
 };
 pub use player::{EXTRA_OPTIONS, Mpv, MpvLibrary, PROPERTIES, Player};
 pub use subtitle::SubtitleStyle;

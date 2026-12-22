@@ -33,12 +33,11 @@ fn buffered(seconds: f64) -> BufferingSample {
 }
 
 #[test]
-fn adaptive_options_keep_measured_buffering_separate_and_hold_less_in_memory() {
+fn choosing_a_transfer_leaves_measured_buffering_alone() {
     let chunked = ProxyOptions::default();
     assert_eq!(chunked.transfer, HttpTransfer::Chunked);
     let adaptive = chunked.clone().with_transfer(HttpTransfer::Adaptive);
     assert_eq!(adaptive.adaptive, chunked.adaptive);
-    assert_eq!(adaptive.cache.max_memory_bytes, ADAPTIVE_MEMORY_BYTES);
     assert_eq!(
         chunked.clone().with_transfer(HttpTransfer::Chunked),
         chunked

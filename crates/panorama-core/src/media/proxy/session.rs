@@ -81,6 +81,8 @@ pub(super) struct State {
     pub stall_cap: usize,
     pub target: u32,
     pub window: u64,
+    /// Complete bytes held ahead of the foreground reader, as of the last player sample.
+    pub held: u64,
     /// Read-ahead stays off until then after the cache could not take a chunk.
     pub prefetch_after: Instant,
     pub paused_until: Instant,
@@ -110,6 +112,11 @@ pub(super) struct State {
 /// How long read-ahead pauses after the cache could not take a chunk. A full cache often frees
 /// room as the reader moves on, so read-ahead tries again rather than staying off all film.
 pub(super) const PREFETCH_RETRY: Duration = Duration::from_secs(20);
+/// Media kept on disk ahead of the player: enough for a host that goes silent for a minute or
+/// two, as TorBox did for 75 s on 13 December 2026.
+const DEEP_SECONDS: f64 = 180.0;
+/// Read ahead when nothing says how long a chunk lasts, or there is no room for more.
+const LEAST_CHUNKS: u64 = 3;
 
 impl State {
     pub fn prefetching(&self) -> bool {
@@ -249,6 +256,7 @@ impl Session {
                 stall_cap: MAX_PARALLEL,
                 target: 60,
                 window: 48,
+                held: 0,
                 prefetch_after: Instant::now(),
                 paused_until: now,
                 cooldown: base_cooldown,
@@ -363,15 +371,58 @@ impl Session {
             transfer_demanded: state.active > 0 && !state.readers.is_empty(),
             parallel: state.parallel(),
             target_ahead_seconds: state.target,
-            resume_buffer_seconds: 5,
             cache: self.cache.stats(),
+            held_bytes: state.held,
+            on_disk: self.transfer == HttpTransfer::Chunked
+                && state.size.is_some()
+                && self.cache.on_disk(),
             error: state.error.clone(),
             transfer: self.transfer,
             reconnecting: state.troubled > 0,
         }
     }
+    /// Chunks to fetch ahead of the reader. The cache's room is asked for each time: it shrinks
+    /// when the disk fills, with or without a report from the player.
+    pub(super) fn window(&self, state: &State) -> u64 {
+        let window = (state.window)
+            .min(self.cache.ahead_budget() / CHUNK_BYTES)
+            .max(LEAST_CHUNKS);
+        if state.background {
+            window.min(LEAST_CHUNKS)
+        } else {
+            window
+        }
+    }
+    /// Complete bytes from the foreground reader's position on, without a gap.
+    fn held_ahead(&self, state: &State) -> u64 {
+        let (Some(reader), Some(size)) = (
+            state.readers.values().find(|reader| reader.foreground),
+            state.size,
+        ) else {
+            return 0;
+        };
+        let first = reader.position / CHUNK_BYTES;
+        let last = size.div_ceil(CHUNK_BYTES).min(first + state.window + 1);
+        let end = (first..last)
+            .find(|index| !self.cache.has(&self.key(*index)))
+            .unwrap_or(last);
+        (end * CHUNK_BYTES)
+            .min(size)
+            .saturating_sub(reader.position)
+    }
     pub fn set_read_ahead(self: &Arc<Self>, mut sample: BufferingSample) {
         let mut state = lock(&self.state);
+        let media_rate = sample
+            .source_mbps
+            .map(|rate| rate * 125_000.0)
+            .filter(|rate| rate.is_finite() && *rate > 0.0);
+        if self.transfer == HttpTransfer::Chunked {
+            state.held = self.held_ahead(&state);
+            // What the proxy holds plays next, so it is as good as buffered.
+            if let (Some(seconds), Some(rate)) = (&mut sample.buffered_seconds, media_rate) {
+                *seconds += state.held as f64 / rate;
+            }
+        }
         self.pace_sample(&mut state, &sample);
         let previous = state.parallel();
         if state.stall_cap < MAX_PARALLEL
@@ -397,19 +448,17 @@ impl Session {
             let decision = state.policy.update(&sample);
             state.demand = decision.parallel;
             state.target = decision.target_ahead_seconds;
-            state.window = if decision.comfortable {
-                3
-            } else {
-                sample
-                    .source_mbps
-                    .filter(|rate| rate.is_finite() && *rate > 0.0)
-                    .map(|rate| {
-                        (rate * 125000.0 * f64::from(state.target) / CHUNK_BYTES as f64)
-                            .ceil()
-                            .clamp(3.0, 48.0) as u64
-                    })
-                    .unwrap_or(30)
+            let chunks =
+                |rate: f64, seconds: f64| (rate * seconds / CHUNK_BYTES as f64).ceil() as u64;
+            let window = match (media_rate, decision.comfortable) {
+                (Some(rate), true) => chunks(rate, DEEP_SECONDS),
+                // Enough to become comfortable at any bitrate: what the player holds itself
+                // is a few seconds of the heaviest films.
+                (Some(rate), false) => chunks(rate, f64::from(state.target)),
+                (None, true) => LEAST_CHUNKS,
+                (None, false) => 30,
             };
+            state.window = window;
         } else {
             state.demand = if sample.paused
                 && !sample.buffering

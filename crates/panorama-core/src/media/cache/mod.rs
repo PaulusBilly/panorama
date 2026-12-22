@@ -51,6 +51,8 @@ struct State {
     reservations: HashMap<String, (u64, u64)>,
     next_lease: u64,
     stats: CacheStats,
+    /// The last chunk went to disk: false without a disk, or while it is too full.
+    on_disk: bool,
     closed: bool,
 }
 
@@ -177,6 +179,7 @@ impl State {
         // The bytes are kept in memory only while there's room for them twice, as in TS.
         let data = self.trim(length.saturating_mul(2)).then_some(bytes);
         let stored = file.take_if(|(_, allocated)| self.disk_fits(*allocated));
+        self.on_disk = stored.is_some();
         if data.is_none() && stored.is_none() {
             return Err(MediaError::Admission);
         }
@@ -244,7 +247,8 @@ impl MediaCache {
         }
         tokio::task::spawn_blocking(move || {
             let disk = Disk::open(&options.directory).ok().map(Arc::new);
-            let disk_bytes = if disk.is_some() { 4096 } else { 0 };
+            let on_disk = disk.is_some();
+            let disk_bytes = if on_disk { 4096 } else { 0 };
             Self {
                 state: Arc::new(Mutex::new(State {
                     options,
@@ -259,6 +263,7 @@ impl MediaCache {
                         disk_bytes,
                         ..Default::default()
                     },
+                    on_disk,
                     closed: false,
                 })),
                 io: Default::default(),
@@ -271,6 +276,21 @@ impl MediaCache {
     pub fn has(&self, key: &str) -> bool {
         let state = lock(&self.state);
         !state.closed && state.entries.contains_key(key)
+    }
+    /// Whether chunks are reaching the disk rather than only memory.
+    pub fn on_disk(&self) -> bool {
+        lock(&self.state).on_disk
+    }
+    /// Most bytes worth fetching ahead of a reader: a third of what holds them. What was just
+    /// played counts as newer than what was fetched before it, so with less room to spare the
+    /// chunks about to play would be evicted first, and fetched again in a loop.
+    pub fn ahead_budget(&self) -> u64 {
+        let state = lock(&self.state);
+        if state.on_disk {
+            state.options.max_disk_bytes / 3
+        } else {
+            state.options.max_memory_bytes / 3
+        }
     }
     /// Reads and touches a completed entry. Disk reads require available memory.
     pub async fn get(&self, key: &str) -> Option<Bytes> {

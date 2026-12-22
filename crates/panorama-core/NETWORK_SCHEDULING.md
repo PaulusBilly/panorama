@@ -42,6 +42,10 @@ Every request carries a class, and waits for a permit it holds until the body is
 ### The film's own download
 
 - `media/proxy/pace.rs` limits reads to 1.5 times the film's bitrate from 30 s buffered (Standard) or 10 s (Efficiency). A seek, low buffer, retry, or 2.5 s without a report lifts it at once. Off by default.
+- With 30 s buffered, Standard goes on to fetch 180 s ahead onto the disk, on one connection. The film's bitrate, a third of the cache's disk budget and 1 GiB of free disk limit it. With the disk full it reads a third of the 32 MiB memory cache ahead instead. A host that goes silent is asked again every 30 s at the longest, so the film rides out what is held minus up to 30 s.
+- What the proxy holds counts as buffered: for adding connections, for pacing and for how much of the network playback claims.
+- Standard adds a second connection when the buffer loses 3 s over 8 s or more, even if the download matches the film's average bitrate. Above 20 to 30 s that connection has 10 s to raise the download by a tenth, or it goes for a minute. It tries a third only while two deliver less than that average.
+- Only a hidden window reads less far ahead. A window behind another app does not.
 - Torrents use librqbit's own limit at the same 1.5 times, from 30 s buffered until it drops under 20 s. A seek lifts it. The minimum positive quota is one 16 KiB peer request, so a low bitrate cannot prevent the limiter from accepting a request.
 
 ## Method

@@ -242,28 +242,25 @@ pub fn first_source(groups: &[StreamGroup]) -> Option<SourceRef> {
     ranked(groups).first().copied()
 }
 
-/// What an automatic pick knows beyond the labels: the link's recent speed and this computer.
-#[derive(Clone, Debug, Default)]
-pub struct Advice {
-    pub capacity: Option<super::health::Capacity>,
-    pub taste: Taste,
-}
-
 /// The source to start with when nothing was chosen: the best [`recommended`] one, unless it is
-/// a direct link that exceeds the recent budget and the user set no order of their own. A label without an explicit bitrate is
-/// insufficient evidence to demote a source.
-pub fn automatic(groups: &[StreamGroup], advice: &Advice) -> Option<SourceRef> {
-    let choices = recommended(groups, &advice.taste);
-    let budget = (advice.capacity)
-        .filter(|_| advice.taste.sources.order == super::source_prefs::Order::Recommended)
-        .and_then(|c| c.budget(std::time::Instant::now()));
+/// a direct link that exceeds the recent budget and the user set no order of their own. A source
+/// whose bitrate is neither printed nor known from its size and length is not demoted.
+pub fn automatic(groups: &[StreamGroup], taste: &Taste) -> Option<SourceRef> {
+    let choices = recommended(groups, taste);
+    let budget =
+        (taste.budget).filter(|_| taste.sources.order == super::source_prefs::Order::Recommended);
     match budget {
-        Some(limit) => within_budget(groups, choices, limit),
+        Some(limit) => within_budget(groups, choices, limit, taste.seconds),
         None => choices.first().copied(),
     }
 }
 
-fn within_budget(groups: &[StreamGroup], choices: Vec<SourceRef>, limit: f64) -> Option<SourceRef> {
+fn within_budget(
+    groups: &[StreamGroup],
+    choices: Vec<SourceRef>,
+    limit: f64,
+    seconds: Option<f64>,
+) -> Option<SourceRef> {
     let mut choices = choices.into_iter();
     let best = choices.next()?;
     let bitrate = |at: SourceRef| {
@@ -281,12 +278,22 @@ fn within_budget(groups: &[StreamGroup], choices: Vec<SourceRef>, limit: f64) ->
             .into_iter()
             .flatten()
             .find_map(|label| label_mbps(label))
+            .or_else(|| Some(mbps(super::source_prefs::size_gb(source)?.into(), seconds?)))
     };
+    let waits = |at: SourceRef| match &groups[at.group].state {
+        StreamState::Ready(streams) => ready(&streams[at.stream]) == Some(false),
+        _ => true,
+    };
+    let may_wait = waits(best);
     let mut fallback = best;
     if let Some(mut lowest) = bitrate(best)
         && lowest > limit
     {
         for at in choices {
+            // A lighter file the provider has yet to fetch starts later than a heavy one it has.
+            if waits(at) && !may_wait {
+                continue;
+            }
             let Some(rate) = bitrate(at) else { continue };
             if rate <= limit {
                 return Some(at);
@@ -298,6 +305,11 @@ fn within_budget(groups: &[StreamGroup], choices: Vec<SourceRef>, limit: f64) ->
         }
     }
     Some(fallback)
+}
+
+/// The average bitrate of a file of `gb` that plays `seconds`.
+fn mbps(gb: f64, seconds: f64) -> f64 {
+    gb * 8.0 * 1024.0_f64.powi(3) / 1e6 / seconds
 }
 
 fn label_mbps(label: &str) -> Option<f64> {
@@ -333,10 +345,12 @@ pub fn binge_source(groups: &[StreamGroup], group: &str, taste: &Taste) -> Optio
 
 /// Every playable stream, most reliable first: direct links the provider has ready, then
 /// torrents by seeders and links still to be fetched, with
-/// 1080p ahead of 4K unless the 4K stream is healthy, oversized files pushed down and dead
+/// 1080p ahead of 4K unless the 4K stream is healthy, heavy files pushed down and dead
 /// torrents last. Ties keep the account's addon order.
 pub fn ranked(groups: &[StreamGroup]) -> Vec<SourceRef> {
-    ordered(groups, |_, _, score| Some(score))
+    ordered(groups, |source, direct| {
+        Some(score(source, direct, None, None))
+    })
 }
 
 /// [`ranked`], moved by what this computer plays well. Reliability still comes first: no
@@ -344,9 +358,10 @@ pub fn ranked(groups: &[StreamGroup]) -> Vec<SourceRef> {
 /// puts ahead of it (an oversized link can already sit below a torrent there). The user's own
 /// order and filters, when they set any, come before all of it.
 pub fn recommended(groups: &[StreamGroup], taste: &Taste) -> Vec<SourceRef> {
-    ordered(groups, |source, direct, score| {
+    ordered(groups, |source, direct| {
         let prefs = &taste.sources;
-        let score = score + preference(Traits::of(source), taste);
+        let score = score(source, direct, taste.seconds, taste.budget)
+            + preference(Traits::of(source), taste);
         prefs
             .keeps(source)
             .then(|| prefs.rank(source, direct, score))
@@ -388,10 +403,10 @@ fn preference(video: Traits, taste: &Taste) -> i32 {
 }
 
 /// Every playable source `rank` keeps, highest first. It is given whether the source is a
-/// direct link, and its [`score`].
+/// direct link.
 fn ordered<R: Ord>(
     groups: &[StreamGroup],
-    rank: impl Fn(&StreamSource, bool, i32) -> Option<R>,
+    rank: impl Fn(&StreamSource, bool) -> Option<R>,
 ) -> Vec<SourceRef> {
     let rank = &rank;
     let mut scored = groups
@@ -408,7 +423,7 @@ fn ordered<R: Ord>(
                 .filter_map(move |(stream, source)| {
                     let resolved = super::source::resolve(source).ok()?;
                     let direct = matches!(resolved, super::source::ResolvedSource::Http(_));
-                    let rank = rank(source, direct, score(source, direct))?;
+                    let rank = rank(source, direct)?;
                     Some((rank, SourceRef { group, stream }))
                 })
         })
@@ -417,9 +432,18 @@ fn ordered<R: Ord>(
     scored.into_iter().map(|(_, source)| source).collect()
 }
 
+/// Bitrates that count against a source, and more against it, and the most a 4K one may have to
+/// go ahead of 1080p. For a two-hour film they are 20, 40 and 30 GB.
+const HEAVY_MBPS: f64 = 23.9;
+const HEAVIEST_MBPS: f64 = 47.8;
+const HEAVY_4K_MBPS: f64 = 35.8;
+
 /// Reliability score from what addons print in a stream's labels (for example
-/// "2160p … 👤 140 💾 4.1 GB"). Unknown fields score as middling, never as best.
-fn score(source: &StreamSource, direct: bool) -> i32 {
+/// "2160p … 👤 140 💾 4.1 GB"). Unknown fields score as middling, never as best. What makes a file
+/// heavy is its bitrate: `seconds` is how long it plays, two hours when unknown. A direct link
+/// within `budget`, the Mbps the connection was measured to sustain, is not marked down for it,
+/// short of the heaviest.
+fn score(source: &StreamSource, direct: bool, seconds: Option<f64>, budget: Option<f64>) -> i32 {
     let text = [&source.name, &source.title, &source.description]
         .into_iter()
         .flatten()
@@ -427,13 +451,12 @@ fn score(source: &StreamSource, direct: bool) -> i32 {
         .collect::<Vec<_>>()
         .join(" ");
     let seeders = after(&text, "👤").map(|value| value as u32);
-    let size = after(&text, "💾").map(|value| {
-        if text.contains(" MB") && !text.contains(" GB") {
-            value / 1024.0
-        } else {
-            value
-        }
-    });
+    let rate =
+        super::source_prefs::size_gb(source).map(|gb| mbps(gb.into(), seconds.unwrap_or(7200.0)));
+    let fits = direct
+        && rate
+            .zip(budget)
+            .is_some_and(|(rate, budget)| rate <= budget.min(HEAVIEST_MBPS));
     let transport = match (direct, seeders) {
         (true, _) if ready(source) == Some(false) => 0,
         (true, _) => 1000,
@@ -443,7 +466,7 @@ fn score(source: &StreamSource, direct: bool) -> i32 {
     };
     let healthy = direct || seeders.is_some_and(|seeders| seeders >= 100);
     let resolution = if text.contains("2160P") || text.contains("4K") || text.contains("UHD") {
-        if healthy && size.is_none_or(|size| size <= 30.0) {
+        if healthy && (fits || rate.is_none_or(|rate| rate <= HEAVY_4K_MBPS)) {
             350
         } else {
             120
@@ -457,9 +480,10 @@ fn score(source: &StreamSource, direct: bool) -> i32 {
     } else {
         150
     };
-    let weight = match size {
-        Some(size) if size > 40.0 => -300,
-        Some(size) if size > 20.0 => -150,
+    let weight = match rate {
+        _ if fits => 0,
+        Some(rate) if rate > HEAVIEST_MBPS => -300,
+        Some(rate) if rate > HEAVY_MBPS => -150,
         _ => 0,
     };
     transport + resolution + weight
@@ -513,8 +537,9 @@ mod ranking {
             link("1080p 8 Mb/s"),
             torrent('a', "720p 2 Mbps"),
         ]]);
-        let within = |groups: &[StreamGroup], limit| within_budget(groups, ranked(groups), limit);
-        assert_eq!(automatic(&sources, &Advice::default()), Some(at(0, 0)));
+        let within =
+            |groups: &[StreamGroup], limit| within_budget(groups, ranked(groups), limit, None);
+        assert_eq!(automatic(&sources, &Taste::default()), Some(at(0, 0)));
         assert_eq!(within(&sources, 20.), Some(at(0, 1)));
         assert_eq!(within(&sources, 12.), Some(at(0, 2)));
         assert_eq!(within(&sources, 4.), Some(at(0, 2)));
@@ -522,6 +547,64 @@ mod ranking {
         assert_eq!(label_mbps("2160p 24 GB 8 MB/s"), None);
         let unknown = groups(vec![vec![link("4K"), link("720p 4 Mbps")]]);
         assert_eq!(within(&unknown, 8.), Some(at(0, 0)));
+    }
+
+    #[test]
+    fn a_budget_never_trades_a_ready_link_for_one_still_to_be_fetched() {
+        let named = |name: &str, label: &str| StreamSource {
+            name: Some(name.into()),
+            ..link(label)
+        };
+        let pick = |first: &str| {
+            let sources = groups(vec![vec![
+                named(first, "1080p 💾 12 GB"),
+                named("[RD download]", "1080p 💾 4 GB"),
+            ]]);
+            within_budget(&sources, vec![at(0, 0), at(0, 1)], 10.0, Some(7200.0))
+        };
+        assert_eq!(pick("[RD+]"), Some(at(0, 0)));
+        assert_eq!(pick("[RD download]"), Some(at(0, 1)));
+    }
+
+    #[test]
+    fn an_episode_is_weighed_by_its_own_file_not_its_season() {
+        let mut episode = link("1080p 💾 40 GB");
+        episode.stream.behavior_hints.video_size = Some(1 << 30);
+        let sources = groups(vec![vec![link("1080p 💾 9 GB"), episode]]);
+        let taste = Taste {
+            seconds: Some(1200.0),
+            ..Default::default()
+        };
+        assert_eq!(recommended(&sources, &taste)[0], at(0, 1));
+    }
+
+    #[test]
+    fn a_source_is_heavy_for_its_length_not_its_size() {
+        let sources = groups(vec![vec![
+            link("1080p 💾 25 GB"),
+            link("1080p 💾 5 GB"),
+            link("2160p 💾 34 GB"),
+        ]]);
+        let first = |minutes: Option<f64>, budget| {
+            let taste = Taste {
+                seconds: minutes.map(|minutes| minutes * 60.0),
+                budget,
+                ..Default::default()
+            };
+            automatic(&sources, &taste)
+        };
+        // Two hours, also when the length is unknown: only the small file is light.
+        assert_eq!(first(None, None), Some(at(0, 1)));
+        assert_eq!(first(Some(120.0), None), Some(at(0, 1)));
+        // Over three and a half hours the 4K one is 23 Mbps.
+        assert_eq!(first(Some(210.0), None), Some(at(0, 2)));
+        // Two hours again, on a connection measured to carry the 4K one's 41 Mbps, only the
+        // first one's 30, or neither.
+        assert_eq!(first(Some(120.0), Some(60.0)), Some(at(0, 2)));
+        assert_eq!(first(Some(120.0), Some(35.0)), Some(at(0, 0)));
+        assert_eq!(first(Some(120.0), Some(20.0)), Some(at(0, 1)));
+        // An episode of 5 GB in 20 minutes is 36 Mbps, too much for a slow link, but lightest.
+        assert_eq!(first(Some(20.0), Some(10.0)), Some(at(0, 1)));
     }
 
     fn torrent(hash: char, label: &str) -> StreamSource {
@@ -821,14 +904,14 @@ mod ranking {
             "https://rd.test/token-2/a.mkv",
             "[RD+] Film 1080p\n👤 13",
         )]]);
-        let advice = Advice::default();
-        assert_eq!(Pick::Ranked.early(&after, Some(&last), &advice), None);
+        let taste = Taste::default();
+        assert_eq!(Pick::Ranked.early(&after, Some(&last), &taste), None);
         assert_eq!(
-            Pick::Ranked.after_wait(&after, Some(&last), &advice),
+            Pick::Ranked.after_wait(&after, Some(&last), &taste),
             Some(at(0, 0))
         );
         // The next episode keeps waiting for the release the last one played.
         let binge = Pick::Binge("addon|1080p|WEB".into());
-        assert_eq!(binge.after_wait(&after, Some(&last), &advice), None);
+        assert_eq!(binge.after_wait(&after, Some(&last), &taste), None);
     }
 }

@@ -272,7 +272,15 @@ impl Runner {
 
     pub(super) fn next_source(&self) -> Option<SourceRef> {
         let selection = self.selection.as_ref()?;
-        let mut taste = self.backend.taste();
+        let film = &selection.film;
+        let mut taste = crate::performance::Taste {
+            seconds: crate::film_display::seconds(
+                film.runtime.as_deref(),
+                &film.episodes,
+                &selection.video_id,
+            ),
+            ..self.backend.taste()
+        };
         // A party friend's only choices are copies of the host's file, whatever they prefer,
         // but never a torrent they asked to avoid.
         if self.party.is_some() {

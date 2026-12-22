@@ -1,11 +1,12 @@
 //! Play straight from Home: the player opens at once, and its loader covers the source and
 //! subtitle lookups the film page used to run before handing over.
 use super::selection::{
-    Advice, LastSource, PlaybackSelection, SourceRef, StartMode, SubtitleLookup, automatic,
-    binge_source, ranked,
+    LastSource, PlaybackSelection, SourceRef, StartMode, SubtitleLookup, automatic, binge_source,
+    ranked,
 };
 use crate::{
     app_state::AppState,
+    performance::Taste,
     services::{Job, Services},
 };
 use futures::{FutureExt, StreamExt};
@@ -55,10 +56,10 @@ impl Pick {
         &self,
         groups: &[StreamGroup],
         last: Option<&LastSource>,
-        advice: &Advice,
+        taste: &Taste,
     ) -> Option<SourceRef> {
         match (self, last) {
-            (Self::Binge(group), _) => binge_source(groups, group, &advice.taste),
+            (Self::Binge(group), _) => binge_source(groups, group, taste),
             (
                 Self::Party {
                     accepted: Some(mine),
@@ -66,9 +67,9 @@ impl Pick {
                 },
                 _,
             ) => crate::party::copies::find(mine, groups),
-            (Self::Party { host, .. }, _) => hosts_file(host, groups, advice),
-            (Self::Ranked, Some(last)) => last.resumes(groups, &advice.taste),
-            (Self::Ranked, None) => automatic(groups, advice),
+            (Self::Party { host, .. }, _) => hosts_file(host, groups, taste),
+            (Self::Ranked, Some(last)) => last.resumes(groups, taste),
+            (Self::Ranked, None) => automatic(groups, taste),
         }
     }
 
@@ -77,20 +78,18 @@ impl Pick {
         &self,
         groups: &[StreamGroup],
         last: Option<&LastSource>,
-        advice: &Advice,
+        taste: &Taste,
     ) -> Option<SourceRef> {
         let found = match self {
             // Never the ranking's pick: it may be another cut.
             Self::Party { host, .. } => {
                 return self
-                    .early(groups, last, advice)
-                    .or_else(|| hosts_file(host, groups, advice));
+                    .early(groups, last, taste)
+                    .or_else(|| hosts_file(host, groups, taste));
             }
-            Self::Ranked | Self::Binge(_) => {
-                last.and_then(|last| last.release(groups, &advice.taste))
-            }
+            Self::Ranked | Self::Binge(_) => last.and_then(|last| last.release(groups, taste)),
         };
-        found.or_else(|| automatic(groups, advice))
+        found.or_else(|| automatic(groups, taste))
     }
 
     /// The source to start with once [`LAST_SOURCE_WAIT`] ran out while addons were still
@@ -101,11 +100,11 @@ impl Pick {
         &self,
         groups: &[StreamGroup],
         last: Option<&LastSource>,
-        advice: &Advice,
+        taste: &Taste,
     ) -> Option<SourceRef> {
         match self {
             Self::Party { .. } | Self::Binge(_) => None,
-            Self::Ranked => self.last(groups, last, advice),
+            Self::Ranked => self.last(groups, last, taste),
         }
     }
 }
@@ -119,26 +118,26 @@ impl Pick {
         &self,
         groups: &mut Arc<Vec<StreamGroup>>,
         last: Option<&LastSource>,
-        advice: &Advice,
+        taste: &Taste,
     ) -> Option<SourceRef> {
         if let Self::Party { host, .. } = self
-            && self.last(groups, last, advice).is_none()
+            && self.last(groups, last, taste).is_none()
             && panorama_core::party::find_exact(host, groups).is_none()
             && let Some(group) = host_copy(host)
         {
             Arc::make_mut(groups).push(group);
-            return (!advice.taste.sources.hide_torrents).then_some(SourceRef {
+            return (!taste.sources.hide_torrents).then_some(SourceRef {
                 group: groups.len() - 1,
                 stream: 0,
             });
         }
-        self.last(groups, last, advice)
+        self.last(groups, last, taste)
     }
 }
 
 /// The host's own file among `groups`, unless it is a torrent and the guest hides those.
-fn hosts_file(host: &PartyRelease, groups: &[StreamGroup], advice: &Advice) -> Option<SourceRef> {
-    let prefs = &advice.taste.sources;
+fn hosts_file(host: &PartyRelease, groups: &[StreamGroup], taste: &Taste) -> Option<SourceRef> {
+    let prefs = &taste.sources;
     panorama_core::party::exact(host, groups)
         .find(|(.., source)| prefs.resumes(source))
         .map(|(group, stream, _)| SourceRef { group, stream })
@@ -409,6 +408,11 @@ impl AppState {
                 let Some(mut receiver) = receiver else {
                     return;
                 };
+                let seconds = crate::film_display::seconds(
+                    film.runtime.as_deref(),
+                    &film.episodes,
+                    &video_id,
+                );
                 let mut film = Some(film);
                 let mut latest: Arc<Vec<StreamGroup>> = Arc::default();
                 let mut gave_up = false;
@@ -426,9 +430,9 @@ impl AppState {
                                 futures::future::Either::Right(_) => {
                                     wait_until = None;
                                     let picked = state.update(cx, |state, cx| {
-                                        let advice = state.advice();
+                                        let taste = state.taste(seconds);
                                         let Some(source) =
-                                            pick.after_wait(&latest, last.as_ref(), &advice)
+                                            pick.after_wait(&latest, last.as_ref(), &taste)
                                         else {
                                             return;
                                         };
@@ -471,7 +475,7 @@ impl AppState {
                         state.streams = Some((id.clone(), groups.clone()));
                         // Holding out for the release in progress, or for the source this video
                         // last played from; without either, the best so far starts at once.
-                        let source = pick.early(&groups, last.as_ref(), &state.advice());
+                        let source = pick.early(&groups, last.as_ref(), &state.taste(seconds));
                         latest = groups.clone();
                         // Something else is playable: give the held-out source a little longer.
                         if source.is_none()
@@ -503,7 +507,8 @@ impl AppState {
                 }
                 let _ = state.update(cx, |state, cx| {
                     let answered = latest.len();
-                    let mut fallback = pick.settle(&mut latest, last.as_ref(), &state.advice());
+                    let mut fallback =
+                        pick.settle(&mut latest, last.as_ref(), &state.taste(seconds));
                     // None of their own addons has the host's file: the host may lend its link.
                     if fallback.is_none()
                         && let Some(host) = &host

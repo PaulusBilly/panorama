@@ -133,7 +133,7 @@ mod tests {
     use super::*;
     use crate::{
         performance::Taste,
-        playback::selection::{Advice, SourceRef, automatic, recommended},
+        playback::selection::{SourceRef, automatic, recommended},
     };
     use panorama_core::addons::{StreamGroup, StreamState};
 
@@ -194,8 +194,9 @@ mod tests {
                 ..Default::default()
             })
         };
-        // The ready link, then the seeded torrent; what can't start yet waits behind both.
-        assert_eq!(by(Order::FullHd), [3, 5, 2, 1, 0, 4]);
+        // The ready link, then the seeded torrent; what can't start yet waits behind both, and
+        // 58 GB is heavy enough to come after a light 720p.
+        assert_eq!(by(Order::FullHd), [3, 5, 1, 2, 0, 4]);
         assert_eq!(by(Order::UltraHd)[0], 2);
         assert_eq!(by(Order::Smallest), [1, 5, 3, 2, 0, 4]);
         assert_eq!(by(Order::Addon), [0, 1, 2, 3, 4, 5]);
@@ -241,12 +242,9 @@ mod tests {
 
     #[test]
     fn a_chosen_order_is_what_play_starts_with() {
-        let advice = Advice {
-            taste: Taste {
-                sources: SourcePrefs {
-                    order: Order::UltraHd,
-                    ..Default::default()
-                },
+        let taste = Taste {
+            sources: SourcePrefs {
+                order: Order::UltraHd,
                 ..Default::default()
             },
             ..Default::default()
@@ -255,7 +253,7 @@ mod tests {
             group: 0,
             stream: 2,
         });
-        assert_eq!(automatic(&listed(), &advice), first);
+        assert_eq!(automatic(&listed(), &taste), first);
     }
 
     #[test]

@@ -200,6 +200,13 @@ impl Player {
         }
         self.property(name, value)
     }
+    /// Queues how many bytes mpv may hold ahead of and behind the picture. Typed, as mpv
+    /// refuses a byte size given as a floating-point number and only says so in an event.
+    pub fn set_buffer_limits(&self, ahead: u64, behind: u64) -> Result<(), MpvError> {
+        let bytes = |limit| i64::try_from(limit).map_err(|_| MpvError::InvalidArgument);
+        self.property("demuxer-max-bytes", bytes(ahead)?)?;
+        self.property("demuxer-max-back-bytes", bytes(behind)?)
+    }
     /// Queues pause toggling.
     pub fn toggle_pause(&self) -> Result<(), MpvError> {
         self.command(&["cycle", "pause"])
@@ -725,7 +732,7 @@ pub const PROPERTIES: &[&str] = &[
     "audio-channels",
     "audio-device",
     "audio-spdif",
-    "demuxer-max-bytes",
+    "cache-pause-wait",
     "mute",
     "speed",
     "sub-visibility",

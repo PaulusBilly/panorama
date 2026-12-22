@@ -10,6 +10,7 @@ pub mod health;
 pub mod host;
 pub mod launch;
 pub mod model;
+pub mod opening;
 pub mod output;
 pub mod picture;
 pub mod prefs;

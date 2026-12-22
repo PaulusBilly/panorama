@@ -23,11 +23,17 @@ pub(super) struct NativePlayback {
     pub(super) light: bool,
     /// Scale finer and deband; never with `light`.
     pub(super) fine: bool,
+    /// And upscale with the costliest filter; only with `fine`.
+    pub(super) sharp: bool,
     /// The slider's volume, and night mode and boost, which scale it.
     pub(super) volume: u8,
     pub(super) sound: crate::playback::output::Sound,
     /// mpv's forward buffer limit, followed while the video plays.
     pub(super) video_buffer: u64,
+    /// The forward and backward limits the player last took.
+    pub(super) buffer_limits: Option<(u64, u64)>,
+    /// Whether the longer wait after a stall applies yet.
+    pub(super) opening: super::super::opening::Opening,
     pub(super) services: std::sync::Weak<crate::services::Services>,
     pub(super) device: crate::device::Device,
     /// Directory holding the Aspekta faces for libass; `None` falls back to system fonts.
@@ -75,17 +81,23 @@ impl NativePlayback {
         }
     }
 
-    /// Low memory, or its return, changes how much the player may hold.
+    /// Low memory, or its return, changes how much the player may hold, and so does the proxy
+    /// keeping the film on disk.
     fn follow_buffer(&mut self) {
         let (Some(player), Some(services)) = (&self.player, self.services.upgrade()) else {
             return;
         };
-        let limit = services.performance.decision().video_buffer();
-        if limit != self.video_buffer
-            && player
-                .set_property("demuxer-max-bytes", limit as f64)
-                .is_ok()
+        let on_disk =
+            matches!(&self.transport, Transport::Http(session) if session.stats().on_disk);
+        let (limit, behind) =
+            buffer_limits(services.performance.decision().video_buffer(), on_disk);
+        if self.buffer_limits == Some((limit, behind))
+            || player.set_buffer_limits(limit, behind).is_err()
         {
+            return;
+        }
+        self.buffer_limits = Some((limit, behind));
+        if limit != self.video_buffer {
             self.video_buffer = limit;
             self.record.buffer_limit(limit);
             if let Some(log) = &self.stats {
@@ -129,9 +141,14 @@ impl Playback for NativePlayback {
                     self.setup,
                     self.light,
                     self.fine,
+                    self.sharp,
                     self.video_buffer,
                 ))
                 .chain(self.device.mpv())
+                .chain([(
+                    "cache-pause-wait".to_owned(),
+                    self.device.start_wait().to_string(),
+                )])
                 .chain(
                     http_options(&self.transport)
                         .iter()
@@ -165,9 +182,13 @@ impl Playback for NativePlayback {
         if let Command::Seek(seconds) = command {
             self.pending_seek = Some(*seconds);
         }
-        if matches!(command, Command::Seek(_) | Command::SeekRelative(_))
-            && let Some(network) = &self.network
-        {
+        let seeks = matches!(command, Command::Seek(_) | Command::SeekRelative(_));
+        if seeks {
+            self.opening.restart();
+            // Queued ahead of the seek, which mpv then waits less after.
+            let _ = player.set_property("cache-pause-wait", self.device.start_wait());
+        }
+        if seeks && let Some(network) = &self.network {
             network.report(Need::Urgent);
             if let (Transport::Torrent(stream), Some(pace)) = (&self.transport, &self.torrent_pace)
             {
@@ -244,6 +265,11 @@ impl Playback for NativePlayback {
             self.follow_buffer();
         }
         for event in &events {
+            if self.opening.under_way(event)
+                && let Some(player) = &self.player
+            {
+                let _ = player.set_property("cache-pause-wait", self.device.resume_wait());
+            }
             if *event == PlayerEvent::Shutdown {
                 self.shutdown = true;
             }
@@ -303,9 +329,6 @@ impl Playback for NativePlayback {
     }
 
     fn cache(&self, cache: &CacheState, now_ms: u64, duration: Option<f64>) -> Option<LinkHealth> {
-        if let Some(network) = &self.network {
-            network.report(network_need(cache, duration));
-        }
         if let (Transport::Torrent(stream), Some(pace)) = (&self.transport, &self.torrent_pace) {
             let mut now = pace.get();
             let settled = now.sought.is_none_or(|at| at.elapsed() >= SEEK_SETTLE);
@@ -316,17 +339,24 @@ impl Playback for NativePlayback {
             now.limited = limit.is_some();
             pace.set(now);
         }
-        let session = match &self.transport {
-            Transport::Http(session) => session,
-            Transport::Direct { size } => return Some(direct_health(cache, *size, duration)),
-            Transport::File | Transport::Torrent(_) => return None,
+        let proxied = match &self.transport {
+            Transport::Http(session) => Some((session, session.stats())),
+            _ => None,
         };
-        let stats = session.stats();
-        let source_mbps = stats
-            .size_bytes
+        let source_mbps = (proxied.as_ref())
+            .and_then(|(_, stats)| stats.size_bytes)
             .zip(duration)
             .filter(|(_, duration)| *duration > 0.0)
             .map(|(bytes, duration)| bytes as f64 * 8.0 / duration / 1_000_000.0);
+        let Some((session, stats)) = proxied else {
+            if let Some(network) = &self.network {
+                network.report(network_need(cache, 0.0, duration));
+            }
+            return match &self.transport {
+                Transport::Direct { size } => Some(direct_health(cache, *size, duration)),
+                _ => None,
+            };
+        };
         let download_mbps = stats.download_mbps.or(cache
             .input_bytes_per_second
             .map(|rate| rate * 8.0 / 1_000_000.0));
@@ -341,11 +371,27 @@ impl Playback for NativePlayback {
             playback_speed: cache.playback_speed,
             throttled: stats.parallel == 0,
         });
+        // Asked for after the sample, which measures it. Until a seek lands it may still be
+        // what followed the old position.
+        let held_seconds = source_mbps
+            .filter(|rate| *rate > 0.0 && !self.opening.seeking())
+            .map_or(0.0, |rate| {
+                session.stats().held_bytes as f64 * 8.0 / rate / 1_000_000.0
+            });
+        if let Some(network) = &self.network {
+            network.report(network_need(cache, held_seconds, duration));
+        }
         let link = LinkHealth {
             source_mbps,
             download_mbps,
             // mpv can be reading cached bytes at local disk speed.
             transfer_demanded: Some(stats.transfer_demanded && stats.download_mbps.is_some()),
+            held_seconds,
+            wait_for: Some(if self.opening.starting() {
+                self.device.start_wait()
+            } else {
+                self.device.resume_wait()
+            }),
         };
         if let Some(log) = &self.stats
             && self.last_sample.get().is_none_or(|(last, stalled)| {
@@ -440,15 +486,28 @@ fn torrent_limit(
     (healthy && rate.is_finite() && rate > 0.0).then_some((rate as u32).max(16 * 1024))
 }
 
-/// How much playing needs the network: all of it while little is buffered, unless that little
-/// is the end of the film.
-fn network_need(cache: &CacheState, duration: Option<f64>) -> Need {
+/// How much mpv may hold ahead of and behind the picture. A film the proxy keeps on disk needs
+/// only enough in memory to ride out a slow disk; the rest would be a second copy. Never less
+/// than 64 MiB: a paused party member is ready with three seconds, which the heaviest scenes
+/// fill 48 MiB with.
+fn buffer_limits(full: u64, on_disk: bool) -> (u64, u64) {
+    const MIB: u64 = 1 << 20;
+    if on_disk {
+        ((full / 2).max(64 * MIB), 16 * MIB)
+    } else {
+        (full, 32 * MIB)
+    }
+}
+
+/// How much playing needs the network: all of it while little is buffered, `held` seconds in
+/// the proxy included, unless that little is the end of the film.
+fn network_need(cache: &CacheState, held: f64, duration: Option<f64>) -> Need {
     let ending = duration
         .zip(cache.cache_end_seconds)
         .is_some_and(|(duration, end)| end >= duration - 1.0);
     let enough = cache
         .buffered_seconds
-        .is_some_and(|seconds| seconds / cache.playback_speed.max(0.25) >= LOW_BUFFER);
+        .is_some_and(|seconds| (seconds + held) / cache.playback_speed.max(0.25) >= LOW_BUFFER);
     if !cache.buffering && (ending || enough) {
         Need::Healthy
     } else {
@@ -467,6 +526,8 @@ fn direct_health(cache: &CacheState, size: u64, duration: Option<f64>) -> LinkHe
             .input_bytes_per_second
             .map(|rate| rate * 8.0 / 1_000_000.0),
         transfer_demanded: None,
+        held_seconds: 0.0,
+        wait_for: None,
     }
 }
 
@@ -481,13 +542,21 @@ fn http_options(transport: &Transport) -> &'static [(&'static str, &'static str)
 }
 
 /// The renderer, its cost and the memory it may read ahead into.
-fn draw_options(setup: Setup, light: bool, fine: bool, video_buffer: u64) -> Vec<(String, String)> {
+fn draw_options(
+    setup: Setup,
+    light: bool,
+    fine: bool,
+    sharp: bool,
+    video_buffer: u64,
+) -> Vec<(String, String)> {
     let detail: &[(&str, &str)] = if light {
         panorama_mpv::FAST_RENDER_OPTIONS
     } else if fine {
         panorama_mpv::FINE_RENDER_OPTIONS
     } else {
-        &[]
+        // Measuring every HDR frame's brightness is a compute pass most films' own metadata
+        // makes unnecessary; only High performance spends it.
+        &[("hdr-compute-peak", "no")]
     };
     [
         ("vo".to_owned(), setup.renderer.mpv().to_owned()),
@@ -497,6 +566,7 @@ fn draw_options(setup: Setup, light: bool, fine: bool, video_buffer: u64) -> Vec
     .chain(
         detail
             .iter()
+            .chain((fine && sharp && !light).then_some(&panorama_mpv::SHARP_SCALE))
             .map(|&(name, value)| (name.into(), value.into())),
     )
     .collect()
@@ -605,7 +675,23 @@ mod tests {
             (cache(Some(30.0), Some(90.0), true, 1.0), Need::Urgent),
             (cache(Some(2.0), Some(99.5), false, 1.0), Need::Healthy),
         ] {
-            assert_eq!(network_need(&state, Some(100.0)), need, "{state:?}");
+            assert_eq!(network_need(&state, 0.0, Some(100.0)), need, "{state:?}");
+        }
+        // Little in the player but plenty behind it, in the proxy.
+        let low = cache(Some(2.0), Some(62.0), false, 1.0);
+        assert_eq!(network_need(&low, 60.0, Some(100.0)), Need::Healthy);
+    }
+
+    #[test]
+    fn a_film_kept_on_disk_takes_less_memory() {
+        let mib = |(ahead, behind): (u64, u64)| (ahead >> 20, behind >> 20);
+        for (full, on_disk, limits) in [
+            (64, true, (64, 16)),
+            (128, true, (64, 16)),
+            (256, true, (128, 16)),
+            (256, false, (256, 32)),
+        ] {
+            assert_eq!(mib(buffer_limits(full << 20, on_disk)), limits);
         }
     }
 
@@ -632,13 +718,15 @@ mod tests {
                 playback_speed: 1.0,
                 ..Default::default()
             };
-            if second >= 10 && network_need(&cache, Some(7200.0)) == Need::Urgent {
+            if second >= 10 && network_need(&cache, 0.0, Some(7200.0)) == Need::Urgent {
                 claimed.get_or_insert(second);
             }
             let link = LinkHealth {
                 source_mbps: Some(source),
                 download_mbps: Some(rate),
                 transfer_demanded: Some(buffer < 30.0),
+                held_seconds: 0.0,
+                wait_for: None,
             };
             health.observe(link, buffering, Some(buffer), stalls);
             if second < 10 {
@@ -754,7 +842,7 @@ mod tests {
             hardware: true,
         };
         // Light wins over fine.
-        let light = draw_options(setup, true, true, 64 << 20);
+        let light = draw_options(setup, true, true, true, 64 << 20);
         assert!(light.contains(&("vo".into(), "gpu".into())));
         assert!(light.contains(&("demuxer-max-bytes".into(), "67108864".into())));
         assert!(light.contains(&("scale".into(), "bilinear".into())));
@@ -765,18 +853,25 @@ mod tests {
                 "{name}"
             );
         }
-        assert_eq!(draw_options(setup, false, false, 1).len(), 2);
+        let standard = draw_options(setup, false, false, false, 1);
+        assert!(standard.contains(&("hdr-compute-peak".into(), "no".into())));
+        assert!(!standard.iter().any(|(name, _)| name == "scale"));
     }
 
     #[test]
-    fn a_fine_profile_debands_and_scales_with_spline36() {
+    fn a_fine_profile_debands_and_only_a_strong_gpu_gets_the_sharpest_scaler() {
         let setup = Setup {
             renderer: crate::performance::Renderer::GpuNext,
             hardware: true,
         };
-        let fine = draw_options(setup, false, true, 1);
+        let scaler = |options: &[(String, String)]| {
+            (options.iter()).find_map(|(name, value)| (name == "scale").then(|| value.clone()))
+        };
+        assert_eq!(scaler(&draw_options(setup, false, true, false, 1)), None);
+        let fine = draw_options(setup, false, true, true, 1);
+        assert_eq!(scaler(&fine).as_deref(), Some("ewa_lanczossharp"));
         assert!(fine.contains(&("deband".into(), "yes".into())));
-        assert!(fine.contains(&("scale".into(), "spline36".into())));
+        assert!(!fine.iter().any(|(name, _)| name == "hdr-compute-peak"));
         for (name, _) in &fine {
             assert!(
                 panorama_mpv::EXTRA_OPTIONS.contains(&name.as_str()),
@@ -805,7 +900,7 @@ mod tests {
         );
         for name in names
             .into_iter()
-            .chain(["mute", "sub-visibility", "demuxer-max-bytes"])
+            .chain(["mute", "sub-visibility", "cache-pause-wait"])
         {
             assert!(panorama_mpv::PROPERTIES.contains(&name), "{name}");
         }

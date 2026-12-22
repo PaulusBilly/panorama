@@ -133,7 +133,7 @@ fn taste() -> impl Strategy<Value = Taste> {
             decoders,
             hdr,
             strained,
-            sources: Default::default(),
+            ..Default::default()
         })
 }
 
@@ -190,11 +190,10 @@ proptest! {
         last in last_source(),
         taste in taste(),
     ) {
-        let advice = Advice { capacity: None, taste };
-        let chosen = Pick::Ranked.after_wait(&groups, last.as_ref(), &advice);
-        prop_assert_eq!(chosen, Pick::Ranked.last(&groups, last.as_ref(), &advice));
+        let chosen = Pick::Ranked.after_wait(&groups, last.as_ref(), &taste);
+        prop_assert_eq!(chosen, Pick::Ranked.last(&groups, last.as_ref(), &taste));
         prop_assert_eq!(chosen.is_some(), !ranked(&groups).is_empty());
-        prop_assert_eq!(party().after_wait(&groups, last.as_ref(), &advice), None);
+        prop_assert_eq!(party().after_wait(&groups, last.as_ref(), &taste), None);
     }
 
     /// A resume could open another addon's copy or another release (10ef1d4ba).
