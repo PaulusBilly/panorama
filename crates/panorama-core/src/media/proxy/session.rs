@@ -371,7 +371,6 @@ impl Session {
             transfer_demanded: state.active > 0 && !state.readers.is_empty(),
             parallel: state.parallel(),
             target_ahead_seconds: state.target,
-            resume_buffer_seconds: 5,
             cache: self.cache.stats(),
             held_bytes: state.held,
             on_disk: self.transfer == HttpTransfer::Chunked
@@ -380,6 +379,18 @@ impl Session {
             error: state.error.clone(),
             transfer: self.transfer,
             reconnecting: state.troubled > 0,
+        }
+    }
+    /// Chunks to fetch ahead of the reader. The cache's room is asked for each time: it shrinks
+    /// when the disk fills, with or without a report from the player.
+    pub(super) fn window(&self, state: &State) -> u64 {
+        let window = (state.window)
+            .min(self.cache.ahead_budget() / CHUNK_BYTES)
+            .max(LEAST_CHUNKS);
+        if state.background {
+            window.min(LEAST_CHUNKS)
+        } else {
+            window
         }
     }
     /// Complete bytes from the foreground reader's position on, without a gap.
@@ -441,13 +452,13 @@ impl Session {
                 |rate: f64, seconds: f64| (rate * seconds / CHUNK_BYTES as f64).ceil() as u64;
             let window = match (media_rate, decision.comfortable) {
                 (Some(rate), true) => chunks(rate, DEEP_SECONDS),
-                (Some(rate), false) => chunks(rate, f64::from(state.target)).min(48),
+                // Enough to become comfortable at any bitrate: what the player holds itself
+                // is a few seconds of the heaviest films.
+                (Some(rate), false) => chunks(rate, f64::from(state.target)),
                 (None, true) => LEAST_CHUNKS,
                 (None, false) => 30,
             };
-            state.window = window
-                .min(self.cache.ahead_budget() / CHUNK_BYTES)
-                .max(LEAST_CHUNKS);
+            state.window = window;
         } else {
             state.demand = if sample.paused
                 && !sample.buffering

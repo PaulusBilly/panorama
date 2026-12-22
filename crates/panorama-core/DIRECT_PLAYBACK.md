@@ -178,7 +178,7 @@ above; there were no failures in any scenario (57 of 57 trials).
 | CPU s | 0.5 | 1.2 [1.1–1.3] | 1.1 [1.0–1.1] | ≤ 0.7 ✗ |
 | peak RSS MB | 191 [162–191] | 298 [240–335] | 198 [184–259] | ≤ 150 ✗ |
 
-64 Mbps, drop, `cache-pause-wait` 5, the app's default (n=3 per path):
+64 Mbps, drop, `cache-pause-wait` 5, the app's default until 0.4.3 (n=3 per path):
 
 | metric | direct | proxy (chunked) | adaptive |
 | --- | --- | --- | --- |

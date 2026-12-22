@@ -47,6 +47,7 @@ impl Film {
                                 }
                                 film.metadata = Some(meta);
                                 film.details_error = false;
+                                film.rank_again(cx);
                             }
                             ResourceEvent::Failed(_) => {
                                 film.details_error = film.metadata.is_none()
@@ -171,9 +172,15 @@ impl Film {
                 film.set_episodes((*film.episodes).clone());
                 // TMDB's air date can make an episode the addon left undated unaired.
                 film.sync_target(cx);
+                film.rank_again(cx);
                 cx.notify();
             });
         }));
+    }
+    /// Sources found before a film's length was known were judged as two hours long.
+    fn rank_again(&mut self, cx: &Context<Self>) {
+        let state = self.state.clone();
+        self.sync_sources(state.read(cx));
     }
     fn load_original_title(&mut self, cx: &mut Context<Self>) {
         let Some(services) = self.state.read(cx).services.clone() else {

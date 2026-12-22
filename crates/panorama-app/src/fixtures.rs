@@ -618,6 +618,7 @@ pub fn playback_report(reports: &crate::playback::report::Reports) {
             download_mbps: Some(61.8),
             transfer_demanded: Some(true),
             held_seconds: 0.0,
+            wait_for: None,
         }),
         &model,
     );

@@ -30,6 +30,8 @@ pub(super) struct NativePlayback {
     pub(super) sound: crate::playback::output::Sound,
     /// mpv's forward buffer limit, followed while the video plays.
     pub(super) video_buffer: u64,
+    /// The forward and backward limits the player last took.
+    pub(super) buffer_limits: Option<(u64, u64)>,
     /// Whether the longer wait after a stall applies yet.
     pub(super) opening: super::super::opening::Opening,
     pub(super) services: std::sync::Weak<crate::services::Services>,
@@ -89,7 +91,13 @@ impl NativePlayback {
             matches!(&self.transport, Transport::Http(session) if session.stats().on_disk);
         let (limit, behind) =
             buffer_limits(services.performance.decision().video_buffer(), on_disk);
-        if limit != self.video_buffer && player.set_buffer_limits(limit, behind).is_ok() {
+        if self.buffer_limits == Some((limit, behind))
+            || player.set_buffer_limits(limit, behind).is_err()
+        {
+            return;
+        }
+        self.buffer_limits = Some((limit, behind));
+        if limit != self.video_buffer {
             self.video_buffer = limit;
             self.record.buffer_limit(limit);
             if let Some(log) = &self.stats {
@@ -340,15 +348,10 @@ impl Playback for NativePlayback {
             .zip(duration)
             .filter(|(_, duration)| *duration > 0.0)
             .map(|(bytes, duration)| bytes as f64 * 8.0 / duration / 1_000_000.0);
-        let held_seconds = (proxied.as_ref())
-            .zip(source_mbps.filter(|rate| *rate > 0.0))
-            .map_or(0.0, |((_, stats), rate)| {
-                stats.held_bytes as f64 * 8.0 / rate / 1_000_000.0
-            });
-        if let Some(network) = &self.network {
-            network.report(network_need(cache, held_seconds, duration));
-        }
         let Some((session, stats)) = proxied else {
+            if let Some(network) = &self.network {
+                network.report(network_need(cache, 0.0, duration));
+            }
             return match &self.transport {
                 Transport::Direct { size } => Some(direct_health(cache, *size, duration)),
                 _ => None,
@@ -368,12 +371,27 @@ impl Playback for NativePlayback {
             playback_speed: cache.playback_speed,
             throttled: stats.parallel == 0,
         });
+        // Asked for after the sample, which measures it. Until a seek lands it may still be
+        // what followed the old position.
+        let held_seconds = source_mbps
+            .filter(|rate| *rate > 0.0 && !self.opening.seeking())
+            .map_or(0.0, |rate| {
+                session.stats().held_bytes as f64 * 8.0 / rate / 1_000_000.0
+            });
+        if let Some(network) = &self.network {
+            network.report(network_need(cache, held_seconds, duration));
+        }
         let link = LinkHealth {
             source_mbps,
             download_mbps,
             // mpv can be reading cached bytes at local disk speed.
             transfer_demanded: Some(stats.transfer_demanded && stats.download_mbps.is_some()),
             held_seconds,
+            wait_for: Some(if self.opening.starting() {
+                self.device.start_wait()
+            } else {
+                self.device.resume_wait()
+            }),
         };
         if let Some(log) = &self.stats
             && self.last_sample.get().is_none_or(|(last, stalled)| {
@@ -469,11 +487,13 @@ fn torrent_limit(
 }
 
 /// How much mpv may hold ahead of and behind the picture. A film the proxy keeps on disk needs
-/// only enough in memory to ride out a slow disk; the rest would be a second copy.
+/// only enough in memory to ride out a slow disk; the rest would be a second copy. Never less
+/// than 64 MiB: a paused party member is ready with three seconds, which the heaviest scenes
+/// fill 48 MiB with.
 fn buffer_limits(full: u64, on_disk: bool) -> (u64, u64) {
     const MIB: u64 = 1 << 20;
     if on_disk {
-        ((full / 2).max(48 * MIB), 16 * MIB)
+        ((full / 2).max(64 * MIB), 16 * MIB)
     } else {
         (full, 32 * MIB)
     }
@@ -507,6 +527,7 @@ fn direct_health(cache: &CacheState, size: u64, duration: Option<f64>) -> LinkHe
             .map(|rate| rate * 8.0 / 1_000_000.0),
         transfer_demanded: None,
         held_seconds: 0.0,
+        wait_for: None,
     }
 }
 
@@ -665,7 +686,7 @@ mod tests {
     fn a_film_kept_on_disk_takes_less_memory() {
         let mib = |(ahead, behind): (u64, u64)| (ahead >> 20, behind >> 20);
         for (full, on_disk, limits) in [
-            (64, true, (48, 16)),
+            (64, true, (64, 16)),
             (128, true, (64, 16)),
             (256, true, (128, 16)),
             (256, false, (256, 32)),
@@ -705,6 +726,7 @@ mod tests {
                 download_mbps: Some(rate),
                 transfer_demanded: Some(buffer < 30.0),
                 held_seconds: 0.0,
+                wait_for: None,
             };
             health.observe(link, buffering, Some(buffer), stalls);
             if second < 10 {

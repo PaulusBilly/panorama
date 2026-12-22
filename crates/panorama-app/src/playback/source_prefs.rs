@@ -194,8 +194,9 @@ mod tests {
                 ..Default::default()
             })
         };
-        // The ready link, then the seeded torrent; what can't start yet waits behind both.
-        assert_eq!(by(Order::FullHd), [3, 5, 2, 1, 0, 4]);
+        // The ready link, then the seeded torrent; what can't start yet waits behind both, and
+        // 58 GB is heavy enough to come after a light 720p.
+        assert_eq!(by(Order::FullHd), [3, 5, 1, 2, 0, 4]);
         assert_eq!(by(Order::UltraHd)[0], 2);
         assert_eq!(by(Order::Smallest), [1, 5, 3, 2, 0, 4]);
         assert_eq!(by(Order::Addon), [0, 1, 2, 3, 4, 5]);

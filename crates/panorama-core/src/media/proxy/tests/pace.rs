@@ -107,7 +107,10 @@ async fn watch(handle: &SessionHandle, total: &AtomicU64, played: &AtomicU64, se
     for tick in 0..seconds * 10 {
         let ahead = total.load(Ordering::SeqCst) - played.load(Ordering::SeqCst);
         if tick % 5 == 0 {
-            handle.set_read_ahead(playing(ahead as f64 / 1e6, ahead < 100_000));
+            handle.set_read_ahead(BufferingSample {
+                now_ms: handle.session.created_at.elapsed().as_millis() as u64,
+                ..playing(ahead as f64 / 1e6, ahead < 100_000)
+            });
         }
         if ahead < 100_000 {
             stalled += 0.1;
@@ -153,6 +156,68 @@ async fn a_healthy_film_builds_minutes_on_disk_and_rides_out_an_outage() {
     assert_eq!(stalled, 0.0);
     lock(&fixture.0.faults).failed = false;
     assert_eq!(watch(&handle, &total, &played, 60).await, 0.0);
+    assert_eq!(fixture.0.peak.load(Ordering::SeqCst), 1);
+    proxy.close().await;
+}
+
+/// Accepts every request and then says nothing, which only the stall watchdog notices.
+#[tokio::test(start_paused = true)]
+async fn a_healthy_film_rides_out_a_silent_host() {
+    let fixture = Fixture::sized(400 * MIB as usize);
+    let (_dir, mut proxy, handle) = session(&fixture, HttpTransfer::Chunked, false).await;
+    let (total, played) = player(&handle);
+    handle.played();
+    watch(&handle, &total, &played, 60).await;
+    lock(&fixture.0.faults).pending_all = true;
+    assert_eq!(watch(&handle, &total, &played, 150).await, 0.0);
+    lock(&fixture.0.faults).pending_all = false;
+    assert_eq!(watch(&handle, &total, &played, 60).await, 0.0);
+    assert!(fixture.0.peak.load(Ordering::SeqCst) <= 2);
+    proxy.close().await;
+}
+
+/// The player holds 64 MiB, nine seconds of this film.
+#[tokio::test(start_paused = true)]
+async fn the_heaviest_film_still_becomes_comfortable() {
+    let fixture = Fixture::sized(400 * MIB as usize);
+    let (_dir, mut proxy, handle) = session(&fixture, HttpTransfer::Chunked, false).await;
+    let session = handle.session.clone();
+    session.prepare().await.unwrap();
+    let _reader = session.add_reader(0).unwrap();
+    let report = BufferingSample {
+        source_mbps: Some(60.0),
+        ..sample(9.0, false)
+    };
+    play(&handle, 60.0, report).await;
+    // Forty-eight chunks, with the player's nine seconds, would stop at twenty-two.
+    assert!(handle.stats().held_bytes > 48 * CHUNK_BYTES + 100 * MIB);
+    proxy.close().await;
+}
+
+/// No report from the player says how much to hold, so the cache's room alone limits it.
+#[tokio::test(start_paused = true)]
+async fn a_silent_player_never_fetches_more_than_memory_holds() {
+    let fixture = Fixture::sized(200 * MIB as usize);
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = ProxyOptions::default();
+    options.cache.directory = dir.path().to_owned();
+    options.cache.reserve_free_bytes = u64::MAX;
+    lock(&fixture.0.faults).part_time = Duration::from_millis(5);
+    let mut proxy = MediaProxy::with_fetch(options, Arc::new(fixture.clone()), None)
+        .await
+        .unwrap();
+    let handle = proxy.create_session(Fixture::source()).await.unwrap();
+    let session = handle.session.clone();
+    session.prepare().await.unwrap();
+    // The first chunk finds the disk full.
+    let mut reader = session.add_reader(0).unwrap();
+    while reader.position < 8 * MIB {
+        reader.read(u64::MAX / 2).await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let ranges = fixture.ranges();
+    let once: std::collections::HashSet<_> = ranges.iter().collect();
+    assert_eq!(once.len(), ranges.len(), "a chunk was fetched twice");
     proxy.close().await;
 }
 

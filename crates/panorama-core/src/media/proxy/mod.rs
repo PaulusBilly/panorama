@@ -119,8 +119,6 @@ pub struct MediaProxyStats {
     pub parallel: usize,
     /// Forward buffer target.
     pub target_ahead_seconds: u32,
-    /// MPV cache-pause-wait threshold.
-    pub resume_buffer_seconds: u32,
     /// Media the proxy held ahead of the player at its last sample.
     pub held_bytes: u64,
     /// The proxy reads far ahead onto the disk, so the player need hold little itself.

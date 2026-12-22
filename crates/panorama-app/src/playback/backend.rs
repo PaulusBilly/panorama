@@ -367,6 +367,7 @@ impl NativeBackend {
                 fine: services.performance.fine(),
                 sharp: services.performance.sharp(),
                 video_buffer: services.performance.decision().video_buffer(),
+                buffer_limits: None,
                 opening: Default::default(),
                 volume: 100,
                 sound: Default::default(),

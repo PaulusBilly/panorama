@@ -236,6 +236,7 @@ impl Backend for FakeBackend {
                 download_mbps: Some(2.1),
                 transfer_demanded: Some(true),
                 held_seconds: 0.0,
+                wait_for: None,
             });
             let torrent = script.torrent.or_else(|| {
                 (self.state == Some(FixtureState::LoadingStats))

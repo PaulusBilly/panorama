@@ -8,6 +8,8 @@ use panorama_mpv::PlayerEvent;
 pub const START_SECONDS: f64 = 1.5;
 /// Playing this far counts as under way. mpv reports the picture before its wait ends.
 const UNDER_WAY: f64 = 0.25;
+/// Moving further than this between two reports is a seek landing, not playing.
+const JUMP: f64 = 2.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Stage {
@@ -28,6 +30,16 @@ impl Opening {
         self.0 = Stage::Seeking;
     }
 
+    /// Whether the player still waits only [`START_SECONDS`].
+    pub fn starting(&self) -> bool {
+        self.0 != Stage::Playing
+    }
+
+    /// Whether nothing from the new position has been shown, so measurements may be of the old.
+    pub fn seeking(&self) -> bool {
+        self.0 == Stage::Seeking
+    }
+
     /// Whether `event` shows the video getting under way.
     pub fn under_way(&mut self, event: &PlayerEvent) -> bool {
         self.0 = match (self.0, event) {
@@ -35,8 +47,10 @@ impl Opening {
                 Stage::Shown(None)
             }
             (Stage::Shown(None), PlayerEvent::TimePos(Some(time))) => Stage::Shown(Some(*time)),
-            // One last report of the position before a seek back.
-            (Stage::Shown(Some(from)), PlayerEvent::TimePos(Some(time))) if *time < from => {
+            // One last report of the position before the seek, or of an earlier seek.
+            (Stage::Shown(Some(from)), PlayerEvent::TimePos(Some(time)))
+                if *time < from || *time > from + JUMP =>
+            {
                 Stage::Shown(Some(*time))
             }
             (Stage::Shown(Some(from)), PlayerEvent::TimePos(Some(time)))
@@ -93,6 +107,22 @@ mod tests {
                     TimePos(Some(63.1)),
                     TimePos(Some(10.0)),
                     TimePos(Some(10.5)),
+                ],
+            ),
+            [false, false, false, false, false, true]
+        );
+        // The first of two seeks forward shows its picture after the second was asked for.
+        opening.restart();
+        assert_eq!(
+            reports(
+                &mut opening,
+                &[
+                    PlaybackRestart,
+                    TimePos(Some(20.0)),
+                    TimePos(Some(120.0)),
+                    PlaybackRestart,
+                    TimePos(Some(120.0)),
+                    TimePos(Some(120.3)),
                 ],
             ),
             [false, false, false, false, false, true]

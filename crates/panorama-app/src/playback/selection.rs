@@ -280,11 +280,20 @@ fn within_budget(
             .find_map(|label| label_mbps(label))
             .or_else(|| Some(mbps(super::source_prefs::size_gb(source)?.into(), seconds?)))
     };
+    let waits = |at: SourceRef| match &groups[at.group].state {
+        StreamState::Ready(streams) => ready(&streams[at.stream]) == Some(false),
+        _ => true,
+    };
+    let may_wait = waits(best);
     let mut fallback = best;
     if let Some(mut lowest) = bitrate(best)
         && lowest > limit
     {
         for at in choices {
+            // A lighter file the provider has yet to fetch starts later than a heavy one it has.
+            if waits(at) && !may_wait {
+                continue;
+            }
             let Some(rate) = bitrate(at) else { continue };
             if rate <= limit {
                 return Some(at);
@@ -442,14 +451,8 @@ fn score(source: &StreamSource, direct: bool, seconds: Option<f64>, budget: Opti
         .collect::<Vec<_>>()
         .join(" ");
     let seeders = after(&text, "👤").map(|value| value as u32);
-    let size = after(&text, "💾").map(|value| {
-        if text.contains(" MB") && !text.contains(" GB") {
-            value / 1024.0
-        } else {
-            value
-        }
-    });
-    let rate = size.map(|gb| mbps(gb.into(), seconds.unwrap_or(7200.0)));
+    let rate =
+        super::source_prefs::size_gb(source).map(|gb| mbps(gb.into(), seconds.unwrap_or(7200.0)));
     let fits = direct
         && rate
             .zip(budget)
@@ -544,6 +547,35 @@ mod ranking {
         assert_eq!(label_mbps("2160p 24 GB 8 MB/s"), None);
         let unknown = groups(vec![vec![link("4K"), link("720p 4 Mbps")]]);
         assert_eq!(within(&unknown, 8.), Some(at(0, 0)));
+    }
+
+    #[test]
+    fn a_budget_never_trades_a_ready_link_for_one_still_to_be_fetched() {
+        let named = |name: &str, label: &str| StreamSource {
+            name: Some(name.into()),
+            ..link(label)
+        };
+        let pick = |first: &str| {
+            let sources = groups(vec![vec![
+                named(first, "1080p 💾 12 GB"),
+                named("[RD download]", "1080p 💾 4 GB"),
+            ]]);
+            within_budget(&sources, vec![at(0, 0), at(0, 1)], 10.0, Some(7200.0))
+        };
+        assert_eq!(pick("[RD+]"), Some(at(0, 0)));
+        assert_eq!(pick("[RD download]"), Some(at(0, 1)));
+    }
+
+    #[test]
+    fn an_episode_is_weighed_by_its_own_file_not_its_season() {
+        let mut episode = link("1080p 💾 40 GB");
+        episode.stream.behavior_hints.video_size = Some(1 << 30);
+        let sources = groups(vec![vec![link("1080p 💾 9 GB"), episode]]);
+        let taste = Taste {
+            seconds: Some(1200.0),
+            ..Default::default()
+        };
+        assert_eq!(recommended(&sources, &taste)[0], at(0, 1));
     }
 
     #[test]

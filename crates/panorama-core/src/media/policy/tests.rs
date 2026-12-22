@@ -63,7 +63,6 @@ fn retains_a_useful_increase_then_respects_throttling_and_buffer_limits() {
         let decision = policy.update(&value);
         assert!((1..=4).contains(&decision.parallel));
         assert!(decision.target_ahead_seconds <= 120);
-        assert_eq!(decision.resume_buffer_seconds, 5);
     }
 }
 #[test]
@@ -214,6 +213,34 @@ fn a_buffer_that_was_sought_away_or_settled_is_not_draining() {
     assert_eq!(run(&|second| (second % 40) as f64 * 0.4), Some(1));
     // Two seconds of sway around a full buffer.
     assert_eq!(run(&|second| 15.0 + (second % 3) as f64), Some(1));
+    // It fell for three seconds, then held.
+    assert_eq!(run(&|second| 45.0 - second.min(3) as f64), Some(1));
+    // Nothing was reported while it fell.
+    let mut drain = Drain::default();
+    assert!(!drain.observe(0, Some(45.0)));
+    assert!(!drain.observe(15_000, Some(41.0)));
+}
+
+/// Two connections that download no more than one are one too many, however full the buffer.
+#[test]
+fn a_refill_that_does_not_help_is_given_back_for_a_minute() {
+    let run = |alone: f64, joined: f64| {
+        let mut policy = BufferingPolicy::new();
+        let mut parallel = 1;
+        (0..=60u64)
+            .filter(|second| {
+                let mut input = sample(second * 1000);
+                input.source_mbps = Some(42.6);
+                input.download_mbps = Some(if parallel == 1 { alone } else { joined });
+                // Falls to 41.8 s and stays there.
+                input.buffered_seconds = Some((45.0 - 0.4 * *second as f64).max(41.8));
+                parallel = policy.update(&input).parallel;
+                parallel == 2
+            })
+            .count()
+    };
+    assert_eq!(run(55.0, 55.0), 10);
+    assert_eq!(run(55.0, 80.0), 53);
 }
 
 fn transfer(buffered: Option<f64>) -> TransferInput {
