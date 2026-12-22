@@ -8,6 +8,9 @@ use std::cell::{Cell, RefCell};
 /// Room a clipping scroll area leaves around its items, so the outer ring stays visible.
 pub const RING_ROOM: f32 = 4.0;
 
+/// How far the outer ring is drawn outside its control.
+const RING_OUTSET: f32 = 2.0;
+
 /// Apply the inset outline and outer keyboard focus ring to a control.
 ///
 /// The outline follows the control's own corner radius: 0 for cards and rows, h/2 for pills.
@@ -42,8 +45,8 @@ pub fn focus_ring(
                 .child(
                     div()
                         .absolute()
-                        .inset(px(-2.0))
-                        .rounded(px(radius + 2.0))
+                        .inset(px(-RING_OUTSET))
+                        .rounded(px(radius + RING_OUTSET))
                         .border_2()
                         .border_color(theme.focus_outer),
                 )
@@ -58,7 +61,7 @@ pub fn focus_ring(
         })
 }
 
-/// The band at the top of a page that the window buttons cover.
+/// The band at the top of the window that the window buttons cover.
 const COVERED_TOP: f32 = 32.0;
 /// Space left between a control scrolled into view and the edge it came from.
 const REVEAL_MARGIN: f32 = 48.0;
@@ -129,14 +132,15 @@ pub fn keep_focus_in_view(scroll: &ScrollHandle, content: impl IntoElement) -> D
         )
 }
 
-/// How far to move the content so the `ring` band (top, bottom) shows inside `view`; 0 when it
-/// already does. A control taller than the view shows its top.
+/// How far to move the content so the control at `ring` (top, bottom) shows inside `view` with
+/// its outer ring; 0 when it already does. Both are in window coordinates. A control taller than
+/// the view shows its top.
 fn scroll_by(ring: (f32, f32), view: (f32, f32)) -> f32 {
-    let top = view.0 + COVERED_TOP;
+    let top = view.0.max(COVERED_TOP);
     let to_top = top + REVEAL_MARGIN - ring.0;
-    if ring.0 < top {
+    if ring.0 - RING_OUTSET < top {
         to_top
-    } else if ring.1 > view.1 {
+    } else if ring.1 + RING_OUTSET > view.1 {
         (view.1 - REVEAL_MARGIN - ring.1).max(to_top)
     } else {
         0.0
@@ -151,8 +155,25 @@ mod tests {
 
     #[test]
     fn a_visible_control_does_not_move_the_page() {
-        assert_eq!(scroll_by((32.0, 72.0), VIEW), 0.0);
-        assert_eq!(scroll_by((960.0, 1000.0), VIEW), 0.0);
+        assert_eq!(scroll_by((34.0, 74.0), VIEW), 0.0);
+        assert_eq!(scroll_by((958.0, 998.0), VIEW), 0.0);
+    }
+
+    #[test]
+    fn a_control_whose_outer_ring_is_clipped_moves_the_page() {
+        assert!(scroll_by((33.0, 73.0), VIEW) > 0.0);
+        assert!(scroll_by((959.0, 999.0), VIEW) < 0.0);
+        assert!(scroll_by((960.0, 1000.0), VIEW) < 0.0);
+    }
+
+    #[test]
+    fn a_view_below_the_window_buttons_uses_its_whole_height() {
+        let view = (300.0, 1000.0);
+        assert_eq!(scroll_by((310.0, 350.0), view), 0.0);
+        assert_eq!(
+            290.0 + scroll_by((290.0, 330.0), view),
+            300.0 + REVEAL_MARGIN
+        );
     }
 
     #[test]
