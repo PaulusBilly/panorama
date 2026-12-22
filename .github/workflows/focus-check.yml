@@ -17,54 +17,52 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --locked -p panorama-app --bin panorama
-      - shell: pwsh
+      - name: Exercise Tab inside the fixture screenshot build
+        shell: python
         run: |
-          Add-Type -AssemblyName System.Drawing
-          Add-Type @'
-          using System;
-          using System.Runtime.InteropServices;
-          public static class FocusTest {
-              [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int height, bool repaint);
-              [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
-              [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, long key, long data);
-          }
-          '@
+          from pathlib import Path
+          root = Path('crates/panorama-app/src')
+          main = root / 'main.rs'
+          main.write_text(main.read_text().replace('focus: !capture_requested,', 'focus: true,'))
+          source = root / 'debug/screenshot.rs'
+          code = source.read_text()
+          original = 'handle.and_then(|handle| capture(handle, &path))'
+          assert code.count(original) == 1
+          source.write_text(code.replace(original, '''handle.and_then(|handle| {
+              use windows::Win32::{
+                  Foundation::{HWND, LPARAM, WPARAM},
+                  UI::WindowsAndMessaging::{PostMessageW, WM_KEYDOWN, WM_KEYUP},
+              };
+              capture(handle, &path)?;
+              let stem = path.file_stem().unwrap().to_string_lossy();
+              for step in 1..=40 {
+                  // The screenshot worker owns this capture until the last frame.
+                  let hwnd = Some(HWND(handle as *mut _));
+                  unsafe {
+                      PostMessageW(hwnd, WM_KEYDOWN, WPARAM(9), LPARAM(0x000f0001))
+                          .map_err(|e| e.to_string())?;
+                      PostMessageW(hwnd, WM_KEYUP, WPARAM(9), LPARAM(0xc00f0001))
+                          .map_err(|e| e.to_string())?;
+                  }
+                  std::thread::sleep(std::time::Duration::from_millis(300));
+                  capture(handle, &path.with_file_name(format!("{stem}-{step:02}.png")))?;
+              }
+              Ok(())
+          })'''))
+      - run: cargo build --locked -p panorama-app --bin panorama
+      - name: Capture each page with the app's own window handle
+        shell: pwsh
+        run: |
           New-Item -ItemType Directory captures
           foreach ($route in 'addons','settings:playback','components','film:tmdb:100','search:after') {
             $name = $route.Split(':')[0]
-            $app = Start-Process target/debug/panorama.exe -ArgumentList "--fixtures --reduced-motion --route $route" -PassThru
-            try {
-              for ($i = 0; $i -lt 60 -and !$app.HasExited -and !$app.MainWindowHandle; $i++) {
-                Start-Sleep -Milliseconds 250
-                $app.Refresh()
-              }
-              $h = $app.MainWindowHandle
-              if (!$h) { throw "No window for $route" }
-              [void][FocusTest]::MoveWindow($h, 0, 0, 1024, 680, $true)
-              Start-Sleep -Seconds 2
-              foreach ($i in 0..40) {
-                if ($i) {
-                  if (![FocusTest]::PostMessageW($h,256,9,0x000f0001)) { throw 'Tab down failed' }
-                  [void][FocusTest]::PostMessageW($h,257,9,0xc00f0001L)
-                  Start-Sleep -Milliseconds 230
-                }
-                $bitmap = [Drawing.Bitmap]::new(1024,680)
-                $graphics = [Drawing.Graphics]::FromImage($bitmap)
-                $dc = $graphics.GetHdc()
-                $ok = [FocusTest]::PrintWindow($h,$dc,2)
-                $graphics.ReleaseHdc($dc)
-                $graphics.Dispose()
-                if (!$ok) { throw "Capture failed for $route" }
-                $bitmap.Save(("$PWD/captures/$name-{0:D2}.png" -f $i),[Drawing.Imaging.ImageFormat]::Png)
-                $bitmap.Dispose()
-              }
-            } finally {
-              if (!$app.HasExited) {
-                [void]$app.CloseMainWindow()
-                if (!$app.WaitForExit(5000)) { $app.Kill() }
-              }
-            }
+            Write-Host "Capturing $route"
+            & target/debug/panorama.exe --fixtures --reduced-motion --size 1024x680 --screenshot $route "captures/$name.png"
+            if ($LASTEXITCODE) { throw "Panorama exited with $LASTEXITCODE on $route" }
+            $frames = @(Get-ChildItem "captures/$name*.png")
+            $distinct = @($frames | Get-FileHash | Select-Object -ExpandProperty Hash -Unique)
+            Write-Host "$name produced $($frames.Count) frames, $($distinct.Count) distinct"
+            if ($frames.Count -ne 41 -or $distinct.Count -lt 2) { throw "No visible focus traversal for $route" }
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
