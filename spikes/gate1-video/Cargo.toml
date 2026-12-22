@@ -5,7 +5,11 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
-[dependencies]
+[[bin]]
+name = "gate1-video"
+path = "src/entry.rs"
+
+[target.'cfg(windows)'.dependencies]
 gpui.workspace = true
 gpui-platform.workspace = true
 libloading = "=0.8.9"

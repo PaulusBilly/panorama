@@ -772,7 +772,7 @@ impl Render for Gate {
     }
 }
 
-fn main() -> ExitCode {
+pub(super) fn run() -> ExitCode {
     let (args, client) =
         match Args::parse().and_then(|args| network::client().map(|client| (args, client))) {
             Ok(value) => value,

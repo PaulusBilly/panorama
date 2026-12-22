@@ -393,7 +393,7 @@ impl Render for Gate {
     }
 }
 
-fn main() -> ExitCode {
+pub(super) fn run() -> ExitCode {
     let (args, api) = match Args::parse().and_then(|args| mpv::Api::load().map(|api| (args, api))) {
         Ok(value) => value,
         Err(error) => {

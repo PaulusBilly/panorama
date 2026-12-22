@@ -13,7 +13,7 @@ use std::{
         mpsc::{self, Receiver, Sender},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -451,6 +451,56 @@ impl Ear {
     }
 }
 
+// The pinned Windows curl backend resumes transfers but ignores FFmpeg's open
+// retries. Keep the original per-file start option and let the worker service
+// commands during backoff. FILE_LOADED retires the command before playback.
+#[derive(Default)]
+struct OpenRetry {
+    args: Vec<String>,
+    attempts: usize,
+    due: Option<Instant>,
+}
+
+impl OpenRetry {
+    fn command(&mut self, args: &[String]) {
+        match args.first().map(String::as_str) {
+            Some("stop") => *self = Self::default(),
+            Some("loadfile") => {
+                *self = Self::default();
+                if args
+                    .get(1)
+                    .is_some_and(|url| url.starts_with("https://") || url.starts_with("http://"))
+                {
+                    self.args = args.to_vec();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn retry(&mut self, reason: crate::EndReason, now: Instant) -> bool {
+        if reason == crate::EndReason::Error(MpvError::Loading)
+            && !self.args.is_empty()
+            && let Some(&seconds) = [0, 1, 3].get(self.attempts)
+        {
+            self.due = Some(now + Duration::from_secs(seconds));
+            self.attempts += 1;
+            return true;
+        }
+        *self = Self::default();
+        false
+    }
+
+    fn ready(&mut self, now: Instant) -> Option<&[String]> {
+        if self.due.is_some_and(|due| now >= due) {
+            self.due = None;
+            Some(&self.args)
+        } else {
+            None
+        }
+    }
+}
+
 fn run(
     api: Arc<Api>,
     options: PlayerOptions,
@@ -476,6 +526,11 @@ fn run(
         let mut properties = Properties::default();
         // A request awaits its reply; the next waits so mpv applies them in order.
         let mut pending = false;
+        let direct_curl = cfg!(windows)
+            && crate::DIRECT_HTTP_OPTIONS
+                .iter()
+                .all(|&(key, value)| options.extra.iter().any(|(k, v)| k == key && v == value));
+        let mut open = OpenRetry::default();
         // Only a refused load stops playback. A seek or property mpv refuses (a seek before
         // the file opens, a track that is gone) leaves the film playing.
         let mut loading = false;
@@ -494,6 +549,9 @@ fn run(
                     Some(Request::Command(args)) => {
                         loading = args.first().is_some_and(|name| name == "loadfile");
                         seeking = args.first().is_some_and(|name| name == "seek");
+                        if direct_curl {
+                            open.command(&args);
+                        }
                         if loading {
                             ear.playing = false;
                             ear.sync(&client, &updates);
@@ -544,7 +602,11 @@ fn run(
                         }
                         continue;
                     }
-                    None => None,
+                    None => open.ready(Instant::now()).map(|args| {
+                        loading = true;
+                        seeking = false;
+                        client.command(args)
+                    }),
                 };
                 if let Some(result) = result {
                     pending = result.is_ok();
@@ -560,7 +622,16 @@ fn run(
             if received.reply && !subtitle_reply && !sound_reply && !night_reply {
                 pending = false;
             }
+            if received.file_loaded {
+                open = OpenRetry::default();
+            }
             for event in received.events {
+                if let PlayerEvent::EndFile { reason, .. } = &event
+                    && *reason != crate::EndReason::Stop
+                    && open.retry(*reason, Instant::now())
+                {
+                    continue;
+                }
                 if event == PlayerEvent::PlaybackRestart {
                     ear.playing = true;
                     ear.sync(&client, &updates);

@@ -193,3 +193,48 @@ fn a_resume_opens_the_file_at_its_position_in_one_command() {
         completed.send(Ok(())).unwrap();
     }
 }
+
+#[test]
+fn direct_open_retries_keep_the_resume_position_and_stop_after_three() {
+    let mut open = OpenRetry::default();
+    let args = [
+        "loadfile",
+        "https://media.invalid/a",
+        "replace",
+        "-1",
+        "start=125",
+    ]
+    .map(String::from);
+    open.command(&args);
+    let mut now = Instant::now();
+    let failed = crate::EndReason::Error(MpvError::Loading);
+    for delay in [0, 1, 3] {
+        assert!(open.retry(failed, now));
+        if delay > 0 {
+            assert!(open.ready(now).is_none());
+        }
+        now += Duration::from_secs(delay);
+        assert_eq!(open.ready(now), Some(args.as_slice()));
+        assert!(open.ready(now).is_none());
+    }
+    assert!(!open.retry(failed, now));
+}
+
+#[test]
+fn a_stop_or_replacement_cancels_backoff_and_local_files_never_retry() {
+    let now = Instant::now();
+    let failed = crate::EndReason::Error(MpvError::Loading);
+    let mut open = OpenRetry::default();
+    for command in [
+        vec!["stop".into()],
+        vec!["loadfile".into(), "movie.mkv".into()],
+    ] {
+        open.command(&["loadfile".into(), "http://media.invalid/a".into()]);
+        assert!(open.retry(failed, now));
+        open.command(&command);
+        assert!(open.ready(now).is_none());
+        assert!(!open.retry(failed, now));
+    }
+    open.command(&["loadfile".into(), "https://media.invalid/a".into()]);
+    assert!(!open.retry(crate::EndReason::Error(MpvError::Demuxer), now));
+}

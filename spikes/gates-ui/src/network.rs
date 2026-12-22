@@ -1,4 +1,4 @@
-use crate::logic::{JSON_CAP, Poster, parse_catalog, read_capped};
+use super::logic::{JSON_CAP, Poster, parse_catalog, read_capped};
 use gpui::RenderImage;
 use std::{collections::HashSet, io::Cursor, path::Path, sync::Arc, time::Duration};
 

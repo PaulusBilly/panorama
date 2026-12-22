@@ -60,6 +60,7 @@ pub(crate) struct Received {
     /// The userdata the replied request was queued with; 0 unless it was tagged.
     pub tag: u64,
     pub shutdown: bool,
+    pub file_loaded: bool,
 }
 
 impl Client {
@@ -69,6 +70,7 @@ impl Client {
             reply: false,
             tag: 0,
             shutdown: false,
+            file_loaded: false,
         };
         // SAFETY: Only the dedicated event thread waits on this live handle. Event
         // and nested payloads remain valid until its next wait and are copied here.
@@ -79,6 +81,7 @@ impl Client {
             result.reply = matches!(event.id, 4 | 5);
             result.tag = event.userdata;
             result.shutdown = event.id == 1;
+            result.file_loaded = event.id == 8; // MPV_EVENT_FILE_LOADED
             if event.error < 0 {
                 result
                     .events

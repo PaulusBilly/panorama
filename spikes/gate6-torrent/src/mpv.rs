@@ -3,7 +3,6 @@
 
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
-    path::PathBuf,
     ptr,
     sync::mpsc::{self, Receiver, Sender},
     thread::{self, JoinHandle},
@@ -63,11 +62,17 @@ pub struct Api {
 }
 
 impl Api {
+    #[cfg(not(windows))]
+    pub fn load() -> Result<Self, String> {
+        Err("This libmpv prototype requires Windows.".into())
+    }
+
+    #[cfg(windows)]
     pub fn load() -> Result<Self, String> {
         let directory = std::env::var_os("PANORAMA_LIBMPV_DIR").ok_or(
             "PANORAMA_LIBMPV_DIR is unset; set it to the directory containing libmpv-2.dll",
         )?;
-        let dll = PathBuf::from(directory).join("libmpv-2.dll");
+        let dll = std::path::PathBuf::from(directory).join("libmpv-2.dll");
         if !dll.is_file() {
             return Err(format!("PANORAMA_LIBMPV_DIR is missing {}", dll.display()));
         }
