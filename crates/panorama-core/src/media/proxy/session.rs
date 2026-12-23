@@ -19,7 +19,10 @@ use crate::media::{
 use bytes::{Bytes, BytesMut};
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
@@ -315,6 +318,34 @@ impl Session {
             let end = range.end.min(start + CHUNK_BYTES);
             bytes.extend_from_slice(chunk.get((at - start) as usize..(end - start) as usize)?);
             at = end;
+        }
+        Some(bytes.freeze())
+    }
+    /// The bytes of `range`, downloading at most `left` chunks more for them. The adaptive
+    /// transfer takes a new reader for the player's latest seek, so there it only looks at
+    /// what it holds.
+    pub async fn index(
+        self: &Arc<Self>,
+        range: std::ops::Range<u64>,
+        left: &AtomicUsize,
+    ) -> Option<Bytes> {
+        if let Some(bytes) = self.held(range.clone()).await {
+            return Some(bytes);
+        }
+        if self.transfer == HttpTransfer::Adaptive || range.is_empty() {
+            return None;
+        }
+        let missing = (range.start / CHUNK_BYTES..range.end.div_ceil(CHUNK_BYTES))
+            .filter(|index| !self.cache.has(&self.key(*index)))
+            .count();
+        left.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+            left.checked_sub(missing)
+        })
+        .ok()?;
+        let mut reader = self.add_reader(range.start).ok()?;
+        let mut bytes = BytesMut::with_capacity(usize::try_from(range.end - range.start).ok()?);
+        while let Some(part) = reader.read(range.end - 1).await.ok()? {
+            bytes.extend_from_slice(&part);
         }
         Some(bytes.freeze())
     }

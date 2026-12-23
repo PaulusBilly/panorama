@@ -23,7 +23,7 @@ pub use events::{EventSink, MediaProxyEvent, ProbeResult};
 use session::Session;
 use std::{
     fmt,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::AtomicUsize},
     time::Duration,
 };
 use tokio::{sync::watch, task::JoinHandle};
@@ -146,6 +146,12 @@ pub struct MediaWarmResult {
     pub unreachable: bool,
 }
 
+/// Most chunks downloaded for the index of a film's own subtitles, which is 3 MB in a long film
+/// with thirty of them.
+const INDEX_CHUNKS: usize = 6;
+/// And the longest that may take.
+const INDEX_WAIT: Duration = Duration::from_secs(30);
+
 /// Playback URL and lifetime controls; Debug never includes URL or token.
 pub struct SessionHandle {
     /// Loopback URL passed to MPV.
@@ -178,18 +184,32 @@ impl SessionHandle {
     pub fn stats(&self) -> MediaProxyStats {
         self.session.stats()
     }
-    /// When the lines of the film's own subtitles show, from what the player already has.
-    /// Fetches nothing: an index nobody read yet is [`Unreadable::NotHeld`].
-    pub async fn own_subtitles(&self) -> Result<Vec<EmbeddedTrack>, Unreadable> {
+    /// When the lines of the film's own subtitles show. The player leaves an index it has no
+    /// use for yet unread, so what is missing of it is downloaded, beside what plays and under
+    /// the same limits. Dropping the future stops that.
+    pub fn own_subtitles(
+        &self,
+    ) -> impl Future<Output = Result<Vec<EmbeddedTrack>, Unreadable>> + Send + use<> {
         let session = self.session.clone();
-        let size = lock(&session.state).size.ok_or(Unreadable::NotHeld)?;
-        // A large index takes long enough to parse to hold up other downloads.
-        let runtime = tokio::runtime::Handle::current();
-        tokio::task::spawn_blocking(move || {
-            runtime.block_on(embedded::read_index(size, |range| session.held(range)))
-        })
-        .await
-        .unwrap_or(Err(Unreadable::Malformed))
+        async move {
+            let size = lock(&session.state).size.ok_or(Unreadable::NotHeld)?;
+            let (_wanted, dropped) = tokio::sync::oneshot::channel::<()>();
+            // A large index takes long enough to parse to hold up other downloads.
+            let runtime = tokio::runtime::Handle::current();
+            tokio::task::spawn_blocking(move || {
+                let left = AtomicUsize::new(INDEX_CHUNKS);
+                let read = embedded::read_index(size, |range| session.index(range, &left));
+                runtime.block_on(async {
+                    tokio::select! {
+                        tracks = read => tracks,
+                        _ = dropped => Err(Unreadable::NotHeld),
+                        _ = tokio::time::sleep(INDEX_WAIT) => Err(Unreadable::NotHeld),
+                    }
+                })
+            })
+            .await
+            .unwrap_or(Err(Unreadable::Malformed))
+        }
     }
     /// Aborts transfers and explicitly removes this session's cache entries.
     pub async fn close(&self) {

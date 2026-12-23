@@ -276,3 +276,55 @@ async fn an_addons_notice_clip_is_a_failure_and_a_file_hosts_clip_is_not() {
     task.abort();
     assert_eq!(result.err(), Some(MediaError::Notice(Notice::NotReady)));
 }
+
+/// Answers with `parts` in turn, then never ends when `hangs`.
+struct Parts {
+    status: u16,
+    parts: Vec<&'static [u8]>,
+    hangs: bool,
+}
+
+impl MediaFetch for Parts {
+    fn fetch(
+        &self,
+        source: MediaSource,
+        _: FetchRequest,
+    ) -> BoxFuture<'static, Result<FetchResponse, MediaError>> {
+        let parts = self.parts.clone().into_iter().map(|part| Ok(part.into()));
+        let rest = if self.hangs {
+            futures::stream::pending().left_stream()
+        } else {
+            futures::stream::empty().right_stream()
+        };
+        let response = FetchResponse {
+            status: self.status,
+            headers: HeaderMap::new(),
+            body: Box::pin(futures::stream::iter(parts.collect::<Vec<_>>()).chain(rest)),
+            final_source: source,
+        };
+        Box::pin(async move { Ok(response) })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_small_file_is_read_whole_or_not_at_all() {
+    let read = |status, parts: &[&'static [u8]], hangs| {
+        let fetch = Parts {
+            status,
+            parts: parts.to_vec(),
+            hangs,
+        };
+        let source = MediaSource::new("https://subs.invalid/a.srt").unwrap();
+        async move { small_file(&fetch, source, 4, Duration::from_secs(20)).await }
+    };
+    assert_eq!(read(200, &[b"ab", b"cd"], false).await.unwrap(), b"abcd");
+    assert_eq!(
+        read(200, &[b"ab", b"cd", b"e"], true).await,
+        Err(MediaError::Representation("File is too large")),
+    );
+    assert_eq!(
+        read(404, &[b"ab"], false).await,
+        Err(MediaError::Status(404))
+    );
+    assert_eq!(read(200, &[b"ab"], true).await, Err(MediaError::Timeout));
+}

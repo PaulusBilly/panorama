@@ -4,7 +4,7 @@ use super::{MediaError, Notice};
 use bytes::Bytes;
 use futures::{Stream, StreamExt, future::BoxFuture};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
-use std::{fmt, net::IpAddr, pin::Pin, sync::Arc};
+use std::{fmt, net::IpAddr, pin::Pin, sync::Arc, time::Duration};
 
 mod destination;
 use destination::{SafeDns, forbidden_address, transport_error};
@@ -285,6 +285,38 @@ impl MediaFetch for HttpMediaFetch {
             Err(MediaError::RedirectLimit)
         })
     }
+}
+
+/// Downloads a small file whole, such as a subtitle: at most `limit` bytes, in at most
+/// `patience` from start to end.
+pub async fn small_file(
+    fetch: &dyn MediaFetch,
+    source: MediaSource,
+    limit: usize,
+    patience: Duration,
+) -> Result<Vec<u8>, MediaError> {
+    let request = FetchRequest {
+        method: Method::GET,
+        headers: HeaderMap::new(),
+    };
+    let download = async {
+        let mut response = fetch.fetch(source, request).await?;
+        if response.status != 200 {
+            return Err(MediaError::Status(response.status));
+        }
+        let mut bytes = Vec::new();
+        while let Some(part) = response.body.next().await {
+            let part = part?;
+            if part.len() > limit - bytes.len() {
+                return Err(MediaError::Representation("File is too large"));
+            }
+            bytes.extend_from_slice(&part);
+        }
+        Ok(bytes)
+    };
+    tokio::time::timeout(patience, download)
+        .await
+        .unwrap_or(Err(MediaError::Timeout))
 }
 
 #[cfg(test)]
