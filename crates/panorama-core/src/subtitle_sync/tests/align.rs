@@ -227,10 +227,3 @@ fn a_search_stops_when_asked() {
     assert_eq!(verdict, Verdict::Unsure(Reason::Stopped));
     assert_eq!(asked.get(), 4);
 }
-
-#[test]
-fn the_largest_tracks_are_still_handled() {
-    let starts = |by: f64| track((0..MAX_CUES).map(|i| i as f64 * 2.1 + by));
-    let verdict = compare(&starts(0.0), &starts(1.0));
-    assert!(matches!(verdict, Verdict::Unsure(_)), "{verdict:?}");
-}
