@@ -8,7 +8,7 @@ use crate::theme::{
 };
 use crate::ui;
 use gpui::{Animation, AnimationExt, AnyElement, Div, Transformation, div, prelude::*, px, svg};
-use panorama_core::party::{Aside, MemberState, Problem, SourceTrouble};
+use panorama_core::party::{Aside, MemberState, Problem, SourceTrouble, media::Viewer};
 use std::time::{Duration, Instant};
 
 const ROW: f32 = 44.0;
@@ -72,6 +72,8 @@ pub fn problem_note(problem: Problem, mine: bool) -> &'static str {
         (Problem::NoSources, _) => "No sources for this film",
         (Problem::WontPlay, false) => "Their copy won't play",
         (Problem::WontPlay, true) => "Your copy won't play",
+        (Problem::NoDirect, false) => "Can't connect straight to the host",
+        (Problem::NoDirect, true) => "You can't connect straight to the host",
     }
 }
 
@@ -98,6 +100,16 @@ pub fn trouble_note(trouble: SourceTrouble, mine: bool) -> &'static str {
         (SourceTrouble::Silent, true) => "Your source stopped sending",
         (SourceTrouble::Slow, false) => "Their source is slower than the film",
         (SourceTrouble::Slow, true) => "Your source is slower than the film",
+    }
+}
+
+/// Host: how someone gets the video streamed from this computer.
+fn stream_note(viewer: Viewer) -> &'static str {
+    match viewer {
+        Viewer { allowed: false, .. } => "You stopped streaming to them",
+        Viewer { streams: false, .. } => "Hasn’t agreed to stream your video",
+        Viewer { helps: true, .. } => "Streaming and passing it on",
+        Viewer { .. } => "Streaming your video",
     }
 }
 
@@ -165,6 +177,7 @@ pub fn row(
         .map(|problem| (problem_note(problem, mine), true))
         .or(trouble.map(|trouble| (trouble_note(trouble, mine), true)))
         .or(member.aside.map(|aside| (aside_note(aside), false)))
+        .or(row.stream.map(|viewer| (stream_note(viewer), false)))
         .or((!member.release_matched).then_some(("Different release", false)));
     let figures = row
         .health

@@ -46,7 +46,10 @@ pub(super) mod slot {
     pub const PARTY_PLAY_ON: usize = 79;
     pub const PARTY_THROUGH_ONE: usize = 80;
     pub const PARTY_NO_WAIT: usize = 81;
-    pub const COUNT: usize = 82;
+    pub const PARTY_PASS_ON: usize = 82;
+    /// Host: a switch for each friend offered the shared video, up to a full party.
+    pub const PARTY_STREAMS: usize = 83;
+    pub const COUNT: usize = 90;
 }
 
 /// The text colour presets (`textColors`).
@@ -247,9 +250,9 @@ impl Player {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn checkbox(
         &self,
-        id: &'static str,
+        id: impl Into<gpui::ElementId>,
         slot: usize,
-        label: &'static str,
+        label: impl Into<gpui::SharedString>,
         checked: bool,
         disabled: bool,
         theme: Theme,
@@ -259,6 +262,7 @@ impl Player {
         cx: &mut gpui::Context<Self>,
     ) -> Stateful<Div> {
         let ink = theme.ink;
+        let label = label.into();
         let row = setting_row(id, theme)
             .role(gpui::Role::Switch)
             .aria_toggled(if checked {
@@ -266,14 +270,14 @@ impl Player {
             } else {
                 gpui::accesskit::Toggled::False
             })
-            .aria_label(label)
+            .aria_label(label.clone())
             .when(disabled, |row| row.opacity(0.5))
             .when(!disabled, |row| {
                 row.cursor_pointer()
                     .hover(move |style| style.bg(ink.opacity(0.05)))
                     .on_click(cx.listener(move |player, _, _, cx| on_toggle(player, cx)))
             })
-            .child(div().min_w_0().flex_1().child(label))
+            .child(div().min_w_0().flex_1().truncate().child(label))
             .child(crate::ui::switch(checked));
         focus_ring(
             row,

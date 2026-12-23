@@ -71,47 +71,13 @@ impl Magnet {
     /// source. Its group names no installed addon, so the play never reaches the account's
     /// library or Continue Watching.
     pub fn selection(&self) -> Option<crate::playback::selection::PlaybackSelection> {
-        use crate::playback::selection::{PlaybackSelection, SourceRef, StartMode};
-        use panorama_core::addons::{FilmDetails, StreamGroup, StreamSource, StreamState};
-        let id = OpenedLink::magnet_id(&self.hash);
-        let name = self.name.clone().unwrap_or_else(|| "Magnet link".into());
-        let film: FilmDetails = serde_json::from_value(serde_json::json!({
-            "id": id,
-            "kind": "movie",
-            "name": name,
-            "release_info": null,
-            "runtime": null,
-            "genres": [],
-            "description": null,
-            "director": [],
-            "cast": [],
-            "poster": null,
-            "background": null,
-            "logo": null,
-            "imdb_rating": null,
-            "links": [],
-        }))
-        .ok()?;
-        let group = StreamGroup {
-            addon: serde_json::from_value("panorama.magnet#link".into()).ok()?,
-            name: "Magnet link".into(),
-            state: StreamState::Ready(vec![StreamSource {
-                stream: serde_json::from_value(serde_json::json!({ "url": self.link })).ok()?,
-                name: Some("Magnet link".into()),
-                title: Some(name),
-                description: None,
-            }]),
-        };
-        Some(PlaybackSelection {
-            film,
-            video_id: id,
-            groups: std::sync::Arc::new(vec![group]),
-            source: SourceRef::default(),
-            start: StartMode::Restart,
-            meta_base: None,
-            subtitles: vec![],
-            late_subtitles: None,
-        })
+        crate::playback::selection::PlaybackSelection::on_its_own(
+            OpenedLink::magnet_id(&self.hash),
+            self.name.as_deref().unwrap_or("Magnet link"),
+            "panorama.magnet#link",
+            "Magnet link",
+            serde_json::json!({ "url": self.link }),
+        )
     }
 }
 

@@ -17,8 +17,8 @@ use crate::{
 };
 use gpui::{AnyElement, ClipboardItem, Div, SharedString, Window, div, prelude::*, px};
 use panorama_core::party::{
-    ByeReason, Gate, HostSettings, MemberState, Notice, NoticeKind, PartyMedia, SoundMatch,
-    SourceHealth, SourceTrouble, TimelineOffset, transport::PathKind,
+    ByeReason, Gate, HostSettings, MAX_MEMBERS, MemberState, Notice, NoticeKind, PartyMedia,
+    SoundMatch, SourceHealth, SourceTrouble, TimelineOffset, transport::PathKind,
 };
 use panorama_mpv::SoundProblem;
 use std::time::{Duration, Instant};
@@ -46,6 +46,8 @@ pub(super) struct PartyUi {
     switches: Option<u32>,
     /// Knocks already toasted, so each toasts once.
     knocks: Vec<panorama_core::party::ConnId>,
+    /// Host: whose switch each row under "Stream your video to" is.
+    streams: Vec<u32>,
     ended: bool,
     /// The link to the host dropped and is being retried: a banner stays up until it is back.
     reconnecting: bool,
@@ -104,6 +106,13 @@ impl Player {
             }
         }
         self.party_ui.knocks = knocks;
+        let streams: Vec<_> = streams(view).map(|(id, ..)| id).collect();
+        for at in 0..MAX_MEMBERS - 1 {
+            if streams.get(at) != self.party_ui.streams.get(at) {
+                self.focus.pool[slot::PARTY_STREAMS + at] = cx.focus_handle();
+            }
+        }
+        self.party_ui.streams = streams;
         if self.party_ui.copy_pending
             && let Some(link) = view.share_link()
         {
@@ -140,7 +149,7 @@ impl Player {
             Some(EndReason::Reconnecting) => {}
             Some(reason) if !self.party_ui.ended => {
                 self.party_ui.ended = true;
-                toast = Some(crate::party::ended_text(reason, view.is_host()).into());
+                toast = Some(party.ended_text(reason).into());
             }
             Some(_) => {}
             None => self.party_ui.ended = false,
@@ -320,6 +329,8 @@ impl Player {
                 .as_ref()
                 .and_then(|party| party.rejoin_invite().map(str::to_owned));
             let reconnecting = reason == EndReason::Reconnecting;
+            let party = self.state.read(cx).party.as_ref();
+            let ended = party.map(|party| party.ended_text(reason));
             let status = div()
                 .px(INSET)
                 .pt(space::LG)
@@ -336,12 +347,7 @@ impl Player {
                         self.reduced,
                     )))
                 })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(crate::party::ended_text(reason, host)),
-                );
+                .child(div().flex_1().min_w_0().child(ended.unwrap_or_default()));
             let rejoin = rejoin.map(|invite| {
                 self.party_button(
                     Button::primary("party-rejoin", "Rejoin"),
@@ -471,7 +477,7 @@ impl Player {
         let code = view.room_code().filter(|_| host);
         let above = door_rows + view.roster.len();
         let controls = if host {
-            self.host_control_row(code.is_some(), window)
+            self.host_control_row(code.is_some(), streams(&view).count(), window)
         } else {
             self.guest_control_row(window)
         };
@@ -562,6 +568,28 @@ impl Player {
                 .child(helper(
                     "The party plays on and you catch up. Lasts until the next film.".into(),
                 ));
+            let party = self.state.read(cx).party.as_ref();
+            if let Some(on) = party.and_then(Party::passes_on) {
+                people = people
+                    .child(section("Help the host"))
+                    .child(self.checkbox(
+                        "party-pass-on",
+                        slot::PARTY_PASS_ON,
+                        "Pass the video on",
+                        on,
+                        false,
+                        theme,
+                        keyboard,
+                        window,
+                        move |player, cx| {
+                            player
+                                .state
+                                .update(cx, |state, cx| state.set_party_passes_on(!on, cx))
+                        },
+                        cx,
+                    ))
+                    .child(helper(crate::party::share::PASS_ON.into()));
+            }
         }
         if let Role::Host { settings, .. } = &view.role {
             let settings = *settings;
@@ -569,6 +597,27 @@ impl Player {
                 people = people
                     .child(section("Room code"))
                     .child(self.code_line(code, theme, keyboard, cx));
+            }
+            for (at, (member_id, name, allowed)) in streams(&view).enumerate() {
+                if at == 0 {
+                    people = people.child(section("Stream your video to"));
+                }
+                people = people.child(self.checkbox(
+                    ("party-stream", member_id),
+                    slot::PARTY_STREAMS + at,
+                    name.to_owned(),
+                    allowed,
+                    false,
+                    theme,
+                    keyboard,
+                    window,
+                    move |player, cx| {
+                        player.state.update(cx, |state, cx| {
+                            state.party_allow_stream(member_id, !allowed, cx)
+                        })
+                    },
+                    cx,
+                ));
             }
             people = people
                 .pb(space::SM)
@@ -726,17 +775,22 @@ impl Player {
             Some(5)
         } else if at(slot::PARTY_NO_WAIT) {
             Some(8)
+        } else if at(slot::PARTY_PASS_ON) {
+            Some(11)
         } else {
             None
         }
     }
 
     /// Which row below the people holds the host's focused control. A room code adds its own
-    /// heading and row above the switches.
-    fn host_control_row(&self, code: bool, window: &Window) -> Option<usize> {
+    /// heading and row above the switches, and so do the friends a video streams to.
+    fn host_control_row(&self, code: bool, streams: usize, window: &Window) -> Option<usize> {
         let at = |slot: usize| self.focus.pool[slot].is_focused(window);
-        let switches = if code { 2 } else { 0 };
-        if at(slot::PARTY_NEW_CODE) {
+        let first_stream = if code { 2 } else { 0 };
+        let switches = first_stream + if streams > 0 { streams + 1 } else { 0 };
+        if let Some(row) = (0..streams).find(|row| at(slot::PARTY_STREAMS + row)) {
+            Some(first_stream + 1 + row)
+        } else if at(slot::PARTY_NEW_CODE) {
             Some(1)
         } else if at(slot::PARTY_WAIT) {
             Some(switches + 1)
@@ -1310,6 +1364,15 @@ fn waiting_text(view: &PartyView, paused: bool) -> Option<String> {
     }
 }
 
+/// Host: each friend offered the shared video, and whether they may stream it.
+fn streams(view: &PartyView) -> impl Iterator<Item = (u32, &str, bool)> {
+    let rows = view.roster.iter().take(MAX_MEMBERS);
+    rows.filter_map(|row| {
+        let allowed = row.stream?.allowed;
+        Some((row.member.member_id, row.member.name.as_str(), allowed))
+    })
+}
+
 fn is_me(view: &PartyView, row: &RosterRow) -> bool {
     if view.is_host() {
         row.member.is_host
@@ -1389,8 +1452,9 @@ pub(super) fn preview(kind: &str) -> PartyView {
         },
         path,
         health: None,
+        stream: None,
     };
-    let host = matches!(kind, "host" | "host-details");
+    let host = matches!(kind, "host" | "host-details" | "sharing");
     let mut view = crate::party::worst_case(PartyView {
         role: if host {
             Role::Host {
@@ -1476,6 +1540,9 @@ pub(super) fn preview(kind: &str) -> PartyView {
             let at = Instant::now();
             row.health = Some(HeardHealth { health, at });
         }
+    }
+    if kind == "sharing" {
+        crate::party::share::preview_viewers(&mut view);
     }
     crate::party::preview_door(&mut view);
     view

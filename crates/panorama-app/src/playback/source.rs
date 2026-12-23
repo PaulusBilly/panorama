@@ -59,6 +59,8 @@ impl HttpRoute {
 pub enum ResolvedSource {
     Http(MediaSource),
     Torrent(TorrentSource),
+    /// A file shared in a watch party, which only this machine's own party can open.
+    Shared(MediaSource),
 }
 
 /// What a stream plays from. Reads the core's parsed source: the addon's `sources` arrive
@@ -70,6 +72,15 @@ pub fn resolve(stream: &StreamSource) -> Result<ResolvedSource, PlaybackError> {
         Source::Url { url } if url.scheme() == "magnet" => TorrentSource::from_magnet(url.as_str())
             .map(ResolvedSource::Torrent)
             .map_err(unavailable),
+        Source::Url { url }
+            if url
+                .host_str()
+                .is_some_and(|host| host.ends_with(".party.invalid")) =>
+        {
+            MediaSource::new(url.as_str())
+                .map(ResolvedSource::Shared)
+                .map_err(|_| PlaybackError::SourceUnavailable)
+        }
         Source::Url { url } => {
             let headers = stream
                 .stream
@@ -307,6 +318,10 @@ mod tests {
                 2,
             ),
             (serde_json::json!({"ytId":"video"}), 0),
+            (
+                serde_json::json!({"url":"https://0000000000000007.party.invalid/file"}),
+                3,
+            ),
         ] {
             let source = StreamSource {
                 stream: serde_json::from_value(value).unwrap(),
@@ -319,6 +334,7 @@ mod tests {
                 match &result {
                     Ok(ResolvedSource::Http(_)) => 1,
                     Ok(ResolvedSource::Torrent(_)) => 2,
+                    Ok(ResolvedSource::Shared(_)) => 3,
                     Err(_) => 0,
                 },
                 kind

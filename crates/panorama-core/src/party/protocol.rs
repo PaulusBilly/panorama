@@ -315,6 +315,8 @@ pub enum Problem {
     NoSources,
     /// A source was found but the player couldn't play it.
     WontPlay,
+    /// The host streams its own file, and no direct connection to it could be made.
+    NoDirect,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

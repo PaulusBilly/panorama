@@ -117,6 +117,8 @@ enum Action {
     CloseSample,
     PerformanceSamples,
     TorBox(TorBoxAction),
+    ShareFiles,
+    ShareLimit(u32),
     /// Opens the update dialog, checking first when no update is known.
     Updates,
 }
@@ -482,6 +484,8 @@ impl Page {
             }
             Action::Device(d) => self.save(cx, |s| s.device = d),
             Action::Sources(sources) => self.save(cx, |s| s.sources = sources),
+            Action::ShareFiles => self.save(cx, |s| s.share_files = !s.share_files),
+            Action::ShareLimit(mbps) => self.save(cx, |s| s.share_mbps = mbps),
             Action::Profile(profile) => self.save(cx, |s| s.torrent_profile = profile),
             Action::TorrentCache(n) => self.save(cx, |s| s.torrent_cache_gib = n),
             Action::Controls(c) => {

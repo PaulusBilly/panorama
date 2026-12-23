@@ -2,7 +2,7 @@ use super::{
     model::{PlaybackModel, Status},
     selection::PlaybackSelection,
 };
-use crate::services::Services;
+use crate::{party::share::is_shared, services::Services};
 use futures::future::BoxFuture;
 use panorama_core::{
     discord::{DiscordPlayback, PlaybackState, discord_artwork},
@@ -60,8 +60,11 @@ impl CoreProgress {
 impl ProgressSink for CoreProgress {
     fn send(&self, event: Progress) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            // Kept locally whether or not anyone is signed in: the next resume opens it again.
-            if let Progress::Begin(selection, _) = &event {
+            // Kept locally whether or not anyone is signed in: the next resume opens it again. A
+            // file shared in a party is gone with it.
+            if let Progress::Begin(selection, _) = &event
+                && !is_shared(&selection.film.id)
+            {
                 let previous = self.services.last_source(&selection.video_id);
                 let now = crate::services::now_ms();
                 if let Some(source) =
@@ -155,7 +158,10 @@ impl ProgressSink for CoreProgress {
         let Some(presence) = &self.services.discord else {
             return;
         };
-        if !matches!(model.status, Status::Ready | Status::Buffering) {
+        // The name of someone's own file is not for Discord.
+        if is_shared(&selection.film.id)
+            || !matches!(model.status, Status::Ready | Status::Buffering)
+        {
             presence.clear();
             return;
         }

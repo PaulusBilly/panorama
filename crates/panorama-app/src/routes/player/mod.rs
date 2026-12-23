@@ -592,6 +592,11 @@ impl Player {
                 view.sync = state.party_sync();
                 let guest = !view.is_host();
                 let mut party = crate::party::Party::preview(view);
+                if kind == "offer"
+                    && let Some((info, _)) = crate::party::share::preview()
+                {
+                    party.preview_shared(info);
+                }
                 if let Some(selection) = selection.filter(|_| guest) {
                     party_view::preview_copy(&mut party, &selection, kind == "choose");
                     party.preview_matching(sound.as_deref() == Some("by-hand"));

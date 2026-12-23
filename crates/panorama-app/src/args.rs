@@ -139,6 +139,12 @@ pub struct Args {
     pub party_join: Option<String>,
     /// An addon or magnet link the system opened Panorama with.
     pub opened: Option<crate::opened_link::OpenedLink>,
+    /// Debug: with `party_host`, stream this video file to the party.
+    pub party_share: Option<PathBuf>,
+    /// Debug: with `party_host`, press Start watching once every friend is ready.
+    pub party_start: bool,
+    /// Debug: agree to stream whatever file the host shares.
+    pub party_accept: bool,
     /// Debug: the name to show in the party, for this run only.
     pub party_name: Option<String>,
     /// Debug: write the host's invite link here once it is ready.
@@ -227,6 +233,9 @@ impl Args {
             party_host: false,
             party_join: None,
             opened: None,
+            party_share: None,
+            party_start: false,
+            party_accept: false,
             party_name: None,
             party_invite_file: None,
             party_play: None,
@@ -336,6 +345,16 @@ impl Args {
                             .ok_or("--party-join needs a party link")?,
                     );
                 }
+                "--party-share" => {
+                    result.party_share = Some(
+                        args.next()
+                            .filter(|path| !path.is_empty())
+                            .ok_or("--party-share needs a video file")?
+                            .into(),
+                    );
+                }
+                "--party-start" => result.party_start = true,
+                "--party-accept" => result.party_accept = true,
                 "--party-name" => {
                     result.party_name = Some(
                         args.next()
@@ -434,11 +453,18 @@ impl Args {
                         .filter(|value| {
                             matches!(
                                 value.as_str(),
-                                "leave" | "stop" | "end" | "quit" | "switch" | "next" | "magnet"
+                                "leave"
+                                    | "stop"
+                                    | "end"
+                                    | "quit"
+                                    | "switch"
+                                    | "next"
+                                    | "magnet"
+                                    | "share"
                             )
                         })
                         .ok_or(
-                            "--open-party-prompt needs leave, stop, end, quit, switch, next or magnet",
+                            "--open-party-prompt needs leave, stop, end, quit, switch, next, magnet or share",
                         )?;
                     result.open_party_prompt = Some(kind);
                 }
@@ -495,10 +521,12 @@ impl Args {
                                     | "choose"
                                     | "ended"
                                     | "reconnecting"
+                                    | "sharing"
+                                    | "offer"
                             )
                         })
                         .ok_or(
-                            "--party-preview needs host, host-details, member, choose, ended or reconnecting",
+                            "--party-preview needs host, host-details, member, choose, ended, reconnecting, sharing or offer",
                         )?;
                     result.party_preview = Some(kind);
                 }
@@ -565,6 +593,9 @@ impl Args {
         }
         if result.party_host && result.party_join.is_some() {
             return Err("Choose --party-host or --party-join".into());
+        }
+        if result.party_share.is_some() && !result.party_host {
+            return Err("--party-share requires --party-host".into());
         }
         if result.party_invite_file.is_some() && !result.party_host {
             return Err("--party-invite-file requires --party-host".into());
@@ -796,6 +827,9 @@ mod tests {
         "--data-dir",
         "--party-host",
         "--party-join",
+        "--party-share",
+        "--party-start",
+        "--party-accept",
         "--party-name",
         "--party-invite-file",
         "--party-play",

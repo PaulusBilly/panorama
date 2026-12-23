@@ -6,6 +6,7 @@ use crate::theme::Place;
 use crate::theme::space;
 use crate::ui::choice_row;
 use crate::{
+    app_state::AppState,
     artwork::{self, Lookup},
     button::{Button, Icon},
     party::{Blocked, Link, PartySync, PartyView},
@@ -42,6 +43,7 @@ struct Look {
 impl Render for PartyLobby {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_door(cx);
+        self.sync_streams(cx);
         let look = self
             .shell
             .upgrade()
@@ -168,7 +170,12 @@ impl Render for PartyLobby {
                 body = body.child(self.people(view, look, cx));
             }
             body = match &self.side {
-                Side::Host(_) => body.child(self.source(look, window, cx)),
+                Side::Host(_) => body.child(self.source(look, window, cx)).children(
+                    party
+                        .as_ref()
+                        .filter(|_| !self.streams.is_empty())
+                        .map(|view| self.streaming_to(view, look, window, cx)),
+                ),
                 Side::HostIdle => body.child(
                     section("Film", None, look.theme, false)
                         .child(
@@ -176,9 +183,15 @@ impl Render for PartyLobby {
                                 .apply(div())
                                 .child("Choose a film to watch with your party."),
                         )
-                        .child(self.pick(look, cx, "Choose film")),
+                        .child(self.pick(look, cx, "Choose film"))
+                        .children(self.share_error(look, cx)),
                 ),
-                Side::Member => body.child(self.follow(party.as_ref(), look, window, cx)),
+                Side::Member => body
+                    .child(self.follow(party.as_ref(), look, window, cx))
+                    .children(
+                        self.passes_on(cx)
+                            .map(|on| self.passing_on(on, look, window, cx)),
+                    ),
             };
         }
         let footer = (!self.changing).then(|| self.footer(party.as_ref(), look, cx));
@@ -613,6 +626,27 @@ impl PartyLobby {
             return div();
         };
         let current = source_rows::current(selection);
+        if self.shares(cx) {
+            // The one source there is: the host's own file.
+            let name = selection
+                .selected()
+                .and_then(|source| source.stream.behavior_hints.filename.clone());
+            return section("Video file", None, theme, false)
+                .child(
+                    LABEL
+                        .apply(div())
+                        .truncate()
+                        .child(name.unwrap_or_else(|| selection.film.name.clone())),
+                )
+                .child(
+                    CAPTION
+                        .apply(div())
+                        .text_color(theme.ink_muted)
+                        .child("Streams to friends from this computer. Keep Panorama open."),
+                )
+                .child(self.pick(look, cx, "Pick a film instead"))
+                .children(self.share_error(look, cx));
+        }
         let row = div()
             .id("party-lobby-change")
             .role(gpui::Role::Button)
@@ -673,18 +707,86 @@ impl PartyLobby {
         section("Source", None, theme, false)
             .child(row)
             .child(self.pick(look, cx, "Pick another film"))
+            .children(self.share_error(look, cx))
+    }
+
+    /// Host: who the shared file streams to, with a way to stop anyone.
+    fn streaming_to(
+        &self,
+        view: &PartyView,
+        look: Look,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let rows = self.streams.iter().filter_map(|(id, handle)| {
+            let row = view.roster.iter().find(|row| row.member.member_id == *id)?;
+            Some((*id, handle, row.member.name.clone(), row.stream?))
+        });
+        let mut section = section("Stream your video to", None, look.theme, false);
+        for (member_id, handle, name, viewer) in rows {
+            section = section.child(self.switch(
+                SharedString::from(format!("party-lobby-stream-{member_id}")),
+                name.into(),
+                None,
+                viewer.allowed,
+                handle,
+                move |state, cx| state.party_allow_stream(member_id, !viewer.allowed, cx),
+                look,
+                window,
+                cx,
+            ));
+        }
+        section
+    }
+
+    /// Host: why the last picked file could not be shared.
+    fn share_error(&self, look: Look, cx: &gpui::App) -> Option<Div> {
+        let error = self.state.read(cx).party.as_ref()?.share_error()?;
+        Some(
+            CAPTION
+                .apply(div())
+                .mt(space::SM)
+                .text_color(look.theme.danger)
+                .child(error.text()),
+        )
     }
 
     fn pick(&self, look: Look, cx: &mut Context<Self>, label: &'static str) -> Div {
-        div().mt(space::MD).flex().child(
-            Button::glass("party-lobby-pick-film", label)
-                .compact()
-                .focus(&self.pick_film, look.keyboard)
-                .tab_stop(self.exit.is_none())
-                .on_click(cx.listener(|lobby, _, window, cx| {
-                    lobby.act(Command::PickAnotherFilm, window, cx)
-                })),
-        )
+        let opening = self.opening_file(cx);
+        let share = self.may_share.then(|| {
+            Button::glass(
+                "party-lobby-share",
+                if opening {
+                    "Opening the file…"
+                } else {
+                    "Share a video file"
+                },
+            )
+            .compact()
+            .disabled(opening)
+            .focus(&self.share, look.keyboard)
+            .tab_stop(self.exit.is_none() && !opening)
+            .on_click(cx.listener(|lobby, _, window, cx| {
+                let _ = lobby.shell.update(cx, |shell, cx| {
+                    shell.ask_party(crate::party_prompt::Ask::ShareFile, window, cx)
+                });
+            }))
+        });
+        div()
+            .mt(space::MD)
+            .flex()
+            .flex_wrap()
+            .gap(space::SM)
+            .child(
+                Button::glass("party-lobby-pick-film", label)
+                    .compact()
+                    .focus(&self.pick_film, look.keyboard)
+                    .tab_stop(self.exit.is_none())
+                    .on_click(cx.listener(|lobby, _, window, cx| {
+                        lobby.act(Command::PickAnotherFilm, window, cx)
+                    })),
+            )
+            .children(share)
     }
 
     fn choices(&mut self, look: Look, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -825,28 +927,28 @@ impl PartyLobby {
         };
         section("Follow the host", None, look.theme, false)
             .child(self.switch(
-                "party-lobby-subtitles",
-                "Subtitles",
-                subtitles,
+                "party-lobby-subtitles".into(),
+                "Subtitles".into(),
+                Some(subtitles),
                 sync.subtitles,
                 &self.subtitles,
-                PartySync {
-                    subtitles: !sync.subtitles,
-                    ..sync
+                move |state, cx| {
+                    let subtitles = !sync.subtitles;
+                    state.set_party_sync(PartySync { subtitles, ..sync }, cx)
                 },
                 look,
                 window,
                 cx,
             ))
             .child(self.switch(
-                "party-lobby-audio",
-                "Audio language",
-                audio,
+                "party-lobby-audio".into(),
+                "Audio language".into(),
+                Some(audio),
                 sync.audio,
                 &self.audio,
-                PartySync {
-                    audio: !sync.audio,
-                    ..sync
+                move |state, cx| {
+                    let audio = !sync.audio;
+                    state.set_party_sync(PartySync { audio, ..sync }, cx)
                 },
                 look,
                 window,
@@ -854,15 +956,30 @@ impl PartyLobby {
             ))
     }
 
+    /// A friend's choice to hand the host's file on to the others.
+    fn passing_on(&self, on: bool, look: Look, window: &Window, cx: &mut Context<Self>) -> Div {
+        section("Help the host", None, look.theme, false).child(self.switch(
+            "party-lobby-pass-on".into(),
+            "Pass the video on".into(),
+            Some(crate::party::share::PASS_ON.to_owned()),
+            on,
+            &self.pass_on,
+            move |state, cx| state.set_party_passes_on(!on, cx),
+            look,
+            window,
+            cx,
+        ))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn switch(
         &self,
-        id: &'static str,
-        label: &'static str,
-        caption: String,
+        id: SharedString,
+        label: SharedString,
+        caption: Option<String>,
         on: bool,
         handle: &FocusHandle,
-        flipped: PartySync,
+        flip: impl Fn(&mut AppState, &mut Context<AppState>) + 'static,
         look: Look,
         window: &Window,
         cx: &mut Context<Self>,
@@ -871,36 +988,36 @@ impl PartyLobby {
         let row = div()
             .id(id)
             .role(gpui::Role::Switch)
-            .aria_label(label)
+            .aria_label(label.clone())
             .aria_toggled(if on {
                 gpui::accesskit::Toggled::True
             } else {
                 gpui::accesskit::Toggled::False
             })
-            .h(px(ROW))
+            .flex_none()
+            .min_h(px(ROW))
             .flex()
             .items_center()
             .justify_between()
             .gap(space::LG)
             .cursor_pointer()
             .on_click(cx.listener(move |lobby, _, _, cx| {
-                lobby
-                    .state
-                    .update(cx, |state, cx| state.set_party_sync(flipped, cx));
+                lobby.state.update(cx, |state, cx| flip(state, cx));
             }))
             .child(
                 div()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(LABEL.apply(div()).child(label))
-                    .child(
+                    .child(LABEL.apply(div()).truncate().child(label))
+                    .children(caption.map(|caption| {
                         CAPTION
                             .apply(div())
                             .text_color(theme.ink_muted)
-                            .truncate()
-                            .child(caption),
-                    ),
+                            .line_clamp(3)
+                            .text_ellipsis()
+                            .child(caption)
+                    })),
             )
             .child(crate::ui::switch(on));
         focus_ring(
@@ -1068,7 +1185,12 @@ impl PartyLobby {
                 let fix = blocked.and_then(|blocked| {
                     let label = match blocked {
                         Blocked::SignedOut => "Sign in",
-                        Blocked::FilmNotFound | Blocked::SourceFailed => "Try again",
+                        Blocked::FilmNotFound
+                        | Blocked::SourceFailed
+                        | Blocked::NoDirect
+                        | Blocked::FileFailed => "Try again",
+                        Blocked::Offer => "Connect and watch",
+                        Blocked::Stopped => "Ask again",
                         Blocked::ChooseSource => "Choose a copy",
                         Blocked::NoAddons => return None,
                     };
