@@ -9,16 +9,18 @@ pub(super) const WINDOW: f64 = 30.0;
 /// The furthest a subtitle is looked for, each way: a long recap or opening.
 const REACH: f64 = 300.0;
 const OFFSETS: usize = 2 * (REACH / COARSE) as usize + 1;
-/// The speeds one release is made from another at.
-const RATES: [(u32, u32); 7] = [
-    (1, 1),
-    (1000, 1001),
-    (1001, 1000),
-    (24, 25),
-    (25, 24),
-    (960, 1001),
-    (1001, 960),
+/// The speeds one release is made from another at: 23.976, 24 and 25 frames a second.
+const SPEEDS: [Rate; 6] = [
+    speed(1000, 1001),
+    speed(1001, 1000),
+    speed(24, 25),
+    speed(25, 24),
+    speed(960, 1001),
+    speed(1001, 960),
 ];
+const fn speed(num: u32, den: u32) -> Rate {
+    Rate::new(num, den).expect("between a half and two")
+}
 /// Drift no common speed explains, in steps of 0.01% each way.
 const DRIFTS: i32 = 15;
 const DRIFT: f64 = 1e-4;
@@ -153,11 +155,11 @@ impl Curves {
         curves
     }
 
-    fn windows(&self) -> impl Iterator<Item = (f64, &[f32])> {
+    fn windows(&self) -> impl Iterator<Item = (f64, &[f32; OFFSETS])> {
         self.middles
             .iter()
             .copied()
-            .zip(self.scores.chunks_exact(OFFSETS))
+            .zip(self.scores.as_chunks::<OFFSETS>().0)
     }
 
     /// The best offset if the film also runs `drift` faster, and its score.
@@ -200,47 +202,66 @@ fn offset(index: usize) -> f64 {
 pub(super) struct Whole {
     pub(super) shift: Fit,
     pub(super) speed: Fit,
-    pub(super) drift: Fit,
+    pub(super) drift: Option<Fit>,
+}
+
+/// The best shift at one rate.
+struct Tried {
+    score: f32,
+    rate: Rate,
+    offset: f64,
+    curves: Curves,
 }
 
 pub(super) fn whole(profile: &Profile, lines: &[Line], stop: Stop) -> Option<Whole> {
-    let mut found = Vec::new();
-    for (num, den) in RATES {
+    let try_rate = |rate: Rate| {
+        let curves = Curves::new(profile, lines, rate.as_f64());
+        let (score, offset) = curves.best(0.0);
+        Tried {
+            score,
+            rate,
+            offset,
+            curves,
+        }
+    };
+    let shifted = try_rate(Rate::ONE);
+    // Only the best curves are kept: a long film's take megabytes for each rate.
+    let mut sped: Option<Tried> = None;
+    for rate in SPEEDS {
         if stop() {
             return None;
         }
-        let rate = Rate::new(num, den)?;
-        let curves = Curves::new(profile, lines, rate.as_f64());
-        let (score, offset) = curves.best(0.0);
-        found.push((score, rate, offset, curves));
+        let tried = try_rate(rate);
+        if sped.as_ref().is_none_or(|best| tried.score > best.score) {
+            sped = Some(tried);
+        }
     }
-    let fixed =
-        |rate: Rate, offset: f64| Fit::whole(rate, refine(profile, lines, rate.as_f64(), offset));
-    let (_, rate, offset, _) = found[0];
-    let shift = fixed(rate, offset);
-    found[1..].sort_by(|a, b| b.0.total_cmp(&a.0));
-    let (_, rate, offset, _) = found[1];
-    let speed = fixed(rate, offset);
+    let sped = sped?;
+    let nearest = if sped.score > shifted.score {
+        &sped
+    } else {
+        &shifted
+    };
 
-    found.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let (_, near, _, curves) = &found[0];
     let mut best = (f32::NEG_INFINITY, 0.0, 0.0);
     for step in -DRIFTS..=DRIFTS {
         if stop() {
             return None;
         }
         let drift = f64::from(step) * DRIFT;
-        let (score, offset) = curves.best(drift);
+        let (score, offset) = nearest.curves.best(drift);
         if score > best.0 {
             best = (score, drift, offset);
         }
     }
-    let (rate, offset) = refine_both(profile, lines, near.as_f64() + best.1, best.2);
-    let exact = Rate::new((rate * 1e9).round() as u32, 1_000_000_000)?;
+    let (rate, offset) = refine_both(profile, lines, nearest.rate.as_f64() + best.1, best.2);
+    let fixed =
+        |rate: Rate, offset: f64| Fit::whole(rate, refine(profile, lines, rate.as_f64(), offset));
     Some(Whole {
-        shift,
-        speed,
-        drift: Fit::whole(exact, offset),
+        shift: fixed(shifted.rate, shifted.offset),
+        speed: fixed(sped.rate, sped.offset),
+        // A handful of lines close together can give any slope at all.
+        drift: Rate::new((rate * 1e9) as u32, 1_000_000_000).map(|rate| Fit::whole(rate, offset)),
     })
 }
 
@@ -305,21 +326,33 @@ fn refine_both(profile: &Profile, lines: &[Line], rate: f64, offset: f64) -> (f6
     line(ends)
 }
 
-/// The best map with cuts, for the original speed and for the best other one. `None` in a place
-/// where that speed needs no cut, or more than a map may have.
-pub(super) fn cut(profile: &Profile, lines: &[Line], stop: Stop) -> Option<[Option<Fit>; 2]> {
-    let mut found = Vec::new();
-    for (num, den) in RATES {
+/// The best maps with cuts, at the original speed and at the best other one. Fewer when a speed
+/// needs no cut, or more than a map may have. `None` when stopped.
+pub(super) fn cut(profile: &Profile, lines: &[Line], stop: Stop) -> Option<Vec<Fit>> {
+    let try_rate = |rate: Rate| {
+        let curves = Curves::new(profile, lines, rate.as_f64());
+        let (score, runs) = path(&curves, CUT * profile.spread);
+        (score, rate, runs)
+    };
+    let mut found = vec![try_rate(Rate::ONE)];
+    for rate in SPEEDS {
         if stop() {
             return None;
         }
-        let rate = Rate::new(num, den)?;
-        let curves = Curves::new(profile, lines, rate.as_f64());
-        found.push((path(&curves, CUT * profile.spread), rate));
+        let tried = try_rate(rate);
+        match found.get(1) {
+            Some(best) if best.0 >= tried.0 => {}
+            _ => {
+                found.truncate(1);
+                found.push(tried);
+            }
+        }
     }
-    found[1..].sort_by(|a, b| b.0.0.total_cmp(&a.0.0));
-    let fit = |((_, runs), rate): &((f32, Vec<Run>), Rate)| pieces(profile, lines, *rate, runs);
-    Some([fit(&found[0]), fit(&found[1])])
+    let fits = found.iter();
+    Some(
+        fits.filter_map(|(_, rate, runs)| pieces(profile, lines, *rate, runs))
+            .collect(),
+    )
 }
 
 /// Windows in a row at one offset, from the middle of the first to the middle of the last.

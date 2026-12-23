@@ -15,6 +15,8 @@ const WRONG: usize = 30;
 const AS_GOOD: usize = 3;
 /// Lines in a row, about two minutes, that must match at least a little.
 const STRETCH: usize = 24;
+/// The same for the first and last lines, where a cut leaves only a short stretch.
+const EDGE: usize = 12;
 /// How much of the average match a stretch may drop to.
 const LOST: f64 = 0.2;
 /// How far, and how finely, another offset is looked for.
@@ -100,9 +102,13 @@ pub(super) fn judge(profile: &Profile, lines: &[Line], fit: &Fit) -> Judged {
         .fold(0.0, f64::max);
 
     let mean = placed.iter().map(|(_, _, score)| score).sum::<f64>() / placed.len().max(1) as f64;
-    let lost = placed.windows(STRETCH).any(|stretch| {
+    let edges = [
+        &placed[..placed.len().min(EDGE)],
+        &placed[placed.len().saturating_sub(EDGE)..],
+    ];
+    let lost = placed.windows(STRETCH).chain(edges).any(|stretch| {
         let here: f64 = stretch.iter().map(|(_, _, score)| score).sum();
-        here < LOST * mean * STRETCH as f64
+        here < LOST * mean * stretch.len() as f64
     });
     Judged {
         score,

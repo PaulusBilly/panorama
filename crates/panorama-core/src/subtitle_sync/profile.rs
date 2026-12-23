@@ -12,9 +12,6 @@ const NEAR: f64 = 0.4;
 /// The film around a moment that its score is measured against, each way. Without this, lines
 /// falling anywhere in a busy scene would look like a match.
 const AROUND: f64 = 10.0;
-/// Beyond this from any line, a reference says nothing: its film may have no one speaking, or a
-/// song it leaves out.
-const SILENT: f64 = 15.0;
 /// The speech compared before and after a moment.
 const BEFORE: f64 = 0.6;
 const AFTER: f64 = 0.8;
@@ -31,28 +28,23 @@ pub(super) struct Profile {
 impl Profile {
     /// From when each line of a track that is right starts.
     pub(super) fn of_lines(starts: &[f64]) -> Self {
-        let last = starts.last().copied().unwrap_or(0.0);
-        let len = ((last + SILENT) / FINE) as usize + 1;
+        let (first, last) = match starts {
+            [first, .., last] => (*first, *last),
+            _ => return Self::new(&[], Vec::new()),
+        };
+        let len = ((last + NEAR) / FINE) as usize + 1;
         let mut raw = vec![0.0f32; len];
-        let mut known = vec![false; len];
         for &start in starts {
-            let near = |reach: f64| {
-                let from = ((start - reach) / FINE).ceil().max(0.0) as usize;
-                from..(((start + reach) / FINE) as usize + 1).min(len)
-            };
-            for i in near(NEAR) {
-                let fit = 1.0 - (i as f64 * FINE - start).abs() / NEAR;
-                raw[i] = raw[i].max(fit as f32);
+            let from = ((start - NEAR) / FINE).ceil().max(0.0) as usize;
+            let to = ((start + NEAR) / FINE) as usize + 1;
+            for (i, raw) in raw[from..to.min(len)].iter_mut().enumerate() {
+                let away = ((from + i) as f64 * FINE - start).abs();
+                *raw = raw.max((1.0 - away / NEAR) as f32);
             }
-            known[near(SILENT)].fill(true);
         }
-        // What came before the first line or after the last may not have been read yet.
-        let first = starts
-            .first()
-            .map_or(0, |first| ((first - NEAR) / FINE).max(0.0) as usize);
-        known[..first].fill(false);
-        let end = (((last + NEAR) / FINE) as usize + 1).min(len);
-        known[end..].fill(false);
+        // What came before the first line or comes after the last may not have been read.
+        let mut known = vec![true; len];
+        known[..((first - NEAR) / FINE).max(0.0) as usize].fill(false);
         Self::new(&raw, known)
     }
 

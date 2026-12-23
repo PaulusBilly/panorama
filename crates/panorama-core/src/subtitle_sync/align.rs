@@ -10,20 +10,20 @@ use super::{
 const FEWEST_LINES: usize = 30;
 /// Lines a minute, below which a track only has signs or foreign speech.
 const FEWEST_A_MINUTE: f64 = 1.5;
-/// Held-out windows that must have something to say: about five minutes of dialogue.
-const WINDOWS: usize = 5;
+/// Held-out windows that must have something to say: about six minutes of dialogue.
+const WINDOWS: usize = 6;
 /// The share of them that must agree, through the film and in each quarter of it.
 const AGREE: f64 = 0.6;
 const AGREE_QUARTER: f64 = 0.5;
 /// How many times the next best offset's score a map needs.
-const MARGIN: f64 = 1.6;
+const MARGIN: f64 = 2.0;
 /// Held-out windows that must agree for each stretch between cuts, and their margin. A stretch
 /// only has to beat other offsets, since the rest of the film already matches.
 const STRETCH_WINDOWS: usize = 1;
 const STRETCH_MARGIN: f64 = 1.2;
-/// How much more of the held-out lines' score another speed, a drift or a cut must win.
+/// How many times the held-out lines' score another rate must reach.
 const BETTER: f64 = 1.05;
-/// The same, as a least number of spreads of one line's score, for each thing added.
+/// What each cut or other rate must add to that score besides, in spreads of one line's score.
 const BETTER_BY: f64 = 10.0;
 /// How much of the film must have been compared before a drift that no common speed explains
 /// counts: a slope read off the opening is out by seconds at the end.
@@ -60,7 +60,7 @@ pub enum Reason {
     SparseSubtitle,
     /// What it is compared with has too few.
     SparseReference,
-    /// The two share less than about ten minutes of dialogue.
+    /// The two share less than about six minutes of dialogue.
     TooLittle,
     /// Nothing matches, as when it belongs to another film or episode.
     NoMatch,
@@ -86,8 +86,9 @@ pub enum Verdict {
 }
 
 /// Compares a subtitle with cues whose timing is right, such as the film's own. The reference may
-/// stop early if only part of it has been read. `stop` is asked every few milliseconds.
-pub fn align(reference: &CueTrack, subject: &CueTrack, stop: Stop) -> Verdict {
+/// stop early if only part of it has been read. `stop` is asked between steps, which take a few
+/// milliseconds each for a film.
+pub fn align(reference: &CueTrack, subject: &CueTrack, stop: &dyn Fn() -> bool) -> Verdict {
     let starts = reference.line_starts();
     if sparse(&starts) {
         return Verdict::Unsure(Reason::SparseReference);
@@ -96,7 +97,11 @@ pub fn align(reference: &CueTrack, subject: &CueTrack, stop: Stop) -> Verdict {
 }
 
 /// Compares a subtitle with where speech was heard.
-pub fn align_speech(activity: &SpeechActivity, subject: &CueTrack, stop: Stop) -> Verdict {
+pub fn align_speech(
+    activity: &SpeechActivity,
+    subject: &CueTrack,
+    stop: &dyn Fn() -> bool,
+) -> Verdict {
     decide(&Profile::of_speech(activity), subject, stop)
 }
 
@@ -120,6 +125,14 @@ fn decide(profile: &Profile, subject: &CueTrack, stop: Stop) -> Verdict {
     }
 }
 
+/// Seconds from the first line to the last.
+fn span(lines: &[Line]) -> f64 {
+    match lines {
+        [first, .., last] => last.at - first.at,
+        _ => 0.0,
+    }
+}
+
 /// The simplest map the held-out lines bear out. `None` when stopped.
 fn search(profile: &Profile, lines: &[Line], stop: Stop) -> Option<Result<(Fit, Judged), Reason>> {
     let fitted: Vec<Line> = lines.iter().copied().filter(|l| !l.held_out()).collect();
@@ -128,18 +141,22 @@ fn search(profile: &Profile, lines: &[Line], stop: Stop) -> Option<Result<(Fit, 
     }
     let whole = fit::whole(profile, &fitted, stop)?;
     let mut best = whole.shift;
-    let better = |best: &Fit, other: &Fit, added: usize| {
+    let better = |best: &Fit, other: &Fit| {
         let (now, then) = (score(profile, lines, other), score(profile, lines, best));
-        now > then.max(0.0) * BETTER + BETTER_BY * added as f64 * profile.spread
+        let another_rate = other.rate != best.rate;
+        let share = if another_rate { BETTER } else { 1.0 };
+        let added = other.cuts().saturating_sub(best.cuts()) + usize::from(another_rate);
+        now > then.max(0.0) * share + BETTER_BY * added as f64 * profile.spread
     };
-    if better(&best, &whole.speed, 1) {
+    if better(&best, &whole.speed) {
         best = whole.speed;
     }
-    if better(&best, &whole.drift, 1) {
-        let judged = judge(profile, lines, &whole.drift);
-        let span = lines[lines.len() - 1].at - lines[0].at;
-        if judged.until - judged.from > DRIFT_COVERS * span {
-            best = whole.drift;
+    if let Some(drift) = whole.drift
+        && better(&best, &drift)
+    {
+        let judged = judge(profile, lines, &drift);
+        if judged.until - judged.from > DRIFT_COVERS * span(lines) {
+            best = drift;
         }
     }
     let judged = judge(profile, lines, &best);
@@ -147,8 +164,8 @@ fn search(profile: &Profile, lines: &[Line], stop: Stop) -> Option<Result<(Fit, 
         return Some(Ok((best, judged)));
     };
     // Only now, since enough cuts can make anything match a little better.
-    for cut in fit::cut(profile, &fitted, stop)?.into_iter().flatten() {
-        if better(&best, &cut, cut.cuts().saturating_sub(best.cuts()).max(1)) {
+    for cut in fit::cut(profile, &fitted, stop)? {
+        if better(&best, &cut) {
             best = cut;
         }
     }
@@ -210,7 +227,10 @@ fn settle(profile: &Profile, lines: &[Line], fit: &Fit, judged: &Judged) -> Verd
         fit.place(line.at)
             .is_none_or(|at| (at - line.at).abs() > UNSEEN)
     });
-    if !moves || score(profile, lines, &Fit::unchanged()) * BETTER >= judged.score {
+    // A cut near either end wins little of the whole score, and has already had to earn its place.
+    let as_good =
+        fit.cuts() == 0 && score(profile, lines, &Fit::unchanged()) * BETTER >= judged.score;
+    if !moves || as_good {
         return Verdict::AlreadyRight;
     }
     let (Some(map), Some(from), Some(until)) = (
@@ -220,9 +240,8 @@ fn settle(profile: &Profile, lines: &[Line], fit: &Fit, judged: &Judged) -> Verd
     ) else {
         return Verdict::Unsure(Reason::PartOnly);
     };
-    let span = lines[lines.len() - 1].at - lines[0].at;
     let agreeing = judged.agreeing();
-    let strong = judged.until - judged.from > 0.8 * span
+    let strong = judged.until - judged.from > 0.8 * span(lines)
         && agreeing as f64 >= 0.8 * judged.windows.len() as f64;
     Verdict::Aligned {
         map,

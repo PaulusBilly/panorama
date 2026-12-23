@@ -41,9 +41,8 @@ pub struct Rate {
 impl Rate {
     pub const ONE: Self = Self { num: 1, den: 1 };
 
-    pub fn new(num: u32, den: u32) -> Option<Self> {
-        let (a, b) = (u64::from(num), u64::from(den));
-        if a == 0 || b == 0 || a > 2 * b || b > 2 * a {
+    pub const fn new(num: u32, den: u32) -> Option<Self> {
+        if num == 0 || den == 0 || num.div_ceil(2) > den || den.div_ceil(2) > num {
             return None;
         }
         let (mut x, mut y) = (num, den);
