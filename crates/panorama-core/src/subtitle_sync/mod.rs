@@ -9,6 +9,7 @@
 mod align;
 mod cues;
 mod document;
+pub mod embedded;
 mod evidence;
 mod fit;
 mod map;

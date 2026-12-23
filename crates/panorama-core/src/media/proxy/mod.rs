@@ -18,6 +18,7 @@ use super::{
     policy::{BufferingSample, MAX_PARALLEL},
     token,
 };
+use crate::subtitle_sync::embedded::{self, EmbeddedTrack, Unreadable};
 pub use events::{EventSink, MediaProxyEvent, ProbeResult};
 use session::Session;
 use std::{
@@ -176,6 +177,13 @@ impl SessionHandle {
     /// Returns diagnostics for this session.
     pub fn stats(&self) -> MediaProxyStats {
         self.session.stats()
+    }
+    /// When the lines of the film's own subtitles show, from what the player already has.
+    /// Fetches nothing: an index nobody read yet is [`Unreadable::NotHeld`].
+    pub async fn own_subtitles(&self) -> Result<Vec<EmbeddedTrack>, Unreadable> {
+        let session = &self.session;
+        let size = lock(&session.state).size.ok_or(Unreadable::NotHeld)?;
+        embedded::read_index(size, |range| session.held(range)).await
     }
     /// Aborts transfers and explicitly removes this session's cache entries.
     pub async fn close(&self) {
