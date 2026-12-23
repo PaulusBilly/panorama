@@ -132,6 +132,21 @@ impl Access {
             && state.peers.iter().any(|peer| peer.route.id == to)
     }
 
+    /// Returns as soon as `to` may be sent nothing more.
+    pub async fn forbidden(&self, to: EndpointId) {
+        let mut changed = self.watch();
+        while self.may_send(to, Instant::now()) {
+            let ends = match &lock(&self.state).authority {
+                Authority::Host => None,
+                Authority::Lease { until, .. } => *until,
+            };
+            tokio::select! {
+                changed = changed.changed() => if changed.is_err() { return },
+                () = tokio::time::sleep_until(ends.unwrap_or_else(Instant::now)), if ends.is_some() => {}
+            }
+        }
+    }
+
     /// Starts asking the host whether this guest may go on, at `now`. The answer must carry the
     /// number returned.
     pub fn renew(&self, now: Instant) -> Option<u64> {

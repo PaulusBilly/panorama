@@ -116,6 +116,8 @@ pub struct AppState {
     pub party: Option<crate::party::Party>,
     /// A film to open by id once the account is ready.
     pub pending_play: Option<crate::party::PendingPlay>,
+    /// The player open now shows what a friend's party has moved on from.
+    pub(crate) party_left_behind: bool,
     /// Newer versions of Panorama, and how far installing one has got.
     pub updates: crate::updater::Updates,
     host: Arc<ServicesHost>,
@@ -254,6 +256,7 @@ impl AppState {
             error_reporting_preview: None,
             party: None,
             pending_play: None,
+            party_left_behind: false,
             updates: Default::default(),
             player: None,
             closing: false,

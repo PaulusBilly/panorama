@@ -739,7 +739,9 @@ impl Player {
             }));
         }
         // Real addons can match subtitles to the file once it plays; fixtures have none.
+        // A file shared in a party is asked about nowhere: its name stays in the party.
         self.match_hold = !self.args.fixtures
+            && !crate::party::share::is_shared(&self.id)
             && self
                 .state
                 .read(cx)
@@ -916,7 +918,7 @@ impl Player {
         let id = self.id.clone();
         self.state.update(cx, |state, _| {
             if opened {
-                state.party_stop();
+                state.party_closed_film(&id);
             }
             // A friend who leaves before a source opened is away too.
             state.party_left_film(&id, position, duration);

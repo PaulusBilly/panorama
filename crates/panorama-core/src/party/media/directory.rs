@@ -1,14 +1,66 @@
 //! The host's book of who streams the file and who helps. Without network or clock: it answers
 //! each event with what to send.
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    sync::{Arc, Mutex},
+};
 
 use iroh::EndpointId;
 
 use super::wire::{Card, Generation, MediaDown, MediaUp, Route};
-use crate::party::{ConnId, host::HOST_ID};
+use crate::{
+    media::lock,
+    party::{ConnId, host::HOST_ID},
+};
 
 /// Media keys one person may show for one file. Each start of Panorama makes a new one.
 const MAX_KEYS: usize = 32;
+/// People remembered in one party. Anyone new after that streams nothing.
+const MAX_PEOPLE: usize = 256;
+
+/// Whom the host lets stream its files, for the whole party: sharing another file, or the same
+/// one again, forgets nobody who was stopped.
+#[derive(Clone, Default)]
+pub struct Permissions(Arc<Mutex<Decisions>>);
+
+#[derive(Default)]
+struct Decisions {
+    /// By the key their party connection proves, so a new connection doesn't undo it.
+    decided: BTreeMap<String, bool>,
+    /// Who each member id was, kept after they leave, so stopping someone who just dropped
+    /// out still counts.
+    people: BTreeMap<u32, String>,
+}
+
+impl Permissions {
+    /// Whether `who`, now in the party as `member_id`, may stream. Once the host has stopped
+    /// anyone, someone new could be that person under another key, so they wait for the host too.
+    fn joined(&self, member_id: u32, who: &str) -> bool {
+        let mut known = lock(&self.0);
+        known.people.insert(member_id, who.to_owned());
+        if known.people.len() > MAX_PEOPLE {
+            known.people.pop_first();
+        }
+        if let Some(allowed) = known.decided.get(who) {
+            return *allowed;
+        }
+        let allowed =
+            known.decided.len() < MAX_PEOPLE && known.decided.values().all(|allowed| *allowed);
+        if known.decided.len() < MAX_PEOPLE {
+            known.decided.insert(who.to_owned(), allowed);
+        }
+        allowed
+    }
+
+    /// Who `member_id` was, among the last [`MAX_PEOPLE`] to join.
+    fn person(&self, member_id: u32) -> Option<String> {
+        lock(&self.0).people.get(&member_id).cloned()
+    }
+
+    fn decide(&self, who: &str, allowed: bool) {
+        lock(&self.0).decided.insert(who.to_owned(), allowed);
+    }
+}
 
 /// How the host sees one person in the party.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,12 +78,7 @@ pub(super) struct Directory {
     generation: Generation,
     host: Route,
     seats: BTreeMap<ConnId, Seat>,
-    /// People the host decided about, by the key their party connection proves, so a new
-    /// connection doesn't undo it.
-    decided: BTreeMap<String, bool>,
-    /// Who each member id was, kept after they leave, so stopping someone who just dropped
-    /// out still counts.
-    people: BTreeMap<u32, String>,
+    permissions: Permissions,
     /// Whose each media key is: the first to show it. Friends learn each other's keys, and
     /// nobody may use one of those to lock its owner out or let them back in.
     keys: HashMap<EndpointId, String>,
@@ -57,13 +104,12 @@ struct Streaming {
 type Sends = Vec<(ConnId, MediaDown)>;
 
 impl Directory {
-    pub fn new(generation: Generation, host: Route) -> Self {
+    pub fn new(generation: Generation, host: Route, permissions: Permissions) -> Self {
         Self {
             generation,
             host,
             seats: BTreeMap::new(),
-            decided: BTreeMap::new(),
-            people: BTreeMap::new(),
+            permissions,
             keys: HashMap::new(),
         }
     }
@@ -73,13 +119,9 @@ impl Directory {
         self.publish()
     }
 
-    /// `who` is the key behind the party connection. Once the host has stopped streaming to
-    /// anyone, someone new could be that person under another key, so they wait for the host too.
+    /// `who` is the key behind the party connection.
     pub fn joined(&mut self, conn: ConnId, member_id: u32, who: String) {
-        let stopped_someone = self.decided.values().any(|allowed| !allowed);
-        let allowed = *self.decided.get(&who).unwrap_or(&!stopped_someone);
-        self.decided.entry(who.clone()).or_insert(allowed);
-        self.people.insert(member_id, who.clone());
+        let allowed = self.permissions.joined(member_id, &who);
         self.seats.insert(
             conn,
             Seat {
@@ -178,12 +220,15 @@ impl Directory {
     /// The host lets the person `member_id` is or was stream, or stops them, on every
     /// connection they have and any later one.
     pub fn allow(&mut self, member_id: u32, allowed: bool) -> Sends {
-        let Some(who) = self.people.get(&member_id) else {
+        let mut seats = self.seats.values();
+        let seated = seats.find(|seat| seat.member_id == member_id);
+        let who = seated.map(|seat| seat.who.clone());
+        let Some(who) = who.or_else(|| self.permissions.person(member_id)) else {
             return Vec::new();
         };
-        self.decided.insert(who.clone(), allowed);
+        self.permissions.decide(&who, allowed);
         let mut sends = Vec::new();
-        for (conn, seat) in self.seats.iter_mut().filter(|(_, seat)| seat.who == *who) {
+        for (conn, seat) in self.seats.iter_mut().filter(|(_, seat)| seat.who == who) {
             seat.allowed = allowed;
             if !allowed && seat.streaming.take().is_some() {
                 seat.told = None;

@@ -661,6 +661,9 @@ impl AppShell {
             let side = crate::party_lobby::Side::Host(selection);
             self.open_party_lobby(side, None, window, cx);
         }
+        if self.state.update(cx, |state, _| state.take_left_behind()) {
+            self.leave_party_route(window, cx);
+        }
         let blocked = self.state.read(cx).party_blocked();
         if self.args.party_accept && blocked == Some(Blocked::Offer) {
             self.state.update(cx, |state, cx| state.party_take_file(cx));

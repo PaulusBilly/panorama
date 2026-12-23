@@ -1,7 +1,7 @@
 //! One machine's part in sharing the file: it gets chunks for its own player, and answers the
 //! others' asks. The host reads the file; a guest gets chunks from the host and the helpers.
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, hash_map::Entry},
     sync::{
         Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
@@ -360,8 +360,15 @@ impl Node {
 
     /// Digests the host sent. Only ones that were asked for count.
     pub fn digested(&self, first: u64, digests: Vec<Digest>) {
-        if lock(&self.digests.asked).remove(&first).is_none() {
-            return;
+        let all = chunks(self.size).saturating_sub(first).min(DIGESTS);
+        match lock(&self.digests.asked).entry(first) {
+            Entry::Vacant(_) => return,
+            Entry::Occupied(asked) if digests.len() as u64 >= all => {
+                asked.remove();
+            }
+            // The host couldn't read the rest. It is asked again no sooner than if it had
+            // said nothing.
+            Entry::Occupied(_) => {}
         }
         let mut known = lock(&self.digests.known);
         for (index, digest) in (first..chunks(self.size)).zip(digests) {
@@ -372,7 +379,7 @@ impl Node {
     }
 
     /// Waits for the host to vouch for `index`, asking for its batch and the next.
-    async fn vouched(&self, index: u64) -> Option<Digest> {
+    pub(super) async fn vouched(&self, index: u64) -> Option<Digest> {
         loop {
             let arrived = self.digests.arrived.notified();
             tokio::pin!(arrived);
@@ -385,7 +392,8 @@ impl Node {
             };
             let batch = index / DIGESTS * DIGESTS;
             for first in [batch, batch + DIGESTS] {
-                if first >= chunks(self.size) || lock(&self.digests.known).contains_key(&first) {
+                let last = (first + DIGESTS).min(chunks(self.size)).saturating_sub(1);
+                if first > last || lock(&self.digests.known).contains_key(&last) {
                     continue;
                 }
                 let now = Instant::now();
@@ -661,7 +669,7 @@ impl Node {
     }
 
     /// Answers one ask from `peer`. Stops at once when the host, or this person, takes back the
-    /// permission: what was written but not yet sent is dropped too.
+    /// permission: what was written but has not arrived yet is dropped too.
     pub async fn answer(
         self: Arc<Self>,
         peer: EndpointId,
@@ -685,11 +693,6 @@ impl Node {
             let _ = send.finish();
             return;
         }
-        let forbidden = async {
-            while self.access.may_send(peer, Instant::now()) {
-                sleep(Duration::from_millis(200)).await;
-            }
-        };
         let answered = async {
             let ask = Ask::decode(ask);
             match self.find(ask).await {
@@ -698,14 +701,15 @@ impl Node {
                     let _ = send.write_all(&[answer as u8]).await;
                 }
             }
-        };
-        let done = tokio::select! {
-            () = forbidden => false,
-            () = answered => true,
-        };
-        if done {
+            // Written is not sent: a whole chunk may still be waiting to go out.
             let _ = send.finish();
-        } else {
+            timeout(ASK_LIMIT, send.stopped()).await.is_ok()
+        };
+        let arrived = tokio::select! {
+            () = self.access.forbidden(peer) => false,
+            arrived = answered => arrived,
+        };
+        if !arrived {
             let _ = send.reset(STOPPED.into());
         }
     }

@@ -78,7 +78,7 @@ impl Party {
         let shared = SharedFile::open(file.path()).unwrap();
         let (out, mut sends): (_, UnboundedReceiver<(ConnId, MediaDown)>) =
             mpsc::unbounded_channel();
-        let host = HostMedia::start(shared, MediaNetwork::Loopback, out)
+        let host = HostMedia::start(shared, MediaNetwork::Loopback, Permissions::default(), out)
             .await
             .unwrap();
         let inboxes: Arc<Mutex<BTreeMap<u32, Arc<GuestMedia>>>> = Arc::default();
@@ -455,7 +455,12 @@ fn a_session_dropped_outside_the_runtime_still_stops_sharing() {
     let (out, _sends) = mpsc::unbounded_channel();
     let shared = SharedFile::open(file.path()).unwrap();
     let host = runtime
-        .block_on(HostMedia::start(shared, MediaNetwork::Loopback, out))
+        .block_on(HostMedia::start(
+            shared,
+            MediaNetwork::Loopback,
+            Permissions::default(),
+            out,
+        ))
         .unwrap();
     let fetch = host.fetch();
     drop(host);
@@ -562,7 +567,7 @@ fn ids(sends: &[(ConnId, MediaDown)], conn: u32) -> Option<Vec<EndpointId>> {
 #[test]
 fn someone_stopped_stays_stopped_and_a_newcomer_then_waits_for_the_host() {
     let generation = Generation::new().unwrap();
-    let mut book = Directory::new(generation, route(2_000));
+    let mut book = Directory::new(generation, route(2_000), Permissions::default());
     book.joined(ConnId(1), 1, "ann".into());
     book.joined(ConnId(2), 2, "bo".into());
     let (ann, bo) = (route(3_000), route(4_000));
@@ -587,10 +592,113 @@ fn someone_stopped_stays_stopped_and_a_newcomer_then_waits_for_the_host() {
     assert!(ids(&sends, 4).is_some());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_short_digest_answer_is_asked_again_but_not_at_once() {
+    let info = SharedInfo {
+        generation: Generation::new().unwrap(),
+        size: 4 * CHUNK,
+    };
+    let (up, mut asks) = mpsc::unbounded_channel();
+    let guest = GuestMedia::start(info, 1, WATCHES, MediaNetwork::Loopback, up)
+        .await
+        .unwrap();
+    let wanted = tokio::spawn({
+        let node = guest.node();
+        async move { node.vouched(3).await }
+    });
+    let empty = MediaDown::Digests {
+        generation: info.generation,
+        first: 0,
+        digests: Vec::new(),
+    };
+    let mut asked = 0;
+    let _ = timeout(Duration::from_millis(500), async {
+        while let Some(msg) = asks.recv().await {
+            if matches!(msg, MediaUp::Digests { .. }) {
+                asked += 1;
+                guest.message(empty.clone());
+            }
+        }
+    })
+    .await;
+    assert_eq!(asked, 1);
+    let again =
+        async { while !matches!(asks.recv().await, Some(MediaUp::Digests { first: 0, .. })) {} };
+    timeout(SOON, again).await.unwrap();
+    wanted.abort();
+}
+
+#[test]
+fn someone_stopped_stays_stopped_when_the_host_shares_another_file() {
+    let permissions = Permissions::default();
+    let mut first = Directory::new(
+        Generation::new().unwrap(),
+        route(2_000),
+        permissions.clone(),
+    );
+    first.joined(ConnId(1), 1, "ann".into());
+    first.joined(ConnId(2), 2, "bo".into());
+    first.allow(2, false);
+
+    let generation = Generation::new().unwrap();
+    let mut next = Directory::new(generation, route(2_001), permissions);
+    for (conn, who) in [(1, "ann"), (2, "bo"), (3, "someone new")] {
+        next.joined(ConnId(conn), conn, who.into());
+        let theirs = route(3_000 + conn as u16);
+        next.message(ConnId(conn), &accept(generation, &theirs, false));
+    }
+    let streams = [1, 2, 3].map(|conn| next.streams(ConnId(conn), generation));
+    assert_eq!(streams, [true, false, false]);
+}
+
+#[test]
+fn a_party_too_long_to_remember_lets_nobody_new_stream_but_can_still_stop_anyone() {
+    let generation = Generation::new().unwrap();
+    let mut book = Directory::new(generation, route(2_000), Permissions::default());
+    for id in 1..=300 {
+        book.joined(ConnId(id), id, format!("key {id}"));
+    }
+    let allowed = |book: &Directory, id| {
+        let viewers = book.viewers();
+        viewers.iter().any(|v| v.member_id == id && v.allowed)
+    };
+    assert!(allowed(&book, 1) && allowed(&book, 256));
+    assert!(!allowed(&book, 257) && !allowed(&book, 300));
+    book.allow(1, false);
+    assert!(!allowed(&book, 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_send_is_forbidden_the_moment_the_host_or_the_lease_says_so() {
+    let friend = route(3_000);
+    let cards = vec![Card {
+        member_id: 2,
+        route: friend.clone(),
+        helps: true,
+    }];
+    let access = Access::guest(true);
+    let nonce = access.renew(tokio::time::Instant::now()).unwrap();
+    access.renewed(nonce);
+    access.set_peers(cards.clone());
+    let began = tokio::time::Instant::now();
+    access.forbidden(friend.id).await;
+    assert_eq!(began.elapsed(), LEASE);
+
+    let host = Access::host();
+    host.set_peers(cards);
+    let began = tokio::time::Instant::now();
+    let taken_back = async {
+        sleep(Duration::from_millis(30)).await;
+        host.set_peers(Vec::new());
+    };
+    tokio::join!(host.forbidden(friend.id), taken_back);
+    assert_eq!(began.elapsed(), Duration::from_millis(30));
+}
+
 #[test]
 fn stopping_someone_covers_every_connection_they_have_or_had() {
     let generation = Generation::new().unwrap();
-    let mut book = Directory::new(generation, route(2_000));
+    let mut book = Directory::new(generation, route(2_000), Permissions::default());
     for (conn, who) in [(1, "bo"), (2, "bo"), (3, "ann"), (4, "cy")] {
         book.joined(ConnId(conn), conn, who.into());
         let theirs = route(3_000 + conn as u16);
@@ -613,7 +721,7 @@ fn stopping_someone_covers_every_connection_they_have_or_had() {
 #[test]
 fn nobody_streams_under_someone_elses_key_even_after_they_left() {
     let generation = Generation::new().unwrap();
-    let mut book = Directory::new(generation, route(2_000));
+    let mut book = Directory::new(generation, route(2_000), Permissions::default());
     book.joined(ConnId(1), 1, "ann".into());
     book.joined(ConnId(2), 2, "bo".into());
     let ann = route(3_000);
@@ -638,7 +746,7 @@ fn nobody_streams_under_someone_elses_key_even_after_they_left() {
 fn addresses_go_only_to_those_who_exchange_chunks() {
     let generation = Generation::new().unwrap();
     let host = route(2_000);
-    let mut book = Directory::new(generation, host.clone());
+    let mut book = Directory::new(generation, host.clone(), Permissions::default());
     let routes = [route(3_000), route(3_001), route(3_002)];
     for (at, helps) in [false, false, true].into_iter().enumerate() {
         let conn = ConnId(at as u32 + 1);

@@ -10,7 +10,9 @@ use panorama_core::{
     media::fetch::{FetchRequest, MediaFetch},
     party::{
         ConnId,
-        media::{CHUNK, GuestMedia, HostMedia, MediaDown, MediaNetwork, SharedFile, Uploads},
+        media::{
+            CHUNK, GuestMedia, HostMedia, MediaDown, MediaNetwork, Permissions, SharedFile, Uploads,
+        },
     },
 };
 use sha2::{Digest, Sha256};
@@ -129,7 +131,9 @@ async fn run(
 ) -> Result<()> {
     let shared = SharedFile::open(path)?;
     let (out, mut sends) = mpsc::unbounded_channel::<(ConnId, MediaDown)>();
-    let host = Arc::new(HostMedia::start(shared, MediaNetwork::Loopback, out).await?);
+    let host = Arc::new(
+        HostMedia::start(shared, MediaNetwork::Loopback, Permissions::default(), out).await?,
+    );
     host.set_limit(Some(HOST_UP));
     let guests: Arc<Mutex<BTreeMap<u32, Arc<GuestMedia>>>> = Arc::default();
     let mut tasks = JoinSet::new();

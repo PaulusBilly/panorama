@@ -18,7 +18,7 @@ use super::{
     PartyFetch, Transfers, Uploads, Viewer,
     access::{Access, RENEW},
     chunks,
-    directory::Directory,
+    directory::{Directory, Permissions},
     file::SharedFile,
     links::{self, Links, MediaNetwork},
     node::{Node, Origin},
@@ -68,16 +68,18 @@ impl Book {
 }
 
 impl HostMedia {
-    /// `out` carries what to send each guest on the party's connection.
+    /// `out` carries what to send each guest on the party's connection. `permissions` are the
+    /// party's, the same for every file it shares.
     pub async fn start(
         file: SharedFile,
         network: MediaNetwork,
+        permissions: Permissions,
         out: UnboundedSender<(ConnId, MediaDown)>,
     ) -> Result<Self, MediaSetupError> {
         let generation = Generation::new().ok_or(MediaSetupError)?;
         let endpoint = links::bind(network).await.ok_or(MediaSetupError)?;
         let links = Links::new(endpoint, network);
-        let directory = Mutex::new(Directory::new(generation, links.route()));
+        let directory = Mutex::new(Directory::new(generation, links.route(), permissions));
         let size = file.size();
         let node = Node::start(generation, size, Origin::File(file), Access::host(), links);
         let book = Arc::new(Book { directory, out });
@@ -398,6 +400,10 @@ impl GuestMedia {
 
     pub(super) fn node_links(&self) -> usize {
         self.node.links.connected().len()
+    }
+
+    pub(super) fn node(&self) -> Arc<Node> {
+        self.node.clone()
     }
 
     pub(super) fn node_leased(&self) -> bool {
