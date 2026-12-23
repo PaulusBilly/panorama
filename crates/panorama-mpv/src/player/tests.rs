@@ -269,19 +269,52 @@ fn previous_file_events_do_not_cancel_or_replay_the_replacement() {
 #[test]
 fn a_subtitle_from_memory_can_only_name_its_own_bytes() {
     let (player, incoming, completed) = fake();
-    for refused in [Vec::new(), vec![b'1'; MAX_SUBTITLE_TEXT + 1]] {
-        assert_eq!(
-            player.add_subtitle_text(&refused, "Addon", "eng"),
-            Err(MpvError::InvalidArgument)
-        );
-    }
-    let first = player.add_subtitle_text(b"/a\xff", "Addon", "eng").unwrap();
-    let second = player.add_subtitle_text(b"/b", "Addon", "eng").unwrap();
+    let first = player
+        .add_subtitle_text(b"WEBVTT\n/a\xff", "Addon", "eng")
+        .unwrap();
+    let second = player
+        .add_subtitle_text(b"WEBVTT\n/b", "Addon", "eng")
+        .unwrap();
     assert_ne!(first, second);
     let Request::Subtitle { source, args } = incoming.recv().unwrap() else {
         panic!("expected a subtitle request");
     };
     assert_eq!(source, first);
-    assert_eq!(args[1], "hex://2f61ff");
+    assert_eq!(args[1], "hex://5745425654540a2f61ff");
     completed.send(Ok(())).unwrap();
+}
+
+#[test]
+fn only_a_subtitle_is_loaded_from_memory() {
+    const CUE: &str = "1\n00:00:01,000 --> 00:00:02,000\nHi\n";
+    let (player, _incoming, _completed) = fake();
+    let add = |text: &[u8]| player.add_subtitle_text(text, "Addon", "eng");
+    for taken in [
+        CUE.to_owned(),
+        format!("\u{feff}\r\n{}", CUE.replace('\n', "\r\n")),
+        "WEBVTT - title\n\n00:01.000 --> 00:02.000\nHi\n".to_owned(),
+    ] {
+        assert!(add(taken.as_bytes()).is_ok(), "{taken:?}");
+    }
+    // Each of these holds a real cue further down, which is all a subtitle parser looks for.
+    for head in [
+        "# mpv EDL v0\n/etc/hosts\n",
+        "\u{feff}#EXTM3U\nhttp://192.168.1.1/\n",
+        "ffconcat version 1.0\nfile /etc/hosts\n",
+        "[playlist]\nFile1=/etc/hosts\n",
+        "FILE \"/etc/hosts\" WAVE\n",
+        "<MPD>\n",
+        "WEBVTTX\n",
+        "1\nc=IN IP4 192.168.1.1\n",
+    ] {
+        let text = format!("{head}{CUE}");
+        assert_eq!(
+            add(text.as_bytes()),
+            Err(MpvError::InvalidArgument),
+            "{head:?}"
+        );
+    }
+    assert_eq!(add(b""), Err(MpvError::InvalidArgument));
+    let long = CUE.repeat(MAX_SUBTITLE_TEXT / CUE.len() + 1);
+    assert_eq!(add(long.as_bytes()), Err(MpvError::InvalidArgument));
 }

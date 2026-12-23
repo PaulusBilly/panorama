@@ -251,9 +251,11 @@ impl Player {
         self.sub_add(url, title, lang)
     }
     /// Adds a subtitle held in memory, also without selecting it, and returns the
-    /// [`crate::Track::source`] its track will have. The text never touches the disk.
+    /// [`crate::Track::source`] its track will have. The text never touches the disk. Only
+    /// SubRip and WebVTT are taken: mpv trusts what it is handed in memory, and would follow
+    /// the addresses in a playlist.
     pub fn add_subtitle_text(&self, text: &[u8], title: &str, lang: &str) -> Result<u64, MpvError> {
-        if text.is_empty() || text.len() > MAX_SUBTITLE_TEXT {
+        if text.len() > MAX_SUBTITLE_TEXT || !opens_as_subtitle(text) {
             return Err(MpvError::InvalidArgument);
         }
         // Hex, as mpv takes commands as UTF-8 and a subtitle may be in an older encoding.
@@ -783,6 +785,27 @@ pub const PROPERTIES: &[&str] = &[
     "target-prim",
     "target-trc",
 ];
+
+/// Whether a player reading these first bytes would take them for SubRip or WebVTT and nothing
+/// else: `WEBVTT`, or a cue's number with its times on the next line.
+fn opens_as_subtitle(text: &[u8]) -> bool {
+    let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(text);
+    if let Some(rest) = text.strip_prefix(b"WEBVTT") {
+        return rest.first().is_none_or(u8::is_ascii_whitespace);
+    }
+    let line_end = |byte: &u8| matches!(byte, b'\n' | b'\r');
+    let start = text.iter().position(|byte| !line_end(byte)).unwrap_or(0);
+    let mut lines = text[start..].splitn(2, line_end);
+    let number = lines.next().unwrap_or_default();
+    let rest = lines.next().unwrap_or_default();
+    // The second half of a `\r\n`.
+    let rest = rest.strip_prefix(b"\n").unwrap_or(rest);
+    let times = rest.split(line_end).next().unwrap_or_default();
+    !number.is_empty()
+        && number.iter().all(u8::is_ascii_digit)
+        && times.first().is_some_and(u8::is_ascii_digit)
+        && times.windows(5).any(|part| part == b" --> ")
+}
 
 fn validate(value: &str) -> Result<(), MpvError> {
     if value.contains('\0') {
