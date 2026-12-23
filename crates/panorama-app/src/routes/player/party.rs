@@ -312,6 +312,7 @@ impl Player {
             video_id: selection.video_id.clone(),
             title: self.model.title.chars().take(200).collect(),
             release,
+            shared: None,
         };
         if announced == Some(&media) {
             return;

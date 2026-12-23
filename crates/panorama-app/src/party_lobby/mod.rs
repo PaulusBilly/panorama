@@ -694,6 +694,7 @@ fn media_of(selection: &PlaybackSelection) -> Option<PartyMedia> {
         video_id: selection.video_id.clone(),
         title: selection.film.name.chars().take(200).collect(),
         release: PartyRelease::of(group, streams.get(selection.source.stream)?),
+        shared: None,
     })
 }
 

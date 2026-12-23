@@ -11,6 +11,7 @@ mod health;
 mod host;
 pub mod invites;
 mod lending;
+pub mod media;
 mod member;
 mod offset;
 mod protocol;

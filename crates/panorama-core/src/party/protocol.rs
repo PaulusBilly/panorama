@@ -6,6 +6,7 @@ use super::{
     MAX_LINE, MAX_MEMBERS,
     code::RoomCode,
     health::SourceHealth,
+    media::{MediaDown, MediaUp, SharedInfo},
     release::{MAX_FILE_NAME, PartyRelease},
     share::{self, SharedLink},
     sound::SoundPrint,
@@ -77,6 +78,10 @@ pub enum Up {
     Listen {
         on: bool,
     },
+    /// About streaming the file the host shares.
+    Media {
+        msg: MediaUp,
+    },
 }
 
 /// Host to member.
@@ -129,6 +134,10 @@ pub enum Down {
     /// The host left the film: everyone closes it and waits in the lobby for the next one.
     Stop {
         revision: u64,
+    },
+    /// About streaming the file the host shares.
+    Media {
+        msg: MediaDown,
     },
     Bye {
         reason: ByeReason,
@@ -209,6 +218,9 @@ pub struct PartyMedia {
     pub video_id: String,
     pub title: String,
     pub release: PartyRelease,
+    /// The host's own file, which it streams to the party itself. No addon has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<SharedInfo>,
 }
 
 impl fmt::Debug for PartyMedia {
@@ -417,6 +429,10 @@ impl Up {
                 check(health.fits(), "health")?;
                 self
             }
+            Self::Media { ref msg } => {
+                check(msg.fits(), "media")?;
+                self
+            }
             Self::Request { .. } | Self::Listen { .. } => self,
         })
     }
@@ -453,6 +469,7 @@ impl Down {
                 check(notice.at.is_none_or(is_position), "position")?;
             }
             Self::Sound(print) => check(print.fits(), "sound")?,
+            Self::Media { msg } => check(msg.fits(), "media")?,
             Self::Welcome { .. }
             | Self::Knocked
             | Self::Pass { .. }
@@ -468,6 +485,7 @@ impl PartyMedia {
         check(valid_id(&self.film_id), "film_id")?;
         check(valid_id(&self.video_id), "video_id")?;
         check(self.title.chars().count() <= MAX_TITLE, "title")?;
+        check(self.shared.is_none_or(|shared| shared.fits()), "shared")?;
         let release = &self.release;
         check(is_manifest_id(&release.addon), "addon")?;
         check(

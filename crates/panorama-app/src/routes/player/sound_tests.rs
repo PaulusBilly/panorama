@@ -111,6 +111,7 @@ fn matched(
                     file_name: None,
                     file_size: None,
                 },
+                shared: None,
             },
             at: start,
             link: None,
