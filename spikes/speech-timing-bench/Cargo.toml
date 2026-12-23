@@ -1,0 +1,15 @@
+# Standalone on purpose: its own workspace and lock, so it never touches the app's build.
+[workspace]
+
+[package]
+name = "speech-timing-bench"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+subtitle-sync-bench = { path = "../subtitle-sync-bench" }
+
+[profile.release]
+debug = false
