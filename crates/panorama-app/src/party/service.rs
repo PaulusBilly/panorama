@@ -1194,8 +1194,9 @@ struct Member {
     /// The file agreed to and still being set up.
     wanted: Option<SharedInfo>,
     taken: UnboundedSender<(SharedInfo, Result<Receiving, MediaSetupError>)>,
-    /// Whether the file could be reached, and was refused, when the interface last heard.
-    reach: Option<(bool, bool)>,
+    /// Whether the file could be reached, was refused, and had no way here from the start, when
+    /// the interface last heard.
+    reach: Option<(bool, bool, bool)>,
 }
 
 impl Member {
@@ -1232,10 +1233,13 @@ impl Member {
 
     /// Tells the interface when the file became reachable, unreachable or refused.
     fn watch_stream(&mut self) {
-        let reach = self
-            .receiving
-            .as_ref()
-            .map(|receiving| (receiving.media.reachable(), receiving.media.revoked()));
+        let reach = self.receiving.as_ref().map(|receiving| {
+            (
+                receiving.media.reachable(),
+                receiving.media.revoked(),
+                receiving.no_way(),
+            )
+        });
         if self.reach != reach {
             self.reach = reach;
             trace(|| format!("member stream reach={reach:?}"));

@@ -1,13 +1,13 @@
 //! Direct connections to the people the host named, kept open for as long as it names them.
 use std::{
     collections::{HashMap, HashSet},
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     sync::{Mutex, Weak},
     time::Duration,
 };
 
 use iroh::{
-    Endpoint, EndpointAddr, EndpointId,
+    Endpoint, EndpointAddr, EndpointId, RelayMode,
     endpoint::{Connection, PortmapperConfig, QuicTransportConfig, presets},
 };
 use tokio::{
@@ -55,8 +55,10 @@ pub enum MediaNetwork {
     Loopback,
 }
 
-/// An endpoint that has no relay and asks no lookup service, so what it carries can only go
-/// straight from one machine to the other.
+/// An endpoint for what goes straight from one machine to the other. It asks the relays the party
+/// already uses which address the internet sees it at, since friends behind home routers can't
+/// reach each other without it. Nobody is told its relay, it looks nobody up, and [`straight`]
+/// refuses a connection that would go through one.
 pub(super) async fn bind(network: MediaNetwork) -> Option<Endpoint> {
     let transport = QuicTransportConfig::builder()
         .max_concurrent_bidi_streams(STREAMS.into())
@@ -64,13 +66,13 @@ pub(super) async fn bind(network: MediaNetwork) -> Option<Endpoint> {
         .max_idle_timeout(IDLE.try_into().ok())
         .build();
     let builder = Endpoint::builder(presets::Minimal)
-        .clear_relay_transports()
         .clear_address_lookup()
         .transport_config(transport)
         .alpns(vec![ALPN.to_vec()]);
     let builder = match network {
-        MediaNetwork::Direct => builder,
+        MediaNetwork::Direct => builder.relay_mode(RelayMode::Default),
         MediaNetwork::Loopback => builder
+            .clear_relay_transports()
             .clear_ip_transports()
             .bind_addr("127.0.0.1:0")
             .ok()?
@@ -86,11 +88,28 @@ pub(super) fn route(endpoint: &Endpoint, network: MediaNetwork) -> Route {
         MediaNetwork::Loopback => endpoint.bound_sockets(),
     };
     addrs.retain(|addr: &SocketAddr| usable(*addr, network));
+    // Bridges and virtual machines can fill the list; the address friends elsewhere need stays.
+    addrs.sort_by_key(|addr| !public(*addr));
     addrs.truncate(MAX_ADDRS);
     Route {
         id: endpoint.id(),
         addrs,
     }
+}
+
+fn public(addr: SocketAddr) -> bool {
+    match addr.ip().to_canonical() {
+        // 100.64.0.0/10 is a provider's own network, behind its shared address.
+        IpAddr::V4(ip) => {
+            !ip.is_private() && !(ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64)
+        }
+        IpAddr::V6(ip) => !ip.is_unique_local(),
+    }
+}
+
+/// Whether nothing of `conn` goes through a relay.
+fn straight(conn: &Connection) -> bool {
+    !conn.paths().iter().any(|path| path.is_relay())
 }
 
 pub(super) struct Links {
@@ -116,9 +135,11 @@ impl Live {
 
 /// When to dial someone again.
 struct Dialling {
+    /// Where they were dialled. A new list is tried soon, in place of the old one.
+    addrs: Vec<SocketAddr>,
     failures: usize,
     after: Instant,
-    running: bool,
+    running: Option<AbortHandle>,
 }
 
 impl Links {
@@ -158,7 +179,7 @@ impl Links {
     fn prune(&self, access: &Access) {
         for links in [&self.live, &self.spare] {
             lock(links).retain(|id, live| {
-                let gone = !access.knows(*id);
+                let gone = !access.knows(*id) || !straight(&live.conn);
                 if gone {
                     live.end(REVOKED);
                 }
@@ -250,7 +271,7 @@ pub(super) async fn run(node: Weak<Node>) {
                 let Some(node) = node.upgrade() else { return };
                 let Ok((peer, conn)) = dialled else { continue };
                 let entry = book.entry(peer).or_insert_with(Dialling::new);
-                entry.running = false;
+                entry.running = None;
                 match conn {
                     Some(conn) => {
                         entry.failures = 0;
@@ -274,12 +295,23 @@ pub(super) async fn run(node: Weak<Node>) {
         node.links.prune(&node.access);
         let peers = node.access.peers();
         // One still being dialled is remembered, so whoever comes and goes isn't dialled twice.
-        book.retain(|id, entry| entry.running || peers.iter().any(|peer| peer.route.id == *id));
+        book.retain(|id, entry| {
+            entry.running.is_some() || peers.iter().any(|peer| peer.route.id == *id)
+        });
         let connected = node.links.connected();
         for peer in peers {
             let id = peer.route.id;
             let entry = book.entry(id).or_insert_with(Dialling::new);
-            if entry.running || connected.contains(&id) || Instant::now() < entry.after {
+            if entry.addrs != peer.route.addrs {
+                entry.addrs.clone_from(&peer.route.addrs);
+                entry.failures = 0;
+                // Not at once, or someone who keeps moving could have this machine dial nonstop.
+                if let Some(dial) = entry.running.take() {
+                    dial.abort();
+                    entry.after = Instant::now() + RETRY[0];
+                }
+            }
+            if entry.running.is_some() || connected.contains(&id) || Instant::now() < entry.after {
                 continue;
             }
             let addr = peer
@@ -290,12 +322,11 @@ pub(super) async fn run(node: Weak<Node>) {
             if addr.is_empty() || id == endpoint.id() || dials.len() >= DIALS {
                 continue;
             }
-            entry.running = true;
             let endpoint = endpoint.clone();
-            dials.spawn(async move {
+            entry.running = Some(dials.spawn(async move {
                 let conn = timeout(CONNECT, endpoint.connect(addr, ALPN)).await;
                 (id, conn.ok().and_then(Result::ok))
-            });
+            }));
         }
     }
 }
@@ -303,16 +334,17 @@ pub(super) async fn run(node: Weak<Node>) {
 impl Dialling {
     fn new() -> Self {
         Self {
+            addrs: Vec::new(),
             failures: 0,
             after: Instant::now(),
-            running: false,
+            running: None,
         }
     }
 }
 
-/// Starts answering `conn`, if the host named whoever is behind it.
+/// Starts answering `conn`, if the host named whoever is behind it and it goes straight there.
 fn open(node: &std::sync::Arc<Node>, conn: Connection, dialled: bool) {
-    if !node.access.knows(conn.remote_id()) {
+    if !node.access.knows(conn.remote_id()) || !straight(&conn) {
         conn.close(REVOKED.into(), b"");
         return;
     }
@@ -334,5 +366,59 @@ async fn serve(node: Weak<Node>, conn: Connection) {
             }
             Some(_) = answers.join_next() => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_address_friends_elsewhere_need_is_told_from_those_only_a_home_knows() {
+        for home in [
+            "192.168.1.4:9000",
+            "10.0.0.4:9000",
+            "172.20.0.1:9000",
+            "100.64.3.4:9000",
+            "[::ffff:192.168.1.4]:9000",
+            "[fd12::4]:9000",
+        ] {
+            assert!(!public(home.parse().unwrap()), "{home}");
+        }
+        for elsewhere in [
+            "93.184.216.34:9000",
+            "100.128.0.1:9000",
+            "[2001:db8::4]:9000",
+        ] {
+            assert!(public(elsewhere.parse().unwrap()), "{elsewhere}");
+        }
+    }
+
+    /// Two media endpoints on the real internet settings, one told the other's relay: the
+    /// connection that comes in through it is refused.
+    #[tokio::test]
+    #[ignore = "uses the internet"]
+    async fn a_connection_through_a_relay_is_not_straight() {
+        let host = bind(MediaNetwork::Direct).await.unwrap();
+        let guest = Endpoint::builder(presets::N0)
+            .clear_ip_transports()
+            .bind()
+            .await
+            .unwrap();
+        host.online().await;
+        let relay = host.addr().relay_urls().next().unwrap().clone();
+        let addr = EndpointAddr::new(host.id()).with_relay_url(relay);
+        let (accepted, dialled) = tokio::join!(
+            async { host.accept().await.unwrap().await.unwrap() },
+            guest.connect(addr, ALPN)
+        );
+        assert!(!straight(&accepted));
+        dialled.unwrap().close(0u32.into(), b"");
+        assert!(
+            route(&host, MediaNetwork::Direct)
+                .addrs
+                .iter()
+                .any(|addr| public(*addr))
+        );
     }
 }

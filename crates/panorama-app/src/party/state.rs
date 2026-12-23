@@ -126,6 +126,7 @@ impl Taking {
             TakeStage::Starting => None,
             TakeStage::Failed => Some(Blocked::NoDirect),
             TakeStage::On(receiving) if receiving.media.revoked() => Some(Blocked::Stopped),
+            TakeStage::On(receiving) if receiving.no_way() => Some(Blocked::NoDirect),
             TakeStage::On(_) if !source_failed => None,
             TakeStage::On(receiving) if receiving.media.reachable() => Some(Blocked::FileFailed),
             TakeStage::On(_) => Some(Blocked::NoDirect),

@@ -2,8 +2,9 @@
 //!
 //! The party's own connection stays the authority. Over it a guest agrees to share its address,
 //! the host names who may exchange what, and the host vouches for every chunk by its SHA-256.
-//! The bytes travel on separate connections with a key made for this one file, no relay and no
-//! lookup service, so nothing of the film ever crosses a third party.
+//! The bytes travel on separate connections with a key made for this one file, straight from
+//! machine to machine, so nothing of the film ever crosses a third party. Relays only tell a
+//! machine which address the internet sees it at.
 //!
 //! Every chunk belongs to one helper by its index. A helper fetches its own chunks from the host
 //! and hands them to the others, so the host sends each one about once. A helper fetches only
