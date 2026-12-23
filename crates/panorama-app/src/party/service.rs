@@ -1,7 +1,10 @@
 //! The party's network side, on the services runtime. One task owns the endpoint and the
 //! session; each connection has a reader task and a writer task. The GPUI side talks to it
 //! through [`Input`] and hears back through [`Event`]. Dropping the inputs leaves the party.
-use super::{EndReason, InviteLink, Link, PartySync, PartyView, Role, RosterRow, ShortCode, trace};
+use super::{
+    EndReason, HeardHealth, InviteLink, Link, PartySync, PartyView, Role, RosterRow, ShortCode,
+    trace,
+};
 use crate::playback::{
     host::Command,
     report::{self, Reports},
@@ -12,7 +15,7 @@ use panorama_core::{
         Action, ByeReason, ConnId, Down, Hidden, HostInput, HostLink, HostOutput, HostSession,
         HostSettings, MAX_MEMBERS, MemberInput, MemberOutput, MemberSession, MemberState,
         MemberView, Notice, NoticeKind, PartyMedia, PlaybackState, Problem, SharedLink, SoundBatch,
-        TimelineOffset, TrackChoice, decode_down, decode_up, encode,
+        SourceHealth, TimelineOffset, TrackChoice, decode_down, decode_up, encode,
         invites::{InviteService, Issued, ServiceError},
         transport::{
             Join, PartyConn, PartyEndpoint, PartyPath, PartyReceiver, PartySecret, PartySender,
@@ -70,6 +73,8 @@ pub(super) enum Input {
         position: f64,
         duration: Option<f64>,
     },
+    /// How the local player's source keeps up, each time it is measured.
+    Health(SourceHealth),
     /// Host: the local player opened this media at `at` seconds, from `link`.
     Media {
         media: PartyMedia,
@@ -516,7 +521,7 @@ impl Host {
                 Some((epoch, issued)) = issues.recv() => host.issued(epoch, issued),
                 _ = tick.tick() => {
                     host.handle(HostInput::Tick);
-                    host.refresh_paths();
+                    host.refresh_rows();
                     host.report();
                     host.closing.retain(|writer| !writer.is_finished());
                 }
@@ -574,6 +579,7 @@ impl Host {
                 });
                 self.handle(HostInput::SetMedia { media, at, link });
             }
+            Input::Health(health) => self.handle(HostInput::LocalHealth(health)),
             Input::StartAnyway => self.handle(HostInput::StartAnyway),
             Input::Start => {
                 trace(|| "host start".into());
@@ -733,9 +739,13 @@ impl Host {
     fn roster(&mut self, members: Vec<MemberView>) {
         self.view.roster = members
             .into_iter()
-            .map(|member| RosterRow { member, path: None })
+            .map(|member| RosterRow {
+                member,
+                path: None,
+                health: None,
+            })
             .collect();
-        self.refresh_paths();
+        self.refresh_rows();
     }
 
     fn report(&self) {
@@ -745,8 +755,19 @@ impl Host {
             .party(report::Party::new(true, guests.map(|row| row.path)));
     }
 
-    fn refresh_paths(&mut self) {
+    /// What each row shows beside the roster itself: the connection's path and the health.
+    fn refresh_rows(&mut self) {
+        let now = self.now();
+        let heard = self
+            .session
+            .health(now)
+            .map(|(id, health, age_ms)| {
+                let at = self.origin + Duration::from_millis((now - age_ms).max(0) as u64);
+                (id, HeardHealth { health, at })
+            })
+            .collect::<BTreeMap<_, _>>();
         for row in &mut self.view.roster {
+            row.health = heard.get(&row.member.member_id).copied();
             row.path = self
                 .peers
                 .values()
@@ -1039,6 +1060,7 @@ impl Member {
                 self.handle(MemberInput::Listen(on));
             }
             Input::Heard(batch) => self.handle(MemberInput::Heard(batch)),
+            Input::Health(health) => self.handle(MemberInput::Health(health)),
             Input::Detour => self.handle(MemberInput::Detour),
             Input::Addons(addons) => self.handle(MemberInput::Addons(addons.0)),
             Input::Background(background) => self.handle(MemberInput::Background(background)),
@@ -1129,7 +1151,11 @@ impl Member {
                 MemberOutput::Roster(members) => {
                     self.view.roster = members
                         .into_iter()
-                        .map(|member| RosterRow { member, path: None })
+                        .map(|member| RosterRow {
+                            member,
+                            path: None,
+                            health: None,
+                        })
                         .collect();
                 }
                 MemberOutput::Notice(notice) => {

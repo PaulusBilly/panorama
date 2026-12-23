@@ -15,7 +15,7 @@ use crate::playback::{
 use panorama_core::{
     party::{
         Action, ByeReason, Gate, HostSettings, Knock, MemberState, MemberView, Notice, NoticeKind,
-        PartyMedia, SoundMatch,
+        PartyMedia, SoundMatch, SourceHealth,
         code::RoomCode,
         invites::ServiceError,
         is_hidden_char,
@@ -189,6 +189,15 @@ pub struct RosterRow {
     /// How this person's connection runs: a member's to the host, or on a member's own
     /// screen, the host row shows its own connection to the host.
     pub path: Option<PathKind>,
+    /// Host: how this person's source keeps up, when they lately said.
+    pub health: Option<HeardHealth>,
+}
+
+/// How someone's source kept up at the moment they said so.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeardHealth {
+    pub health: SourceHealth,
+    pub at: Instant,
 }
 
 #[derive(Clone, Debug, PartialEq)]

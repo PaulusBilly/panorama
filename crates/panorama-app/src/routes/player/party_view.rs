@@ -8,14 +8,17 @@ use super::{
 use crate::theme::space;
 use crate::{
     button::{Button, Icon},
-    party::{EndReason, Link, Party, PartySync, PartyView, Role, RosterRow},
+    party::{
+        EndReason, HeardHealth, Link, Party, PartySync, PartyView, Role, RosterRow,
+        person::Watching,
+    },
     playback::selection::{PlaybackSelection, SourceRef},
     theme::{Theme, Typography, focus_ring},
 };
 use gpui::{AnyElement, ClipboardItem, Div, SharedString, Window, div, prelude::*, px};
 use panorama_core::party::{
     ByeReason, Gate, HostSettings, MemberState, Notice, NoticeKind, PartyMedia, SoundMatch,
-    TimelineOffset, transport::PathKind,
+    SourceHealth, SourceTrouble, TimelineOffset, transport::PathKind,
 };
 use panorama_mpv::SoundProblem;
 use std::time::{Duration, Instant};
@@ -53,6 +56,8 @@ pub(super) struct PartyUi {
     revealed: std::cell::Cell<Option<usize>>,
     /// Member: the copy asked about on the Sources page, and the host's media it was asked for.
     pub(super) ask: Option<(SourceRef, PartyMedia, panorama_core::party::ReleaseMetadata)>,
+    /// Host: show each person's streaming figures under their name.
+    pub(super) figures: bool,
 }
 
 impl Player {
@@ -445,12 +450,15 @@ impl Player {
             .enumerate()
             .map(|(at, knock)| self.knock_row(at, knock, theme, keyboard, cx))
             .collect::<Vec<_>>();
+        let watching = Watching {
+            figures: host && self.party_ui.figures,
+        };
         let mut people = body
             .pb_0()
             .children(door)
             .children(view.roster.iter().map(|person| {
                 div().flex_none().px(INSET).child(
-                    crate::party::person::row(person, &view, true, theme, self.reduced)
+                    crate::party::person::row(person, &view, Some(watching), theme, self.reduced)
                         .when(compact, |row| row.min_h(px(37.)).py(space::XXS)),
                 )
             }));
@@ -608,6 +616,21 @@ impl Player {
                     "For friends whose own accounts can't play your source. They stream on \
                      your account, so they count toward its limits."
                         .into(),
+                ))
+                .child(self.checkbox(
+                    "party-figures",
+                    slot::PARTY_FIGURES,
+                    "Show streaming details",
+                    self.party_ui.figures,
+                    false,
+                    theme,
+                    keyboard,
+                    window,
+                    |player, cx| {
+                        player.party_ui.figures = !player.party_ui.figures;
+                        cx.notify();
+                    },
+                    cx,
                 ))
                 .when_some(host_sound_text(&view, self.deaf()), |section, text| {
                     section.child(helper(text.into()))
@@ -1260,8 +1283,9 @@ pub(super) fn preview(kind: &str) -> PartyView {
             problem: None,
         },
         path,
+        health: None,
     };
-    let host = kind == "host";
+    let host = matches!(kind, "host" | "host-details");
     let mut view = crate::party::worst_case(PartyView {
         role: if host {
             Role::Host {
@@ -1321,7 +1345,7 @@ pub(super) fn preview(kind: &str) -> PartyView {
         }],
         sync: PartySync::default(),
         me: Some(if host { 0 } else { 1 }),
-        gate: matches!(kind, "host" | "member").then_some(Gate::Waiting(2)),
+        gate: (host || kind == "member").then_some(Gate::Waiting(2)),
         different_length: kind == "member",
         sound: SoundMatch::default(),
         sound_epoch: 0,
@@ -1330,6 +1354,22 @@ pub(super) fn preview(kind: &str) -> PartyView {
         code: None,
         knocks: Vec::new(),
     });
+    if host {
+        let healths = [
+            SourceHealth::new(Some(212.0), None, Some(15.2), None),
+            SourceHealth::new(Some(48.0), Some(42.0), Some(15.2), None),
+            SourceHealth::new(
+                Some(0.0),
+                Some(3.1),
+                Some(15.2),
+                Some(SourceTrouble::Limited),
+            ),
+        ];
+        for (row, health) in view.roster.iter_mut().zip(healths) {
+            let at = Instant::now();
+            row.health = Some(HeardHealth { health, at });
+        }
+    }
     crate::party::preview_door(&mut view);
     view
 }

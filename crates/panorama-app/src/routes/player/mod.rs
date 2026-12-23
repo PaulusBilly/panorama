@@ -582,6 +582,7 @@ impl Player {
         }
         if let Some(kind) = self.args.party_preview.clone() {
             let mut view = party_view::preview(&kind);
+            self.party_ui.figures = kind == "host-details";
             let sound = self.args.party_sound.clone();
             if let Some(sound) = &sound {
                 party_view::preview_sound(&mut view, sound);

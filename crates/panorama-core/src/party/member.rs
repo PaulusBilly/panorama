@@ -4,6 +4,7 @@ use super::{
     clock::ClockSync,
     code::RoomCode,
     drift::{Correction, SEEK_COOLDOWN_MS, SEEK_LEAD, correct},
+    health::{CHANGED_EVERY_MS, REPEAT_EVERY_MS, SourceHealth},
     offset::TimelineOffset,
     protocol::{
         Action, Aside, ByeReason, Down, Gate, MAX_POSITION, MemberState, MemberView, Notice,
@@ -70,6 +71,8 @@ pub enum MemberInput {
     Listen(bool),
     /// What this member's player just heard itself play. It never leaves this machine.
     Heard(SoundBatch),
+    /// How this member's source keeps up, each time its player measures it.
+    Health(SourceHealth),
     /// This member is choosing or opening another copy on their own, so until that copy has
     /// caught up, its loading holds nobody.
     Detour,
@@ -179,6 +182,10 @@ pub struct MemberSession {
     release_matched: bool,
     problem: Option<Problem>,
     reported: Option<Reported>,
+    /// What the player last measured, and whether the host has yet to hear it.
+    health: Option<(SourceHealth, bool)>,
+    /// What the host was last told about this media, and when.
+    told_health: Option<(SourceHealth, i64)>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -327,6 +334,8 @@ impl MemberSession {
             release_matched: true,
             problem: None,
             reported: None,
+            health: None,
+            told_health: None,
             entry,
         }
     }
@@ -428,6 +437,7 @@ impl MemberSession {
                     self.aligner.hear(&batch);
                 }
             }
+            MemberInput::Health(health) => self.health = Some((health, true)),
             MemberInput::Detour => self.detour = true,
             MemberInput::Reopened => {
                 self.aligner.forget();
@@ -443,6 +453,7 @@ impl MemberSession {
                 self.has_file = true;
                 // What the file before it last said is not news about this one.
                 self.player = None;
+                self.health = None;
             }
             MemberInput::Local(action) => {
                 if self.link == Link::Joined {
@@ -540,6 +551,7 @@ impl MemberSession {
                 self.offer = offer;
                 self.loaded = Some(revision);
                 self.claimed = None;
+                (self.health, self.told_health) = (None, None);
                 self.playback = None;
                 // The host forgot every member's state, so the next report goes out even if unchanged.
                 self.reported = None;
@@ -610,6 +622,7 @@ impl MemberSession {
                 self.revision = Some(revision);
                 self.media = None;
                 (self.offer, self.loaded, self.claimed) = (None, None, None);
+                (self.health, self.told_health) = (None, None);
                 self.opener = Opener::default();
                 self.playback = None;
                 self.applied = None;
@@ -929,6 +942,33 @@ impl MemberSession {
                 problem: self.problem,
                 at_ms: now,
             });
+        }
+        self.tell_health(now, state, out);
+    }
+
+    /// Tells the host how this source keeps up. A player that stops measuring falls silent and
+    /// the host forgets it, except while it is stuck waiting, when nothing arrives to measure.
+    fn tell_health(&mut self, now: i64, state: MemberState, out: &mut Vec<MemberOutput>) {
+        let (Some(revision), Some((health, fresh))) = (self.loaded, self.health) else {
+            return;
+        };
+        let watching = !matches!(
+            state,
+            MemberState::Failed | MemberState::Away | MemberState::Joining
+        );
+        let due = self.told_health.is_none_or(|(told, at)| {
+            let every = if told == health {
+                REPEAT_EVERY_MS
+            } else {
+                CHANGED_EVERY_MS
+            };
+            now - at >= every
+        });
+        let holds = fresh || state == MemberState::Buffering;
+        if !self.opening && watching && holds && due {
+            self.health = Some((health, false));
+            self.told_health = Some((health, now));
+            out.push(MemberOutput::Send(Up::Health { revision, health }));
         }
     }
 

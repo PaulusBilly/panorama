@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     MAX_LINE, MAX_MEMBERS,
     code::RoomCode,
+    health::SourceHealth,
     release::{MAX_FILE_NAME, PartyRelease},
     share::{self, SharedLink},
     sound::SoundPrint,
@@ -64,6 +65,12 @@ pub enum Up {
     Claim {
         revision: u64,
         proof: String,
+    },
+    /// How this member's source keeps up with the media that loaded with `revision`. For the
+    /// host's eyes: no other member is told.
+    Health {
+        revision: u64,
+        health: SourceHealth,
     },
     /// Whether this member matches its copy by sound. The host sends prints only to those
     /// who do.
@@ -394,6 +401,10 @@ impl Up {
             },
             Self::Claim { ref proof, .. } => {
                 check(share::is_proof(proof), "proof")?;
+                self
+            }
+            Self::Health { ref health, .. } => {
+                check(health.fits(), "health")?;
                 self
             }
             Self::Request { .. } | Self::Listen { .. } => self,

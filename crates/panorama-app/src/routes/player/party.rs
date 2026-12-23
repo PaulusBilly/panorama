@@ -15,13 +15,17 @@ use panorama_core::{
     addons::StreamState,
     party::{
         Compatibility, MemberState, PartyMedia, PartyRelease, ReleaseMetadata, SoundBatch,
-        SoundFrame, TrackChoice,
+        SoundFrame, SourceHealth, TrackChoice,
     },
 };
 use std::time::Duration;
 
 /// While playing, the party hears the position this often, so drift correction stays fine.
 const REPORT_EVERY: Duration = Duration::from_millis(250);
+/// How often the party hears how the source keeps up while nothing about it changes.
+const HEALTH_EVERY: Duration = Duration::from_secs(1);
+/// A retry this recent still explains why the source falls short.
+const RETRY_WITHIN: Duration = Duration::from_secs(20);
 /// The longest a ready player waits for addon subtitle files before the party may start: a
 /// dead addon's file never arrives. Files later than this are added during playback.
 const SUBTITLE_WAIT: Duration = Duration::from_secs(10);
@@ -29,6 +33,8 @@ const SUBTITLE_WAIT: Duration = Duration::from_secs(10);
 #[derive(Default)]
 pub(super) struct PartyTap {
     reported: Option<(MemberState, f64, Instant)>,
+    /// How the source kept up when the party last heard, and when that was.
+    told_health: Option<(SourceHealth, Instant)>,
     /// The player was opening a file; the next ready frame is a reopen.
     opening: bool,
     /// Whether the playback host was last told to listen.
@@ -112,6 +118,29 @@ impl Player {
             self.follow_host_tracks(cx);
         }
         self.report(host, cx);
+        self.tell_health(cx);
+    }
+
+    /// Tells the party how this player's source keeps up.
+    fn tell_health(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let retry = (state.services.as_ref())
+            .and_then(|services| services.reports.recent_retry(RETRY_WITHIN));
+        let health = self.health.for_party(
+            self.model.cache_seconds,
+            self.model.status == Status::Buffering,
+            self.model.reconnecting,
+            retry,
+        );
+        let now = Instant::now();
+        if self
+            .party
+            .told_health
+            .is_none_or(|(told, at)| told != health || now.duration_since(at) >= HEALTH_EVERY)
+        {
+            state.party_health(health);
+            self.party.told_health = Some((health, now));
+        }
     }
 
     /// Has the player listen to itself only while the party uses what it hears.

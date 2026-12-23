@@ -453,7 +453,7 @@ impl PartyLobby {
         }
         for row in &view.roster {
             section = section.child(
-                crate::party::person::row(row, view, false, theme, look.reduced)
+                crate::party::person::row(row, view, None, theme, look.reduced)
                     .flex_none()
                     .when(look.compact, |row| row.min_h(px(36.)).py(space::XXS)),
             );
