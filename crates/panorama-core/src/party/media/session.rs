@@ -379,11 +379,10 @@ impl Drop for GuestMedia {
     }
 }
 
+/// The last owner may be the interface, which runs outside the runtime.
 fn close_later(node: &Arc<Node>) {
-    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-        let node = node.clone();
-        runtime.spawn(async move { node.close().await });
-    }
+    let closing = node.clone();
+    node.runtime.spawn(async move { closing.close().await });
 }
 
 #[cfg(test)]

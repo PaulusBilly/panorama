@@ -95,12 +95,21 @@ pub(super) struct Links {
     endpoint: Endpoint,
     network: MediaNetwork,
     live: Mutex<HashMap<EndpointId, Live>>,
+    /// The connection each person's current one replaced, one at most.
+    spare: Mutex<HashMap<EndpointId, Live>>,
 }
 
 struct Live {
     conn: Connection,
     dialled: bool,
     serving: AbortHandle,
+}
+
+impl Live {
+    fn end(&self, why: u32) {
+        self.conn.close(why.into(), b"");
+        self.serving.abort();
+    }
 }
 
 /// When to dial someone again.
@@ -116,6 +125,7 @@ impl Links {
             endpoint,
             network,
             live: Mutex::new(HashMap::new()),
+            spare: Mutex::new(HashMap::new()),
         }
     }
 
@@ -144,14 +154,15 @@ impl Links {
 
     /// Drops everyone `access` no longer names, and with them whatever is still being sent.
     fn prune(&self, access: &Access) {
-        lock(&self.live).retain(|id, live| {
-            let gone = !access.knows(*id);
-            if gone {
-                live.conn.close(REVOKED.into(), b"");
-                live.serving.abort();
-            }
-            !gone && live.conn.close_reason().is_none()
-        });
+        for links in [&self.live, &self.spare] {
+            lock(links).retain(|id, live| {
+                let gone = !access.knows(*id);
+                if gone {
+                    live.end(REVOKED);
+                }
+                !gone && live.conn.close_reason().is_none()
+            });
+        }
     }
 
     /// Both sides dial, since either may be the one that gets through, so two connections can
@@ -181,16 +192,21 @@ impl Links {
             }
         };
         drop(live);
+        let conn = spare.conn.clone();
+        if let Some(older) = lock(&self.spare).insert(peer, spare) {
+            older.end(SPARED);
+        }
         tokio::spawn(async move {
             tokio::time::sleep(SPARE).await;
-            spare.conn.close(SPARED.into(), b"");
+            conn.close(SPARED.into(), b"");
         });
     }
 
     pub async fn close(&self) {
-        for (_, live) in lock(&self.live).drain() {
-            live.conn.close(REVOKED.into(), b"");
-            live.serving.abort();
+        for links in [&self.live, &self.spare] {
+            for (_, live) in lock(links).drain() {
+                live.end(REVOKED);
+            }
         }
         self.endpoint.close().await;
     }

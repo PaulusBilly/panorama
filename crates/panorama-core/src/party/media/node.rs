@@ -1,7 +1,7 @@
 //! One machine's part in sharing the file: it gets chunks for its own player, and answers the
 //! others' asks. The host reads the file; a guest gets chunks from the host and the helpers.
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, HashMap},
     sync::{
         Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
@@ -13,9 +13,10 @@ use bytes::{Bytes, BytesMut};
 use futures::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use iroh::{
     EndpointId,
-    endpoint::{RecvStream, SendStream},
+    endpoint::{RecvStream, SendStream, WriteError},
 };
 use tokio::{
+    runtime::Handle,
     sync::{Notify, Semaphore, mpsc::UnboundedSender, watch},
     task::{AbortHandle, spawn_blocking},
     time::{Instant, sleep, sleep_until, timeout},
@@ -55,6 +56,10 @@ const OVERTAKEN: u32 = 3;
 const REST: Duration = Duration::from_secs(15);
 /// Chunks sent at once, to everyone. The rest wait, the earliest in the film first.
 const SENDS: usize = 8;
+/// Of those, for one person, so somebody who stops reading holds up only themselves.
+const SENDS_EACH: usize = 4;
+/// Asks answered at once for one person, however many connections they open.
+const ANSWERS_EACH: usize = 8;
 const PIECE: usize = 64 * 1024;
 /// With this much already waiting to go out, a helper says so instead of queueing more.
 const BACKLOG: Duration = Duration::from_secs(3);
@@ -111,12 +116,15 @@ pub(super) struct Node {
     /// A second ask for a chunk that is taking long: one at a time.
     hedge: Semaphore,
     outbox: Outbox,
+    /// Asks being answered, by who asked.
+    answering: Mutex<HashMap<EndpointId, usize>>,
     counters: Counters,
     /// How much the player has loaded, in milliseconds.
     loaded_ms: AtomicU64,
     /// Someone new can be asked.
     linked: Notify,
     tasks: Mutex<Vec<AbortHandle>>,
+    pub runtime: Handle,
     closed: AtomicBool,
 }
 
@@ -195,10 +203,12 @@ impl Node {
             people: Mutex::default(),
             hedge: Semaphore::new(1),
             outbox: Outbox::default(),
+            answering: Mutex::default(),
             counters: Counters::default(),
             loaded_ms: AtomicU64::new(0),
             linked: Notify::new(),
             tasks: Mutex::default(),
+            runtime: Handle::current(),
             closed: AtomicBool::new(false),
         });
         let links = tokio::spawn(links::run(Arc::downgrade(&node)));
@@ -658,6 +668,11 @@ impl Node {
         mut send: SendStream,
         mut recv: RecvStream,
     ) {
+        let Some(_answering) = Answering::start(&self, peer) else {
+            let _ = send.write_all(&[Answer::Busy as u8]).await;
+            let _ = send.finish();
+            return;
+        };
         let mut ask = [0; Ask::LEN];
         if !matches!(
             timeout(Duration::from_secs(5), recv.read_exact(&mut ask)).await,
@@ -678,7 +693,7 @@ impl Node {
         let answered = async {
             let ask = Ask::decode(ask);
             match self.find(ask).await {
-                Ok(bytes) => self.send(&mut send, ask.index, bytes).await,
+                Ok(bytes) => self.send(peer, &mut send, ask.index, bytes).await,
                 Err(answer) => {
                     let _ = send.write_all(&[answer as u8]).await;
                 }
@@ -711,19 +726,22 @@ impl Node {
             .ok_or(Answer::Unavailable)
     }
 
-    async fn send(&self, send: &mut SendStream, index: u64, bytes: Bytes) {
-        let turn = self.outbox.turn(index, bytes.len()).await;
-        if send.write_all(&[Answer::Chunk as u8]).await.is_err() {
-            return;
-        }
-        for (piece, at) in bytes.chunks(PIECE).zip((0..).step_by(PIECE)) {
-            sleep_until(turn.due(at)).await;
-            if send.write_all(piece).await.is_err() {
-                return;
+    async fn send(&self, peer: EndpointId, send: &mut SendStream, index: u64, bytes: Bytes) {
+        let turn = self.outbox.turn(peer, index, bytes.len()).await;
+        let sending = async {
+            send.write_all(&[Answer::Chunk as u8]).await?;
+            for (piece, at) in bytes.chunks(PIECE).zip((0..).step_by(PIECE)) {
+                sleep_until(turn.due(at)).await;
+                send.write_all(piece).await?;
+                self.counters
+                    .sent
+                    .fetch_add(piece.len() as u64, Ordering::Relaxed);
             }
-            self.counters
-                .sent
-                .fetch_add(piece.len() as u64, Ordering::Relaxed);
+            Ok::<_, WriteError>(())
+        };
+        // By then they have given up on it, so somebody who reads nothing frees the turn.
+        if timeout(ASK_LIMIT, sending).await.is_err() {
+            let _ = send.reset(STOPPED.into());
         }
     }
 }
@@ -785,11 +803,23 @@ struct Queue {
     /// Bytes a second.
     limit: Option<u64>,
     /// By place in the film, then by who asked first.
-    waiting: BTreeSet<(u64, u64)>,
+    waiting: BTreeMap<(u64, u64), EndpointId>,
     asked: u64,
-    sending: usize,
+    sending: HashMap<EndpointId, usize>,
     /// When everything let through so far will have gone out.
     clear: Option<Instant>,
+}
+
+impl Queue {
+    /// The first in line whose own share is not used up, while there is room for anyone.
+    fn next(&self) -> Option<(u64, u64)> {
+        let room = self.sending.values().sum::<usize>() < SENDS;
+        self.waiting
+            .iter()
+            .find(|(_, peer)| self.sending.get(*peer).is_none_or(|n| *n < SENDS_EACH))
+            .map(|(place, _)| *place)
+            .filter(|_| room)
+    }
 }
 
 impl Outbox {
@@ -813,13 +843,13 @@ impl Outbox {
         sending + spent(queue.waiting.len() * CHUNK as usize, limit)
     }
 
-    /// Waits until chunk `index` may go out.
-    async fn turn(&self, index: u64, len: usize) -> Turn<'_> {
+    /// Waits until chunk `index` may go out to `peer`.
+    async fn turn(&self, peer: EndpointId, index: u64, len: usize) -> Turn<'_> {
         let place = {
             let mut queue = lock(&self.state);
             queue.asked += 1;
             let place = (index, queue.asked);
-            queue.waiting.insert(place);
+            queue.waiting.insert(place, peer);
             place
         };
         let waiting = Waiting {
@@ -834,15 +864,16 @@ impl Outbox {
                 let mut queue = lock(&self.state);
                 let now = Instant::now();
                 let clear = queue.clear.filter(|clear| *clear > now);
-                let next = queue.waiting.first() == Some(&place) && queue.sending < SENDS;
+                let next = queue.next() == Some(place);
                 if next && clear.is_none() {
-                    queue.sending += 1;
+                    *queue.sending.entry(peer).or_default() += 1;
                     queue.clear = queue.limit.map(|limit| now + spent(len, limit));
                     let limit = queue.limit;
                     drop(queue);
                     drop(waiting);
                     return Turn {
                         outbox: self,
+                        peer,
                         starts: now,
                         limit,
                     };
@@ -857,6 +888,40 @@ impl Outbox {
                 None => moved.await,
             }
         }
+    }
+}
+
+fn count_down(counts: &mut HashMap<EndpointId, usize>, id: EndpointId) {
+    if let Some(count) = counts.get_mut(&id) {
+        *count -= 1;
+        if *count == 0 {
+            counts.remove(&id);
+        }
+    }
+}
+
+/// One ask being answered.
+struct Answering<'a> {
+    node: &'a Node,
+    peer: EndpointId,
+}
+
+impl<'a> Answering<'a> {
+    /// None while as many as one person may have are under way.
+    fn start(node: &'a Node, peer: EndpointId) -> Option<Self> {
+        let mut answering = lock(&node.answering);
+        let count = answering.entry(peer).or_default();
+        if *count >= ANSWERS_EACH {
+            return None;
+        }
+        *count += 1;
+        Some(Self { node, peer })
+    }
+}
+
+impl Drop for Answering<'_> {
+    fn drop(&mut self) {
+        count_down(&mut lock(&self.node.answering), self.peer);
     }
 }
 
@@ -880,6 +945,7 @@ impl Drop for Waiting<'_> {
 /// Permission to send one chunk.
 struct Turn<'a> {
     outbox: &'a Outbox,
+    peer: EndpointId,
     starts: Instant,
     limit: Option<u64>,
 }
@@ -894,7 +960,7 @@ impl Turn<'_> {
 
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
-        lock(&self.outbox.state).sending -= 1;
+        count_down(&mut lock(&self.outbox.state).sending, self.peer);
         self.outbox.moved.notify_waiters();
     }
 }
@@ -903,5 +969,47 @@ impl Drop for Turn<'_> {
 impl Node {
     pub fn poison(&self, index: u64, bytes: Bytes) {
         self.store.put(index, bytes);
+    }
+}
+
+#[cfg(test)]
+mod outbox_tests {
+    use super::*;
+    use futures::FutureExt;
+
+    fn person() -> EndpointId {
+        iroh::SecretKey::generate().public()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn someone_who_stops_reading_leaves_turns_for_the_others() {
+        let outbox = Outbox::default();
+        let (stuck, waiting) = (person(), person());
+        let mut held = Vec::new();
+        while let Some(turn) = outbox.turn(stuck, 0, 1).now_or_never() {
+            held.push(turn);
+        }
+        assert_eq!(held.len(), SENDS_EACH);
+        assert!(outbox.turn(waiting, 9, 1).now_or_never().is_some());
+        held.pop();
+        assert!(outbox.turn(stuck, 0, 1).now_or_never().is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn under_a_limit_the_earliest_chunk_goes_next() {
+        let outbox = Outbox::default();
+        outbox.set_limit(Some(1_000));
+        let started = Instant::now();
+        drop(outbox.turn(person(), 5, 1_000).await);
+        let order = Mutex::new(Vec::new());
+        let send = |index| {
+            let (outbox, order) = (&outbox, &order);
+            async move {
+                let _turn = outbox.turn(person(), index, 1_000).await;
+                lock(order).push((index, started.elapsed().as_secs()));
+            }
+        };
+        tokio::join!(send(8), send(6), send(7));
+        assert_eq!(*lock(&order), [(6, 1), (7, 2), (8, 3)]);
     }
 }

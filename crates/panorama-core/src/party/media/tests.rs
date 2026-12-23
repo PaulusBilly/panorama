@@ -449,6 +449,34 @@ async fn a_file_saved_over_while_shared_is_never_mixed_with_the_old_one() {
 }
 
 #[test]
+fn a_session_dropped_outside_the_runtime_still_stops_sharing() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let file = saved(&film(1));
+    let (out, _sends) = mpsc::unbounded_channel();
+    let shared = SharedFile::open(file.path()).unwrap();
+    let host = runtime
+        .block_on(HostMedia::start(shared, MediaNetwork::Loopback, out))
+        .unwrap();
+    let fetch = host.fetch();
+    drop(host);
+    let closed = runtime.block_on(async {
+        for _ in 0..200 {
+            let request = FetchRequest {
+                method: Method::GET,
+                headers: HeaderMap::new(),
+            };
+            let mut body = fetch.fetch(fetch.source(), request).await.unwrap().body;
+            if body.next().await.unwrap().is_err() {
+                return true;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        false
+    });
+    assert!(closed);
+}
+
+#[test]
 fn only_a_file_can_be_shared() {
     let folder = tempfile::tempdir().unwrap();
     assert_eq!(
@@ -556,6 +584,53 @@ fn someone_stopped_stays_stopped_and_a_newcomer_then_waits_for_the_host() {
     assert!(ids(&sends, 5).is_some(), "someone the host never stopped");
     book.allow(4, true);
     let sends = book.message(ConnId(4), &accept(generation, &route(4_002), false));
+    assert!(ids(&sends, 4).is_some());
+}
+
+#[test]
+fn stopping_someone_covers_every_connection_they_have_or_had() {
+    let generation = Generation::new().unwrap();
+    let mut book = Directory::new(generation, route(2_000));
+    for (conn, who) in [(1, "bo"), (2, "bo"), (3, "ann"), (4, "cy")] {
+        book.joined(ConnId(conn), conn, who.into());
+        let theirs = route(3_000 + conn as u16);
+        book.message(ConnId(conn), &accept(generation, &theirs, false));
+        assert!(book.streams(ConnId(conn), generation));
+    }
+    let sends = book.allow(1, false);
+    assert!(revoked(&sends, 1) && revoked(&sends, 2));
+    assert!(!book.streams(ConnId(1), generation) && !book.streams(ConnId(2), generation));
+    assert!(book.streams(ConnId(3), generation));
+
+    // Stopped a moment after dropping out.
+    book.left(ConnId(4));
+    book.allow(4, false);
+    book.joined(ConnId(5), 5, "cy".into());
+    let sends = book.message(ConnId(5), &accept(generation, &route(3_005), false));
+    assert!(revoked(&sends, 5));
+}
+
+#[test]
+fn nobody_streams_under_someone_elses_key_even_after_they_left() {
+    let generation = Generation::new().unwrap();
+    let mut book = Directory::new(generation, route(2_000));
+    book.joined(ConnId(1), 1, "ann".into());
+    book.joined(ConnId(2), 2, "bo".into());
+    let ann = route(3_000);
+    book.message(ConnId(1), &accept(generation, &ann, false));
+
+    // Back before the host noticed the old connection was dead.
+    book.joined(ConnId(3), 3, "ann".into());
+    let sends = book.message(ConnId(3), &accept(generation, &ann, false));
+    assert!(ids(&sends, 3).is_some());
+    assert!(!book.streams(ConnId(1), generation) && book.streams(ConnId(3), generation));
+
+    book.left(ConnId(1));
+    book.left(ConnId(3));
+    let sends = book.message(ConnId(2), &accept(generation, &ann, false));
+    assert!(revoked(&sends, 2));
+    book.joined(ConnId(4), 4, "ann".into());
+    let sends = book.message(ConnId(4), &accept(generation, &ann, false));
     assert!(ids(&sends, 4).is_some());
 }
 
