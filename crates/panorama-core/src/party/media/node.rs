@@ -34,9 +34,10 @@ use super::{
 use crate::media::{MediaError, lock};
 
 /// How long the player waits for one chunk before it hears there is none. It asks again.
-pub(super) const CHUNK_LIMIT: Duration = Duration::from_secs(20);
-/// How long one person gets to hand over one chunk.
-const ASK_LIMIT: Duration = Duration::from_secs(15);
+pub(super) const CHUNK_LIMIT: Duration = Duration::from_secs(35);
+/// How long one person gets to hand over one chunk. Four on their way share a home's upload, and
+/// one given up on was sent for nothing. Someone who is gone is noticed sooner, by the link.
+const ASK_LIMIT: Duration = Duration::from_secs(30);
 /// How long a helper looks for a chunk someone asked it for.
 const FILL_LIMIT: Duration = Duration::from_secs(10);
 /// How long an unanswered digest request waits before it is sent again.
@@ -732,6 +733,9 @@ impl Node {
 
     async fn send(&self, peer: EndpointId, send: &mut SendStream, index: u64, bytes: Bytes) {
         let turn = self.outbox.turn(peer, index, bytes.len()).await;
+        // The earliest in the film goes out whole before the next. Side by side on a slow upload
+        // they would all come too late.
+        let _ = send.set_priority(-i32::try_from(index).unwrap_or(i32::MAX));
         let sending = async {
             send.write_all(&[Answer::Chunk as u8]).await?;
             for (piece, at) in bytes.chunks(PIECE).zip((0..).step_by(PIECE)) {

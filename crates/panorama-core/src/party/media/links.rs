@@ -2,14 +2,15 @@
 use std::{
     collections::{HashMap, HashSet},
     net::{IpAddr, SocketAddr},
-    sync::{Mutex, Weak},
+    sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode,
-    endpoint::{Connection, PortmapperConfig, QuicTransportConfig, presets},
+    endpoint::{Connection, ControllerFactory, PortmapperConfig, QuicTransportConfig, presets},
 };
+use noq_proto::congestion::Bbr3Config;
 use tokio::{
     task::{AbortHandle, JoinSet},
     time::{Instant, timeout},
@@ -60,7 +61,17 @@ pub enum MediaNetwork {
 /// reach each other without it. Nobody is told its relay, it looks nobody up, and [`straight`]
 /// refuses a connection that would go through one.
 pub(super) async fn bind(network: MediaNetwork) -> Option<Endpoint> {
+    // The default takes every lost packet for a full line, and a long way loses some anyway.
+    bind_paced(network, Arc::new(Bbr3Config::default())).await
+}
+
+/// [`bind`], sending as fast as `pace` allows.
+pub(super) async fn bind_paced(
+    network: MediaNetwork,
+    pace: Arc<dyn ControllerFactory + Send + Sync>,
+) -> Option<Endpoint> {
     let transport = QuicTransportConfig::builder()
+        .congestion_controller_factory(pace)
         .max_concurrent_bidi_streams(STREAMS.into())
         .max_concurrent_uni_streams(0u32.into())
         .max_idle_timeout(IDLE.try_into().ok())
@@ -343,12 +354,12 @@ impl Dialling {
 }
 
 /// Starts answering `conn`, if the host named whoever is behind it and it goes straight there.
-fn open(node: &std::sync::Arc<Node>, conn: Connection, dialled: bool) {
+fn open(node: &Arc<Node>, conn: Connection, dialled: bool) {
     if !node.access.knows(conn.remote_id()) || !straight(&conn) {
         conn.close(REVOKED.into(), b"");
         return;
     }
-    let serving = tokio::spawn(serve(std::sync::Arc::downgrade(node), conn.clone()));
+    let serving = tokio::spawn(serve(Arc::downgrade(node), conn.clone()));
     node.links.keep(conn, dialled, serving.abort_handle());
     node.linked();
 }

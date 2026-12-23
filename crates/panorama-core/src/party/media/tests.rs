@@ -9,7 +9,10 @@ use std::{
 use bytes::Bytes;
 use futures::StreamExt;
 use http::{HeaderMap, Method, header};
-use iroh::{EndpointId, SecretKey};
+use iroh::{
+    EndpointId, SecretKey,
+    endpoint::{Controller, ControllerFactory, ControllerMetrics},
+};
 use tokio::{
     sync::mpsc::{self, UnboundedReceiver},
     time::{Instant, sleep, timeout},
@@ -18,6 +21,7 @@ use tokio::{
 use super::{
     access::{Access, LEASE},
     directory::Directory,
+    links::{self, Links},
     wire::{MAX_ADDRS, usable},
     *,
 };
@@ -73,14 +77,17 @@ struct Party {
 
 impl Party {
     async fn new(chunks: u64) -> Self {
+        let endpoint = links::bind(MediaNetwork::Loopback).await.unwrap();
+        Self::on(Links::new(endpoint, MediaNetwork::Loopback), chunks)
+    }
+
+    fn on(links: Links, chunks: u64) -> Self {
         let film = film(chunks);
         let file = saved(&film);
         let shared = SharedFile::open(file.path()).unwrap();
         let (out, mut sends): (_, UnboundedReceiver<(ConnId, MediaDown)>) =
             mpsc::unbounded_channel();
-        let host = HostMedia::start(shared, MediaNetwork::Loopback, Permissions::default(), out)
-            .await
-            .unwrap();
+        let host = HostMedia::on(links, shared, Permissions::default(), out).unwrap();
         let inboxes: Arc<Mutex<BTreeMap<u32, Arc<GuestMedia>>>> = Arc::default();
         let cut: Arc<Mutex<BTreeMap<u32, Arc<Mutex<bool>>>>> = Arc::default();
         tokio::spawn({
@@ -183,6 +190,55 @@ impl Party {
     }
 }
 
+/// A host's upload of so many bytes a second.
+#[derive(Clone, Debug)]
+struct Upload(u64);
+
+impl ControllerFactory for Upload {
+    fn build(self: Arc<Self>, _: std::time::Instant, _: u16) -> Box<dyn Controller> {
+        self.clone_box()
+    }
+}
+
+impl Controller for Upload {
+    fn on_congestion_event(
+        &mut self,
+        _: std::time::Instant,
+        _: std::time::Instant,
+        _: bool,
+        _: bool,
+        _: u64,
+        _: u64,
+    ) {
+    }
+
+    fn on_mtu_update(&mut self, _: u16) {}
+
+    fn window(&self) -> u64 {
+        1 << 20
+    }
+
+    fn metrics(&self) -> ControllerMetrics {
+        let mut metrics = ControllerMetrics::default();
+        metrics.congestion_window = self.window();
+        metrics.pacing_rate = Some(self.0);
+        metrics.send_quantum = Some(16 * 1024);
+        metrics
+    }
+
+    fn clone_box(&self) -> Box<dyn Controller> {
+        Box::new(self.clone())
+    }
+
+    fn initial_window(&self) -> u64 {
+        self.window()
+    }
+
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self
+    }
+}
+
 const HELPS: Uploads = Uploads {
     helps: true,
     limit: None,
@@ -232,6 +288,35 @@ async fn everyone_gets_the_exact_file_and_the_host_sends_it_about_once() {
     for guest in party.guests.values() {
         assert_eq!(guest.media.transfers().rejected, 0);
     }
+}
+
+/// Sharing the upload, chunks loaded ahead would hold up the one the player is about to need.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn on_a_slow_upload_the_earliest_chunk_does_not_wait_for_the_others() {
+    let upload = Arc::new(Upload(2 * CHUNK));
+    let endpoint = links::bind_paced(MediaNetwork::Loopback, upload)
+        .await
+        .unwrap();
+    let mut party = Party::on(Links::new(endpoint, MediaNetwork::Loopback), 4);
+    let guest = party.join(1, WATCHES).await;
+    timeout(SOON, async {
+        while guest.node_links() == 0 {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the party links up");
+    let asked = Instant::now();
+    let arrivals = futures::future::join_all((0..4).map(|index| {
+        let guest = guest.clone();
+        async move {
+            guest.chunk(index).await.unwrap();
+            asked.elapsed()
+        }
+    }))
+    .await;
+    assert!(arrivals.is_sorted(), "{arrivals:?}");
+    assert!(arrivals[0] < arrivals[3] / 2, "{arrivals:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

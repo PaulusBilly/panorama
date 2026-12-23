@@ -76,9 +76,17 @@ impl HostMedia {
         permissions: Permissions,
         out: UnboundedSender<(ConnId, MediaDown)>,
     ) -> Result<Self, MediaSetupError> {
-        let generation = Generation::new().ok_or(MediaSetupError)?;
         let endpoint = links::bind(network).await.ok_or(MediaSetupError)?;
-        let links = Links::new(endpoint, network);
+        Self::on(Links::new(endpoint, network), file, permissions, out)
+    }
+
+    pub(super) fn on(
+        links: Links,
+        file: SharedFile,
+        permissions: Permissions,
+        out: UnboundedSender<(ConnId, MediaDown)>,
+    ) -> Result<Self, MediaSetupError> {
+        let generation = Generation::new().ok_or(MediaSetupError)?;
         let directory = Mutex::new(Directory::new(generation, links.route(), permissions));
         let size = file.size();
         let node = Node::start(generation, size, Origin::File(file), Access::host(), links);

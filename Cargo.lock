@@ -6643,6 +6643,7 @@ dependencies = [
  "iroh",
  "iroh-tickets",
  "librqbit",
+ "noq-proto",
  "panorama-resize",
  "proptest",
  "rcgen",
