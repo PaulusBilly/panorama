@@ -80,6 +80,7 @@ pub fn aside_note(aside: Aside) -> &'static str {
     match aside {
         Aside::Background => "Panorama is in the background",
         Aside::Choosing => "Choosing their own copy",
+        Aside::NoWait => "Asked not to be waited for",
     }
 }
 

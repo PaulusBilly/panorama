@@ -145,7 +145,15 @@ impl Player {
                 center.child(self.buffering_pill(label, caption, theme, reduced))
             }
             Status::Ready => match self.party_waiting(cx) {
-                Some(waiting) => center.child(self.buffering_pill(waiting, None, theme, reduced)),
+                Some(waiting) => center.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(space::LG)
+                        .child(self.buffering_pill(waiting, None, theme, reduced))
+                        .children(self.play_on_button(keyboard, cx)),
+                ),
                 None => div(),
             },
             Status::NoPeers => center.bg(theme.player_canvas.opacity(0.75)).child(

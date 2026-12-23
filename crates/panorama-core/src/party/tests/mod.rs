@@ -12,6 +12,7 @@ mod release;
 mod sequences;
 mod share;
 mod sound;
+mod starts;
 
 const SECRET: &str = "0123456789abcdef0123456789abcdef";
 

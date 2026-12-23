@@ -116,6 +116,10 @@ pub(super) enum Input {
     /// Host: leave the lobby, so the party plays once everyone is ready.
     Start,
     StartAnyway,
+    /// Host: stop waiting for the friends holding the party now.
+    PlayOn,
+    /// Member: whether the party goes on without this person for the rest of the film.
+    NoWait(bool),
     /// Host: the film closed; everyone waits in the lobby for the next one.
     Stop,
     /// Host: let in someone who knocked with the room code.
@@ -411,6 +415,8 @@ struct Host {
     origin: Instant,
     /// The host's own player: state, position, and when it said so.
     local: Option<(MemberState, f64, i64)>,
+    /// A start stamped ahead, until the host's own player makes it.
+    start: Option<PlaybackState>,
 }
 
 impl Host {
@@ -464,6 +470,7 @@ impl Host {
             closing: Vec::new(),
             origin: Instant::now(),
             local: None,
+            start: None,
         };
         host.new_code();
         host.events.view(&host.view);
@@ -519,6 +526,11 @@ impl Host {
                     }
                 },
                 Some((epoch, issued)) = issues.recv() => host.issued(epoch, issued),
+                () = wake(host.origin, host.start.map(|start| start.anchor_host_ms)) => {
+                    if let Some(start) = host.start.take() {
+                        host.apply(host.now(), start);
+                    }
+                }
                 _ = tick.tick() => {
                     host.handle(HostInput::Tick);
                     host.refresh_rows();
@@ -581,6 +593,10 @@ impl Host {
             }
             Input::Health(health) => self.handle(HostInput::LocalHealth(health)),
             Input::StartAnyway => self.handle(HostInput::StartAnyway),
+            Input::PlayOn => {
+                trace(|| "host plays on".into());
+                self.handle(HostInput::PlayOn);
+            }
             Input::Start => {
                 trace(|| "host start".into());
                 self.handle(HostInput::Start);
@@ -627,6 +643,7 @@ impl Host {
             | Input::Offset(_)
             | Input::Listen { .. }
             | Input::Detour
+            | Input::NoWait(_)
             | Input::Addons(_)
             | Input::Background(_)
             | Input::Problem(_)
@@ -675,7 +692,8 @@ impl Host {
         }
         self.view.gate = Some(self.session.gate());
         self.view.wants_sound = self.session.wants_sound();
-        self.view.resumes = self.session.resumes_by_itself();
+        self.view.resumes = self.session.resumes_by_itself(now);
+        self.view.can_play_on = self.session.can_play_on(now);
         for conn in stalled_peers {
             if self.peers.contains_key(&conn) {
                 self.drop_peer(conn);
@@ -720,8 +738,11 @@ impl Host {
         }
     }
 
-    /// Moves the host's own player onto the party's timeline, seeking only when it is off.
-    fn apply(&self, now: i64, playback: PlaybackState) {
+    /// Moves the host's own player onto the party's timeline, seeking only when it is off. It
+    /// waits paused for a start stamped ahead, as every friend does.
+    fn apply(&mut self, now: i64, playback: PlaybackState) {
+        let early = playback.starts_after(now);
+        self.start = early.then_some(playback);
         let expected = playback.expected_at(now);
         let here = self.local.map(|(state, position, at)| {
             if state == MemberState::Playing {
@@ -733,7 +754,8 @@ impl Host {
         if here.is_none_or(|here| (here - expected).abs() > HOST_SLACK) {
             self.events.player(Command::Seek(expected));
         }
-        self.events.player(Command::SetPaused(!playback.playing));
+        self.events
+            .player(Command::SetPaused(!playback.playing || early));
     }
 
     fn roster(&mut self, members: Vec<MemberView>) {
@@ -981,6 +1003,9 @@ async fn run_member(
                     member.end(EndReason::Lost);
                 }
             },
+            () = wake(member.origin, member.session.wake_at(member.now())) => {
+                member.handle(MemberInput::Tick);
+            }
             _ = tick.tick() => {
                 member.handle(MemberInput::Tick);
                 let kind = path.get().map(|status| status.kind);
@@ -1062,6 +1087,10 @@ impl Member {
             Input::Heard(batch) => self.handle(MemberInput::Heard(batch)),
             Input::Health(health) => self.handle(MemberInput::Health(health)),
             Input::Detour => self.handle(MemberInput::Detour),
+            Input::NoWait(on) => {
+                trace(|| format!("member asks for no wait={on}"));
+                self.handle(MemberInput::NoWait(on));
+            }
             Input::Addons(addons) => self.handle(MemberInput::Addons(addons.0)),
             Input::Background(background) => self.handle(MemberInput::Background(background)),
             Input::Problem(problem) => {
@@ -1079,6 +1108,7 @@ impl Member {
             | Input::Tracks(_)
             | Input::Start
             | Input::StartAnyway
+            | Input::PlayOn
             | Input::Stop
             | Input::Admit(_)
             | Input::TurnAway(_)
@@ -1086,8 +1116,12 @@ impl Member {
         }
     }
 
+    fn now(&self) -> i64 {
+        self.origin.elapsed().as_millis() as i64
+    }
+
     fn handle(&mut self, input: MemberInput) {
-        let now = self.origin.elapsed().as_millis() as i64;
+        let now = self.now();
         for output in self.session.handle(now, input) {
             match output {
                 MemberOutput::Send(up) => {
@@ -1173,6 +1207,8 @@ impl Member {
                 }
             }
         }
+        self.view.resumes = self.session.resumes_by_itself();
+        self.view.no_wait = self.session.no_wait();
     }
 
     /// The first ending sticks: the host's goodbye, then the stream closing, is a goodbye.
@@ -1181,5 +1217,16 @@ impl Member {
             self.done = true;
             self.view.link = Link::Ended(reason);
         }
+    }
+}
+
+/// Resolves `at` milliseconds after `origin`, or never without one.
+async fn wake(origin: Instant, at: Option<i64>) {
+    match at {
+        Some(at) => {
+            let after = Duration::from_millis(u64::try_from(at).unwrap_or(0));
+            tokio::time::sleep_until((origin + after).into()).await;
+        }
+        None => std::future::pending().await,
     }
 }

@@ -783,3 +783,87 @@ fn a_wait_for_this_player_leaves_its_refill_alone() {
     let out = member.handle(8_000, state(3, true, 104.0, 8_000));
     assert_eq!(player_commands(&out), [MemberOutput::SetPaused(false)]);
 }
+
+#[test]
+fn a_start_stamped_ahead_waits_paused_until_it_comes() {
+    let mut member = joined();
+    member.handle(100, state(1, false, 100.0, 90));
+    member.handle(200, player(MemberState::Paused, 100.0));
+    let out = member.handle(1_000, state(2, true, 100.0, 1_350));
+    assert_eq!(player_commands(&out), vec![MemberOutput::SetPaused(true)]);
+    assert_eq!(member.wake_at(1_000), Some(1_350));
+    assert!(member.resumes_by_itself());
+    assert!(player_commands(&member.handle(1_349, MemberInput::Tick)).is_empty());
+    let out = member.handle(1_350, MemberInput::Tick);
+    assert_eq!(player_commands(&out), vec![MemberOutput::SetPaused(false)]);
+    assert_eq!(member.wake_at(1_350), None);
+    assert!(player_commands(&member.handle(1_351, MemberInput::Tick)).is_empty());
+}
+
+#[test]
+fn a_player_that_stopped_past_the_spot_starts_that_much_later() {
+    let mut member = joined();
+    member.handle(100, state(1, false, 100.0, 90));
+    member.handle(200, player(MemberState::Paused, 100.12));
+    member.handle(1_000, state(2, true, 100.0, 1_350));
+    assert_eq!(member.wake_at(1_000), Some(1_470));
+}
+
+#[test]
+fn a_start_heard_late_begins_at_once() {
+    let mut member = joined();
+    member.handle(100, state(1, false, 100.0, 90));
+    member.handle(200, player(MemberState::Paused, 100.0));
+    let out = member.handle(1_500, state(2, true, 100.0, 1_350));
+    assert_eq!(player_commands(&out), vec![MemberOutput::SetPaused(false)]);
+    assert_eq!(member.wake_at(1_500), None);
+}
+
+#[test]
+fn a_newer_pause_or_seek_cancels_a_start_still_to_come() {
+    for newer in [
+        state(3, false, 100.0, 1_200),
+        state(3, false, 500.0, 1_200),
+        MemberInput::Down(Down::Stop { revision: 3 }),
+    ] {
+        let mut member = joined();
+        member.handle(100, state(1, false, 100.0, 90));
+        member.handle(200, player(MemberState::Paused, 100.0));
+        member.handle(1_000, state(2, true, 100.0, 1_350));
+        member.handle(1_200, newer);
+        assert_eq!(member.wake_at(1_200), None);
+        let out = member.handle(1_350, MemberInput::Tick);
+        assert!(!out.contains(&MemberOutput::SetPaused(false)));
+    }
+}
+
+fn aside(out: &[MemberOutput]) -> Option<Option<Aside>> {
+    reports(out).last().map(|up| match up {
+        Up::Report { aside, .. } => *aside,
+        _ => unreachable!(),
+    })
+}
+
+#[test]
+fn not_waiting_for_me_lasts_for_the_film_and_no_longer() {
+    let mut member = joined();
+    member.handle(100, load(1, "First"));
+    member.handle(100, MemberInput::Reopened);
+    member.handle(150, state(1, true, 100.0, 0));
+    member.handle(200, MemberInput::NoWait(true));
+    let out = member.handle(300, player(MemberState::Buffering, 100.0));
+    assert_eq!(aside(&out), Some(Some(Aside::NoWait)));
+    // The host picks another source of the same film.
+    let mut same = load(2, "First");
+    if let MemberInput::Down(Down::Load { media, .. }) = &mut same {
+        media.release.label = "another copy".into();
+    }
+    member.handle(400, same);
+    assert!(member.no_wait());
+    let mut next = load(3, "Second");
+    if let MemberInput::Down(Down::Load { media, .. }) = &mut next {
+        media.film_id = "tt0068646".into();
+    }
+    member.handle(500, next);
+    assert!(!member.no_wait());
+}

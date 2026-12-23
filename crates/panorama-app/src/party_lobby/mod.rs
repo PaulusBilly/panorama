@@ -750,6 +750,8 @@ pub fn preview(host: bool) -> PartyView {
         sound_epoch: 0,
         wants_sound: false,
         resumes: false,
+        can_play_on: false,
+        no_wait: false,
         code: None,
         knocks: Vec::new(),
     });

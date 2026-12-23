@@ -439,6 +439,9 @@ impl Player {
                     .text_color(theme.ink.opacity(0.88))
                     .child(summary),
             );
+        let play_on = self
+            .play_on_button(keyboard, cx)
+            .map(|button| actions().flex_none().pb(space::SM).child(button));
         let section = |title| {
             group(title, theme).when(compact, |g| g.mt(space::XS).pt(space::SM).pb(space::XXS))
         };
@@ -535,6 +538,29 @@ impl Player {
                         "Only the host can play, pause and seek."
                     }
                     .into(),
+                ))
+                .child(section("If you stall"))
+                .child(self.checkbox(
+                    "party-no-wait",
+                    slot::PARTY_NO_WAIT,
+                    "Don’t wait for me",
+                    view.no_wait,
+                    false,
+                    theme,
+                    keyboard,
+                    window,
+                    {
+                        let on = !view.no_wait;
+                        move |player, cx| {
+                            player
+                                .state
+                                .update(cx, |state, cx| state.set_party_no_wait(on, cx))
+                        }
+                    },
+                    cx,
+                ))
+                .child(helper(
+                    "The party plays on and you catch up. Lasts until the next film.".into(),
                 ));
         }
         if let Role::Host { settings, .. } = &view.role {
@@ -569,6 +595,31 @@ impl Player {
                 ))
                 .child(helper(
                     "Pause for up to 30 seconds while others catch up.".into(),
+                ))
+                .child(self.checkbox(
+                    "party-through-one",
+                    slot::PARTY_THROUGH_ONE,
+                    "Keep playing if one person stalls",
+                    settings.play_through_one,
+                    !settings.wait_for_everyone,
+                    theme,
+                    keyboard,
+                    window,
+                    move |player, cx| {
+                        player.set_party_settings(
+                            HostSettings {
+                                play_through_one: !settings.play_through_one,
+                                ..settings
+                            },
+                            cx,
+                        )
+                    },
+                    cx,
+                ))
+                .child(helper(
+                    "With four or more watching. The party still pauses if two people stall, or \
+                     you do."
+                        .into(),
                 ))
                 .child(self.checkbox(
                     "party-control",
@@ -649,6 +700,7 @@ impl Player {
             .flex_col()
             .min_h_0()
             .child(header)
+            .children(play_on)
             .child(people)
             .child(
                 row.flex_none()
@@ -672,6 +724,8 @@ impl Player {
             Some(4)
         } else if at(slot::PARTY_FOLLOW_AUDIO) {
             Some(5)
+        } else if at(slot::PARTY_NO_WAIT) {
+            Some(8)
         } else {
             None
         }
@@ -686,12 +740,14 @@ impl Player {
             Some(1)
         } else if at(slot::PARTY_WAIT) {
             Some(switches + 1)
-        } else if at(slot::PARTY_CONTROL) {
+        } else if at(slot::PARTY_THROUGH_ONE) {
             Some(switches + 3)
+        } else if at(slot::PARTY_CONTROL) {
+            Some(switches + 5)
         } else if at(slot::PARTY_SOUND) {
-            Some(switches + 4)
-        } else if at(slot::PARTY_FIGURES) {
             Some(switches + 6)
+        } else if at(slot::PARTY_FIGURES) {
+            Some(switches + 8)
         } else {
             None
         }
@@ -903,6 +959,24 @@ impl Player {
             return None;
         }
         waiting_text(&self.state.read(cx).party.as_ref()?.view, self.model.paused)
+    }
+
+    /// Host: lets the party go on without the friends it waits for.
+    pub(super) fn play_on_button(
+        &self,
+        keyboard: bool,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<Button> {
+        let party = self.state.read(cx).party.as_ref()?;
+        (party.view.is_host() && party.view.can_play_on).then(|| {
+            self.party_button(
+                Button::glass("party-play-on", "Play without them"),
+                slot::PARTY_PLAY_ON,
+                keyboard,
+                |player, _, cx| player.state.update(cx, |state, cx| state.party_play_on(cx)),
+                cx,
+            )
+        })
     }
 
     /// Someone who used the room code, and the host's answer.
@@ -1381,6 +1455,8 @@ pub(super) fn preview(kind: &str) -> PartyView {
         sound_epoch: 0,
         wants_sound: false,
         resumes: false,
+        can_play_on: host,
+        no_wait: false,
         code: None,
         knocks: Vec::new(),
     });

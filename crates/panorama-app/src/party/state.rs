@@ -73,6 +73,9 @@ pub struct Party {
     rejoins: u8,
     /// Member: what played when the connection dropped, until the host names it again.
     resume_on_rejoin: Option<PartyMedia>,
+    /// Member: the film and video this person asked not to be waited for, when the connection
+    /// dropped, until the host names what plays again.
+    no_wait_on_rejoin: Option<(String, String)>,
     /// Member: the host's own link to what plays, as far as the host shared it.
     pub(crate) host_source: HostSource,
     /// Host: its link to what plays, and whether the file link to lend for it was asked for.
@@ -217,6 +220,7 @@ impl Party {
             reported: Default::default(),
             rejoins: 0,
             resume_on_rejoin: None,
+            no_wait_on_rejoin: None,
             host_source: HostSource::default(),
             lend_source: None,
             _rejoin: None,
@@ -544,6 +548,15 @@ impl Party {
         }
     }
 
+    /// Member: what this person asked not to be waited for, asked now or before a drop.
+    fn no_wait_film(&self) -> Option<(String, String)> {
+        let asked = || {
+            let media = self.hosts_media().filter(|_| self.view.no_wait)?;
+            Some((media.film_id.clone(), media.video_id.clone()))
+        };
+        self.no_wait_on_rejoin.clone().or_else(asked)
+    }
+
     fn take_resume(&mut self, media: &PartyMedia) -> bool {
         self.resume_on_rejoin.take().as_ref() == Some(media)
             && matches!(
@@ -723,12 +736,13 @@ impl AppState {
         // Joining the same party again keeps the copy and offset agreed for it, and whether
         // its sound is matched.
         // The film already open here plays on if the host still plays it.
-        let (copy, opening_copy, matching, resume, reported, came_by) = self
+        let (copy, opening_copy, matching, resume, reported, came_by, no_wait) = self
             .party
             .as_mut()
             .filter(|party| !party.view.is_host() && party.same_invite(raw))
             .map(|party| {
                 let resume = party.hosts_media().cloned();
+                let no_wait = party.no_wait_film();
                 (
                     party.copy.take(),
                     party.opening_copy,
@@ -737,6 +751,7 @@ impl AppState {
                     party.reported.get(),
                     // Rejoining by the full invite still knows the room code it came by.
                     party.came_by.take(),
+                    no_wait,
                 )
             })
             .unwrap_or_default();
@@ -757,6 +772,7 @@ impl AppState {
             party.opening_copy = opening_copy;
             party.matching = matching;
             party.resume_on_rejoin = resume;
+            party.no_wait_on_rejoin = no_wait;
             party.reported.set(reported);
             if matching {
                 party.restart_matching();
@@ -839,6 +855,19 @@ impl AppState {
     /// Host: turn a knock away.
     pub fn party_turn_away(&mut self, conn: ConnId, cx: &mut Context<Self>) {
         self.host_input(Input::TurnAway(conn), cx);
+    }
+
+    /// Host: plays on without the friends the party waits for now.
+    pub fn party_play_on(&mut self, cx: &mut Context<Self>) {
+        self.host_input(Input::PlayOn, cx);
+    }
+
+    /// Member: whether the party goes on without this person for the rest of the film.
+    pub fn set_party_no_wait(&mut self, on: bool, cx: &mut Context<Self>) {
+        if let Some(party) = self.party.as_ref().filter(|party| !party.view.is_host()) {
+            party.send(Input::NoWait(on));
+            cx.notify();
+        }
     }
 
     /// Host: retire the room code and get a new one. Everyone already in stays.
@@ -1309,6 +1338,11 @@ impl AppState {
                 self.drop_party_play();
             }
             Event::Load(media) => {
+                if party.no_wait_on_rejoin.take()
+                    == Some((media.film_id.clone(), media.video_id.clone()))
+                {
+                    party.send(Input::NoWait(true));
+                }
                 if party.take_resume(&media)
                     && self.player.is_some()
                     && self.playback.as_ref().is_some_and(|playing| {
@@ -2020,6 +2054,21 @@ mod tests {
         party.resume_on_rejoin = party.media.take();
         assert!(party.may_play(&mine));
         assert!(!party.may_play(&copy_of("Film 480p")));
+    }
+
+    #[test]
+    fn asking_not_to_be_waited_for_outlasts_a_dropped_connection() {
+        let (mut party, _received) = guest();
+        assert_eq!(party.no_wait_film(), None);
+        party.view.no_wait = true;
+        let film = party.media.as_ref().map(|media| media.film_id.clone());
+        party.resume_on_rejoin = party.media.take();
+        let asked = party.no_wait_film();
+        assert_eq!(asked.as_ref().map(|(film, _)| film.clone()), film);
+        // The next try may drop too, before the host says what plays.
+        let (mut again, _received) = guest();
+        again.no_wait_on_rejoin = asked.clone();
+        assert_eq!(again.no_wait_film(), asked);
     }
 
     #[test]
