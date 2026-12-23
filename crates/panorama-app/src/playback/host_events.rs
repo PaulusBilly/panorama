@@ -116,6 +116,10 @@ impl Runner {
             .as_mut()
             .map(|active| active.events())
             .unwrap_or_default();
+        let timings = self.active.as_mut().map(|active| active.timings());
+        for (id, timing) in timings.unwrap_or_default() {
+            self.emit(HostEvent::Timing(id, timing));
+        }
         for event in events {
             if let PlayerEvent::FrameRate(rate) = &event {
                 self.frame_rate = *rate;

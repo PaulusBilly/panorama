@@ -145,7 +145,7 @@ fn subtitles_are_added_only_from_web_urls_and_not_selected() {
         .add_subtitle("https://subs.invalid/a.srt", "OpenSubtitles", "eng")
         .unwrap();
     // Its own request, so a failed download is the subtitle's, not playback's.
-    let Request::Subtitle(args) = incoming.recv().unwrap() else {
+    let Request::Subtitle { args, .. } = incoming.recv().unwrap() else {
         panic!("expected a subtitle request");
     };
     assert_eq!(
@@ -264,4 +264,24 @@ fn previous_file_events_do_not_cancel_or_replay_the_replacement() {
     open.entry = Some(3);
     open.loaded(Some(3));
     assert!(!open.retry(3, failed, now));
+}
+
+#[test]
+fn a_subtitle_from_memory_can_only_name_its_own_bytes() {
+    let (player, incoming, completed) = fake();
+    for refused in [Vec::new(), vec![b'1'; MAX_SUBTITLE_TEXT + 1]] {
+        assert_eq!(
+            player.add_subtitle_text(&refused, "Addon", "eng"),
+            Err(MpvError::InvalidArgument)
+        );
+    }
+    let first = player.add_subtitle_text(b"/a\xff", "Addon", "eng").unwrap();
+    let second = player.add_subtitle_text(b"/b", "Addon", "eng").unwrap();
+    assert_ne!(first, second);
+    let Request::Subtitle { source, args } = incoming.recv().unwrap() else {
+        panic!("expected a subtitle request");
+    };
+    assert_eq!(source, first);
+    assert_eq!(args[1], "hex://2f61ff");
+    completed.send(Ok(())).unwrap();
 }

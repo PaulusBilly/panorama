@@ -10,7 +10,7 @@ Panorama is not affiliated with Stremio. It does not host or provide any content
 - **Search.** Films across your search-capable addons.
 - **Sign in with Stremio.** Your password goes to Stremio only and is never stored.
 - **Watch.** Film and show details, seasons and episodes, and playable sources from every installed stream addon. Sources play directly in Panorama, so no Stremio Service is needed.
-- **Audio and subtitles.** Pick audio tracks, choose embedded or addon subtitles, and adjust how subtitles look.
+- **Audio and subtitles.** Pick audio tracks, choose embedded or addon subtitles, and adjust how subtitles look. An addon's subtitle that runs early or late can be matched to the film's own.
 - **Resume.** Progress syncs through your Stremio account.
 - **Addons.** List, install by URL, configure, reorder, and remove addons, and choose the metadata source.
 - **Discord activity (optional).** Shows what you're watching. Off by default.

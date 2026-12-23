@@ -91,6 +91,11 @@ player-seek-hover|--player-state ready --hover-seek --screenshot $PLAY
 player-panel-audio|--player-state ready --open-panel audio --screenshot $PLAY
 player-panel-sources|--player-state ready --open-panel sources --screenshot $PLAY
 player-panel-subtitles|--player-state ready --open-panel subtitles --screenshot $PLAY
+player-panel-timing|--player-state timing --open-panel subtitles --open-control tracks --screenshot $PLAY
+player-panel-timing-checking|--player-state timing-checking --open-panel subtitles --open-control tracks --screenshot $PLAY
+player-panel-timing-fixed|--player-state timing-fixed --open-panel subtitles --open-control tracks --screenshot $PLAY
+player-panel-timing-unread|--player-state timing-unread --open-panel subtitles --open-control tracks --screenshot $PLAY
+player-panel-timing-unsure|--player-state timing-unsure --open-panel subtitles --open-control tracks --screenshot $PLAY
 player-panel-settings|--player-state ready --open-panel settings --screenshot $PLAY
 player-panel-party|--player-state ready --open-panel party --screenshot $PLAY
 player-party-host|--player-state ready --party-preview host --screenshot $PLAY

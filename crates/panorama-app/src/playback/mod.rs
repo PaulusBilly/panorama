@@ -23,6 +23,7 @@ pub mod source;
 pub mod source_prefs;
 pub mod subtitle_prefs;
 pub mod subtitle_render;
+pub mod subtitle_timing;
 pub mod surface;
 pub mod torrent_ui;
 pub mod traits;

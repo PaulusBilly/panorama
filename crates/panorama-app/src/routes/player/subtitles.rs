@@ -1,5 +1,9 @@
 //! Language and track choices of the Subtitles panel (`PlayerSubtitlesPopover.tsx`).
-use crate::playback::{model::Track, subtitle_prefs::SubtitlePreferences};
+use crate::playback::{
+    model::Track,
+    subtitle_prefs::SubtitlePreferences,
+    subtitle_timing::{Timing, Why},
+};
 use panorama_core::addons::SubtitleSource;
 use std::collections::HashMap;
 
@@ -208,6 +212,84 @@ impl View {
             });
         }
         self
+    }
+}
+
+/// What the button about a track's timing does.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TimingAction {
+    Match,
+    Undo,
+}
+
+/// The line about the timing of the addon's track that shows, and its button. `None` when the
+/// film has no text subtitles of its own to go by, or the track isn't text.
+pub fn timing_line(
+    tracks: &[Track],
+    timing: Option<Timing>,
+) -> Option<(&'static str, Option<(&'static str, TimingAction)>)> {
+    let codec = |track: &Track| {
+        let codec = track.codec.as_deref().unwrap_or("").to_ascii_lowercase();
+        (
+            matches!(codec.as_str(), "subrip" | "srt" | "webvtt"),
+            matches!(codec.as_str(), "ass" | "ssa" | "mov_text" | "text"),
+        )
+    };
+    let shown = State::selected(tracks)?;
+    let reference = tracks.iter().any(|track| {
+        let (plain, styled) = codec(track);
+        !track.external && (plain || styled)
+    });
+    if !shown.external || !codec(shown).0 || !reference {
+        return None;
+    }
+    let again = Some(("Try again", TimingAction::Match));
+    Some(match timing {
+        None => (
+            "Lines too early or too late?",
+            Some(("Fix timing", TimingAction::Match)),
+        ),
+        Some(Timing::Checking) => (
+            "Comparing with the film\u{2026}",
+            Some(("Cancel", TimingAction::Undo)),
+        ),
+        Some(Timing::Fixed) => (
+            "Timing matched to the film.",
+            Some(("Undo", TimingAction::Undo)),
+        ),
+        Some(Timing::Right) => ("This track already matches the film.", None),
+        Some(Timing::Unfixed(Why::Unread)) => ("Couldn\u{2019}t compare just now.", again),
+        Some(Timing::Unfixed(Why::Load)) => ("This track couldn\u{2019}t be loaded.", again),
+        Some(Timing::Unfixed(Why::NoReference)) => {
+            ("This film can\u{2019}t be compared with.", None)
+        }
+        Some(Timing::Unfixed(Why::Format)) => {
+            ("This track\u{2019}s timing can\u{2019}t be changed.", None)
+        }
+        Some(Timing::Unfixed(Why::Unsure)) => ("No clear match. Try another track.", None),
+    })
+}
+
+/// The delay the viewer had set to make up for a track's timing. It would count twice once the
+/// track is corrected, so it steps aside until that is undone.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DelayAside(Option<(i64, f64)>);
+
+impl DelayAside {
+    /// The delay to use now that track `id`, which `shows` or not, has this `timing`.
+    pub fn follow(&mut self, id: i64, shows: bool, timing: Option<Timing>, delay: f64) -> f64 {
+        match timing {
+            Some(Timing::Fixed) if shows && delay != 0.0 => {
+                self.0 = Some((id, delay));
+                0.0
+            }
+            None => match self.0.take_if(|(of, _)| *of == id) {
+                // One set since then is the viewer's latest word.
+                Some((_, aside)) if delay == 0.0 => aside,
+                _ => delay,
+            },
+            Some(_) => delay,
+        }
     }
 }
 

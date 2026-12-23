@@ -1,5 +1,6 @@
 use super::runtime::RuntimeProblem;
 pub use super::selection::SourceRef;
+use super::subtitle_timing::Timing;
 pub use super::torrent_ui::TorrentHealth;
 use panorama_mpv::{EndReason, MpvError, PlayerEvent, SoundProblem, TrackKind};
 
@@ -154,6 +155,8 @@ pub struct PlaybackModel {
     pub rebuffers: u32,
     pub audio: Vec<Track>,
     pub subtitles: Vec<Track>,
+    /// How the timing of a subtitle track fares, by its id, once the viewer asked.
+    pub timings: std::collections::HashMap<i64, Timing>,
     /// The file's chapters, in order.
     pub chapters: Vec<panorama_mpv::Chapter>,
     /// The cue now showing, sanitized (`sub-text`).
@@ -217,6 +220,8 @@ pub enum HostEvent {
     Torrent(TorrentHealth),
     /// What the file that plays is, for subtitles made for it; once per source.
     File(panorama_core::addons::VideoFile),
+    /// How the timing of a subtitle track fares; `None` for as it came.
+    Timing(i64, Option<Timing>),
 }
 
 impl std::fmt::Debug for HostEvent {
@@ -240,6 +245,7 @@ impl std::fmt::Debug for HostEvent {
             Self::Link(_) => f.write_str("Link"),
             Self::Torrent(health) => f.debug_tuple("Torrent").field(health).finish(),
             Self::File(_) => f.write_str("File"),
+            Self::Timing(id, timing) => f.debug_tuple("Timing").field(id).field(timing).finish(),
         }
     }
 }
@@ -300,6 +306,7 @@ impl PlaybackModel {
             rebuffers: 0,
             audio: vec![],
             subtitles: vec![],
+            timings: Default::default(),
             chapters: vec![],
             cue: None,
             deaf: None,
@@ -355,6 +362,7 @@ impl PlaybackModel {
                 self.held_cache = None;
                 self.audio.clear();
                 self.subtitles.clear();
+                self.timings.clear();
                 self.chapters.clear();
                 self.cue = None;
                 self.deaf = None;
@@ -410,6 +418,12 @@ impl PlaybackModel {
             HostEvent::Link(_) => {}
             HostEvent::Torrent(health) => self.torrent_health(health),
             HostEvent::File(_) => {}
+            HostEvent::Timing(id, Some(timing)) => {
+                self.timings.insert(id, timing);
+            }
+            HostEvent::Timing(id, None) => {
+                self.timings.remove(&id);
+            }
         }
         self.has_reached_playable |= matches!(
             self.status,

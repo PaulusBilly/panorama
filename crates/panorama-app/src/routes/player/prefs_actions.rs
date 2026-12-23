@@ -12,6 +12,7 @@ use crate::playback::{
     prefs::{self, Loaded},
     subtitle_prefs::{self, Field, FontWeight, Rgb},
     subtitle_render::{self, Renderer, SubtitleSetup, renderer_for},
+    subtitle_timing::Timing,
 };
 use gpui::{Context, Window};
 use std::sync::Arc;
@@ -351,6 +352,35 @@ impl Player {
         // The old cue belongs to the old selection; mpv sends the next one.
         self.model.cue = None;
         self.send(Command::SelectSubtitle(id), cx);
+        self.sync_subtitles(cx);
+    }
+
+    pub(super) fn shown_subtitle(&self) -> Option<i64> {
+        let mut tracks = self.model.subtitles.iter();
+        tracks.find(|track| track.selected).map(|track| track.id)
+    }
+
+    /// Correct the timing of the track that shows by the film's own subtitles.
+    pub(super) fn match_timing(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.send(Command::MatchTiming(id), cx);
+        cx.notify();
+    }
+
+    /// Put a corrected track back, or stop correcting it.
+    pub(super) fn undo_timing(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.send(Command::UndoTiming(id), cx);
+        cx.notify();
+    }
+
+    pub(super) fn timing_changed(
+        &mut self,
+        id: i64,
+        timing: Option<Timing>,
+        cx: &mut Context<Self>,
+    ) {
+        let shows = self.shown_subtitle() == Some(id);
+        let delay = &mut self.ui.prefs.delay;
+        *delay = self.delay_aside.follow(id, shows, timing, *delay);
         self.sync_subtitles(cx);
     }
 

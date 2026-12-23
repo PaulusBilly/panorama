@@ -5,6 +5,7 @@ use super::{
     model::PlaybackError,
     picture::{Recovery, Setup},
     selection::PlaybackSelection,
+    subtitle_timing::{Timing, Why},
 };
 use futures::future::BoxFuture;
 use panorama_core::torrent::{CancellationToken, TorrentState, TorrentStats};
@@ -29,6 +30,8 @@ pub enum FixtureState {
     Heavy,
     /// Ready with an English text subtitle track selected.
     Subtitled,
+    /// Ready with an addon's Indonesian subtitle selected, its timing at this point.
+    Timed(Option<Timing>),
     /// Ready with an image (PGS) subtitle track selected.
     Bitmap,
     /// A torrent still looking for peers, with nothing known yet.
@@ -62,6 +65,11 @@ impl FixtureState {
             "ended" => Some(Self::Ended),
             "ready" => Some(Self::Ready),
             "subtitled" => Some(Self::Subtitled),
+            "timing" => Some(Self::Timed(None)),
+            "timing-checking" => Some(Self::Timed(Some(Timing::Checking))),
+            "timing-fixed" => Some(Self::Timed(Some(Timing::Fixed))),
+            "timing-unread" => Some(Self::Timed(Some(Timing::Unfixed(Why::Unread)))),
+            "timing-unsure" => Some(Self::Timed(Some(Timing::Unfixed(Why::Unsure)))),
             "bitmap" => Some(Self::Bitmap),
             "finding-peers" => Some(Self::FindingPeers),
             "loading-stats" => Some(Self::LoadingStats),
@@ -179,6 +187,7 @@ impl Backend for FakeBackend {
                         PlayerEvent::PlaybackRestart,
                         PlayerEvent::TrackList(fixture_tracks(match state {
                             FixtureState::Subtitled => Some(5),
+                            FixtureState::Timed(_) => Some(9),
                             FixtureState::Bitmap => Some(8),
                             _ => None,
                         })),
@@ -244,6 +253,10 @@ impl Backend for FakeBackend {
             });
             let playback: Box<dyn Playback> = Box::new(FakePlayback {
                 events,
+                timings: match self.state {
+                    Some(FixtureState::Timed(Some(timing))) => vec![(9, Some(timing))],
+                    _ => vec![],
+                },
                 link,
                 torrent,
                 refused: script.refused,
@@ -334,6 +347,17 @@ fn fixture_tracks(subtitle: Option<i64>) -> Vec<Track> {
         subtitle_track(7, "Indonesian", "ind", "subrip"),
         subtitle_track(8, "English", "eng", "hdmv_pgs_subtitle"),
     ]
+    .into_iter()
+    .chain(
+        (9..18)
+            .filter(|_| subtitle == Some(9))
+            .map(|id: i64| Track {
+                external: true,
+                source: Some(id.unsigned_abs()),
+                ..subtitle_track(id, "OpenSubtitles", "ind", "subrip")
+            }),
+    )
+    .collect()
 }
 
 /// Torrent stats with the given state, live peers and download rate.
@@ -352,6 +376,7 @@ pub fn stats(state: TorrentState, peers_live: u32, download_bps: u64) -> Torrent
 
 struct FakePlayback {
     events: Vec<PlayerEvent>,
+    timings: Vec<(i64, Option<Timing>)>,
     link: Option<LinkHealth>,
     torrent: Option<TorrentStats>,
     refused: Option<PlaybackError>,
@@ -404,6 +429,14 @@ impl Playback for FakePlayback {
             Command::SetSpeed(speed) => format!("speed:{speed}"),
             Command::SelectAudio(id) => format!("audio:{id}"),
             Command::SelectSubtitle(id) => format!("subtitle:{id:?}"),
+            Command::MatchTiming(id) => {
+                self.timings.push((*id, Some(Timing::Fixed)));
+                format!("match-timing:{id}")
+            }
+            Command::UndoTiming(id) => {
+                self.timings.push((*id, None));
+                format!("undo-timing:{id}")
+            }
             Command::Subtitles(setup) => format!(
                 "subtitles:{}:{}",
                 if setup.mpv_visible { "mpv" } else { "gpui" },
@@ -452,6 +485,9 @@ impl Playback for FakePlayback {
     }
     fn torrent(&self) -> Option<TorrentStats> {
         self.torrent.clone()
+    }
+    fn timings(&mut self) -> Vec<(i64, Option<Timing>)> {
+        std::mem::take(&mut self.timings)
     }
     fn stop(&mut self) {
         lock(&self.log).push("mpv stop".into());

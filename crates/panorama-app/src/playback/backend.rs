@@ -91,6 +91,10 @@ pub trait Playback: Send {
     fn torrent(&self) -> Option<TorrentStats> {
         None
     }
+    /// How the subtitles whose timing the viewer had checked fared since the last call.
+    fn timings(&mut self) -> Vec<(i64, Option<super::subtitle_timing::Timing>)> {
+        vec![]
+    }
     fn stop(&mut self);
     fn close_session(&mut self) -> BoxFuture<'_, ()>;
     fn close_player(self: Box<Self>) -> BoxFuture<'static, ()>;
@@ -389,6 +393,7 @@ impl NativeBackend {
                 reported_time: false,
                 close_started: None,
                 subtitles_due: Vec::new(),
+                timings: Default::default(),
                 file_loaded: false,
                 network,
                 torrent_pace: (std::env::var("PANORAMA_PACE_TORRENTS").as_deref() != Ok("0"))

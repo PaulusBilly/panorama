@@ -162,6 +162,7 @@ pub struct Player {
     /// The queue waits for the addons' answer about this very file, so a subtitle made for the
     /// release wins the auto-pick; cleared by that answer or after `MATCH_WAIT`.
     match_hold: bool,
+    delay_aside: subtitles::DelayAside,
     subtitle_match: Option<Task<()>>,
     media: media::Media,
     bounds: Option<Subscription>,
@@ -314,6 +315,7 @@ impl Player {
             subtitle_wait: None,
             subtitles_expected: 0,
             match_hold: false,
+            delay_aside: Default::default(),
             subtitle_match: None,
             media: Default::default(),
             bounds: None,
@@ -462,7 +464,7 @@ impl Player {
         }
         let tracks = matches!(&event, HostEvent::Mpv(PlayerEvent::TrackList(_)));
         // A subtitle file mpv could not load adds no track: the queue moves on without it.
-        let failed = matches!(&event, HostEvent::Mpv(PlayerEvent::SubtitleFailed));
+        let failed = matches!(&event, HostEvent::Mpv(PlayerEvent::SubtitleFailed { .. }));
         let devices = matches!(&event, HostEvent::Mpv(PlayerEvent::AudioDeviceList(_)));
         let decoder_changed = tracks
             || matches!(
@@ -480,8 +482,15 @@ impl Player {
         if let HostEvent::File(file) = &event {
             self.match_subtitles(file.clone(), cx);
         }
+        let timing = match &event {
+            HostEvent::Timing(id, timing) => Some((*id, *timing)),
+            _ => None,
+        };
         let sound = party::sound_of(&event);
         self.model.apply(event);
+        if let Some((id, timing)) = timing {
+            self.timing_changed(id, timing, cx);
+        }
         self.sync_reconnect(cx);
         if decoder_changed && let Some(label) = self.model.decoder_label() {
             self.state
@@ -498,6 +507,7 @@ impl Player {
             self.audio_delay_ms = 0;
             self.health = Health::default();
             self.ui.subs.reset();
+            self.delay_aside = Default::default();
             self.party.followed = None;
             // mpv drops the old file's external tracks.
             self.subtitles_expected = 0;

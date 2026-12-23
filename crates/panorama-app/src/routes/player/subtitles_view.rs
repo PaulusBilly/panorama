@@ -3,10 +3,11 @@ use super::{
     Player,
     content::{Content, Section},
     panel_view::caption,
-    panel_widgets::{INSET, color, note},
-    subtitles::Tab,
+    panel_widgets::{INSET, color, detail, note, slot},
+    subtitles::{Tab, TimingAction, timing_line},
 };
 use crate::assets::Weighted;
+use crate::button::Button;
 use crate::theme::space;
 use crate::{
     playback::{subtitle_prefs::Field, subtitle_render::Appearance},
@@ -129,6 +130,52 @@ impl Player {
         body.child(self.weight_controls(limited, theme, keyboard, window, cx))
     }
 
+    /// Under the tracks, wherever the list is scrolled to: whether the one that shows keeps
+    /// time with the film, and a button to correct it.
+    fn timing_row(
+        &self,
+        theme: Theme,
+        keyboard: bool,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<Div> {
+        if self.follows_host_subtitles(cx) {
+            return None;
+        }
+        let id = self.shown_subtitle()?;
+        let timing = self.model.timings.get(&id).copied();
+        let (text, button) = timing_line(&self.model.subtitles, timing)?;
+        let button = button.map(|(label, action)| {
+            Button::glass("subtitle-timing", label)
+                .compact()
+                .reduced_motion(self.reduced)
+                .focus(&self.focus.pool[slot::TIMING], keyboard)
+                .on_click(cx.listener(move |player, _, _, cx| match action {
+                    TimingAction::Match => player.match_timing(id, cx),
+                    TimingAction::Undo => player.undo_timing(id, cx),
+                }))
+        });
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_between()
+                .border_t_1()
+                .border_color(theme.ink.opacity(0.13))
+                .py(space::MD)
+                .child(
+                    detail(text, theme)
+                        .id("subtitle-timing-status")
+                        .role(gpui::Role::Status)
+                        .aria_label(text)
+                        .flex_1()
+                        .min_w_0()
+                        .pb_0(),
+                )
+                .children(button.map(|button| div().flex_none().pr(INSET).child(button))),
+        )
+    }
+
     /// Switch tabs: the indicator glides and the new page slides in from its side.
     fn set_tab(&mut self, tab: Tab, cx: &mut gpui::Context<Self>) {
         if self.ui.subs.tab == tab {
@@ -236,6 +283,9 @@ impl Player {
                     .into_any_element(),
             ],
         };
+        let timing = (tab == Tab::Variants)
+            .then(|| self.timing_row(theme, keyboard, cx))
+            .flatten();
         // How far the page still has to travel, in tabs: it slides in from that side and fades.
         let away = at - tab.index() as f32;
         let scroll = self.scrolls[4].clone();
@@ -262,6 +312,7 @@ impl Player {
                             .child(item)
                     })),
             )
+            .children(timing)
             .into_any_element()
     }
 }

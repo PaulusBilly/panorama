@@ -365,3 +365,58 @@ fn filtering_keeps_off_and_never_hides_the_host_track() {
     prefs.language = None;
     assert_eq!(languages(&prefs, &tracks).len(), 3);
 }
+
+#[test]
+fn timing_is_offered_only_for_an_addons_text_when_the_film_has_its_own() {
+    let mut tracks = tracks();
+    tracks.push(Track {
+        external: true,
+        ..track(9, Some("ind"), "OpenSubtitles", "subrip", false)
+    });
+    assert_eq!(timing_line(&tracks, None), None, "nothing shows");
+    select(&mut tracks, Some(3));
+    assert_eq!(timing_line(&tracks, None), None, "the film's own");
+    select(&mut tracks, Some(9));
+    let button = |timing| {
+        timing_line(&tracks, timing)
+            .unwrap()
+            .1
+            .map(|(_, does)| does)
+    };
+    assert_eq!(button(None), Some(TimingAction::Match));
+    assert_eq!(button(Some(Timing::Checking)), Some(TimingAction::Undo));
+    assert_eq!(button(Some(Timing::Fixed)), Some(TimingAction::Undo));
+    assert_eq!(button(Some(Timing::Right)), None);
+    assert_eq!(
+        button(Some(Timing::Unfixed(Why::Unread))),
+        Some(TimingAction::Match)
+    );
+    assert_eq!(button(Some(Timing::Unfixed(Why::Unsure))), None);
+
+    let last = tracks.last_mut().unwrap();
+    last.codec = Some("ass".into());
+    assert_eq!(timing_line(&tracks, None), None, "can't be retimed");
+    let mut pictures = vec![tracks[4].clone(), tracks[5].clone()];
+    pictures[1].codec = Some("subrip".into());
+    assert_eq!(timing_line(&pictures, None), None, "only pictures to go by");
+}
+
+#[test]
+fn a_delay_set_by_hand_steps_aside_for_a_correction_and_returns_with_undo() {
+    let fixed = Some(Timing::Fixed);
+    let mut aside = DelayAside::default();
+    assert_eq!(aside.follow(9, true, Some(Timing::Checking), -2.0), -2.0);
+    assert_eq!(aside.follow(9, true, fixed, -2.0), 0.0);
+    assert_eq!(aside.follow(8, true, fixed, 0.0), 0.0, "another track");
+    assert_eq!(aside.follow(8, true, None, 0.0), 0.0);
+    assert_eq!(aside.follow(9, true, None, 0.0), -2.0);
+    assert_eq!(aside.follow(9, true, None, 0.0), 0.0, "only once");
+
+    aside.follow(9, true, fixed, -2.0);
+    assert_eq!(aside.follow(9, true, None, 0.5), 0.5, "set since");
+    assert_eq!(
+        aside.follow(9, false, fixed, 1.0),
+        1.0,
+        "not the one showing"
+    );
+}

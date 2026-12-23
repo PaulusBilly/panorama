@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    super::subtitle_timing::{Check, Timing},
+    *,
+};
 
 /// Seconds left to play at which the film needs the network to itself. Efficiency playback
 /// holds 10 to 12, so this is below what it lets the buffer fall to.
@@ -57,6 +60,8 @@ pub(super) struct NativePlayback {
     pub(super) subtitles_due: Vec<panorama_core::addons::SubtitleSource>,
     /// The file has loaded (its track list arrived), so subtitle files can be added.
     pub(super) file_loaded: bool,
+    /// Corrected copies of the addons' subtitles.
+    pub(super) timings: super::super::subtitle_timing::Timings,
     /// Tells the other clients how much of the network playing needs; `None` for a file.
     pub(super) network: Option<Play>,
     /// Whether the torrent downloads at a limit, and when a seek last lifted it. `None` when
@@ -77,7 +82,9 @@ impl NativePlayback {
         };
         for file in self.subtitles_due.drain(..) {
             // One refused file (a bad URL) never stops the rest.
-            let _ = player.add_subtitle(file.url.as_str(), &file.addon, &file.lang);
+            if let Ok(source) = player.add_subtitle(file.url.as_str(), &file.addon, &file.lang) {
+                self.timings.added(source, file);
+            }
         }
     }
 
@@ -231,10 +238,31 @@ impl Playback for NativePlayback {
             }
             Command::SetSpeed(speed) => player.set_property("speed", *speed),
             Command::SelectAudio(id) => player.set_audio_track(Some(*id)),
-            Command::SelectSubtitle(id) => player.set_subtitle_track(*id),
-            Command::Subtitles(setup) => player
-                .set_property("sub-visibility", setup.mpv_visible)
-                .and_then(|()| player.set_subtitle_style(setup.style.clone())),
+            Command::SelectSubtitle(id) => self.timings.select(player, *id),
+            Command::MatchTiming(id) => {
+                let session = match &self.transport {
+                    Transport::Http(session) => Some(session),
+                    _ => None,
+                };
+                self.timings.check(player, *id, |file| {
+                    Some(Check::start(
+                        || Some(Box::new(HttpMediaFetch::new().ok()?) as _),
+                        file,
+                        session?.own_subtitles(),
+                    ))
+                });
+                Ok(())
+            }
+            Command::UndoTiming(id) => {
+                self.timings.undo(player, *id);
+                Ok(())
+            }
+            Command::Subtitles(setup) => {
+                self.timings.delay(player, setup.style.delay);
+                player
+                    .set_property("sub-visibility", setup.mpv_visible)
+                    .and_then(|()| player.set_subtitle_style(setup.style.clone()))
+            }
             Command::Listen(on) => player.listen(*on),
             Command::Output(properties) => properties
                 .iter()
@@ -245,11 +273,22 @@ impl Playback for NativePlayback {
     }
 
     fn events(&mut self) -> Vec<PlayerEvent> {
-        let events: Vec<_> = self
+        let mut events: Vec<_> = self
             .events
             .as_ref()
             .map(|events| events.try_iter().collect())
             .unwrap_or_default();
+        if let Some(player) = &self.player {
+            self.timings.poll(player);
+            events.retain_mut(|event| match event {
+                PlayerEvent::SubtitleFailed { source } => !self.timings.failed(*source),
+                PlayerEvent::TrackList(tracks) => {
+                    *tracks = self.timings.tracks(player, std::mem::take(tracks));
+                    true
+                }
+                _ => true,
+            });
+        }
         if !self.file_loaded
             && events
                 .iter()
@@ -428,6 +467,10 @@ impl Playback for NativePlayback {
             Transport::Torrent(stream) => Some(stream.stats()),
             _ => None,
         }
+    }
+
+    fn timings(&mut self) -> Vec<(i64, Option<Timing>)> {
+        self.timings.news()
     }
 
     fn stop(&mut self) {

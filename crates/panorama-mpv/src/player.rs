@@ -1,6 +1,6 @@
 use crate::{
     MpvError, MpvValue, PlayerEvent, PlayerOptions, PropertyValue, SeekMode, SoundProblem,
-    events::Properties,
+    events::{Properties, fingerprint},
     ffi::{Api, Client, Wake},
     sound::{self, Tap},
 };
@@ -17,12 +17,15 @@ use std::{
 };
 
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
-/// Reply userdata of `sub-add` commands, which the worker does not wait on.
-const SUBTITLE_REPLY: u64 = 1;
-/// The same for the filter that listens.
+/// Reply userdata of the filter that listens, which the worker does not wait on.
 const SOUND_REPLY: u64 = 2;
 /// The same for night mode's filter: refused, the film plays as it is.
 const NIGHT_REPLY: u64 = 3;
+/// The same for the first `sub-add`. Each later one takes the next number, so a failure names
+/// its own file however many are loading.
+const SUBTITLE_REPLIES: u64 = 16;
+/// Largest subtitle [`Player::add_subtitle_text`] takes.
+const MAX_SUBTITLE_TEXT: usize = 8 * 1024 * 1024;
 
 /// Runtime loader namespace. Load on an application background thread.
 pub struct Mpv;
@@ -45,8 +48,12 @@ pub struct MpvLibrary {
 
 enum Request {
     Command(Vec<String>),
-    /// `sub-add`: its failure is the subtitle's, reported as `SubtitleFailed`, not playback's.
-    Subtitle(Vec<String>),
+    /// `sub-add` of the file `source` names: its failure is the subtitle's, reported as
+    /// `SubtitleFailed`, not playback's.
+    Subtitle {
+        source: u64,
+        args: Vec<String>,
+    },
     Property(String, PropertyValue),
     Properties(Vec<(String, PropertyValue)>),
     Listen(bool),
@@ -236,17 +243,41 @@ impl Player {
     /// Adds a remote subtitle file to the loaded file without selecting it. Only `http(s)`
     /// URLs are accepted, so an addon cannot point mpv at local files or other protocols.
     /// Call after the file has loaded: mpv refuses tracks while nothing plays.
-    pub fn add_subtitle(&self, url: &str, title: &str, lang: &str) -> Result<(), MpvError> {
+    /// Returns the [`crate::Track::source`] its track will have.
+    pub fn add_subtitle(&self, url: &str, title: &str, lang: &str) -> Result<u64, MpvError> {
         if !(url.starts_with("https://") || url.starts_with("http://")) {
             return Err(MpvError::InvalidArgument);
         }
+        self.sub_add(url, title, lang)
+    }
+    /// Adds a subtitle held in memory, also without selecting it, and returns the
+    /// [`crate::Track::source`] its track will have. The text never touches the disk.
+    pub fn add_subtitle_text(&self, text: &[u8], title: &str, lang: &str) -> Result<u64, MpvError> {
+        if text.is_empty() || text.len() > MAX_SUBTITLE_TEXT {
+            return Err(MpvError::InvalidArgument);
+        }
+        // Hex, as mpv takes commands as UTF-8 and a subtitle may be in an older encoding.
+        let digit = |value: u8| char::from(b"0123456789abcdef"[usize::from(value)]);
+        let mut url = String::with_capacity(6 + text.len() * 2);
+        url.push_str("hex://");
+        url.extend(text.iter().flat_map(|b| [digit(b >> 4), digit(b & 15)]));
+        self.sub_add(&url, title, lang)
+    }
+    fn sub_add(&self, url: &str, title: &str, lang: &str) -> Result<u64, MpvError> {
         let args = ["sub-add", url, "auto", title, lang];
         for arg in args {
             validate(arg)?;
         }
-        self.send(Request::Subtitle(
-            args.iter().map(|s| (*s).to_owned()).collect(),
-        ))
+        let source = fingerprint(url);
+        self.send(Request::Subtitle {
+            source,
+            args: args.iter().map(|s| (*s).to_owned()).collect(),
+        })?;
+        Ok(source)
+    }
+    /// Takes an added subtitle off the loaded file. One built into the film stays.
+    pub fn remove_subtitle(&self, id: i64) -> Result<(), MpvError> {
+        self.command(&["sub-remove", &id.to_string()])
     }
     /// Queues volume in the inclusive range 0 through 150; above 100 is a boost.
     pub fn set_volume(&self, volume: f64) -> Result<(), MpvError> {
@@ -557,6 +588,8 @@ fn run(
         let mut batch = std::collections::VecDeque::new();
         let mut ear = Ear::new(&options);
         let mut night = Night::default();
+        // The file behind each `sub-add` so far, by its reply number.
+        let mut subtitles = Vec::new();
         while !stopping.load(Ordering::Acquire) {
             if !pending {
                 let next = if let Some((name, value)) = batch.pop_front() {
@@ -615,9 +648,11 @@ fn run(
                     // `sub-add` replies only once its file has downloaded, which can take as
                     // long as the server likes, so nothing waits on it: a slow subtitle host
                     // would otherwise hold pause, seeks and track changes until it answered.
-                    Some(Request::Subtitle(args)) => {
-                        if client.command_tagged(&args, SUBTITLE_REPLY).is_err() {
-                            let _ = updates.send(PlayerEvent::SubtitleFailed);
+                    Some(Request::Subtitle { source, args }) => {
+                        let tag = SUBTITLE_REPLIES + subtitles.len() as u64;
+                        subtitles.push(source);
+                        if client.command_tagged(&args, tag).is_err() {
+                            let _ = updates.send(PlayerEvent::SubtitleFailed { source });
                         }
                         continue;
                     }
@@ -635,10 +670,14 @@ fn run(
                 }
             }
             let received = client.receive(&mut properties);
-            let subtitle_reply = received.reply && received.tag == SUBTITLE_REPLY;
+            let subtitle_reply = received
+                .tag
+                .checked_sub(SUBTITLE_REPLIES)
+                .filter(|_| received.reply)
+                .and_then(|index| subtitles.get(index as usize).copied());
             let sound_reply = received.reply && received.tag == SOUND_REPLY;
             let night_reply = received.reply && received.tag == NIGHT_REPLY;
-            if received.reply && !subtitle_reply && !sound_reply && !night_reply {
+            if received.reply && subtitle_reply.is_none() && !sound_reply && !night_reply {
                 pending = false;
                 if direct_curl && loading {
                     open.entry = received.command_entry;
@@ -664,8 +703,11 @@ fn run(
                     ear.sync(&client, &updates);
                     night.sync(&client, &ear);
                 }
+                if let (PlayerEvent::Error(_), Some(source)) = (&event, subtitle_reply) {
+                    let _ = updates.send(PlayerEvent::SubtitleFailed { source });
+                    continue;
+                }
                 let _ = updates.send(match event {
-                    PlayerEvent::Error(_) if subtitle_reply => PlayerEvent::SubtitleFailed,
                     PlayerEvent::Error(_) if night_reply => {
                         night.refused = true;
                         continue;
