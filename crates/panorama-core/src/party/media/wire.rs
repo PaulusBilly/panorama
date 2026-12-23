@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::{MediaNetwork, chunks};
-use crate::party::MAX_MEMBERS;
+use crate::{media::fetch::MediaSource, party::MAX_MEMBERS};
 
 /// Addresses one person may offer. Each is dialled, so this also bounds what a guest can make
 /// the others send packets to.
@@ -48,6 +48,13 @@ pub struct SharedInfo {
 }
 
 impl SharedInfo {
+    /// What a player opens for the file. `.invalid` never resolves, so handed to anything but
+    /// [`super::PartyFetch`] by mistake it goes nowhere.
+    pub fn source(&self) -> MediaSource {
+        MediaSource::new(&format!("https://{}.party.invalid/file", self.generation))
+            .expect("a fixed address")
+    }
+
     pub(in crate::party) fn fits(&self) -> bool {
         (1..=MAX_SIZE).contains(&self.size)
     }

@@ -18,7 +18,8 @@ pub struct MediaCacheOptions {
     pub directory: PathBuf,
     /// Budget shared by resident data and in-flight reservations.
     pub max_memory_bytes: u64,
-    /// Budget for allocated chunk files plus directory overhead.
+    /// Budget for allocated chunk files plus directory overhead. Zero keeps everything in memory
+    /// and never touches the disk.
     pub max_disk_bytes: u64,
     /// Disk space left available to other applications.
     pub reserve_free_bytes: u64,
@@ -246,7 +247,9 @@ impl MediaCache {
             return Err(MediaError::MemoryBudget);
         }
         tokio::task::spawn_blocking(move || {
-            let disk = Disk::open(&options.directory).ok().map(Arc::new);
+            let disk = (options.max_disk_bytes > 0)
+                .then(|| Disk::open(&options.directory).ok().map(Arc::new))
+                .flatten();
             let on_disk = disk.is_some();
             let disk_bytes = if on_disk { 4096 } else { 0 };
             Self {
