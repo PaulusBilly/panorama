@@ -1,0 +1,22 @@
+# Standalone on purpose: its own workspace and lock, so it never touches the app's build.
+[workspace]
+
+[package]
+name = "subtitle-sync-bench"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = "warn"
+
+[profile.release]
+debug = false
+
+# The searches run in tests too, and unoptimized they take minutes.
+[profile.test]
+opt-level = 2
