@@ -93,6 +93,7 @@ fn current(host: &[SoundFrame], guest: &[SoundFrame]) -> Run {
     run.match_ms = started.elapsed().as_secs_f64() * 1e3;
     run.end = match last {
         SoundMatch::Matched(_) | SoundMatch::Checking(_) => "matched",
+        SoundMatch::Likely(_) => "likely",
         SoundMatch::DifferentCut => "different cut",
         SoundMatch::NoMatch => "no match",
         _ => "listening",

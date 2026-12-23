@@ -161,10 +161,11 @@ pub struct Args {
 }
 
 /// The states of matching by sound `--party-sound` can show.
-const SOUND_PREVIEWS: [&str; 9] = [
+const SOUND_PREVIEWS: [&str; 10] = [
     "unshared",
     "listening",
     "matched",
+    "likely",
     "checking",
     "by-hand",
     "no-match",

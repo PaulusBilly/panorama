@@ -9,7 +9,7 @@ use crate::theme::space;
 use crate::{
     button::{Button, Icon},
     party::{
-        EndReason, HeardHealth, Link, Party, PartySync, PartyView, Role, RosterRow,
+        EndReason, GuestCopy, HeardHealth, Link, Party, PartySync, PartyView, Role, RosterRow,
         person::Watching,
     },
     playback::selection::{PlaybackSelection, SourceRef},
@@ -920,8 +920,7 @@ impl Player {
         cx: &mut gpui::Context<Self>,
     ) -> Div {
         let matching = (self.state.read(cx).party.as_ref()).is_some_and(|party| party.matching());
-        let by_hand = self.guest_copy(cx).is_some_and(|copy| copy.by_hand);
-        let line = sound_line(matching, view.sound, self.deaf(), by_hand);
+        let line = sound_line(matching, view.sound, self.deaf(), self.guest_copy(cx));
         div()
             .flex_none()
             .child(self.checkbox(
@@ -950,16 +949,23 @@ impl Player {
                             .min_w_0()
                             .when(line.warns, |text| text.text_color(theme.danger)),
                     )
-                    .children(line.again.map(|label| {
+                    .children(line.button.map(|button| {
                         div()
                             .flex_none()
                             .pr(INSET)
                             .pb(space::SM)
                             .child(self.party_button(
-                                Button::glass("party-sound-again", label),
+                                Button::glass("party-sound-again", button.label()),
                                 slot::PARTY_SOUND_AGAIN,
                                 keyboard,
-                                |player, _, cx| player.set_party_matching(true, cx),
+                                move |player, _, cx| {
+                                    match button {
+                                        SoundButton::UseNow => player
+                                            .state
+                                            .update(cx, |state, cx| state.use_likely_match(cx)),
+                                        _ => player.set_party_matching(true, cx),
+                                    }
+                                },
                                 cx,
                             ))
                     })),
@@ -1206,8 +1212,27 @@ fn offset_text(offset: TimelineOffset) -> String {
 struct SoundLine {
     text: SharedString,
     warns: bool,
-    /// The button that matches again, when there is something to go back to.
-    again: Option<&'static str>,
+    button: Option<SoundButton>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SoundButton {
+    /// Listens afresh after a different cut.
+    CheckAgain,
+    /// Gives up an offset set by hand.
+    Automatic,
+    /// Takes a likely offset without waiting for more of the film to agree.
+    UseNow,
+}
+
+impl SoundButton {
+    fn label(self) -> &'static str {
+        match self {
+            Self::CheckAgain => "Check again",
+            Self::Automatic => "Use automatic",
+            Self::UseNow => "Use it now",
+        }
+    }
 }
 
 /// A guest's line under "Match by sound".
@@ -1215,12 +1240,12 @@ fn sound_line(
     matching: bool,
     sound: SoundMatch,
     deaf: Option<SoundProblem>,
-    by_hand: bool,
+    copy: Option<&GuestCopy>,
 ) -> SoundLine {
     let say = |text: &str| SoundLine {
         text: text.to_owned().into(),
         warns: false,
-        again: None,
+        button: None,
     };
     if !matching {
         return say(
@@ -1231,11 +1256,11 @@ fn sound_line(
     if sound == SoundMatch::DifferentCut {
         return SoundLine {
             warns: true,
-            again: Some("Check again"),
+            button: Some(SoundButton::CheckAgain),
             ..say("Different cut, so matching stopped. Set the offset by hand.")
         };
     }
-    if by_hand {
+    if copy.is_some_and(|copy| copy.by_hand) {
         let text = match sound {
             SoundMatch::Matched(found) => {
                 format!("Set by hand. Sound matches at {}.", offset_text(found))
@@ -1243,7 +1268,7 @@ fn sound_line(
             _ => "Set by hand, so matching leaves it alone.".to_owned(),
         };
         return SoundLine {
-            again: Some("Use automatic"),
+            button: Some(SoundButton::Automatic),
             ..say(&text)
         };
     }
@@ -1261,6 +1286,17 @@ fn sound_line(
             "Matched at {}. Still checking as you watch.",
             offset_text(found)
         )),
+        SoundMatch::Likely(found) if copy.is_some_and(|copy| copy.runs_at(found)) => say(&format!(
+            "Using {} for now. Still making sure.",
+            offset_text(found)
+        )),
+        SoundMatch::Likely(found) => SoundLine {
+            button: Some(SoundButton::UseNow),
+            ..say(&format!(
+                "Probably {}. Checking it isn't only the opening theme.",
+                offset_text(found)
+            ))
+        },
         SoundMatch::Checking(found) => say(&format!(
             "Checking again. Staying at {} for now.",
             offset_text(found)
@@ -1268,7 +1304,7 @@ fn sound_line(
         SoundMatch::NoMatch => {
             say("No clear match yet. Still listening; you can set the offset by hand.")
         }
-        _ => say("Listening. This takes about a minute of steady playback."),
+        _ => say("Listening. This takes a minute or two of steady playback."),
     }
 }
 
@@ -1426,6 +1462,7 @@ pub(super) fn preview_sound(view: &mut PartyView, kind: &str) {
         let found = TimelineOffset::from_millis(1_300);
         view.sound = match kind {
             "matched" | "by-hand" => SoundMatch::Matched(found),
+            "likely" => SoundMatch::Likely(TimelineOffset::from_millis(2_100)),
             "checking" => SoundMatch::Checking(found),
             "no-match" => SoundMatch::NoMatch,
             "cut" => SoundMatch::DifferentCut,
@@ -1589,19 +1626,36 @@ mod tests {
 
     #[test]
     fn the_sound_line_says_who_set_the_offset_and_offers_the_way_back() {
-        let found = SoundMatch::Matched(TimelineOffset::from_millis(1_300));
-        let line = |sound, deaf, by_hand| {
-            let line = sound_line(true, sound, deaf, by_hand);
-            (line.text.to_string(), line.warns, line.again)
+        let at = TimelineOffset::from_millis;
+        let found = SoundMatch::Matched(at(1_300));
+        let media = PartyMedia {
+            film_id: "tt1".into(),
+            kind: panorama_core::addons::Kind::Movie,
+            video_id: "tt1".into(),
+            title: "Film".into(),
+            release: crate::fixtures::party_release(true),
+            shared: None,
+        };
+        let mine = (&media.release).into();
+        let mut copy = GuestCopy::new(media, mine);
+        let mut line = |sound, deaf, by_hand| {
+            copy.by_hand = by_hand;
+            let line = sound_line(true, sound, deaf, Some(&copy));
+            (line.text.to_string(), line.warns, line.button)
         };
         let (text, warns, again) = line(found, None, false);
         assert!(text.starts_with("Matched at +1.3 s.") && !warns && again.is_none());
+        let (text, _, again) = line(SoundMatch::Likely(at(1_300)), None, false);
+        assert!(text.starts_with("Probably +1.3 s."));
+        assert_eq!(again, Some(SoundButton::UseNow));
+        let (text, _, again) = line(SoundMatch::Likely(at(0)), None, false);
+        assert!(text.starts_with("Using 0.0 s") && again.is_none(), "{text}");
         let (text, warns, again) = line(found, None, true);
         assert!(text.starts_with("Set by hand.") && !warns);
-        assert_eq!(again, Some("Use automatic"));
+        assert_eq!(again, Some(SoundButton::Automatic));
         let (_, warns, again) = line(SoundMatch::DifferentCut, None, true);
         assert!(warns);
-        assert_eq!(again, Some("Check again"));
+        assert_eq!(again, Some(SoundButton::CheckAgain));
         let deaf = Some(SoundProblem::Passthrough);
         assert!(
             line(SoundMatch::Listening, deaf, false)
@@ -1609,7 +1663,7 @@ mod tests {
                 .contains("passthrough")
         );
         // Off, it only says what turning it on would do.
-        let off = sound_line(false, SoundMatch::DifferentCut, deaf, true);
+        let off = sound_line(false, SoundMatch::DifferentCut, deaf, None);
         assert!(off.text.contains("stays on this computer") && !off.warns);
     }
 

@@ -8,7 +8,9 @@ Would [Chromaprint](https://github.com/acoustid/chromaprint) align two copies of
 
 **The fix matters more than the choice.** Before it, the current matcher called two unrelated films the same when they shared a theme of 22 s (2 of 4) or 30 s (4 of 4). A twelve-second stretch that was well over half theme still counted as evidence. Now every third of a stretch has to match.
 
-**One weakness remains in both.** Two unrelated films sharing 45 s of the same music at the same spacing still matched, 4 of 4, with either fingerprint. Two episodes of a series with a long title sequence are the likely real case. Asking for more evidence would fix it and delay every match, so it is a product choice.
+**A long shared theme fooled both.** Two unrelated films sharing 45 s of the same music at the same spacing still matched, 4 of 4, with either fingerprint. Two episodes of a series with a long title sequence are the likely real case.
+
+**The app now guards the opening against that.** In a film's first ten minutes an agreed offset is only likely. It moves nobody until a stretch 90 s or more from the first agrees too, with nothing in between that disagrees. See [the opening](#the-opening).
 
 ## Results
 
@@ -42,6 +44,20 @@ CPU for one minute of audio, one core:
 The current matcher costs more CPU, nearly all of it in the eight-band filter. At under 1% of one core on this machine it isn't a reason to switch. It is worth measuring on the slow Windows PC.
 
 The full tables are in [results](results). `before` is the matcher before the fix. They call the 22 s theme "the same theme in two films".
+
+## The opening
+
+Measured 23 December 2026, current matcher only, on the same four generated films. Each clip counts as the first five minutes of a film.
+
+| | Before | With the guard |
+|---|---:|---:|
+| False matches, a 45 s theme in two films, of 4 | 4 | 0 |
+| False matches, a 90 s theme in two films, of 4 | 4 | 0 |
+| Right matches, another encode, of 16 | 16 | 16 |
+| Worst offset error | 10 ms | 10 ms |
+| Time to match, median / worst | 44 / 61 s | 116 / 133 s |
+
+The guard costs 72 s, and only in the opening. The guest sees the likely offset after the shorter time and can take it at once. With the same clips placed 20 minutes in, nothing changes: matches come as soon as before, and the shared themes still fool it. A jump to another part of the film confirms a likely offset within one more stretch.
 
 ## Method
 

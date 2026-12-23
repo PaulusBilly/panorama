@@ -10,6 +10,9 @@ use panorama_core::{
 
 use crate::playback::selection::SourceRef;
 
+/// A match this near the offset already set isn't worth the jump: playback drifts as far.
+const SAME_OFFSET_MS: i32 = 80;
+
 /// The copy a guest plays against one release of the host's, and how far apart they run.
 /// Both belong to this pair: another copy or another release starts over.
 #[derive(Clone, Debug, PartialEq)]
@@ -29,6 +32,11 @@ impl GuestCopy {
             offset: TimelineOffset::default(),
             by_hand: false,
         }
+    }
+
+    /// Whether moving it to `offset` would change nothing anyone hears.
+    pub fn runs_at(&self, offset: TimelineOffset) -> bool {
+        (self.offset.millis() - offset.millis()).abs() < SAME_OFFSET_MS
     }
 }
 

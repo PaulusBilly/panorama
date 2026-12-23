@@ -1,6 +1,8 @@
 //! Finds how far a member's copy runs from the host's by its sound, and keeps checking. One
 //! match proves little: music repeats and silence matches silence. An offset counts only once
-//! separate stretches of the film, each matching nowhere else, have agreed on it.
+//! separate stretches of the film, each matching nowhere else, have agreed on it. Early on that
+//! can still be a title sequence two episodes share, so there it also takes a stretch from well
+//! outside one.
 use std::{collections::VecDeque, ops::Range};
 
 use super::{
@@ -26,6 +28,10 @@ const BREADTH: usize = (10.0 / STEP) as usize;
 const AGREE: usize = 3;
 /// How far their offsets may lie from each other.
 const AGREE_WITHIN_MS: i32 = 75;
+/// Where a title sequence or a studio's logo may play: the first ten minutes.
+const OPENING: u32 = 600 * RATE;
+/// Longer than one lasts. An offset agreed there needs another stretch this far from the first.
+const PAST_THEME: u32 = 90 * RATE;
 /// An agreed offset that moves further than this means the copies are cut differently.
 const MOVED_MS: i32 = 150;
 /// Separate stretches that must agree it moved.
@@ -44,6 +50,8 @@ pub enum SoundMatch {
     #[default]
     Off,
     Listening,
+    /// Agreed in the opening, so it may only be a theme both copies share. It moves nothing.
+    Likely(TimelineOffset),
     Matched(TimelineOffset),
     /// It matched before a jump; what plays now has yet to agree.
     Checking(TimelineOffset),
@@ -67,13 +75,26 @@ pub(super) struct Aligner {
     /// Offsets separate stretches found, in a row and near each other, that aren't `held`'s:
     /// before there is one, towards it; after, against it.
     found: Vec<i32>,
-    /// The agreed offset, and whether what plays since the last jump bears it out.
-    held: Option<TimelineOffset>,
+    /// Where the first of those stretches began.
+    found_from: u32,
+    held: Option<Held>,
+    /// Whether what plays since the last jump bears `held` out.
     borne_out: bool,
     misses: u32,
     /// The end of the last stretch counted as a miss.
     missed_to: u32,
     stopped: bool,
+}
+
+/// An agreed offset.
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    offset: TimelineOffset,
+    /// Where the first stretch that agreed on it began, in the host's prints. Until it is
+    /// sure, a stretch that matches nothing moves this on: a theme can play twice.
+    from: u32,
+    /// Whether more than a shared theme speaks for it.
+    sure: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -96,8 +117,9 @@ impl Aligner {
     pub(super) fn state(&self) -> SoundMatch {
         match self.held {
             _ if self.stopped => SoundMatch::DifferentCut,
-            Some(offset) if self.borne_out => SoundMatch::Matched(offset),
-            Some(offset) => SoundMatch::Checking(offset),
+            Some(held) if !held.sure => SoundMatch::Likely(held.offset),
+            Some(held) if self.borne_out => SoundMatch::Matched(held.offset),
+            Some(held) => SoundMatch::Checking(held.offset),
             None if self.misses >= GIVE_UP => SoundMatch::NoMatch,
             None => SoundMatch::Listening,
         }
@@ -176,7 +198,7 @@ impl Aligner {
     fn look(&mut self) {
         // While an offset holds, look there first: most stretches need nothing more.
         if let Some(held) = self.held {
-            let at = (held.seconds() / STEP).round() as i32;
+            let at = (held.offset.seconds() / STEP).round() as i32;
             let near = (at - 2..=at + 2)
                 .filter_map(|steps| Some((steps, self.compare(steps)?)))
                 .min_by(|a, b| a.1.0.total_cmp(&b.1.0));
@@ -184,7 +206,7 @@ impl Aligner {
                 && share <= STILL_CLOSE
             {
                 if from >= self.used_to {
-                    self.bear_out(to);
+                    self.bear_out(from, to);
                 }
                 return;
             }
@@ -196,8 +218,13 @@ impl Aligner {
                 if end >= self.missed_to + STRETCH as u32 {
                     self.missed_to = end;
                     self.misses = self.misses.saturating_add(1);
+                    if let Some(held) = self.held.as_mut().filter(|held| !held.sure) {
+                        held.from = end;
+                    }
                     if self.misses >= GIVE_UP {
                         self.borne_out = false;
+                        // The theme is over and nothing since agrees.
+                        self.held = self.held.filter(|held| held.sure);
                     }
                 }
             }
@@ -205,7 +232,10 @@ impl Aligner {
         }
     }
 
-    fn bear_out(&mut self, to: u32) {
+    fn bear_out(&mut self, from: u32, to: u32) {
+        if let Some(held) = &mut self.held {
+            held.sure |= held.from.abs_diff(from) >= PAST_THEME;
+        }
         self.used_to = to;
         self.misses = 0;
         self.found.clear();
@@ -219,9 +249,9 @@ impl Aligner {
         }
         if self
             .held
-            .is_some_and(|held| (found.offset_ms - held.millis()).abs() <= MOVED_MS)
+            .is_some_and(|held| (found.offset_ms - held.offset.millis()).abs() <= MOVED_MS)
         {
-            self.bear_out(found.to);
+            self.bear_out(found.from, found.to);
             return;
         }
         self.used_to = found.to;
@@ -230,16 +260,21 @@ impl Aligner {
         if !self.found.iter().all(near) {
             self.found.clear();
         }
+        if self.found.is_empty() {
+            self.found_from = found.from;
+        }
         self.found.push(found.offset_ms);
-        if self.held.is_some() {
+        if self.held.is_some_and(|held| held.sure) {
             self.stopped = self.found.len() >= MOVED_FROM;
         } else if self.found.len() >= AGREE {
             self.found.sort_unstable();
             let middle = self.found[self.found.len() / 2];
-            self.held = Some(TimelineOffset::from_millis(
-                (middle + 5).div_euclid(10) * 10,
-            ));
-            self.bear_out(found.to);
+            self.held = Some(Held {
+                offset: TimelineOffset::from_millis((middle + 5).div_euclid(10) * 10),
+                from: self.found_from,
+                sure: self.found_from >= OPENING,
+            });
+            self.bear_out(found.from, found.to);
         }
     }
 
