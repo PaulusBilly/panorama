@@ -787,24 +787,37 @@ pub const PROPERTIES: &[&str] = &[
 ];
 
 /// Whether a player reading these first bytes would take them for SubRip or WebVTT and nothing
-/// else: `WEBVTT`, or a cue's number with its times on the next line.
+/// else: `WEBVTT`, or a cue's number with its times on the next line. No looser than FFmpeg's
+/// own checks, as what those turn down is tried as every other format.
 fn opens_as_subtitle(text: &[u8]) -> bool {
     let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(text);
     if let Some(rest) = text.strip_prefix(b"WEBVTT") {
-        return rest.first().is_none_or(u8::is_ascii_whitespace);
+        return matches!(rest.first(), None | Some(b'\n' | b'\r' | b' ' | b'\t'));
     }
     let line_end = |byte: &u8| matches!(byte, b'\n' | b'\r');
     let start = text.iter().position(|byte| !line_end(byte)).unwrap_or(0);
-    let mut lines = text[start..].splitn(2, line_end);
-    let number = lines.next().unwrap_or_default();
-    let rest = lines.next().unwrap_or_default();
-    // The second half of a `\r\n`.
-    let rest = rest.strip_prefix(b"\n").unwrap_or(rest);
+    let text = &text[start..];
+    let Some(end) = text.iter().position(line_end) else {
+        return false;
+    };
+    let (number, rest) = text.split_at(end);
+    let rest = &rest[if rest.starts_with(b"\r\n") { 2 } else { 1 }..];
     let times = rest.split(line_end).next().unwrap_or_default();
-    !number.is_empty()
-        && number.iter().all(u8::is_ascii_digit)
-        && times.first().is_some_and(u8::is_ascii_digit)
-        && times.windows(5).any(|part| part == b" --> ")
+    let digits = |part: &[u8], most: usize| {
+        (1..=most).contains(&part.len()) && part.iter().all(u8::is_ascii_digit)
+    };
+    let stamp = |text: &[u8]| {
+        let mut parts = text.split(|byte| matches!(byte, b':' | b',' | b'.'));
+        let marks = text.iter().filter(|byte| !byte.is_ascii_digit());
+        parts.all(|part| digits(part, 3))
+            && matches!(marks.collect::<Vec<_>>()[..], [b':', b':', b',' | b'.'])
+    };
+    let arrow = times.windows(5).position(|part| part == b" --> ");
+    digits(number, 9)
+        && arrow.is_some_and(|at| {
+            let end = times[at + 5..].split(u8::is_ascii_whitespace).next();
+            stamp(&times[..at]) && end.is_some_and(stamp)
+        })
 }
 
 fn validate(value: &str) -> Result<(), MpvError> {

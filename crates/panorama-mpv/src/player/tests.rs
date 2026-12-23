@@ -306,6 +306,11 @@ fn only_a_subtitle_is_loaded_from_memory() {
         "<MPD>\n",
         "WEBVTTX\n",
         "1\nc=IN IP4 192.168.1.1\n",
+        "WEBVTT\u{c}\nc=IN IP4 192.168.1.1\n",
+        "1\n1 --> \nc=IN IP4 192.168.1.1\n",
+        "1\n00:00:01,000 --> soon\nc=IN IP4 192.168.1.1\n",
+        "1\n\n00:00:01,000 --> 00:00:02,000\nc=IN IP4 192.168.1.1\n",
+        "1111111111111111111111111111111111111111111111111111111111111111\n",
     ] {
         let text = format!("{head}{CUE}");
         assert_eq!(
