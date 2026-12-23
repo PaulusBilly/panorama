@@ -2,7 +2,7 @@
 use std::{env, time::Instant};
 
 use subtitle_sync_bench::{
-    cases::{CASES, Case, Group, Reference},
+    cases::{CASES, Case, Group, Reference, Trial, dense},
     score::{IN_TIME, Outcome, percentile, score},
     subtitle_sync::{Verdict, align, align_speech},
 };
@@ -18,6 +18,16 @@ struct Row<'a> {
     millis: Vec<f64>,
 }
 
+fn timed(trial: &Trial) -> (Verdict, f64) {
+    let started = Instant::now();
+    let subject = trial.subtitle.track();
+    let verdict = match &trial.reference {
+        Reference::Cues(cues) => align(cues, subject, &|| false),
+        Reference::Speech(activity) => align_speech(activity, subject, &|| false),
+    };
+    (verdict, started.elapsed().as_secs_f64() * 1e3)
+}
+
 fn run(case: &Case, number: u64, seeds: u64, first: u64, explain: bool) -> Row<'_> {
     let mut row = Row {
         case,
@@ -27,16 +37,17 @@ fn run(case: &Case, number: u64, seeds: u64, first: u64, explain: bool) -> Row<'
     };
     for seed in 0..seeds * case.weight {
         let trial = case.trial(first + number * 100_000 + seed);
-        let started = Instant::now();
-        let subject = trial.subtitle.track();
-        let verdict = match &trial.reference {
-            Reference::Cues(cues) => align(cues, subject, &|| false),
-            Reference::Speech(activity) => align_speech(activity, subject, &|| false),
-        };
-        row.millis.push(started.elapsed().as_secs_f64() * 1e3);
+        let (verdict, millis) = timed(&trial);
+        row.millis.push(millis);
         let scored = score(&trial.truth, &trial.subtitle, &verdict);
         if explain {
-            println!("{} {seed}: {:?} {verdict:?}", case.name, scored.outcome);
+            let out = scored.errors.iter().filter(|e| **e >= IN_TIME).count();
+            println!(
+                "{} {seed}: {:?}, {out} of {} lines out, {verdict:?}",
+                case.name,
+                scored.outcome,
+                scored.errors.len()
+            );
         }
         row.outcomes.push(scored.outcome);
         if matches!(verdict, Verdict::Aligned { .. }) && !scored.errors.is_empty() {
@@ -129,6 +140,30 @@ fn targets(rows: &[Row]) {
     println!("- Harmful in any case: {harmful} of {all}.");
 }
 
+/// How long the longest thing a viewer is likely to ask for takes.
+fn speed() {
+    const RUNS: usize = 25;
+    println!("\n## A two-hour film, {RUNS} runs\n");
+    println!("| | Lines | Outcome | Median, ms | Range, ms |\n|---|---:|---|---:|---:|");
+    let trials = dense();
+    let mut millis = [const { Vec::new() }; 3];
+    for _ in 0..RUNS {
+        for ((_, trial), millis) in trials.iter().zip(&mut millis) {
+            millis.push(timed(trial).1);
+        }
+    }
+    for ((name, trial), millis) in trials.iter().zip(&millis) {
+        let outcome = score(&trial.truth, &trial.subtitle, &timed(trial).0).outcome;
+        println!(
+            "| {name} | {} | {outcome:?} | {:.1} | {:.1} to {:.1} |",
+            trial.subtitle.track().cues().len(),
+            percentile(millis, 0.5),
+            percentile(millis, 0.0),
+            percentile(millis, 1.0)
+        );
+    }
+}
+
 /// `[seeds] [part of a case's name] [tuning|held-out]`. With a name it prints every verdict too.
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -157,5 +192,8 @@ fn main() {
         }
         println!();
         targets(&rows);
+    }
+    if name.is_empty() {
+        speed();
     }
 }

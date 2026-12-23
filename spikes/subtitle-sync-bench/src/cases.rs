@@ -16,6 +16,8 @@ pub struct Trial {
     pub reference: Reference,
     pub subtitle: Document,
     pub truth: Truth,
+    /// What was done to the film, for the scorer's own tests.
+    pub release: Release,
 }
 
 /// What the targets ask of a case.
@@ -287,6 +289,35 @@ pub const CASES: &[Case] = &[
     }),
 ];
 
+/// A two-hour film with 2,000 lines, for timing: shifted, then with a scene missing too, which
+/// takes the search for cuts, then against speech.
+pub fn dense() -> [(&'static str, Trial); 3] {
+    let make = |cuts: Vec<(f64, f64)>, speech| {
+        let mut random = Random::new(1);
+        let mut spoken = film(&mut random, 220.0);
+        spoken.truncate(2_350);
+        // Talk faster, so that they take two hours.
+        let squeeze = 7_200.0 / spoken.last().expect("a film with lines").end;
+        for line in &mut spoken {
+            line.start *= squeeze;
+            line.end *= squeeze;
+        }
+        let mut setup = Setup::new(120.0);
+        setup.release.offset = 3.0;
+        setup.release.cuts = cuts;
+        setup.speech = speech;
+        setup.make_from(&mut random, spoken)
+    };
+    [
+        ("shifted", make(Vec::new(), None)),
+        ("scene missing", make(vec![(3_600.0, -60.0)], None)),
+        (
+            "shifted, against speech",
+            make(Vec::new(), Some(Vec::new())),
+        ),
+    ]
+}
+
 const LOOSE: Style = Style {
     jitter: 0.22,
     merged: 0.35,
@@ -324,7 +355,15 @@ impl Case {
         } else {
             random.between(85.0, 140.0)
         };
-        let mut setup = Setup {
+        let mut setup = Setup::new(minutes);
+        (self.setup)(random, &mut setup);
+        setup.make(random)
+    }
+}
+
+impl Setup {
+    fn new(minutes: f64) -> Self {
+        Self {
             minutes,
             release: Release::same(),
             reference: ORIGINAL,
@@ -336,13 +375,9 @@ impl Case {
             silences: 0,
             steady: false,
             speech: None,
-        };
-        (self.setup)(random, &mut setup);
-        setup.make(random)
+        }
     }
-}
 
-impl Setup {
     fn make(self, random: &mut Random) -> Trial {
         let length = self.minutes * 60.0;
         let mut spoken = film(random, self.minutes);
@@ -359,7 +394,10 @@ impl Setup {
             let to = from + random.between(240.0, length * 0.1 + 240.0);
             spoken.retain(|speech| !(from..to).contains(&speech.start));
         }
+        self.make_from(random, spoken)
+    }
 
+    fn make_from(self, random: &mut Random, spoken: Vec<Speech>) -> Trial {
         let mut lines = subtitle(random, &spoken, self.subtitle);
         if self.subtitle_keeps > 1 {
             lines = lines.into_iter().step_by(self.subtitle_keeps).collect();
@@ -392,10 +430,10 @@ impl Setup {
                 }
             };
         // What an added scene says, half the time.
-        for (i, &(cut, by)) in self.release.cuts.iter().enumerate() {
+        for &(cut, by) in &self.release.cuts {
             if by > 0.0 && random.chance(0.5) {
-                let moved: f64 = self.release.cuts[..i].iter().map(|(_, by)| by).sum();
-                let mut at = cut * self.release.rate + self.release.offset + moved + 1.0;
+                let resumes = self.release.at(cut).expect("an added scene hides nothing");
+                let mut at = resumes - by + 1.0;
                 let until = at + by - 5.0;
                 while at < until {
                     let end = at + random.between(0.7, 3.0);
@@ -434,6 +472,7 @@ impl Setup {
                 wrong_film: !same,
             },
             subtitle: Document::parse(srt(&lines)).expect("a valid subtitle"),
+            release: self.release,
         }
     }
 }

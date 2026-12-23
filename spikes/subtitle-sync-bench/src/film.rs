@@ -41,7 +41,7 @@ pub struct Release {
     pub rate: f64,
     pub offset: f64,
     /// Where it is cut, as the subtitle counts, in order. More than zero adds that many seconds
-    /// there, less removes them.
+    /// of film there, less removes that many of the subtitle's.
     pub cuts: Vec<(f64, f64)>,
 }
 
@@ -64,7 +64,7 @@ impl Release {
             if by < 0.0 && time < cut - by {
                 return None;
             }
-            moved += by;
+            moved += if by < 0.0 { by * self.rate } else { by };
         }
         Some(time * self.rate + moved)
     }
