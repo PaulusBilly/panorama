@@ -2,7 +2,7 @@
 use std::{env, time::Instant};
 
 use subtitle_sync_bench::{
-    cases::{CASES, Case, Group, Reference, Trial, dense},
+    cases::{CASES, Case, Group, Reference, Trial, timing},
     score::{IN_TIME, Outcome, percentile, score},
     subtitle_sync::{Verdict, align, align_speech},
 };
@@ -140,13 +140,13 @@ fn targets(rows: &[Row]) {
     println!("- Harmful in any case: {harmful} of {all}.");
 }
 
-/// How long the longest thing a viewer is likely to ask for takes.
+/// How long long films take, one after another so that each sees the same machine.
 fn speed() {
     const RUNS: usize = 25;
-    println!("\n## A two-hour film, {RUNS} runs\n");
+    println!("\n## Time, {RUNS} runs each\n");
     println!("| | Lines | Outcome | Median, ms | Range, ms |\n|---|---:|---|---:|---:|");
-    let trials = dense();
-    let mut millis = [const { Vec::new() }; 3];
+    let trials = timing();
+    let mut millis = [const { Vec::new() }; 4];
     for _ in 0..RUNS {
         for ((_, trial), millis) in trials.iter().zip(&mut millis) {
             millis.push(timed(trial).1);

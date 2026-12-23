@@ -289,31 +289,48 @@ pub const CASES: &[Case] = &[
     }),
 ];
 
-/// A two-hour film with 2,000 lines, for timing: shifted, then with a scene missing too, which
-/// takes the search for cuts, then against speech.
-pub fn dense() -> [(&'static str, Trial); 3] {
-    let make = |cuts: Vec<(f64, f64)>, speech| {
-        let mut random = Random::new(1);
-        let mut spoken = film(&mut random, 220.0);
-        spoken.truncate(2_350);
-        // Talk faster, so that they take two hours.
-        let squeeze = 7_200.0 / spoken.last().expect("a film with lines").end;
-        for line in &mut spoken {
-            line.start *= squeeze;
-            line.end *= squeeze;
-        }
+/// Trials for timing: a two-hour film with 2,000 lines, shifted, then with a scene missing too,
+/// which takes the search for cuts, then against speech. Last, about as much as a file may hold.
+pub fn timing() -> [(&'static str, Trial); 4] {
+    let mut random = Random::new(1);
+    let mut dense = film(&mut random, 220.0);
+    dense.truncate(2_350);
+    // Talk faster, so that they take two hours.
+    let squeeze = 7_200.0 / dense.last().expect("a film with lines").end;
+    for line in &mut dense {
+        line.start *= squeeze;
+        line.end *= squeeze;
+    }
+    let largest = (10..20_000)
+        .map(|i| {
+            let start = f64::from(i) * 2.1 + random.between(0.0, 1.0);
+            Speech {
+                start,
+                end: start + 0.9,
+            }
+        })
+        .collect();
+    let mut make = |spoken: Vec<Speech>, cuts: Vec<(f64, f64)>, speech| {
         let mut setup = Setup::new(120.0);
         setup.release.offset = 3.0;
         setup.release.cuts = cuts;
         setup.speech = speech;
         setup.make_from(&mut random, spoken)
     };
+    let missing = vec![(3_600.0, -60.0)];
     [
-        ("shifted", make(Vec::new(), None)),
-        ("scene missing", make(vec![(3_600.0, -60.0)], None)),
+        ("two hours, shifted", make(dense.clone(), Vec::new(), None)),
         (
-            "shifted, against speech",
-            make(Vec::new(), Some(Vec::new())),
+            "two hours, shifted, scene missing",
+            make(dense.clone(), missing.clone(), None),
+        ),
+        (
+            "two hours, shifted, against speech",
+            make(dense, Vec::new(), Some(Vec::new())),
+        ),
+        (
+            "twelve hours, shifted, scene missing",
+            make(largest, missing, None),
         ),
     ]
 }
