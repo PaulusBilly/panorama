@@ -1614,8 +1614,7 @@ impl AppState {
                 TakeStage::Failed => self.party_take_file(cx),
                 TakeStage::On(receiving) => {
                     if let Some(me) = party.view.me {
-                        // Asks the host again, who may have stopped this person since.
-                        receiving.media.rejoined(me);
+                        receiving.retry(me);
                     }
                     self.play_shared();
                 }

@@ -163,21 +163,27 @@ impl fmt::Debug for Receiving {
 
 /// Whether there ever was a way to the host's computer.
 struct Way {
-    started: Instant,
+    /// When this person last asked for one.
+    started: std::sync::Mutex<Instant>,
     found: AtomicBool,
 }
 
 impl Way {
     fn new(started: Instant) -> Self {
         Self {
-            started,
+            started: started.into(),
             found: AtomicBool::new(false),
         }
     }
 
+    fn look_again(&self, now: Instant) {
+        *self.started.lock().unwrap_or_else(PoisonError::into_inner) = now;
+    }
+
     fn none(&self, reachable: bool, now: Instant) -> bool {
         let found = self.found.fetch_or(reachable, Ordering::Relaxed) || reachable;
-        !found && now.duration_since(self.started) >= NO_WAY
+        let started = *self.started.lock().unwrap_or_else(PoisonError::into_inner);
+        !found && now.duration_since(started) >= NO_WAY
     }
 }
 
@@ -201,6 +207,12 @@ impl Receiving {
     /// was reached a drop is only a wait.
     pub fn no_way(&self) -> bool {
         self.way.none(self.media.reachable(), Instant::now())
+    }
+
+    /// This person wants to try again as `me`. Asks the host again too, who may have stopped them.
+    pub fn retry(&self, me: u32) {
+        self.way.look_again(Instant::now());
+        self.media.rejoined(me);
     }
 
     /// The next thing to tell the host.
@@ -228,6 +240,9 @@ mod tests {
         let never = Way::new(start);
         assert!(!never.none(false, start + NO_WAY / 2));
         assert!(never.none(false, start + NO_WAY));
+        never.look_again(start + NO_WAY);
+        assert!(!never.none(false, start + NO_WAY * 3 / 2), "trying again");
+        assert!(never.none(false, start + NO_WAY * 2));
         assert!(!never.none(true, start + NO_WAY * 2), "found late");
 
         let dropped = Way::new(start);

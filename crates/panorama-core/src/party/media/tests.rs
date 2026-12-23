@@ -290,9 +290,10 @@ async fn everyone_gets_the_exact_file_and_the_host_sends_it_about_once() {
     }
 }
 
-/// Sharing the upload, chunks loaded ahead would hold up the one the player is about to need.
+/// Sharing the upload, chunks loaded ahead would hold up the one the player is about to need. Nor
+/// may they overtake one further on, such as the film's index.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn on_a_slow_upload_the_earliest_chunk_does_not_wait_for_the_others() {
+async fn on_a_slow_upload_the_chunk_asked_for_first_does_not_wait_for_the_others() {
     let upload = Arc::new(Upload(2 * CHUNK));
     let endpoint = links::bind_paced(MediaNetwork::Loopback, upload)
         .await
@@ -307,9 +308,11 @@ async fn on_a_slow_upload_the_earliest_chunk_does_not_wait_for_the_others() {
     .await
     .expect("the party links up");
     let asked = Instant::now();
-    let arrivals = futures::future::join_all((0..4).map(|index| {
+    let order = [3, 0, 1, 2];
+    let arrivals = futures::future::join_all((0..).zip(order).map(|(place, index)| {
         let guest = guest.clone();
         async move {
+            sleep(Duration::from_millis(50) * place).await;
             guest.chunk(index).await.unwrap();
             asked.elapsed()
         }

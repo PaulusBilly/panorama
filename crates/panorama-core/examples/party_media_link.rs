@@ -43,7 +43,8 @@ async fn main() -> Result<()> {
     match std::env::args().nth(1) {
         None => host(&endpoint).await,
         Some(invite) => {
-            let served = guest(endpoint.connect(&parse_invite(&invite)?).await?).await;
+            let invite = parse_invite(&invite)?;
+            let served = guest(endpoint.connect(&invite).await?, &invite.secret).await;
             endpoint.close().await;
             served
         }
@@ -56,12 +57,14 @@ async fn host(endpoint: &PartyEndpoint) -> Result<()> {
     let (out, mut sends) = mpsc::unbounded_channel::<(ConnId, MediaDown)>();
     let file = SharedFile::open(&path)?;
     let media = HostMedia::start(file, MediaNetwork::Direct, Permissions::default(), out).await?;
-    println!("{}", endpoint.invite(&PartySecret::generate()?).await?);
+    let secret = PartySecret::generate()?;
+    println!("{}", endpoint.invite(&secret).await?);
     let mut conn = (endpoint.accept().await)
         .context("the party closed")?
         .handshake()
         .await?;
-    conn.recv().await?;
+    let hello = conn.recv().await?;
+    ensure!(hello == Some(secret.to_hex()), "not the invited guest");
     conn.send(&serde_json::to_string(&media.info())?).await?;
     media.joined(ConnId(ME), ME, "guest".into());
     loop {
@@ -79,9 +82,9 @@ async fn host(endpoint: &PartyEndpoint) -> Result<()> {
     Ok(())
 }
 
-async fn guest(mut conn: PartyConn) -> Result<()> {
+async fn guest(mut conn: PartyConn, secret: &PartySecret) -> Result<()> {
     // The host hears of the connection with its first line.
-    conn.send("hello").await?;
+    conn.send(&secret.to_hex()).await?;
     let info = serde_json::from_str(&conn.recv().await?.context("the host left")?)?;
     let (up, mut asks) = mpsc::unbounded_channel::<MediaUp>();
     let media =

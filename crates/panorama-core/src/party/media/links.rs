@@ -8,7 +8,9 @@ use std::{
 
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode,
-    endpoint::{Connection, ControllerFactory, PortmapperConfig, QuicTransportConfig, presets},
+    endpoint::{
+        Connection, ControllerFactory, IncomingAddr, PortmapperConfig, QuicTransportConfig, presets,
+    },
 };
 use noq_proto::congestion::Bbr3Config;
 use tokio::{
@@ -40,6 +42,9 @@ const RETRY: [Duration; 5] = [
     Duration::from_secs(10),
     Duration::from_secs(30),
 ];
+/// Times somebody's new addresses are tried at once before they wait like anyone hard to reach.
+/// A machine learns its public address a moment late, and a laptop changes networks.
+const MOVES: u32 = 5;
 /// How long the spare of two connections stays open for what it still carries.
 const SPARE: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(500);
@@ -99,13 +104,28 @@ pub(super) fn route(endpoint: &Endpoint, network: MediaNetwork) -> Route {
         MediaNetwork::Loopback => endpoint.bound_sockets(),
     };
     addrs.retain(|addr: &SocketAddr| usable(*addr, network));
-    // Bridges and virtual machines can fill the list; the address friends elsewhere need stays.
-    addrs.sort_by_key(|addr| !public(*addr));
-    addrs.truncate(MAX_ADDRS);
     Route {
         id: endpoint.id(),
-        addrs,
+        addrs: spread(addrs),
     }
+}
+
+/// As many of `addrs` as may be told, some of each kind: friends elsewhere need a public one,
+/// friends at home a private one, and either kind can fill the list by itself.
+fn spread(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    let mut seen = HashMap::new();
+    let mut ranked = addrs
+        .into_iter()
+        .map(|addr| {
+            let kind = (addr.ip().to_canonical().is_ipv6(), !public(addr));
+            let rank = seen.entry(kind).or_insert(0);
+            *rank += 1;
+            (*rank, kind, addr)
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_unstable();
+    ranked.truncate(MAX_ADDRS);
+    ranked.into_iter().map(|(_, _, addr)| addr).collect()
 }
 
 fn public(addr: SocketAddr) -> bool {
@@ -149,6 +169,7 @@ struct Dialling {
     /// Where they were dialled. A new list is tried soon, in place of the old one.
     addrs: Vec<SocketAddr>,
     failures: usize,
+    moves: u32,
     after: Instant,
     running: Option<AbortHandle>,
 }
@@ -174,7 +195,7 @@ impl Links {
     pub fn get(&self, id: EndpointId) -> Option<Connection> {
         lock(&self.live)
             .get(&id)
-            .filter(|live| live.conn.close_reason().is_none())
+            .filter(|live| live.conn.close_reason().is_none() && straight(&live.conn))
             .map(|live| live.conn.clone())
     }
 
@@ -262,7 +283,8 @@ pub(super) async fn run(node: Weak<Node>) {
         tokio::select! {
             incoming = endpoint.accept() => {
                 let Some(incoming) = incoming else { return };
-                if handshakes.len() >= HANDSHAKES {
+                let direct = matches!(incoming.remote_addr(), IncomingAddr::Ip(_));
+                if !direct || handshakes.len() >= HANDSHAKES {
                     incoming.refuse();
                 } else {
                     handshakes.spawn(async move {
@@ -315,12 +337,17 @@ pub(super) async fn run(node: Weak<Node>) {
             let entry = book.entry(id).or_insert_with(Dialling::new);
             if entry.addrs != peer.route.addrs {
                 entry.addrs.clone_from(&peer.route.addrs);
-                entry.failures = 0;
-                // Not at once, or someone who keeps moving could have this machine dial nonstop.
-                if let Some(dial) = entry.running.take() {
-                    dial.abort();
-                    entry.after = Instant::now() + RETRY[0];
+                if entry.moves < MOVES {
+                    entry.moves += 1;
+                    entry.failures = 0;
+                    if let Some(dial) = entry.running.take() {
+                        dial.abort();
+                        entry.after = Instant::now() + RETRY[0];
+                    }
                 }
+            }
+            if connected.contains(&id) {
+                entry.moves = 0;
             }
             if entry.running.is_some() || connected.contains(&id) || Instant::now() < entry.after {
                 continue;
@@ -347,6 +374,7 @@ impl Dialling {
         Self {
             addrs: Vec::new(),
             failures: 0,
+            moves: 0,
             after: Instant::now(),
             running: None,
         }
@@ -371,6 +399,10 @@ async fn serve(node: Weak<Node>, conn: Connection) {
         tokio::select! {
             stream = conn.accept_bi() => {
                 let Ok((send, recv)) = stream else { return };
+                if !straight(&conn) {
+                    conn.close(REVOKED.into(), b"");
+                    return;
+                }
                 let Some(node) = node.upgrade() else { return };
                 let peer = conn.remote_id();
                 answers.spawn(async move { node.answer(peer, send, recv).await });
@@ -405,6 +437,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn neither_public_nor_home_addresses_crowd_the_other_out() {
+        let addrs = |kind: &str| -> Vec<SocketAddr> {
+            (1..=8)
+                .map(|n| kind.replace('#', &n.to_string()).parse().unwrap())
+                .collect()
+        };
+        let (home, elsewhere) = (addrs("192.168.#.4:9000"), addrs("[2001:db8::#]:9000"));
+        for (many, one) in [(&home, elsewhere[0]), (&elsewhere, home[0])] {
+            let told = spread(many.iter().copied().chain([one]).collect());
+            assert_eq!(told.len(), MAX_ADDRS);
+            assert!(told.contains(&one), "{told:?}");
+        }
+    }
+
     /// Two media endpoints on the real internet settings, one told the other's relay: the
     /// connection that comes in through it is refused.
     #[tokio::test]
@@ -420,7 +467,11 @@ mod tests {
         let relay = host.addr().relay_urls().next().unwrap().clone();
         let addr = EndpointAddr::new(host.id()).with_relay_url(relay);
         let (accepted, dialled) = tokio::join!(
-            async { host.accept().await.unwrap().await.unwrap() },
+            async {
+                let incoming = host.accept().await.unwrap();
+                assert!(!matches!(incoming.remote_addr(), IncomingAddr::Ip(_)));
+                incoming.await.unwrap()
+            },
             guest.connect(addr, ALPN)
         );
         assert!(!straight(&accepted));

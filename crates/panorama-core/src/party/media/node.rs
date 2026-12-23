@@ -733,9 +733,10 @@ impl Node {
 
     async fn send(&self, peer: EndpointId, send: &mut SendStream, index: u64, bytes: Bytes) {
         let turn = self.outbox.turn(peer, index, bytes.len()).await;
-        // The earliest in the film goes out whole before the next. Side by side on a slow upload
+        // The one asked for first goes out whole before the next. Side by side on a slow upload
         // they would all come too late.
-        let _ = send.set_priority(-i32::try_from(index).unwrap_or(i32::MAX));
+        let place = i32::try_from(send.id().index()).unwrap_or(i32::MAX);
+        let _ = send.set_priority(-place);
         let sending = async {
             send.write_all(&[Answer::Chunk as u8]).await?;
             for (piece, at) in bytes.chunks(PIECE).zip((0..).step_by(PIECE)) {
