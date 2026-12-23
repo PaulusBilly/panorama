@@ -69,6 +69,18 @@ fn a_shift_changes_only_the_times() {
 }
 
 #[test]
+fn a_stray_character_after_a_time_stays_and_rules_nothing_out() {
+    let text =
+        "1\n00:00:43,000 --> 00:00:45,000.\nHi\n\n2\n00:00:46,000 --> 00:00:47,000, X1:10\nHo\n";
+    assert_eq!(
+        retimed(text, &shift(1_000)),
+        "1\n00:00:44,000 --> 00:00:46,000.\nHi\n\n2\n00:00:47,000 --> 00:00:48,000, X1:10\nHo\n"
+    );
+    let longer = "1\n00:00:43,000 --> 00:00:45,0001\nHi\n";
+    assert_eq!(refused(longer), Refusal::Malformed { line: 2 });
+}
+
+#[test]
 fn webvtt_gains_hours_only_when_it_needs_them() {
     let text = "WEBVTT\n\n59:58.000 --> 59:59.000 line:0\nHi\n\n1:00:01.000 --> 100:00.000\n";
     assert_eq!(refused(text), Refusal::Malformed { line: 6 });

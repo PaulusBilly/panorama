@@ -184,12 +184,26 @@ fn timing(line: &[u8], format: Format) -> Option<([Range<usize>; 2], Span)> {
     if !line[start.end..arrow].trim_ascii().is_empty() {
         return None;
     }
-    let end = word(arrow + 3, line.len())?;
+    let mut end = word(arrow + 3, line.len())?;
+    if format == Format::Srt {
+        end.end = end.start + stamp_len(&line[end.clone()]);
+    }
     let span = Span {
         start: stamp(&line[start.clone()], format)?,
         end: stamp(&line[end.clone()], format)?,
     };
     Some(([start, end], span))
+}
+
+/// The end time without what some files have straight after it, such as a full stop. Players show
+/// those lines, so one doesn't rule out the file. A longer number stays, and is refused.
+fn stamp_len(word: &[u8]) -> usize {
+    let point = word.iter().position(|byte| matches!(byte, b',' | b'.'));
+    let len = point.map_or(word.len(), |point| point + 4);
+    match word.get(len) {
+        Some(next) if !next.is_ascii_digit() => len,
+        _ => word.len(),
+    }
 }
 
 /// `hours:minutes:seconds` and three decimals. Only WebVTT may leave out the hours.
