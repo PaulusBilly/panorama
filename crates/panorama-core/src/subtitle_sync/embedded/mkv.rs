@@ -40,6 +40,9 @@ const SUBTITLE: u64 = 17;
 /// Elements before the first picture. A file has about eight.
 const TOP_LEVEL: usize = 64;
 const SEEK_HEADS: usize = 4;
+/// Entries looked at in one table of contents, which has one for each part of the file.
+const SEEKS: usize = 64;
+const SEEK_HEAD_BYTES: u64 = 64 * 1024;
 const NANOS: u64 = 1_000_000_000;
 
 /// An element in the file: what it is, and where its content lies. The content's length is
@@ -158,9 +161,13 @@ fn parts(film: &Film) -> Result<Parts, Stop> {
     }
     let mut read = 0;
     while read < contents.len().min(SEEK_HEADS) {
-        let table = film.read(contents[read].clone())?;
+        let range = contents[read].clone();
         read += 1;
-        for seek in Children(&table).of(SEEK) {
+        if range.end - range.start > SEEK_HEAD_BYTES {
+            continue;
+        }
+        let table = film.read(range)?;
+        for seek in Children(&table).of(SEEK).take(SEEKS) {
             let seek = Children(seek?);
             let (Some(id), Some(position)) = (seek.number(SEEK_ID)?, seek.number(SEEK_POSITION)?)
             else {

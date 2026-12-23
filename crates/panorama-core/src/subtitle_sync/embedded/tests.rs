@@ -284,6 +284,26 @@ fn the_reference_is_a_full_subtitle_and_rather_in_the_same_language() {
 }
 
 #[test]
+fn a_table_of_contents_with_no_end_of_entries_is_soon_given_up_on() {
+    let seek = |at: u64| {
+        let position = matroska::element(0x53AC, &at.to_be_bytes());
+        let id = matroska::element(0x53AB, &0x114D_9B74u32.to_be_bytes());
+        matroska::element(0x4DBB, &[id, position].concat())
+    };
+    let table = |entries: u64| {
+        let entries: Vec<u8> = (0..entries).flat_map(|n| seek(100 + n)).collect();
+        let contents = matroska::element(0x114D_9B74, &entries);
+        let header = matroska::element(0x1A45_DFA3, &matroska::element(0x4282, b"matroska"));
+        [header, matroska::element(0x1853_8067, &contents)].concat()
+    };
+    let started = std::time::Instant::now();
+    for entries in [1_000, 300_000] {
+        assert_eq!(index(&table(entries)), Err(Unreadable::NoIndex));
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
 fn a_file_without_an_index_of_its_subtitles_is_refused() {
     let mut nowhere = Mkv::new(&[(2, 1_000, Some(500))]);
     nowhere.seek_head = false;
