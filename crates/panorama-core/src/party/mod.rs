@@ -7,9 +7,11 @@ mod clock;
 pub mod code;
 mod compatibility;
 mod drift;
+mod health;
 mod host;
 pub mod invites;
 mod lending;
+pub mod media;
 mod member;
 mod offset;
 mod protocol;
@@ -22,6 +24,7 @@ pub use align::SoundMatch;
 pub use clock::ClockSync;
 pub use compatibility::{Compatibility, Cut, Doubt, Evidence, Medium, ReleaseMetadata};
 pub use drift::{Correction, correct};
+pub use health::{SourceHealth, SourceTrouble};
 pub use host::{ConnId, HostInput, HostOutput, HostSession, HostSettings, Knock};
 pub use lending::lendable;
 pub use member::{MemberInput, MemberOutput, MemberSession};
@@ -35,7 +38,7 @@ pub use release::{PartyRelease, TorrentRef, exact, find_exact};
 pub use share::{Hidden, HostLink, MAX_LINK, SharedLink, sendable};
 pub use sound::{SOUND_BANDS, SoundBatch, SoundFrame, SoundPrint};
 
-pub const PROTOCOL_VERSION: u16 = 9;
+pub const PROTOCOL_VERSION: u16 = 11;
 /// Including the host.
 pub const MAX_MEMBERS: usize = 8;
 /// Bytes per line on the wire.

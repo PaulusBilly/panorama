@@ -114,14 +114,29 @@ impl AppShell {
         if alone {
             view.roster.retain(|row| row.member.is_host);
         }
+        let shared = matches!(
+            self.args.party_preview.as_deref(),
+            Some("sharing" | "offer")
+        )
+        .then(crate::party::share::preview)
+        .flatten();
+        let film = match &shared {
+            Some((_, selection)) if !host => selection.film.clone(),
+            _ => film,
+        };
         self.state.update(cx, |state, _| {
             let mut party = crate::party::Party::preview(view);
+            if let Some((info, _)) = &shared {
+                party.preview_shared(*info);
+            }
             if !host {
                 party.preview_film(&film);
             }
             state.party = Some(party);
         });
-        let side = if host {
+        let side = if let Some((_, selection)) = shared.filter(|_| host) {
+            crate::party_lobby::Side::Host(Box::new(selection))
+        } else if host {
             crate::party_lobby::Side::Host(Box::new(
                 crate::playback::selection::PlaybackSelection {
                     video_id: film.id.clone(),

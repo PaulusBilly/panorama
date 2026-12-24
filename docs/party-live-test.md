@@ -181,10 +181,11 @@ the notes.
 | R8 | The host changes source mid-film, then again within two seconds. | Nobody starts before the last source is open on both, or 20 s pass. |
 | R9 | The guest picks another copy or quality while the party plays. | The host never pauses. The guest catches up with no offset carried over. |
 | R10 | Match by sound, then set an offset by hand, then play for five minutes. | The offset stays as set. Automatic, pressed again, returns to the match. |
-| R11 | Match by sound, then pick another copy before it has matched. | No offset moves until the new copy has played for half a minute or more. |
-| R12 | With sharing off on the host, ask to match. | The guest is told the host doesn't share. No `sound` lines leave either machine. |
+| R11 | Match by sound, then pick another copy before it has matched. | No offset moves until the new copy has played for half a minute or more, or for about two minutes in the first ten of the film. |
+| R12 | Open the host's own release on the guest, then a different one, then turn **Match by sound** off. | Nothing is matched for the same release. The different one is matched without asking. Once off, it stays off for every later copy and no `sound` lines leave the host. |
 | R13 | Play the same film, a dub, a different cut, and a passthrough audio track. | A match only where a clap or door slam lines up by ear. The dub and the other cut don't move. |
 | R14 | Five people for 90 minutes: one late join, a seek, a retry, one minimized, two dropped. | No restart needed to rejoin. Every group pause in the trace has a name and a reason. |
+| R15 | Start an episode from the beginning with the wrong episode of the same series on the guest. | The guest may read "Probably" during the title sequence, but its picture never moves. A few minutes later it reads "No clear match yet". |
 
 Record for each role: time to match, the guest's drift after five minutes and after ninety, and
 who started each group pause.

@@ -212,6 +212,11 @@ impl ReleaseMetadata {
         self == other || self.against(other) == Compatibility::Exact
     }
 
+    /// Whether both names say which episode they are, and it is the same.
+    pub fn same_episode(&self, other: &Self) -> bool {
+        self.episode.is_some() && self.episode == other.episode
+    }
+
     fn named_size(&self) -> Option<(&str, u64)> {
         Some((self.file.as_deref()?, self.size.filter(|size| *size > 0)?))
     }

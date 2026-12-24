@@ -582,6 +582,7 @@ impl Player {
         }
         if let Some(kind) = self.args.party_preview.clone() {
             let mut view = party_view::preview(&kind);
+            self.party_ui.figures = kind == "host-details";
             let sound = self.args.party_sound.clone();
             if let Some(sound) = &sound {
                 party_view::preview_sound(&mut view, sound);
@@ -591,6 +592,11 @@ impl Player {
                 view.sync = state.party_sync();
                 let guest = !view.is_host();
                 let mut party = crate::party::Party::preview(view);
+                if kind == "offer"
+                    && let Some((info, _)) = crate::party::share::preview()
+                {
+                    party.preview_shared(info);
+                }
                 if let Some(selection) = selection.filter(|_| guest) {
                     party_view::preview_copy(&mut party, &selection, kind == "choose");
                     party.preview_matching(sound.as_deref() == Some("by-hand"));
@@ -733,7 +739,9 @@ impl Player {
             }));
         }
         // Real addons can match subtitles to the file once it plays; fixtures have none.
+        // A file shared in a party is asked about nowhere: its name stays in the party.
         self.match_hold = !self.args.fixtures
+            && !crate::party::share::is_shared(&self.id)
             && self
                 .state
                 .read(cx)
@@ -910,7 +918,7 @@ impl Player {
         let id = self.id.clone();
         self.state.update(cx, |state, _| {
             if opened {
-                state.party_stop();
+                state.party_closed_film(&id);
             }
             // A friend who leaves before a source opened is away too.
             state.party_left_film(&id, position, duration);

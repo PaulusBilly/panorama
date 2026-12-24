@@ -2,10 +2,11 @@
 use super::{
     EndReason, GuestCopy, PartySync, PartyView, Role, default_name, display_name,
     service::{self, Event, Input},
+    share::{self, Local, Receiving, ShareError},
 };
 use crate::{
     app_state::{Account, AppState},
-    playback::{host::Command, launch::Pick},
+    playback::{host::Command, launch::Pick, selection::PlaybackSelection},
 };
 use futures::StreamExt;
 use gpui::{Context, Task};
@@ -14,18 +15,17 @@ use panorama_core::{
     net::Priority,
     party::{
         Action, Compatibility, ConnId, Gate, Hidden, HostLink, HostSettings, MemberState,
-        PartyMedia, Problem, ReleaseMetadata, SharedLink, SoundBatch, SoundMatch, TimelineOffset,
-        TrackChoice,
+        PartyMedia, Problem, ReleaseMetadata, SharedLink, SoundBatch, SoundMatch, SourceHealth,
+        TimelineOffset, TrackChoice,
+        media::{SharedInfo, Uploads},
         transport::{InviteError, parse_join},
     },
     store::Key,
 };
-use std::time::Duration;
+use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::mpsc::UnboundedSender;
 
 const NAME: &str = "party.name";
-/// A match this near the offset already set isn't worth the jump: playback drifts as far.
-const SAME_OFFSET_MS: i32 = 80;
 
 /// The party this window is in, from start until the user leaves. An ended party stays, so
 /// its reason shows, until left.
@@ -73,12 +73,94 @@ pub struct Party {
     rejoins: u8,
     /// Member: what played when the connection dropped, until the host names it again.
     resume_on_rejoin: Option<PartyMedia>,
+    /// Member: the film and video this person asked not to be waited for, when the connection
+    /// dropped, until the host names what plays again.
+    no_wait_on_rejoin: Option<(String, String)>,
     /// Member: the host's own link to what plays, as far as the host shared it.
     pub(crate) host_source: HostSource,
     /// Host: its link to what plays, and whether the file link to lend for it was asked for.
     lend_source: Option<(HostLink, bool)>,
+    /// Host: the video file it picked to stream to friends.
+    sharing: Sharing,
+    /// Files asked to be shared so far, to tell the last one's answer from an earlier one's.
+    share_asks: u64,
+    /// Member: the file the host streams, and how far this person is with taking it.
+    taking: Option<Taking>,
+    /// Member: times this person agreed to a file, to tell the last one's wait from an earlier
+    /// one's.
+    takes: u64,
+    /// Member: they pass shared files on to other friends. Off until they say so.
+    passes_on: bool,
     _rejoin: Option<Task<()>>,
     _events: Task<()>,
+}
+
+/// Host: the video file it picked to stream to friends.
+#[derive(Default)]
+enum Sharing {
+    #[default]
+    None,
+    Opening(PathBuf),
+    /// Ready, with the lobby yet to open on it.
+    Picked(SharedInfo, Box<PlaybackSelection>),
+    On(SharedInfo),
+    Failed(ShareError),
+}
+
+/// Member: the file the host streams from its own computer.
+struct Taking {
+    info: SharedInfo,
+    stage: TakeStage,
+}
+
+/// Member: what joining the same party again keeps.
+#[derive(Default)]
+struct Kept {
+    resume: Option<PartyMedia>,
+    no_wait: Option<(String, String)>,
+    copy: Option<GuestCopy>,
+    opening_copy: bool,
+    matching: bool,
+    /// This person turned matching off themselves.
+    declined_matching: bool,
+    reported: Option<(MemberState, f64, Option<f64>)>,
+    /// Rejoining by the full invite still knows the room code it came by.
+    came_by: Option<String>,
+    /// The file already agreed to keeps what it loaded.
+    taking: Option<Taking>,
+    passes_on: bool,
+}
+
+enum TakeStage {
+    /// Nothing connects until this person agrees.
+    Offered,
+    /// They agreed, for the so-manieth time.
+    Starting(u64),
+    On(Arc<Receiving>),
+    Failed,
+}
+
+impl Taking {
+    /// `source_failed` is whether the player gave up on the file.
+    fn blocked(&self, source_failed: bool) -> Option<Blocked> {
+        match &self.stage {
+            TakeStage::Offered => Some(Blocked::Offer),
+            TakeStage::Starting(_) => None,
+            TakeStage::Failed => Some(Blocked::NoDirect),
+            TakeStage::On(receiving) if receiving.media.revoked() => Some(Blocked::Stopped),
+            TakeStage::On(receiving) if receiving.no_way() => Some(Blocked::NoDirect),
+            TakeStage::On(_) if !source_failed => None,
+            TakeStage::On(receiving) if receiving.media.reachable() => Some(Blocked::FileFailed),
+            TakeStage::On(_) => Some(Blocked::NoDirect),
+        }
+    }
+
+    fn receiving(&self) -> Option<&Arc<Receiving>> {
+        match &self.stage {
+            TakeStage::On(receiving) => Some(receiving),
+            _ => None,
+        }
+    }
 }
 
 /// Member: the host's link to what plays, as far as the host shared it.
@@ -104,6 +186,10 @@ const REJOIN_AFTER: [Duration; 7] = [
     Duration::from_secs(15),
 ];
 
+/// How long setting up for the host's file may take before this person hears it didn't work. It
+/// takes a moment, but it can wait on a party connection that never comes back.
+const TAKE_WITHIN: Duration = Duration::from_secs(20);
+
 /// Why a friend can't play the party's film, each with its own way out.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Blocked {
@@ -113,6 +199,14 @@ pub enum Blocked {
     SourceFailed,
     /// None of this person's copies is certain to be the host's, so they choose.
     ChooseSource,
+    /// The host streams its own file, and this person has yet to agree to connect to it.
+    Offer,
+    /// The host's file can't be reached from here.
+    NoDirect,
+    /// The host stopped streaming its file to this person.
+    Stopped,
+    /// The host's file arrives but won't play here.
+    FileFailed,
 }
 
 impl Blocked {
@@ -125,6 +219,29 @@ impl Blocked {
             Self::FilmNotFound => "Couldn't find this film in your addons",
             Self::SourceFailed => "Your copy of this film won't play",
             Self::ChooseSource => "Choose a copy to watch with the party",
+            Self::Offer => {
+                "The host is streaming this video from their computer. If you watch, the host and \
+                 friends who pass it on can see your internet address."
+            }
+            Self::NoDirect => {
+                "Couldn’t connect straight to the host’s computer. One of your networks may not \
+                 allow it"
+            }
+            Self::Stopped => "The host stopped streaming this video to you",
+            Self::FileFailed => "The host’s video won’t play on this computer",
+        }
+    }
+
+    /// Whether only the lobby can answer this, with the host's file open in a `player` that last
+    /// said that. One with something loaded, playing or paused, is left to it.
+    pub(crate) fn needs_lobby(self, player: Option<MemberState>) -> bool {
+        match self {
+            Self::Offer | Self::Stopped => true,
+            Self::NoDirect | Self::FileFailed => {
+                use MemberState::{Buffering, Failed, Loading};
+                matches!(player, Some(Loading | Buffering | Failed))
+            }
+            _ => false,
         }
     }
 
@@ -145,7 +262,9 @@ impl Blocked {
             Self::NoAddons => Problem::NoAddons,
             Self::FilmNotFound => Problem::FilmNotFound,
             Self::SourceFailed => trouble.map_or(Problem::WontPlay, |(problem, _)| *problem),
-            Self::ChooseSource => return None,
+            Self::NoDirect => Problem::NoDirect,
+            Self::FileFailed => Problem::WontPlay,
+            Self::ChooseSource | Self::Offer | Self::Stopped => return None,
         })
     }
 
@@ -179,7 +298,21 @@ impl Party {
                 file_name: None,
                 file_size: None,
             },
+            shared: None,
         });
+    }
+
+    /// A preview party around a shared video: the host streams it, or a friend is offered it.
+    pub fn preview_shared(&mut self, info: SharedInfo) {
+        if self.view.is_host() {
+            self.sharing = Sharing::On(info);
+            share::preview_viewers(&mut self.view);
+        } else {
+            self.taking = Some(Taking {
+                info,
+                stage: TakeStage::Offered,
+            });
+        }
     }
 
     /// A party with a fixed view and no network, for `--party-preview` captures.
@@ -217,8 +350,14 @@ impl Party {
             reported: Default::default(),
             rejoins: 0,
             resume_on_rejoin: None,
+            no_wait_on_rejoin: None,
             host_source: HostSource::default(),
             lend_source: None,
+            sharing: Sharing::None,
+            share_asks: 0,
+            taking: None,
+            takes: 0,
+            passes_on: false,
             _rejoin: None,
             _events: events,
         }
@@ -270,8 +409,9 @@ impl Party {
         // After a cut the old evidence is spent; otherwise what was found still holds.
         let fresh = on != self.matching || self.view.sound == SoundMatch::DifferentCut;
         self.matching = on;
-        if on && let Some(copy) = &mut self.copy {
-            copy.by_hand = false;
+        if let Some(copy) = &mut self.copy {
+            copy.by_hand &= !on;
+            copy.before_likely = None;
         }
         if fresh {
             self.restart_matching();
@@ -293,17 +433,49 @@ impl Party {
         });
     }
 
-    /// Member: moves this copy to the offset its sound agreed on, unless it was set by hand.
+    /// Member: moves this copy to the offset its sound agreed on, unless it was set by hand. One
+    /// that was only likely, and that nothing since bears out, is taken back.
     fn follow_sound(&mut self) {
-        let SoundMatch::Matched(found) = self.view.sound else {
-            return;
-        };
+        let before = |party: &mut Self| party.copy.as_mut()?.before_likely.take();
+        match self.view.sound {
+            SoundMatch::Matched(found) => {
+                before(self);
+                self.move_to(found);
+            }
+            SoundMatch::NoMatch => {
+                if let Some(before) = before(self) {
+                    self.move_to(before);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Member: takes the likely offset without waiting to be sure of it. Matching goes on and
+    /// still corrects it.
+    fn use_likely(&mut self) {
+        if let SoundMatch::Likely(found) = self.view.sound {
+            let before = self.copy().map(|copy| copy.offset);
+            self.move_to(found);
+            if let Some(copy) = self
+                .copy
+                .as_mut()
+                .filter(|copy| Some(copy.offset) != before)
+            {
+                copy.before_likely = copy.before_likely.or(before);
+            }
+        }
+    }
+
+    fn move_to(&mut self, found: TimelineOffset) {
         if !self.matching || self.opening_copy || self.copy().is_none() {
             return;
         }
-        let Some(copy) = self.copy.as_mut().filter(|copy| {
-            !copy.by_hand && (copy.offset.millis() - found.millis()).abs() >= SAME_OFFSET_MS
-        }) else {
+        let Some(copy) = self
+            .copy
+            .as_mut()
+            .filter(|copy| !copy.by_hand && !copy.runs_at(found))
+        else {
             return;
         };
         copy.offset = found;
@@ -329,8 +501,12 @@ impl Party {
     }
 
     /// A copy that isn't the host's file, or runs a different length, is matched by sound
-    /// without anyone asking, unless this person turned that off.
+    /// without anyone asking, unless this person turned that off. A file streamed from the host
+    /// is the host's own, chunk by chunk, so there is nothing to find.
     fn match_if_apart(&mut self) {
+        if (self.hosts_media()).is_some_and(|media| media.shared.is_some()) {
+            return;
+        }
         let differs = self.view.different_length
             || self.copy().is_some_and(|copy| {
                 !copy
@@ -362,12 +538,76 @@ impl Party {
     /// Member: whether `mine` may play without asking: the host's own file, or the copy this
     /// person agreed to.
     pub fn may_play(&self, mine: &ReleaseMetadata) -> bool {
-        self.hosts_media()
-            .is_some_and(|media| match mine.against(&(&media.release).into()) {
-                Compatibility::Exact => true,
-                found if found.blocked() => false,
-                _ => self.copy().is_some_and(|copy| mine.is_copy(&copy.mine)),
-            })
+        self.hosts_media().is_some_and(|media| {
+            // The host's own file is the only copy there is.
+            media.shared.is_some()
+                || match mine.against(&(&media.release).into()) {
+                    Compatibility::Exact => true,
+                    found if found.blocked() => false,
+                    _ => self.copy().is_some_and(|copy| mine.is_copy(&copy.mine)),
+                }
+        })
+    }
+
+    /// Host: the shared file `film_id` plays, for everyone hearing what the party watches.
+    pub(crate) fn shares(&self, film_id: &str) -> Option<SharedInfo> {
+        let picked = match &self.sharing {
+            Sharing::On(info) => Some(*info),
+            _ => None,
+        };
+        // Still so while another file is being opened.
+        let watched = self.media.as_ref().and_then(|media| media.shared);
+        [picked, watched]
+            .into_iter()
+            .flatten()
+            .find(|info| share::film_id(*info) == film_id)
+    }
+
+    /// Why the party ended. A film streamed from the host's computer ends with it.
+    pub(crate) fn ended_text(&self, reason: EndReason) -> &'static str {
+        let host = self.view.is_host();
+        if self
+            .media
+            .as_ref()
+            .is_some_and(|media| media.shared.is_some())
+        {
+            super::lobby_ended_text(reason, host)
+        } else {
+            super::ended_text(reason, host)
+        }
+    }
+
+    /// Host: the party streams the host's own file right now.
+    pub(crate) fn is_sharing(&self) -> bool {
+        self.view.is_host()
+            && self
+                .media
+                .as_ref()
+                .is_some_and(|media| media.shared.is_some())
+    }
+
+    /// Member: the party watches the host's own file, so this person's copy is the host's.
+    pub(crate) fn takes_file(&self) -> bool {
+        self.taking.is_some()
+    }
+
+    /// Host: a picked file is being opened.
+    pub(crate) fn opening_file(&self) -> bool {
+        matches!(self.sharing, Sharing::Opening(_))
+    }
+
+    /// Host: why the last picked file could not be shared.
+    pub(crate) fn share_error(&self) -> Option<ShareError> {
+        match self.sharing {
+            Sharing::Failed(error) => Some(error),
+            _ => None,
+        }
+    }
+
+    /// Member: whether they pass the file they stream on to others, once they stream one.
+    pub(crate) fn passes_on(&self) -> Option<bool> {
+        let taking = self.taking.as_ref()?;
+        (!matches!(taking.stage, TakeStage::Failed)).then_some(self.passes_on)
     }
 
     /// Member: this person chose `mine` themselves. Only their own player moves.
@@ -420,11 +660,25 @@ impl Party {
                 .against(&(&copy.host.release).into())
                 .is_same_release()
         });
-        self.send(Input::Release { matched });
+        self.send(Input::Release {
+            matched,
+            same_title: self.same_title(),
+        });
         self.send(Input::Offset(
             self.copy()
                 .map_or_else(Default::default, |copy| copy.offset),
         ));
+    }
+
+    /// Member: whether the copy here is surely of what the host plays, so sound both play is no
+    /// theme two episodes share.
+    fn same_title(&self) -> bool {
+        self.hosts_media()
+            .is_some_and(|media| media.kind == Kind::Movie)
+            || self.copy().is_some_and(|copy| {
+                let host = (&copy.host.release).into();
+                copy.mine.same_episode(&host) || copy.mine.against(&host) == Compatibility::Exact
+            })
     }
 
     /// Member: how to find this person's copy of what the host plays.
@@ -522,6 +776,38 @@ impl Party {
         }
     }
 
+    /// Member: takes out what joining the same party again keeps.
+    fn keep(&mut self) -> Kept {
+        Kept {
+            resume: self.hosts_media().cloned(),
+            no_wait: self.no_wait_film(),
+            copy: self.copy.take(),
+            opening_copy: self.opening_copy,
+            matching: self.matching,
+            declined_matching: self.declined_matching,
+            reported: self.reported.get(),
+            came_by: self.came_by.take(),
+            taking: self.taking.take(),
+            passes_on: self.passes_on,
+        }
+    }
+
+    fn take_up(&mut self, kept: Kept) {
+        self.came_by = kept.came_by;
+        self.copy = kept.copy;
+        self.opening_copy = kept.opening_copy;
+        self.matching = kept.matching;
+        self.declined_matching = kept.declined_matching;
+        self.resume_on_rejoin = kept.resume;
+        self.no_wait_on_rejoin = kept.no_wait;
+        self.reported.set(kept.reported);
+        self.taking = kept.taking;
+        self.passes_on = kept.passes_on;
+        if self.matching {
+            self.restart_matching();
+        }
+    }
+
     /// The link to rejoin with, once the connection to the host dropped. A party that ended
     /// on purpose has nothing to rejoin.
     pub fn rejoin_invite(&self) -> Option<&str> {
@@ -538,10 +824,54 @@ impl Party {
     /// Member: what the host hears while blocked, and after: the player's own last word.
     fn report_for(&self, blocked: Option<Blocked>) -> (MemberState, f64, Option<f64>) {
         match (blocked, self.reported.get()) {
-            (Some(Blocked::ChooseSource), _) | (None, None) => (MemberState::Loading, 0.0, None),
+            (Some(Blocked::ChooseSource | Blocked::Offer), _) | (None, None) => {
+                (MemberState::Loading, 0.0, None)
+            }
             (Some(_), _) => (MemberState::Failed, 0.0, None),
             (None, Some(last)) => last,
         }
+    }
+
+    /// Member: what the host hears of `said`, the player's own word. What it still plays of a file
+    /// that no longer comes is nothing for the party to wait on.
+    fn heard_as(
+        &self,
+        said: (MemberState, f64, Option<f64>),
+        blocked: Option<Blocked>,
+    ) -> (MemberState, f64, Option<f64>) {
+        match blocked {
+            Some(Blocked::Stopped | Blocked::NoDirect | Blocked::FileFailed) => {
+                self.report_for(blocked)
+            }
+            _ => said,
+        }
+    }
+
+    /// Member: this person agreed to stream the file they are offered, and how often they have.
+    fn agree(&mut self) -> Option<(SharedInfo, u64)> {
+        let taking = (self.taking.as_mut())
+            .filter(|taking| matches!(taking.stage, TakeStage::Offered | TakeStage::Failed))?;
+        self.takes += 1;
+        taking.stage = TakeStage::Starting(self.takes);
+        Some((taking.info, self.takes))
+    }
+
+    /// Member: whether setting up for the file agreed to the `take`th time took too long. If it
+    /// still comes, it still counts.
+    fn gives_up_taking(&mut self, take: u64) -> bool {
+        let late = (self.taking.as_mut())
+            .filter(|taking| matches!(taking.stage, TakeStage::Starting(at) if at == take));
+        late.map(|taking| taking.stage = TakeStage::Failed)
+            .is_some()
+    }
+
+    /// Member: what this person asked not to be waited for, asked now or before a drop.
+    fn no_wait_film(&self) -> Option<(String, String)> {
+        let asked = || {
+            let media = self.hosts_media().filter(|_| self.view.no_wait)?;
+            Some((media.film_id.clone(), media.video_id.clone()))
+        };
+        self.no_wait_on_rejoin.clone().or_else(asked)
     }
 
     fn take_resume(&mut self, media: &PartyMedia) -> bool {
@@ -574,10 +904,82 @@ impl Party {
     /// Announces `media` unless the party already has it.
     fn announce(&mut self, media: PartyMedia, at: f64, link: Option<HostLink>) {
         if self.media.as_ref() != Some(&media) {
+            self.move_on(&media);
             self.media = Some(media.clone());
             self.lend_source = link.clone().map(|link| (link, false));
             self.send(Input::Media { media, at, link });
         }
+    }
+
+    /// Host: the party moves on to `next`, which ends the sharing of any other file. The same
+    /// film from another source is no move, so a file picked meanwhile stays.
+    fn move_on(&mut self, next: &PartyMedia) {
+        if self
+            .media
+            .as_ref()
+            .is_some_and(|media| media.film_id == next.film_id && media.video_id == next.video_id)
+        {
+            return;
+        }
+        if let Some(info) = self.media.as_ref().and_then(|media| media.shared) {
+            self.send(Input::Unshare(info));
+        }
+        if !matches!(self.sharing, Sharing::On(info) if Some(info) == next.shared) {
+            self.drop_pick();
+        }
+    }
+
+    /// Host: where the file is that `ask` got ready, unless the host has moved on since. It is
+    /// held to `limit`, which may have changed while it was opening.
+    fn opened_file(
+        &mut self,
+        ask: u64,
+        opened: Option<SharedInfo>,
+        limit: Option<u64>,
+    ) -> Option<PathBuf> {
+        if ask == self.share_asks
+            && let Sharing::Opening(path) = &self.sharing
+        {
+            if opened.is_some() {
+                self.send(Input::ShareLimit(limit));
+            }
+            return Some(path.clone());
+        }
+        if let Some(info) = opened {
+            self.send(Input::Unshare(info));
+        }
+        None
+    }
+
+    /// Host: the party starts without the file still being opened. When it is ready, nobody
+    /// wants it any more. The file the party watches stays shared.
+    fn drop_opening(&mut self) {
+        if self.opening_file() && matches!(self.view.gate, None | Some(Gate::Lobby)) {
+            let watched = self.media.as_ref().and_then(|media| media.shared);
+            self.sharing = watched.map_or(Sharing::None, Sharing::On);
+        }
+    }
+
+    /// Host: lets go of the picked file, however far it got.
+    fn drop_pick(&mut self) {
+        if let Sharing::Picked(info, _) | Sharing::On(info) = std::mem::take(&mut self.sharing) {
+            self.send(Input::Unshare(info));
+        }
+    }
+
+    /// Host: the film closed. A file picked to come after it stays.
+    fn close_film(&mut self) {
+        let Some(closed) = self.media.take() else {
+            return;
+        };
+        self.lobby_selection = None;
+        if let Some(info) = closed.shared {
+            if matches!(self.sharing, Sharing::On(on) if on == info) {
+                self.sharing = Sharing::None;
+            }
+            self.send(Input::Unshare(info));
+        }
+        self.send(Input::Stop);
     }
 
     /// Host: once lending is on, finds the file link the host's own link redirects to, once
@@ -611,6 +1013,7 @@ impl Party {
     /// with it. Without this, friends wait in the lobby for a Start nobody can press.
     fn announce_playing(&mut self, media: PartyMedia, at: f64, link: Option<HostLink>) {
         self.lobby_selection = None;
+        self.drop_opening();
         self.announce(media, at, link);
         self.send(Input::Start);
     }
@@ -723,22 +1126,11 @@ impl AppState {
         // Joining the same party again keeps the copy and offset agreed for it, and whether
         // its sound is matched.
         // The film already open here plays on if the host still plays it.
-        let (copy, opening_copy, matching, resume, reported, came_by) = self
+        let kept = self
             .party
             .as_mut()
             .filter(|party| !party.view.is_host() && party.same_invite(raw))
-            .map(|party| {
-                let resume = party.hosts_media().cloned();
-                (
-                    party.copy.take(),
-                    party.opening_copy,
-                    party.matching,
-                    resume,
-                    party.reported.get(),
-                    // Rejoining by the full invite still knows the room code it came by.
-                    party.came_by.take(),
-                )
-            })
+            .map(Party::keep)
             .unwrap_or_default();
         let spawned = service::member(
             &services.runtime,
@@ -751,15 +1143,17 @@ impl AppState {
         self.attach_party(spawned, Role::Member, cx);
         if let Some(party) = self.party.as_mut() {
             party.invite = Some(raw.to_owned());
-            party.came_by = came_by;
             party.joined_as = Some(name);
-            party.copy = copy;
-            party.opening_copy = opening_copy;
-            party.matching = matching;
-            party.resume_on_rejoin = resume;
-            party.reported.set(reported);
-            if matching {
-                party.restart_matching();
+            party.take_up(kept);
+            match party.taking.as_mut().map(|taking| &mut taking.stage) {
+                Some(TakeStage::On(receiving)) => {
+                    let receiving = receiving.clone();
+                    *services.shared_file() = Some(Local::Party(receiving.media.fetch()));
+                    party.send(Input::Resume(receiving));
+                }
+                // Its setup went with the old connection.
+                Some(stage @ TakeStage::Starting(_)) => *stage = TakeStage::Offered,
+                Some(TakeStage::Offered | TakeStage::Failed) | None => {}
             }
         }
         Ok(())
@@ -808,7 +1202,179 @@ impl AppState {
             host.send(Command::SetSpeed(1.0));
         }
         self.drop_party_play();
+        self.drop_friends_file();
         cx.notify();
+    }
+
+    /// Member: lets go of the file streamed from the host. The host's own stays its to play.
+    fn drop_friends_file(&self) {
+        if let Some(services) = &self.services {
+            services
+                .shared_file()
+                .take_if(|local| matches!(local, Local::Party(_)));
+        }
+    }
+
+    /// Whether `film_id` is a shared file that no longer reaches this machine.
+    pub(crate) fn lost_shared_file(&self, film_id: &str) -> bool {
+        share::is_shared(film_id)
+            && self
+                .services
+                .as_ref()
+                .is_some_and(|services| services.shared_file().is_none())
+    }
+
+    /// Member: whether the player open now is behind the party, once each time the host moves
+    /// on to a file this person has yet to agree to.
+    pub(crate) fn take_left_behind(&mut self) -> bool {
+        std::mem::take(&mut self.party_left_behind)
+    }
+
+    /// Host: gets the video file at `path` ready to stream to the party's friends.
+    pub(crate) fn share_party_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let limit = self
+            .services
+            .as_ref()
+            .and_then(|services| services.settings().share_limit());
+        if let Some(party) = self.party.as_mut().filter(|party| party.view.is_host()) {
+            // The one picked before never reached the party.
+            if matches!(party.sharing, Sharing::Picked(..)) {
+                party.drop_pick();
+            }
+            party.share_asks += 1;
+            party.sharing = Sharing::Opening(path.clone());
+            party.send(Input::Share {
+                ask: party.share_asks,
+                path: Hidden(path),
+                limit,
+            });
+            cx.notify();
+        }
+    }
+
+    /// Host: the picked file, once, when it is ready for the lobby to open on it.
+    pub(crate) fn take_shared_pick(&mut self) -> Option<Box<PlaybackSelection>> {
+        let party = self.party.as_mut()?;
+        match std::mem::take(&mut party.sharing) {
+            Sharing::Picked(info, selection) => {
+                party.sharing = Sharing::On(info);
+                Some(selection)
+            }
+            other => {
+                party.sharing = other;
+                None
+            }
+        }
+    }
+
+    /// Host: whether one person may stream the shared file, for the rest of the party.
+    pub(crate) fn party_allow_stream(
+        &mut self,
+        member_id: u32,
+        allowed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.host_input(Input::AllowStream { member_id, allowed }, cx);
+    }
+
+    /// Member: this person agrees to stream the host's file, which tells the host where they
+    /// can be reached.
+    pub(crate) fn party_take_file(&mut self, cx: &mut Context<Self>) {
+        let uploads = self.uploads();
+        let Some(party) = self.party.as_mut() else {
+            return;
+        };
+        let Some((info, take)) = party.agree() else {
+            return;
+        };
+        party.send(Input::Take { info, uploads });
+        cx.spawn(async move |state, cx| {
+            cx.background_executor().timer(TAKE_WITHIN).await;
+            let _ = state.update(cx, |state, cx| {
+                if (state.party.as_mut()).is_some_and(|party| party.gives_up_taking(take)) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Member: whether this person passes shared files on to other friends.
+    pub(crate) fn set_party_passes_on(&mut self, on: bool, cx: &mut Context<Self>) {
+        let Some(party) = self.party.as_mut() else {
+            return;
+        };
+        party.passes_on = on;
+        self.share_as_set();
+        cx.notify();
+    }
+
+    /// Holds the file shared or passed on right now to what this person last chose in the party
+    /// and in Settings.
+    pub(crate) fn share_as_set(&self) {
+        let uploads = self.uploads();
+        let Some(party) = self.party.as_ref() else {
+            return;
+        };
+        if party.view.is_host() {
+            party.send(Input::ShareLimit(uploads.limit));
+        } else if let Some(receiving) = party.taking.as_ref().and_then(Taking::receiving) {
+            receiving.media.set_uploads(uploads);
+        }
+    }
+
+    fn uploads(&self) -> Uploads {
+        Uploads {
+            helps: self.party.as_ref().is_some_and(|party| party.passes_on),
+            limit: self
+                .services
+                .as_ref()
+                .and_then(|services| services.settings().share_limit()),
+        }
+    }
+
+    /// Member: opens the host's file, which this person already agreed to stream.
+    fn play_shared(&mut self) {
+        let Some(party) = self.party.as_ref() else {
+            return;
+        };
+        // Nothing would come of it until the host lets them stream again.
+        let taking = party.taking.as_ref().and_then(Taking::receiving);
+        if taking.is_some_and(|receiving| receiving.media.revoked()) {
+            return;
+        }
+        let (Some(media), Some(pick)) = (party.hosts_media(), party.pick()) else {
+            return;
+        };
+        let Some(selection) = share::announced(media) else {
+            return;
+        };
+        self.pending_play = Some(PendingPlay {
+            kind: media.kind,
+            film_id: selection.film.id.clone(),
+            video_id: selection.video_id,
+            pick,
+            stage: Stage::Ready(Box::new(selection.film)),
+        });
+    }
+
+    /// Member: the host's file as `film_id` plays it here, while the party watches it.
+    pub(crate) fn shared_selection(&self, film_id: &str) -> Option<PlaybackSelection> {
+        let party = self.active_party()?;
+        party.taking.as_ref()?.receiving()?;
+        share::announced(party.hosts_media()?).filter(|selection| selection.film.id == film_id)
+    }
+
+    /// Member: how much of the film the player has loaded, so chunks it needs soonest from the
+    /// host's file come first.
+    pub(crate) fn party_loaded(&self, seconds: f64) {
+        let taking = self.party.as_ref().and_then(|party| party.taking.as_ref());
+        if let Some(receiving) = taking.and_then(Taking::receiving)
+            && let Ok(loaded) = Duration::try_from_secs_f64(seconds)
+        {
+            receiving.media.set_loaded(loaded);
+        }
     }
 
     /// Forgets a film the party asked for and that has not opened yet.
@@ -839,6 +1405,19 @@ impl AppState {
     /// Host: turn a knock away.
     pub fn party_turn_away(&mut self, conn: ConnId, cx: &mut Context<Self>) {
         self.host_input(Input::TurnAway(conn), cx);
+    }
+
+    /// Host: plays on without the friends the party waits for now.
+    pub fn party_play_on(&mut self, cx: &mut Context<Self>) {
+        self.host_input(Input::PlayOn, cx);
+    }
+
+    /// Member: whether the party goes on without this person for the rest of the film.
+    pub fn set_party_no_wait(&mut self, on: bool, cx: &mut Context<Self>) {
+        if let Some(party) = self.party.as_ref().filter(|party| !party.view.is_host()) {
+            party.send(Input::NoWait(on));
+            cx.notify();
+        }
     }
 
     /// Host: retire the room code and get a new one. Everyone already in stays.
@@ -876,15 +1455,33 @@ impl AppState {
         }
     }
 
+    /// Member: moves to the offset sound has found but isn't sure of yet.
+    pub fn use_likely_match(&mut self, cx: &mut Context<Self>) {
+        if let Some(party) = self.party.as_mut().filter(|party| !party.view.is_host()) {
+            party.use_likely();
+            cx.notify();
+        }
+    }
+
     /// The local player's state, on change and while playing.
     pub fn party_report(&self, state: MemberState, position: f64, duration: Option<f64>) {
         if let Some(party) = &self.party {
-            party.reported.set(Some((state, position, duration)));
+            let said = (state, position, duration);
+            party.reported.set(Some(said));
+            let blocked = self.party_blocked();
+            let (state, position, duration) = party.heard_as(said, blocked);
             party.send(Input::Report {
                 state,
                 position,
                 duration,
             });
+        }
+    }
+
+    /// How the local player's source keeps up, each time it is measured.
+    pub fn party_health(&self, health: SourceHealth) {
+        if let Some(party) = &self.party {
+            party.send(Input::Health(health));
         }
     }
 
@@ -968,8 +1565,9 @@ impl AppState {
 
     /// Host: leave the lobby. The party plays once everyone is ready, or after the host's
     /// wait runs out.
-    pub fn party_start(&self, anyway: bool) {
-        if let Some(party) = self.party.as_ref().filter(|party| party.view.is_host()) {
+    pub fn party_start(&mut self, anyway: bool) {
+        if let Some(party) = self.party.as_mut().filter(|party| party.view.is_host()) {
+            party.drop_opening();
             party.send(if anyway {
                 Input::StartAnyway
             } else {
@@ -988,14 +1586,26 @@ impl AppState {
         })
     }
 
-    /// Host: the film closed. Friends close theirs and wait in the lobby, and the next
-    /// announced film reaches them even when it is the same one.
+    /// Host: the lobby closed for something else, so nothing picked for it counts any more.
+    /// Friends close their film and wait, and the next announced film reaches them even when
+    /// it is the same one.
     pub fn party_stop(&mut self) {
+        if let Some(party) = self.party.as_mut().filter(|party| party.view.is_host()) {
+            party.close_film();
+            party.drop_pick();
+        }
+    }
+
+    /// Host: the player closed on `film_id`, which ends it for everyone unless the party has
+    /// already moved on to something else.
+    pub fn party_closed_film(&mut self, film_id: &str) {
         if let Some(party) = self.party.as_mut().filter(|party| party.view.is_host())
-            && party.media.take().is_some()
+            && party
+                .media
+                .as_ref()
+                .is_some_and(|media| media.film_id == film_id)
         {
-            party.lobby_selection = None;
-            party.send(Input::Stop);
+            party.close_film();
         }
     }
 
@@ -1049,6 +1659,7 @@ impl AppState {
         if let Some(copy) = party.copy.as_mut() {
             copy.offset = offset;
             copy.by_hand = true;
+            copy.before_likely = None;
         }
         party.send(Input::Offset(offset));
         cx.notify();
@@ -1071,6 +1682,10 @@ impl AppState {
             .party
             .as_ref()
             .filter(|party| !party.view.is_host() && party.view.ended().is_none())?;
+        // The host's own file needs no account and no addons.
+        if let Some(taking) = &party.taking {
+            return taking.blocked(party.source_failed);
+        }
         let session = self.services.as_ref().is_some_and(|s| s.session.is_some());
         Blocked::of(
             &self.account,
@@ -1086,6 +1701,18 @@ impl AppState {
                 .map(|_| Blocked::ChooseSource)
         })
         .or(party.source_failed.then_some(Blocked::SourceFailed))
+    }
+
+    /// Member: whether the lobby must open over what is on screen, `at_file` being whether that
+    /// is the player of the host's file.
+    pub(crate) fn party_needs_lobby(&self, at_file: bool) -> bool {
+        let party = self.party.as_ref().filter(|_| at_file);
+        let player = party.map(|party| {
+            let reported = party.reported.get();
+            reported.map_or(MemberState::Loading, |(state, ..)| state)
+        });
+        self.party_blocked()
+            .is_some_and(|blocked| blocked.needs_lobby(player))
     }
 
     /// Member: whether the player's current source has failed, and why when the source
@@ -1134,8 +1761,9 @@ impl AppState {
         if party.told_blocked == blocked {
             return;
         }
+        let allowed_again = party.told_blocked == Some(Blocked::Stopped);
         party.told_blocked = blocked;
-        if blocked == Some(Blocked::ChooseSource) {
+        if matches!(blocked, Some(Blocked::ChooseSource | Blocked::Offer)) {
             party.send(Input::Detour);
         }
         let (state, position, duration) = party.report_for(blocked);
@@ -1144,6 +1772,10 @@ impl AppState {
             position,
             duration,
         });
+        // The player closed when the host stopped it.
+        if allowed_again && party.taking.as_ref().and_then(Taking::receiving).is_some() {
+            self.play_shared();
+        }
     }
 
     /// Member: looks the party's film up again.
@@ -1154,6 +1786,20 @@ impl AppState {
         party.lookup_failed = false;
         party.source_failed = false;
         party.trouble = None;
+        if let Some(taking) = &party.taking {
+            match &taking.stage {
+                TakeStage::Offered | TakeStage::Starting(_) => {}
+                TakeStage::Failed => self.party_take_file(cx),
+                TakeStage::On(receiving) => {
+                    if let Some(me) = party.view.me {
+                        receiving.retry(me);
+                    }
+                    self.play_shared();
+                }
+            }
+            cx.notify();
+            return;
+        }
         if let (Some(media), Some(pick)) = (party.media.clone(), party.pick()) {
             self.play_by_id(media.kind, media.film_id, media.video_id, pick);
         }
@@ -1254,6 +1900,7 @@ impl AppState {
     }
 
     fn party_event(&mut self, event: Event, cx: &mut Context<Self>) {
+        let uploads = self.uploads();
         let Some(party) = self.party.as_mut() else {
             return;
         };
@@ -1267,6 +1914,9 @@ impl AppState {
                 if ended {
                     self.drop_party_play();
                     self.rejoin_later(cx);
+                    if self.active_party().is_none() {
+                        self.drop_friends_file();
+                    }
                 }
             }
             Event::Player(command) => {
@@ -1299,9 +1949,56 @@ impl AppState {
                 party.host_tracks = None;
                 party.host_source = HostSource::default();
                 party.media = None;
+                party.taking = None;
                 self.drop_party_play();
+                self.drop_friends_file();
             }
+            Event::Shared(ask, shared) => {
+                let Some(path) = party.opened_file(ask, shared.ok(), uploads.limit) else {
+                    return;
+                };
+                let (file_name, title) = share::names(&path);
+                party.sharing = match shared {
+                    Ok(info) => match share::selection(info, &title, &file_name) {
+                        Some(selection) => {
+                            if let Some(services) = &self.services {
+                                *services.shared_file() = Some(Local::File { info, path });
+                            }
+                            Sharing::Picked(info, Box::new(selection))
+                        }
+                        None => Sharing::None,
+                    },
+                    Err(error) => Sharing::Failed(error),
+                };
+            }
+            Event::Taken(info, taken) => {
+                let Some(taking) = party.taking.as_mut().filter(|taking| taking.info == info)
+                else {
+                    return;
+                };
+                taking.stage = match taken {
+                    Ok(receiving) => {
+                        // They may have changed their mind while it was connecting.
+                        receiving.media.set_uploads(uploads);
+                        if let Some(services) = &self.services {
+                            *services.shared_file() = Some(Local::Party(receiving.media.fetch()));
+                        }
+                        TakeStage::On(receiving)
+                    }
+                    Err(_) => TakeStage::Failed,
+                };
+                if taking.receiving().is_some() {
+                    self.play_shared();
+                }
+            }
+            // What stops this person is read from the stream itself.
+            Event::Streaming => {}
             Event::Load(media) => {
+                if party.no_wait_on_rejoin.take()
+                    == Some((media.film_id.clone(), media.video_id.clone()))
+                {
+                    party.send(Input::NoWait(true));
+                }
                 if party.take_resume(&media)
                     && self.player.is_some()
                     && self.playback.as_ref().is_some_and(|playing| {
@@ -1331,7 +2028,26 @@ impl AppState {
                 party.host_tracks = None;
                 party.host_source = HostSource::default();
                 party.media = Some(media.clone());
-                if let Some(pick) = party.pick() {
+                if party.taking.as_ref().map(|taking| taking.info) != media.shared {
+                    party.taking = media.shared.map(|info| Taking {
+                        info,
+                        stage: TakeStage::Offered,
+                    });
+                    self.drop_friends_file();
+                }
+                let Some(party) = self.party.as_ref() else {
+                    return;
+                };
+                if let Some(taking) = &party.taking {
+                    if taking.receiving().is_some() {
+                        self.play_shared();
+                    } else {
+                        // What the party watched before must not open over the question, nor
+                        // follow the host's controls for this file.
+                        self.drop_party_play();
+                        self.party_left_behind = true;
+                    }
+                } else if let Some(pick) = party.pick() {
                     self.play_by_id(media.kind, media.film_id, media.video_id, pick);
                 }
             }
@@ -1346,6 +2062,7 @@ mod tests {
     use crate::party::{Link, PartyView};
     use panorama_core::party::{
         HostInput, HostSession, PartyRelease,
+        media::FileError,
         transport::{PartySecret, TransportError},
     };
 
@@ -1364,6 +2081,7 @@ mod tests {
                 file_name: None,
                 file_size: None,
             },
+            shared: None,
         }
     }
 
@@ -1503,6 +2221,232 @@ mod tests {
             party.report_for(None),
             (MemberState::Ready, 42.0, Some(7_200.0))
         );
+    }
+
+    fn offered() -> Party {
+        let (info, selection) = share::preview().unwrap();
+        let mut party = member_watching(&selection.film.id);
+        let media = party.media.as_mut().unwrap();
+        media.shared = Some(info);
+        party.preview_shared(info);
+        party
+    }
+
+    #[test]
+    fn a_shared_file_waits_for_a_yes_and_nothing_else() {
+        let mut party = offered();
+        let blocked = |party: &Party| party.taking.as_ref().unwrap().blocked(party.source_failed);
+        assert_eq!(blocked(&party), Some(Blocked::Offer));
+        assert_eq!(Blocked::Offer.problem(None), None, "deciding is no failure");
+        assert_eq!(
+            party.report_for(Some(Blocked::Offer)),
+            (MemberState::Loading, 0.0, None)
+        );
+        party.taking.as_mut().unwrap().stage = TakeStage::Starting(1);
+        assert_eq!(blocked(&party), None);
+        party.taking.as_mut().unwrap().stage = TakeStage::Failed;
+        assert_eq!(blocked(&party), Some(Blocked::NoDirect));
+        assert_eq!(Blocked::NoDirect.problem(None), Some(Problem::NoDirect));
+    }
+
+    #[test]
+    fn agreeing_to_a_file_that_never_comes_ends_with_a_way_to_try_again() {
+        let mut party = offered();
+        let (_, first) = party.agree().unwrap();
+        assert!(party.agree().is_none(), "one press is enough");
+        assert!(party.gives_up_taking(first));
+        let blocked = |party: &Party| party.taking.as_ref().unwrap().blocked(false);
+        assert_eq!(blocked(&party), Some(Blocked::NoDirect));
+
+        let (_, second) = party.agree().unwrap();
+        assert!(!party.gives_up_taking(first), "that was the try before");
+        assert_eq!(blocked(&party), None);
+        party.taking = None;
+        assert!(!party.gives_up_taking(second), "the host moved on");
+    }
+
+    #[test]
+    fn a_player_left_with_what_it_loaded_never_speaks_for_a_friend_who_is_stopped() {
+        let party = offered();
+        let said = (MemberState::Buffering, 42.0, Some(7_200.0));
+        party.reported.set(Some(said));
+        for blocked in [Blocked::Stopped, Blocked::NoDirect, Blocked::FileFailed] {
+            for state in [MemberState::Playing, MemberState::Buffering] {
+                let heard = party.heard_as((state, 42.0, None), Some(blocked));
+                assert_eq!(heard, (MemberState::Failed, 0.0, None), "{blocked:?}");
+            }
+        }
+        assert_eq!(party.heard_as(said, None), said);
+        assert_eq!(party.heard_as(said, Some(Blocked::NoAddons)), said);
+    }
+
+    #[test]
+    fn what_stops_the_hosts_file_shows_over_a_player_that_only_waits() {
+        for blocked in [Blocked::NoDirect, Blocked::FileFailed] {
+            for waits in [
+                MemberState::Loading,
+                MemberState::Buffering,
+                MemberState::Failed,
+            ] {
+                assert!(blocked.needs_lobby(Some(waits)), "{blocked:?} {waits:?}");
+            }
+            for state in [MemberState::Playing, MemberState::Paused] {
+                assert!(!blocked.needs_lobby(Some(state)), "{blocked:?} {state:?}");
+            }
+            assert!(!blocked.needs_lobby(None), "they are looking elsewhere");
+        }
+        for blocked in [Blocked::Offer, Blocked::Stopped] {
+            assert!(blocked.needs_lobby(None) && blocked.needs_lobby(Some(MemberState::Playing)));
+        }
+        assert!(!Blocked::SourceFailed.needs_lobby(Some(MemberState::Failed)));
+    }
+
+    #[test]
+    fn nobody_passes_a_file_on_unasked() {
+        let mut party = offered();
+        assert_eq!(party.passes_on(), Some(false));
+        party.taking = None;
+        assert_eq!(party.passes_on(), None, "nothing to pass on");
+    }
+
+    #[test]
+    fn a_shared_file_opens_whatever_its_release_says() {
+        let mut party = offered();
+        let mine = ReleaseMetadata::from(&media().release);
+        assert!(party.may_play(&mine));
+        party.media.as_mut().unwrap().shared = None;
+        party.media.as_mut().unwrap().release.label = "Another film".into();
+        assert!(!party.may_play(&mine));
+    }
+
+    #[test]
+    fn a_hosts_file_is_announced_as_shared_until_the_party_moves_on() {
+        let (mut party, _received) = hosting();
+        let (info, selection) = share::preview().unwrap();
+        party.sharing = Sharing::On(info);
+        assert_eq!(party.shares(&selection.film.id), Some(info));
+        assert_eq!(party.shares("tt1"), None);
+        party.announce(
+            PartyMedia {
+                film_id: selection.film.id.clone(),
+                shared: Some(info),
+                ..media()
+            },
+            0.,
+            None,
+        );
+        assert!(party.is_sharing());
+        party.announce(media(), 0., None);
+        assert!(!party.is_sharing());
+        assert_eq!(party.shares(&selection.film.id), None);
+    }
+
+    fn shared_media(info: SharedInfo) -> PartyMedia {
+        PartyMedia {
+            film_id: share::film_id(info),
+            video_id: share::film_id(info),
+            shared: Some(info),
+            ..media()
+        }
+    }
+
+    fn unshared(received: &mut tokio::sync::mpsc::UnboundedReceiver<Input>) -> Vec<SharedInfo> {
+        std::iter::from_fn(|| received.try_recv().ok())
+            .filter_map(|input| match input {
+                Input::Unshare(info) => Some(info),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_file_that_opens_after_the_host_chose_something_else_is_let_go() {
+        let (mut party, mut received) = hosting();
+        let (info, _) = share::preview().unwrap();
+        party.share_asks = 1;
+        party.sharing = Sharing::Opening("/a.mkv".into());
+        party.announce(media(), 0., None);
+        assert!(!party.opening_file());
+        assert_eq!(party.opened_file(1, Some(info), None), None);
+        assert_eq!(unshared(&mut received), [info]);
+
+        // An earlier file's answer is not taken for the one asked for since.
+        party.share_asks = 3;
+        party.sharing = Sharing::Opening("/c.mkv".into());
+        assert_eq!(party.opened_file(2, Some(info), None), None);
+        assert_eq!(unshared(&mut received), [info]);
+        // The limit may have changed since it was picked.
+        let opened = party.opened_file(3, Some(info), Some(500));
+        assert_eq!(opened, Some("/c.mkv".into()));
+        let told = received.try_recv();
+        assert!(matches!(told, Ok(Input::ShareLimit(Some(500)))));
+    }
+
+    #[test]
+    fn a_shared_film_that_starts_stays_shared_when_another_file_was_opening() {
+        let (first, _) = share::preview().unwrap();
+        let late = serde_json::json!({ "generation": 9, "size": 5_000_000 });
+        let late: SharedInfo = serde_json::from_value(late).unwrap();
+        let (mut party, mut received) = hosting();
+        party.sharing = Sharing::On(first);
+        party.announce(shared_media(first), 0., None);
+        party.view.gate = Some(Gate::Lobby);
+        party.share_asks = 2;
+        party.sharing = Sharing::Opening("/b.mkv".into());
+        party.drop_opening();
+        assert!(matches!(party.sharing, Sharing::On(info) if info == first));
+        assert_eq!(party.opened_file(2, Some(late), None), None);
+        assert_eq!(unshared(&mut received), [late], "only the late one goes");
+    }
+
+    #[test]
+    fn a_film_that_starts_leaves_a_file_still_opening_behind() {
+        let (info, _) = share::preview().unwrap();
+        for gate in [None, Some(Gate::Lobby)] {
+            let (mut party, mut received) = hosting();
+            party.announce(media(), 0., None);
+            party.view.gate = gate;
+            party.share_asks = 1;
+            party.sharing = Sharing::Opening("/a.mkv".into());
+            party.announce_playing(media(), 0., None);
+            assert!(!party.opening_file());
+            assert_eq!(party.opened_file(1, Some(info), None), None);
+            assert_eq!(unshared(&mut received), [info]);
+        }
+        // Picked while the film plays, it is for after it.
+        let (mut party, _received) = hosting();
+        party.announce(media(), 0., None);
+        party.view.gate = Some(Gate::Ready);
+        party.sharing = Sharing::Opening("/a.mkv".into());
+        party.announce_playing(media(), 0., None);
+        assert!(party.opening_file());
+    }
+
+    #[test]
+    fn a_file_picked_while_a_film_loads_survives_another_source_and_that_player_closing() {
+        let (mut party, mut received) = hosting();
+        let (info, _) = share::preview().unwrap();
+        party.announce(media(), 0., None);
+        party.sharing = Sharing::On(info);
+        let mut other_source = media();
+        other_source.release.label = "Another release".into();
+        party.announce(other_source, 0., None);
+        party.close_film();
+        assert_eq!(party.shares(&share::film_id(info)), Some(info));
+        assert_eq!(unshared(&mut received), []);
+    }
+
+    #[test]
+    fn a_shared_file_stays_shared_while_another_is_opened_and_ends_with_its_player() {
+        let (mut party, mut received) = hosting();
+        let (info, _) = share::preview().unwrap();
+        party.sharing = Sharing::On(info);
+        party.announce(shared_media(info), 0., None);
+        party.sharing = Sharing::Failed(ShareError::File(FileError::NotAVideo));
+        assert_eq!(party.shares(&share::film_id(info)), Some(info));
+        party.close_film();
+        assert_eq!(party.shares(&share::film_id(info)), None);
+        assert_eq!(unshared(&mut received), [info]);
     }
 
     #[test]
@@ -1772,6 +2716,126 @@ mod tests {
     }
 
     #[test]
+    fn matching_turned_off_stays_off_after_a_reconnect() {
+        let mine = copy_of("Film 720p WEB-DL");
+        for declined in [false, true] {
+            let (mut before, _received) = guest();
+            before.declined_matching = declined;
+            before.accept(mine.clone());
+            let (mut party, mut received) = guest();
+            party.take_up(before.keep());
+            party.plays(Some(mine.clone()));
+            assert_eq!(party.matching(), !declined);
+            assert_eq!(listens(&mut received).is_empty(), declined);
+        }
+    }
+
+    #[test]
+    fn the_hosts_own_file_is_not_compared_with_itself() {
+        let mut party = offered();
+        party.copy = None;
+        party.plays(Some(copy_of("Film 720p WEB-DL")));
+        assert!(!party.matching(), "whatever its release says");
+        // The party moves to a release this friend has another copy of.
+        party.media.as_mut().unwrap().shared = None;
+        party.accept(copy_of("Film 720p WEB-DL"));
+        party.plays(Some(copy_of("Film 720p WEB-DL")));
+        assert!(party.matching());
+    }
+
+    #[test]
+    fn a_likely_match_moves_nothing() {
+        let (mut party, mut received) = guest();
+        let mine = copy_of("Film 720p WEB-DL");
+        party.accept(mine.clone());
+        party.plays(Some(mine));
+        told(&mut received);
+        let offset = TimelineOffset::from_millis(1_300);
+        finds(&mut party, SoundMatch::Likely(offset));
+        assert_eq!(told(&mut received).0, None);
+        assert!(party.needs_sound(), "it goes on listening to make sure");
+        // Unless they'd rather not wait.
+        party.use_likely();
+        assert_eq!(told(&mut received).0, Some(1_300));
+        finds(&mut party, SoundMatch::Matched(offset));
+        assert_eq!(told(&mut received).0, None, "already there");
+        party.copy.as_mut().unwrap().offset = TimelineOffset::default();
+        // A shared theme ended and nothing after it agreed.
+        finds(&mut party, SoundMatch::NoMatch);
+        assert_eq!(party.copy().unwrap().offset.millis(), 0);
+        finds(&mut party, SoundMatch::Matched(offset));
+        assert_eq!(told(&mut received).0, Some(1_300));
+    }
+
+    #[test]
+    fn a_likely_match_nothing_bears_out_gives_back_the_offset_before_it() {
+        let offset = TimelineOffset::from_millis;
+        let start = || {
+            let (mut party, mut received) = guest();
+            let mine = copy_of("Film 720p WEB-DL");
+            party.accept(mine.clone());
+            party.plays(Some(mine));
+            set_offset(&mut party, 400);
+            finds(&mut party, SoundMatch::Likely(offset(3_000)));
+            party.use_likely();
+            assert_eq!(told(&mut received).0, Some(3_000));
+            (party, received)
+        };
+        let (mut party, mut received) = start();
+        // Another theme, taken as well, is no place to go back to.
+        finds(&mut party, SoundMatch::Likely(offset(9_000)));
+        party.use_likely();
+        finds(&mut party, SoundMatch::Listening);
+        assert_eq!(told(&mut received).0, Some(9_000));
+        finds(&mut party, SoundMatch::NoMatch);
+        assert_eq!(told(&mut received).0, Some(400));
+        assert_eq!(party.copy().unwrap().offset.millis(), 400);
+
+        // Once it was right, a later scene without a match takes nothing back.
+        let (mut party, mut received) = start();
+        finds(&mut party, SoundMatch::Matched(offset(3_000)));
+        finds(&mut party, SoundMatch::NoMatch);
+        assert_eq!(told(&mut received).0, None);
+        assert_eq!(party.copy().unwrap().offset.millis(), 3_000);
+    }
+
+    #[test]
+    fn only_a_film_or_an_episode_both_copies_name_is_surely_the_same() {
+        let surely = |kind, host: &str, mine: &str| {
+            let (mut party, mut received) = guest();
+            let media = party.media.as_mut().unwrap();
+            media.kind = kind;
+            media.release.label = host.into();
+            party.copy = Some(GuestCopy::new(media.clone(), copy_of(mine)));
+            party.tell_copy();
+            std::iter::from_fn(|| received.try_recv().ok())
+                .find_map(|input| match input {
+                    Input::Release { same_title, .. } => Some(same_title),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert!(surely(Kind::Movie, "Film 1080p", "Film 720p"));
+        assert!(surely(Kind::Series, "Show S01E02", "Show s01e02 720p"));
+        assert!(!surely(Kind::Series, "Show S01E02", "Show 720p"));
+        assert!(!surely(Kind::Anime, "Show - 02", "Show - 02 720p"));
+        assert!(!surely(Kind::Series, "Show S01E02", "Show S01E03"));
+    }
+
+    #[test]
+    fn copies_with_one_name_are_matched_once_their_lengths_differ() {
+        let (mut party, mut received) = guest();
+        let mine = ReleaseMetadata::from(&media().release);
+        party.accept(mine.clone());
+        party.plays(Some(mine));
+        assert_eq!(listens(&mut received), Vec::<bool>::new());
+        let mut view = party.view.clone();
+        view.different_length = true;
+        party.show(view);
+        assert_eq!(listens(&mut received), [true]);
+    }
+
+    #[test]
     fn an_offset_set_by_hand_wins_until_automatic_is_asked_for_again() {
         let matched = |ms| SoundMatch::Matched(TimelineOffset::from_millis(ms));
         let (mut party, mut received) = guest();
@@ -2013,6 +3077,21 @@ mod tests {
         party.resume_on_rejoin = party.media.take();
         assert!(party.may_play(&mine));
         assert!(!party.may_play(&copy_of("Film 480p")));
+    }
+
+    #[test]
+    fn asking_not_to_be_waited_for_outlasts_a_dropped_connection() {
+        let (mut party, _received) = guest();
+        assert_eq!(party.no_wait_film(), None);
+        party.view.no_wait = true;
+        let film = party.media.as_ref().map(|media| media.film_id.clone());
+        party.resume_on_rejoin = party.media.take();
+        let asked = party.no_wait_film();
+        assert_eq!(asked.as_ref().map(|(film, _)| film.clone()), film);
+        // The next try may drop too, before the host says what plays.
+        let (mut again, _received) = guest();
+        again.no_wait_on_rejoin = asked.clone();
+        assert_eq!(again.no_wait_film(), asked);
     }
 
     #[test]

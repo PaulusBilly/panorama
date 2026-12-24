@@ -25,7 +25,7 @@ use tokio::time::Instant;
 /// fewer, rather than retry at once. A server that stalls, says it is busy, or won't take a
 /// connection at all may be limiting this client, and asking again at full width keeps it
 /// blocked: some hosts stop answering for a minute or more after a burst of connections.
-pub(super) fn backs_off(error: &MediaError, progressed: bool) -> bool {
+fn backs_off(error: &MediaError, progressed: bool) -> bool {
     match error {
         MediaError::Timeout | MediaError::Status(429 | 503) => true,
         MediaError::Transport => !progressed,
@@ -34,6 +34,11 @@ pub(super) fn backs_off(error: &MediaError, progressed: bool) -> bool {
 }
 
 impl Session {
+    /// Whether `error` should leave the source alone for a while.
+    pub(super) fn backs_off(&self, error: &MediaError, progressed: bool) -> bool {
+        !self.from_peers && backs_off(error, progressed)
+    }
+
     /// Whether the seventh failed try in a row ends the transfer, unless the session has
     /// played and waits out the outage instead (see `outlasts`). A server that is backing it
     /// off gets four of the longest waits from when the trouble began (two minutes with the
@@ -219,7 +224,7 @@ impl Session {
             }
             self.lift_for_trouble();
             let progressed = lock(&chunk.data).data.len() as u64 > received;
-            let throttled = backs_off(&error, progressed);
+            let throttled = self.backs_off(&error, progressed);
             if progressed {
                 trouble_since = None;
             }

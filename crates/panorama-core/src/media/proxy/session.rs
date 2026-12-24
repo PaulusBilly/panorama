@@ -1,7 +1,7 @@
 //! Session state and probing.
 
 use super::{
-    CHUNK_BYTES, HttpTransfer, MediaProxyStats, ProxyOptions,
+    CHUNK_BYTES, FIRST, HttpTransfer, MediaProxyStats, PRIORITY, ProxyOptions,
     adaptive::Adaptive,
     pace::{self, Band, Pace},
 };
@@ -59,6 +59,8 @@ impl Drop for Chunk {
 }
 pub(super) struct Reader {
     pub position: u64,
+    /// Where it began: at a seek, or the film's start.
+    pub start: u64,
     pub foreground: bool,
 }
 pub(super) struct State {
@@ -83,6 +85,8 @@ pub(super) struct State {
     pub ever_served: bool,
     pub demand: usize,
     pub background: bool,
+    /// The player has little loaded, or never said how much.
+    pub short: bool,
     pub stall_cap: usize,
     pub target: u32,
     pub window: u64,
@@ -122,6 +126,10 @@ pub(super) const PREFETCH_RETRY: Duration = Duration::from_secs(20);
 const DEEP_SECONDS: f64 = 180.0;
 /// Read ahead when nothing says how long a chunk lasts, or there is no room for more.
 const LEAST_CHUNKS: u64 = 3;
+/// Requests to friends a player's first chunks may take at once.
+const PEER_REQUESTS: usize = 2;
+/// With less than this loaded, a player waits for the chunk its reader is at.
+const SHORT_SECONDS: f64 = 10.0;
 
 impl State {
     pub fn prefetching(&self) -> bool {
@@ -134,6 +142,15 @@ impl State {
     pub fn hard_limit(&self) -> usize {
         let limit = if self.background { 2 } else { MAX_PARALLEL };
         self.stall_cap.min(self.connections).min(limit)
+    }
+    /// Whether a player waits for chunk `index`: a reader is there that has just opened, or that
+    /// has little left to play.
+    pub fn waits_for(&self, index: u64) -> bool {
+        self.size.is_none()
+            || self.readers.values().any(|reader| {
+                reader.position / CHUNK_BYTES == index
+                    && (self.short || reader.start / CHUNK_BYTES == index)
+            })
     }
     pub fn parallel(&self) -> usize {
         self.demand.min(self.hard_limit())
@@ -194,6 +211,7 @@ pub(super) struct Session {
     pub base_cooldown: Duration,
     pub max_cooldown: Duration,
     pub adaptive: bool,
+    pub from_peers: bool,
     pub transfer: HttpTransfer,
     /// Wakes readers held while the adaptive transfer is idle or at capacity.
     pub wake: Notify,
@@ -232,6 +250,7 @@ impl Session {
     ) -> Result<Arc<Self>, MediaError> {
         let now = Instant::now();
         let base_cooldown = options.stall_timeout.mul_f64(0.25);
+        let opening = if options.from_peers { PEER_REQUESTS } else { 1 };
         let (stop_signal, _) = watch::channel(false);
         Ok(Arc::new(Self {
             original: source.clone(),
@@ -258,8 +277,9 @@ impl Session {
                 ever_served: false,
                 // Measured buffering opens on one connection, before the player's first
                 // sample: the opening is where one viewer used to look like a burst.
-                demand: if options.adaptive { 1 } else { 3 },
+                demand: if options.adaptive { opening } else { 3 },
                 background: false,
+                short: true,
                 stall_cap: MAX_PARALLEL,
                 target: 60,
                 window: 48,
@@ -271,7 +291,7 @@ impl Session {
                 active: 0,
                 sampling_since: now,
                 samples: Default::default(),
-                policy: BufferingPolicy::new(),
+                policy: BufferingPolicy::starting_with(opening),
                 resolves: Default::default(),
                 played: false,
                 refreshing: false,
@@ -293,6 +313,7 @@ impl Session {
             base_cooldown,
             max_cooldown: options.stall_timeout.mul_f64(3.75),
             adaptive: options.adaptive,
+            from_peers: options.from_peers,
             transfer: options.transfer,
             wake: Notify::new(),
             pace: options.paced.then_some(match options.transfer {
@@ -430,6 +451,10 @@ impl Session {
                 *seconds += state.held as f64 / rate;
             }
         }
+        let was_short = state.short;
+        state.short = sample.buffering
+            || (sample.buffered_seconds).is_none_or(|seconds| seconds < SHORT_SECONDS);
+        let runs_short = state.short && !was_short;
         self.pace_sample(&mut state, &sample);
         let previous = state.parallel();
         if state.stall_cap < MAX_PARALLEL
@@ -497,6 +522,28 @@ impl Session {
             self.capacity.notify_waiters();
         }
         self.schedule();
+        if runs_short {
+            self.hurry();
+        }
+    }
+    /// Tells friends which chunks they were asked for ahead of time a player now waits for.
+    pub fn hurry(&self) {
+        if !self.from_peers {
+            return;
+        }
+        let waited_for: Vec<_> = {
+            let state = lock(&self.state);
+            let at = state.readers.values();
+            at.map(|reader| reader.position / CHUNK_BYTES)
+                .filter(|index| state.waits_for(*index))
+                .filter_map(|index| Some((index, state.chunks.get(&index)?.clone())))
+                .collect()
+        };
+        for (index, chunk) in waited_for {
+            if lock(&chunk.data).complete.is_none() {
+                self.fetch.hurry(index);
+            }
+        }
     }
     pub async fn cooldown(&self) -> Result<(), MediaError> {
         loop {
@@ -554,6 +601,9 @@ impl Session {
             "accept-encoding",
             http::HeaderValue::from_static("identity"),
         );
+        if self.from_peers && lock(&self.state).waits_for(start / CHUNK_BYTES) {
+            headers.insert(PRIORITY, FIRST);
+        }
         tokio::select! {
             _ = cancelled(self.stop_signal.subscribe()) => Err(MediaError::Closed),
             result = tokio::time::timeout(timeout, self.fetch.fetch(source, FetchRequest { method: http::Method::GET, headers })) => result.map_err(|_| MediaError::Timeout)?,

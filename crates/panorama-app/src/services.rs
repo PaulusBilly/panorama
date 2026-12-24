@@ -75,6 +75,8 @@ pub struct Services {
     pub storage_reset: bool,
     /// Ordered preference writes; present exactly when `store` is.
     pub prefs_writer: Option<crate::playback::prefs::PrefsWriter>,
+    /// The file shared in this window's watch party, for the player to open.
+    pub shared: std::sync::Mutex<Option<crate::party::share::Local>>,
     /// The fixture presence's opt-in file, removed with the services.
     pub fixture_file: Option<FixtureFile>,
     /// Wikidata awards for the film page; absent in fixture mode.
@@ -180,6 +182,7 @@ impl ServicesHost {
                 reports: Default::default(),
                 error_reporting: crate::error_reporting::Reporting::preview(),
                 prefs_writer: None,
+                shared: Default::default(),
                 fixture_file: Some(fixture_file),
                 credits: None,
                 mubi: None,
@@ -307,6 +310,7 @@ impl ServicesHost {
             storage_reset: self
                 .storage_reset
                 .load(std::sync::atomic::Ordering::Relaxed),
+            shared: Default::default(),
             fixture_file: None,
             credits: panorama_core::credits::CreditsClient::new()
                 .ok()

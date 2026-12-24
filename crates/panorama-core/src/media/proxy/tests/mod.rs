@@ -147,6 +147,161 @@ async fn opening_jumps_let_requests_in_flight_finish_on_one_connection() {
     assert!(fixture.0.peak.load(Ordering::SeqCst) <= 2);
     drive(proxy.close()).await;
 }
+/// Friends share one upload, so what a seek left behind would only hold up what it needs.
+#[tokio::test(start_paused = true)]
+async fn a_seek_stops_what_friends_were_sending_for_the_old_place() {
+    let fixture = Fixture::sized(64 * 1_048_576);
+    lock(&fixture.0.faults).part_time = Duration::from_millis(100);
+    let (_dir, mut proxy, handle) = drive(setup_from_peers(&fixture)).await;
+    handle.set_read_ahead(sample(1.0, true));
+    drive(read(&handle, 0, 65_535)).await.unwrap();
+    until(|| fixture.0.open.load(Ordering::SeqCst) > 0).await;
+    let far = 30 * CHUNK_BYTES;
+    let bytes = drive(read(&handle, far, far + 65_535)).await.unwrap();
+    assert_eq!(
+        bytes,
+        fixture.0.bytes.slice(far as usize..far as usize + 65_536)
+    );
+    assert!(
+        fixture.0.abandoned.load(Ordering::SeqCst) > 0,
+        "{:?}",
+        fixture.ranges()
+    );
+    let before = |index: &u64| *index < 30;
+    assert_eq!(
+        lock(&handle.session.state)
+            .chunks
+            .iter()
+            .filter(|(index, chunk)| before(index) && lock(&chunk.data).complete.is_none())
+            .count(),
+        0
+    );
+    drive(proxy.close()).await;
+}
+/// Between one chunk and the next a friend would have nothing to send for a whole round trip.
+#[tokio::test(start_paused = true)]
+async fn a_party_opens_on_two_requests_and_a_server_on_one() {
+    let fixture = Fixture::new();
+    let (_dir, mut proxy, handle) = drive(setup(&fixture, true)).await;
+    assert_eq!(handle.stats().parallel, 1);
+    drive(proxy.close()).await;
+    let (_dir, mut proxy, handle) = drive(setup_from_peers(&fixture)).await;
+    assert_eq!(handle.stats().parallel, 2);
+    handle.set_read_ahead(sample(1.0, true));
+    assert_eq!(handle.stats().parallel, 2, "still short");
+    handle.set_read_ahead(sample(60.0, false));
+    assert_eq!(handle.stats().parallel, 1);
+    drive(proxy.close()).await;
+}
+#[tokio::test(start_paused = true)]
+async fn friends_hear_which_chunk_a_player_waits_for_and_servers_do_not() {
+    let fixture = Fixture::sized(64 * 1_048_576);
+    lock(&fixture.0.faults).part_time = Duration::from_millis(5);
+    let at = |index: u64| {
+        let start = index * CHUNK_BYTES;
+        format!("bytes={start}-{}", start + CHUNK_BYTES - 1)
+    };
+    let (_dir, mut proxy, handle) = drive(setup_from_peers(&fixture)).await;
+    drive(read(&handle, 0, CHUNK_BYTES - 1)).await.unwrap();
+    until(|| fixture.ranges().contains(&at(1))).await;
+    let far = 20 * CHUNK_BYTES;
+    drive(read(&handle, far, far + 65_535)).await.unwrap();
+    assert_eq!(*lock(&fixture.0.waited_for), [at(0), at(20)]);
+    // With plenty loaded, reading on is not waiting; a jump still is.
+    let reader = handle.session.add_reader(far).unwrap();
+    let waits_at = |index: u64| {
+        let mut state = lock(&handle.session.state);
+        let reader = state.readers.get_mut(&reader.id).unwrap();
+        reader.position = index * CHUNK_BYTES;
+        state.waits_for(index)
+    };
+    assert!(waits_at(21));
+    handle.set_read_ahead(sample(60.0, false));
+    assert!(!waits_at(21) && waits_at(20));
+    drop(reader);
+    drive(proxy.close()).await;
+
+    lock(&fixture.0.waited_for).clear();
+    let (_dir, mut proxy, handle) = drive(setup(&fixture, true)).await;
+    drive(read(&handle, 0, 65_535)).await.unwrap();
+    assert!(lock(&fixture.0.waited_for).is_empty());
+    drive(proxy.close()).await;
+}
+/// What was asked for ahead of time waits behind everyone's else, until it is needed.
+#[tokio::test(start_paused = true)]
+async fn friends_hear_when_a_player_comes_to_wait_for_a_chunk_already_asked_for() {
+    let fixture = Fixture::sized(64 * 1_048_576);
+    // Slow enough that no chunk is whole before the end.
+    lock(&fixture.0.faults).part_time = Duration::from_secs(1);
+    let hurried = |index: u64| lock(&fixture.0.hurried).contains(&index);
+    let (_dir, mut proxy, handle) = drive(setup_from_peers(&fixture)).await;
+    handle.set_read_ahead(sample(60.0, false));
+    drive(handle.session.prepare()).await.unwrap();
+    let mut reader = handle.session.add_reader(0).unwrap();
+    let mut reads_on_to = async |index: u64| {
+        reader.position = index * CHUNK_BYTES;
+        if let Some(at) = lock(&handle.session.state).readers.get_mut(&reader.id) {
+            at.position = reader.position;
+        }
+        drive(reader.read(u64::MAX - 1)).await.unwrap();
+    };
+    reads_on_to(0).await;
+    reads_on_to(1).await;
+    assert!(!hurried(1), "plenty is loaded");
+
+    handle.set_read_ahead(sample(1.0, true));
+    assert!(hurried(1));
+    let told = lock(&fixture.0.hurried).len();
+    handle.set_read_ahead(sample(1.0, true));
+    assert_eq!(lock(&fixture.0.hurried).len(), told, "once is enough");
+
+    assert!(!hurried(2));
+    reads_on_to(2).await;
+    assert!(hurried(2));
+    drop(reader);
+    drive(proxy.close()).await;
+
+    lock(&fixture.0.faults).part_time = Duration::ZERO;
+    lock(&fixture.0.hurried).clear();
+    let (_dir, mut proxy, handle) = drive(setup(&fixture, true)).await;
+    drive(read(&handle, 0, CHUNK_BYTES)).await.unwrap();
+    assert!(lock(&fixture.0.hurried).is_empty(), "a server has no use");
+    drive(proxy.close()).await;
+}
+/// A server that fails is left alone for seconds, then minutes. A friend who fails is not the
+/// only one with the chunk.
+#[tokio::test(start_paused = true)]
+async fn a_friend_who_fails_does_not_make_the_next_ask_wait() {
+    let fixture = Fixture::sized(32 * 1_048_576 + 123);
+    let (_dir, mut proxy, handle) = drive(setup_from_peers(&fixture)).await;
+    drive(read(&handle, 0, 65_535)).await.unwrap();
+    lock(&fixture.0.faults).failed = true;
+    let last = fixture.0.bytes.len() as u64 - 1;
+    let tail = format!("bytes={}-", (last / CHUNK_BYTES) * CHUNK_BYTES);
+    let (bytes, took) = finish(
+        async {
+            let failing = async {
+                while fixture
+                    .ranges()
+                    .iter()
+                    .filter(|range| range.starts_with(&tail))
+                    .count()
+                    < 3
+                {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                lock(&fixture.0.faults).failed = false;
+            };
+            tokio::join!(read(&handle, last - 99, last), failing).0
+        },
+        Duration::from_secs(60),
+    )
+    .await;
+    assert_eq!(bytes.unwrap().len(), 100);
+    assert!(took < Duration::from_secs(6), "{took:?}");
+    assert!(lock(&handle.session.state).paused_until <= tokio::time::Instant::now());
+    drive(proxy.close()).await;
+}
 #[tokio::test(start_paused = true)]
 async fn uses_one_connection_when_the_player_has_plenty_buffered_and_several_when_it_is_short() {
     let fixture = Fixture::new();

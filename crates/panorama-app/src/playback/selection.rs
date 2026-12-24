@@ -54,6 +54,54 @@ impl PlaybackSelection {
             _ => None,
         }
     }
+
+    /// A film no catalog knows, with `stream` as its only source. `addon` names none that is
+    /// installed, so the play never reaches the account's library or Continue Watching.
+    pub fn on_its_own(
+        id: String,
+        name: &str,
+        addon: &'static str,
+        label: &str,
+        stream: serde_json::Value,
+    ) -> Option<Self> {
+        let film: FilmDetails = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "kind": "movie",
+            "name": name,
+            "release_info": null,
+            "runtime": null,
+            "genres": [],
+            "description": null,
+            "director": [],
+            "cast": [],
+            "poster": null,
+            "background": null,
+            "logo": null,
+            "imdb_rating": null,
+            "links": [],
+        }))
+        .ok()?;
+        let group = StreamGroup {
+            addon: serde_json::from_value(addon.into()).ok()?,
+            name: label.into(),
+            state: StreamState::Ready(vec![StreamSource {
+                stream: serde_json::from_value(stream).ok()?,
+                name: Some(label.into()),
+                title: Some(name.into()),
+                description: None,
+            }]),
+        };
+        Some(Self {
+            film,
+            video_id: id,
+            groups: Arc::new(vec![group]),
+            source: SourceRef::default(),
+            start: StartMode::Restart,
+            meta_base: None,
+            subtitles: vec![],
+            late_subtitles: None,
+        })
+    }
 }
 
 impl std::fmt::Debug for PlaybackSelection {

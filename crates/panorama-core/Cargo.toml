@@ -39,6 +39,7 @@ same-file.workspace = true
 anyhow.workspace = true
 iroh.workspace = true
 iroh-tickets.workspace = true
+noq-proto.workspace = true
 
 [dev-dependencies]
 tiny_http.workspace = true

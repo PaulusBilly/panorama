@@ -35,6 +35,10 @@ pub struct Settings {
     pub torrent_cache_gib: u64,
     pub torrent_profile: TorrentProfile,
     pub sources: crate::playback::source_prefs::SourcePrefs,
+    /// A party host may stream a video file of its own to friends.
+    pub share_files: bool,
+    /// The most to send friends of a shared file, in megabits a second. Zero has no limit.
+    pub share_mbps: u32,
 }
 
 impl Default for Settings {
@@ -51,6 +55,8 @@ impl Default for Settings {
             torrent_cache_gib: TorrentOptions::default().max_cache_bytes / GIB,
             torrent_profile: TorrentProfile::Default,
             sources: Default::default(),
+            share_files: false,
+            share_mbps: 0,
         }
     }
 }
@@ -59,6 +65,7 @@ impl Settings {
     fn valid(&self) -> bool {
         self.cache_gib <= 200
             && self.torrent_cache_gib <= 200
+            && self.share_mbps <= 1000
             && self
                 .cache_root
                 .as_ref()
@@ -87,6 +94,11 @@ impl Settings {
         crate::playback::prefs::save(store, KEY, &bytes)
             .then_some(())
             .ok_or(())
+    }
+
+    /// The most to send friends of a shared file, in bytes a second.
+    pub fn share_limit(&self) -> Option<u64> {
+        (self.share_mbps > 0).then(|| u64::from(self.share_mbps) * 1_000_000 / 8)
     }
 
     /// Parent for both media-cache and torrent-cache. The image cache stays in app data.

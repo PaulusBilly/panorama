@@ -3,6 +3,7 @@ use crate::addons::Kind;
 
 mod clock;
 mod drift;
+mod health;
 mod host;
 mod knock;
 mod member;
@@ -11,6 +12,7 @@ mod release;
 mod sequences;
 mod share;
 mod sound;
+mod starts;
 
 const SECRET: &str = "0123456789abcdef0123456789abcdef";
 
@@ -36,6 +38,7 @@ fn media() -> PartyMedia {
             file_name: None,
             file_size: None,
         },
+        shared: None,
     }
 }
 
