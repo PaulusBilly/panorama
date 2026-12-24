@@ -201,7 +201,9 @@ impl Session {
                 // A seek leaves requests behind. One still queued is dropped; one already
                 // downloading finishes its 2 MiB, so its connection is reused rather than
                 // reset. Resetting one per jump is what opened a dozen connections per film.
-                let downloading = !complete && chunk.connected.load(Ordering::SeqCst);
+                // Friends send over one connection, where it only delays what is wanted now.
+                let downloading =
+                    !self.from_peers && !complete && chunk.connected.load(Ordering::SeqCst);
                 ((!wanted && !downloading)
                     || (complete
                         && !needed
@@ -279,6 +281,7 @@ impl Session {
             id,
             Reader {
                 position: start,
+                start,
                 foreground,
             },
         );
@@ -325,6 +328,7 @@ impl ReadGuard {
             self.session.cache.pin(&key);
             self.pin = Some(key);
             self.session.schedule();
+            self.session.hurry();
         }
         let chunk = self.session.chunk(index, None);
         let offset = (self.position % CHUNK_BYTES) as usize;

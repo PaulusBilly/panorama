@@ -9,7 +9,10 @@ use std::{
 use bytes::Bytes;
 use futures::StreamExt;
 use http::{HeaderMap, Method, header};
-use iroh::{EndpointId, SecretKey};
+use iroh::{
+    EndpointId, SecretKey,
+    endpoint::{Controller, ControllerFactory, ControllerMetrics},
+};
 use tokio::{
     sync::mpsc::{self, UnboundedReceiver},
     time::{Instant, sleep, timeout},
@@ -17,8 +20,9 @@ use tokio::{
 
 use super::{
     access::{Access, LEASE},
-    directory::Directory,
-    wire::{MAX_ADDRS, usable},
+    directory::{Directory, owner},
+    links::{self, Links},
+    wire::{Answer, Ask, MAX_ADDRS, usable},
     *,
 };
 use crate::{
@@ -73,14 +77,17 @@ struct Party {
 
 impl Party {
     async fn new(chunks: u64) -> Self {
+        let endpoint = links::bind(MediaNetwork::Loopback).await.unwrap();
+        Self::on(Links::new(endpoint, MediaNetwork::Loopback), chunks)
+    }
+
+    fn on(links: Links, chunks: u64) -> Self {
         let film = film(chunks);
         let file = saved(&film);
         let shared = SharedFile::open(file.path()).unwrap();
         let (out, mut sends): (_, UnboundedReceiver<(ConnId, MediaDown)>) =
             mpsc::unbounded_channel();
-        let host = HostMedia::start(shared, MediaNetwork::Loopback, Permissions::default(), out)
-            .await
-            .unwrap();
+        let host = HostMedia::on(links, shared, Permissions::default(), out).unwrap();
         let inboxes: Arc<Mutex<BTreeMap<u32, Arc<GuestMedia>>>> = Arc::default();
         let cut: Arc<Mutex<BTreeMap<u32, Arc<Mutex<bool>>>>> = Arc::default();
         tokio::spawn({
@@ -177,9 +184,68 @@ impl Party {
         timeout(SOON, ready).await.expect("the party links up");
     }
 
+    /// The chunks guest `id` gets from the host for the others.
+    fn owned_by(&self, id: u32) -> Vec<u64> {
+        let of = |guest: &Guest| guest.media.node().links.endpoint().id();
+        let everyone = self.guests.values().map(of).collect::<Vec<_>>();
+        let (generation, id) = (self.host.info().generation, of(&self.guests[&id]));
+        (0..chunks(self.film.len() as u64))
+            .filter(|index| owner(generation, *index, everyone.iter().copied()) == Some(id))
+            .collect()
+    }
+
     fn chunk(&self, index: u64) -> &[u8] {
         let from = (index * CHUNK) as usize;
         &self.film[from..self.film.len().min(from + CHUNK as usize)]
+    }
+}
+
+/// A host's upload of so many bytes a second.
+#[derive(Clone, Debug)]
+struct Upload(u64);
+
+impl ControllerFactory for Upload {
+    fn build(self: Arc<Self>, _: std::time::Instant, _: u16) -> Box<dyn Controller> {
+        self.clone_box()
+    }
+}
+
+impl Controller for Upload {
+    fn on_congestion_event(
+        &mut self,
+        _: std::time::Instant,
+        _: std::time::Instant,
+        _: bool,
+        _: bool,
+        _: u64,
+        _: u64,
+    ) {
+    }
+
+    fn on_mtu_update(&mut self, _: u16) {}
+
+    fn window(&self) -> u64 {
+        1 << 20
+    }
+
+    fn metrics(&self) -> ControllerMetrics {
+        let mut metrics = ControllerMetrics::default();
+        metrics.congestion_window = self.window();
+        metrics.pacing_rate = Some(self.0);
+        metrics.send_quantum = Some(16 * 1024);
+        metrics
+    }
+
+    fn clone_box(&self) -> Box<dyn Controller> {
+        Box::new(self.clone())
+    }
+
+    fn initial_window(&self) -> u64 {
+        self.window()
+    }
+
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self
     }
 }
 
@@ -232,6 +298,67 @@ async fn everyone_gets_the_exact_file_and_the_host_sends_it_about_once() {
     for guest in party.guests.values() {
         assert_eq!(guest.media.transfers().rejected, 0);
     }
+}
+
+/// Sharing the upload, chunks loaded ahead would hold up the one the player is about to need. Nor
+/// may they overtake one further on, such as the film's index.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn on_a_slow_upload_the_chunk_asked_for_first_does_not_wait_for_the_others() {
+    let upload = Arc::new(Upload(2 * CHUNK));
+    let endpoint = links::bind_paced(MediaNetwork::Loopback, upload)
+        .await
+        .unwrap();
+    let mut party = Party::on(Links::new(endpoint, MediaNetwork::Loopback), 4);
+    let guest = party.join(1, WATCHES).await;
+    timeout(SOON, async {
+        while guest.node_links() == 0 {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the party links up");
+    let asked = Instant::now();
+    let order = [3, 0, 1, 2];
+    let arrivals = futures::future::join_all((0..).zip(order).map(|(place, index)| {
+        let guest = guest.clone();
+        async move {
+            sleep(Duration::from_millis(50) * place).await;
+            guest.chunk(index).await.unwrap();
+            asked.elapsed()
+        }
+    }))
+    .await;
+    assert!(arrivals.is_sorted(), "{arrivals:?}");
+    assert!(arrivals[0] < arrivals[3] / 2, "{arrivals:?}");
+}
+
+/// Three megabits a second, four chunks at once: the last one comes after 22 seconds, and with
+/// two friends loading after 45.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "takes a minute"]
+async fn on_a_very_slow_upload_every_chunk_comes_and_is_sent_once() {
+    let upload = Arc::new(Upload(CHUNK / 11));
+    let endpoint = links::bind_paced(MediaNetwork::Loopback, upload)
+        .await
+        .unwrap();
+    let mut party = Party::on(Links::new(endpoint, MediaNetwork::Loopback), 4);
+    let guest = party.join(1, WATCHES).await;
+    timeout(SOON, async {
+        while guest.node_links() == 0 {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the party links up");
+    let asked = Instant::now();
+    let chunks = futures::future::join_all((0..4).map(|index| guest.chunk(index))).await;
+    assert!(asked.elapsed() > Duration::from_secs(35), "slow enough");
+    assert!(
+        (0..)
+            .zip(chunks)
+            .all(|(index, chunk)| chunk.unwrap() == party.chunk(index))
+    );
+    assert_eq!(party.host.transfers().sent, party.film.len() as u64);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -306,13 +433,14 @@ async fn the_players_proxy_serves_the_shared_file() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_helper_that_sends_wrong_bytes_is_caught_and_never_asked_again() {
-    let party = Party::of(6, 2).await;
+    let party = Party::of(16, 2).await;
     let liar = &party.guests[&2].media;
-    for index in 0..6 {
-        liar.poison(index, Bytes::from(vec![7; party.chunk(index).len()]));
+    let theirs = party.owned_by(2);
+    for index in &theirs {
+        liar.poison(*index, Bytes::from(vec![7; party.chunk(*index).len()]));
     }
     let guest = &party.guests[&1].media;
-    for index in 0..6 {
+    for index in theirs {
         assert!(guest.chunk(index).await.unwrap() == party.chunk(index));
     }
     assert_eq!(guest.transfers().rejected, 1);
@@ -628,6 +756,160 @@ async fn a_short_digest_answer_is_asked_again_but_not_at_once() {
     wanted.abort();
 }
 
+/// On a slow line the chunk itself keeps the party's connection waiting for seconds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_digest_is_asked_for_before_the_chunk_arrives() {
+    let host = links::bind(MediaNetwork::Loopback).await.unwrap();
+    let info = SharedInfo {
+        generation: Generation::new().unwrap(),
+        size: 4 * CHUNK,
+    };
+    let (up, mut asks) = mpsc::unbounded_channel();
+    let guest = GuestMedia::start(info, 1, WATCHES, MediaNetwork::Loopback, up)
+        .await
+        .unwrap();
+    guest.message(MediaDown::Peers {
+        generation: info.generation,
+        peers: vec![Card {
+            member_id: 0,
+            route: links::route(&host, MediaNetwork::Loopback),
+            helps: true,
+        }],
+    });
+    // Hears the ask and never answers.
+    let silent = tokio::spawn(async move {
+        let conn = host.accept().await.unwrap().await.unwrap();
+        let ask = conn.accept_bi().await.unwrap();
+        std::future::pending::<()>().await;
+        drop(ask);
+    });
+    let node = guest.node();
+    let wanted = tokio::spawn(async move { node.chunk(3).await });
+    let digests =
+        async { while !matches!(asks.recv().await, Some(MediaUp::Digests { first: 0, .. })) {} };
+    timeout(SOON, digests).await.expect("asked at once");
+    assert!(!wanted.is_finished());
+    wanted.abort();
+    silent.abort();
+}
+
+#[tokio::test]
+async fn digests_the_host_knows_do_not_wait_for_the_file() {
+    let endpoint = links::bind(MediaNetwork::Loopback).await.unwrap();
+    let file = saved(&film(10));
+    let (out, mut sends) = mpsc::unbounded_channel();
+    let host = HostMedia::on(
+        Links::new(endpoint, MediaNetwork::Loopback),
+        SharedFile::open(file.path()).unwrap(),
+        Permissions::default(),
+        out,
+    )
+    .unwrap();
+    let generation = host.info().generation;
+    let conn = ConnId(1);
+    host.joined(conn, 1, "ann".into());
+    host.message(conn, &accept(generation, &route(3_000), false));
+    let mut answer = async |first| {
+        host.message(conn, &MediaUp::Digests { generation, first });
+        let heard = async {
+            loop {
+                if let Some((_, MediaDown::Digests { first, digests, .. })) = sends.recv().await {
+                    return (first, digests.len());
+                }
+            }
+        };
+        timeout(Duration::from_secs(2), heard).await.ok()
+    };
+    assert_eq!(answer(0).await, Some((0, 64)));
+    let _busy = host.digesting();
+    assert_eq!(answer(0).await, Some((0, 64)));
+    assert_eq!(answer(8).await, None);
+}
+
+/// Each batch is read once, however often it is asked for meanwhile.
+#[tokio::test]
+async fn one_guest_asking_for_many_digests_leaves_room_for_the_others() {
+    let endpoint = links::bind(MediaNetwork::Loopback).await.unwrap();
+    let file = saved(&film(20));
+    let (out, mut sends) = mpsc::unbounded_channel();
+    let host = HostMedia::on(
+        Links::new(endpoint, MediaNetwork::Loopback),
+        SharedFile::open(file.path()).unwrap(),
+        Permissions::default(),
+        out,
+    )
+    .unwrap();
+    let generation = host.info().generation;
+    let (greedy, other) = (ConnId(1), ConnId(2));
+    for (conn, who) in [(greedy, "ann"), (other, "bob")] {
+        host.joined(conn, conn.0, who.into());
+        host.message(conn, &accept(generation, &route(3_000), false));
+    }
+    let ask = |conn, first| host.message(conn, &MediaUp::Digests { generation, first });
+    let node = host.node();
+    let wake = node.disk().0.stall();
+    for first in [0, 8, 16, 0, 8] {
+        ask(greedy, first);
+    }
+    sleep(Duration::from_millis(50)).await;
+    assert_eq!(host.digesting_for(), 1);
+    ask(other, 16);
+    sleep(Duration::from_millis(50)).await;
+    assert_eq!(host.digesting_for(), 2);
+    drop(wake);
+
+    let mut answers = Vec::new();
+    let mut heard = async |wait| {
+        let answer = async {
+            loop {
+                if let Some((conn, MediaDown::Digests { first, .. })) = sends.recv().await {
+                    return (conn, first);
+                }
+            }
+        };
+        timeout(wait, answer).await.ok()
+    };
+    for _ in 0..4 {
+        answers.push(heard(SOON).await.expect("everyone is answered"));
+    }
+    answers.sort_unstable();
+    let all = [(greedy, 0), (greedy, 8), (greedy, 16), (other, 16)];
+    assert_eq!(answers, all);
+    assert_eq!(heard(Duration::from_millis(200)).await, None);
+    assert_eq!(host.digesting_for(), 0);
+}
+
+/// The system can't stop a read it was given, so one after another given up on would pile up.
+#[tokio::test]
+async fn asks_given_up_on_leave_the_line_for_the_disk() {
+    let party = Party::new(9).await;
+    let node = party.host.node();
+    let (file, reads) = node.disk();
+    let wake = file.stall();
+    for _ in 0..3 {
+        let given_up: Vec<_> = (0..8).map(|index| node.read(index, false)).collect();
+        sleep(Duration::from_millis(50)).await;
+        drop(given_up);
+    }
+    sleep(Duration::from_millis(50)).await;
+    assert_eq!(reads.available_permits(), 0, "those under way go on");
+    let wanted = tokio::spawn({
+        let node = node.clone();
+        async move { node.chunk(8).await }
+    });
+    sleep(Duration::from_millis(50)).await;
+    assert!(!wanted.is_finished());
+    drop(wake);
+    let bytes = timeout(SOON, wanted).await.expect("its turn comes");
+    assert!(bytes.unwrap().unwrap() == party.chunk(8));
+    let over = async {
+        while reads.available_permits() < node::READS {
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    timeout(SOON, over).await.expect("every place is free");
+}
+
 #[test]
 fn someone_stopped_stays_stopped_when_the_host_shares_another_file() {
     let permissions = Permissions::default();
@@ -815,7 +1097,7 @@ fn oversized_and_unknown_media_messages_are_refused() {
         first: 0,
         digests: vec![Digest::of(b"chunk"); count],
     };
-    assert!(down(digests(8)) && !down(digests(9)));
+    assert!(down(digests(64)) && !down(digests(65)));
     let peers = |count| MediaDown::Peers {
         generation,
         peers: vec![card(1); count],
@@ -826,4 +1108,396 @@ fn oversized_and_unknown_media_messages_are_refused() {
     });
     assert!(decode_up(&line.replace("leave", "read_file")).is_err());
     assert!(decode_up(&line.replace("\"m\"", "\"path\":\"/etc\",\"m\"")).is_err());
+}
+
+#[test]
+fn an_ask_says_where_to_go_on_and_whether_a_picture_waits() {
+    let ask = Ask {
+        generation: Generation::new().unwrap(),
+        index: 1 << 40,
+        offset: 3 * PIECE_BYTES as u32,
+        urgent: true,
+    };
+    assert_eq!(Ask::decode(ask.encode()), Some(ask));
+    let between = Ask { offset: 5, ..ask };
+    assert_eq!(Ask::decode(between.encode()), None);
+    let mut unknown = ask.encode();
+    unknown[Ask::LEN - 1] = 2;
+    assert_eq!(Ask::decode(unknown), None);
+}
+
+#[test]
+fn a_chunk_is_cut_into_pieces_and_the_last_may_be_short() {
+    let len = 2 * PIECE_BYTES + 5;
+    let sizes = (0..pieces(len)).map(|at| piece_len(len, at));
+    assert!(sizes.eq([PIECE_BYTES, PIECE_BYTES, 5]));
+    assert_eq!(pieces(CHUNK as usize), PIECES);
+    assert_eq!(Digest::of_pieces(&vec![1; len]).len(), 3);
+}
+
+/// Taking turns by index would move four chunks in five when a fifth helper comes.
+#[test]
+fn a_helper_who_comes_or_goes_moves_only_their_own_chunks() {
+    const CHUNKS: u64 = 2_000;
+    let generation = Generation::new().unwrap();
+    let ids = [(); 5].map(|()| SecretKey::generate().public());
+    let owners = |ids: &[EndpointId]| {
+        (0..CHUNKS)
+            .map(|index| owner(generation, index, ids.iter().copied()).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let (four, five) = (owners(&ids[..4]), owners(&ids));
+    let moved = four.iter().zip(&five).filter(|(a, b)| a != b);
+    let moved = moved.map(|(_, to)| *to).collect::<Vec<_>>();
+    assert!(moved.iter().all(|to| *to == ids[4]), "only to who came");
+    let share = moved.len() as f64 / CHUNKS as f64;
+    assert!((0.14..0.26).contains(&share), "{share}");
+
+    let left = owners(&ids[1..]);
+    assert!(
+        five.iter()
+            .zip(&left)
+            .all(|(before, after)| before == after || *before == ids[0])
+    );
+    let mut shuffled = ids;
+    shuffled.reverse();
+    assert_eq!(owners(&shuffled), five, "whatever order they are named in");
+    assert_eq!(owner(generation, 0, []), None);
+}
+
+/// A host whose answers the test writes itself.
+struct ByHand {
+    film: Vec<u8>,
+    info: SharedInfo,
+    host: iroh::Endpoint,
+    guest: Arc<GuestMedia>,
+    ups: UnboundedReceiver<MediaUp>,
+}
+
+impl ByHand {
+    async fn new(chunks: u64) -> Self {
+        let film = film(chunks);
+        let info = SharedInfo {
+            generation: Generation::new().unwrap(),
+            size: film.len() as u64,
+        };
+        let (up, ups) = mpsc::unbounded_channel();
+        let guest = GuestMedia::start(info, 1, WATCHES, MediaNetwork::Loopback, up);
+        Self {
+            film,
+            info,
+            host: links::bind(MediaNetwork::Loopback).await.unwrap(),
+            guest: Arc::new(guest.await.unwrap()),
+            ups,
+        }
+    }
+
+    fn grant(&self) {
+        self.guest.message(MediaDown::Peers {
+            generation: self.info.generation,
+            peers: vec![Card {
+                member_id: 0,
+                route: links::route(&self.host, MediaNetwork::Loopback),
+                helps: true,
+            }],
+        });
+    }
+
+    async fn connected(&self) -> iroh::endpoint::Connection {
+        let conn = async { self.host.accept().await.unwrap().await.unwrap() };
+        timeout(SOON, conn).await.unwrap()
+    }
+
+    /// Answers every question for digests until `work` is done.
+    async fn vouching<T>(&mut self, work: impl Future<Output = T>) -> T {
+        tokio::pin!(work);
+        loop {
+            tokio::select! {
+                done = &mut work => return done,
+                Some(up) = self.ups.recv() => {
+                    if let MediaUp::Digests { generation, first } = up {
+                        let from = (first * CHUNK) as usize;
+                        let to = self.film.len().min(from + 8 * CHUNK as usize);
+                        self.guest.message(MediaDown::Digests {
+                            generation,
+                            first,
+                            digests: self.film[from..to]
+                                .chunks(PIECE_BYTES)
+                                .map(Digest::of)
+                                .collect(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
+type Stream = (iroh::endpoint::SendStream, iroh::endpoint::RecvStream, Ask);
+
+async fn asked(conn: &iroh::endpoint::Connection) -> Stream {
+    let hear = async {
+        let (send, mut recv) = conn.accept_bi().await.unwrap();
+        let mut ask = [0; Ask::LEN];
+        recv.read_exact(&mut ask).await.unwrap();
+        (send, recv, Ask::decode(ask).unwrap())
+    };
+    timeout(SOON, hear).await.expect("asked")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transfer_that_breaks_off_goes_on_from_the_first_piece_still_missing() {
+    let mut party = ByHand::new(2).await;
+    party.grant();
+    let conn = party.connected().await;
+    let (film, node) = (party.film.clone(), party.guest.node());
+    let wanted = tokio::spawn({
+        let node = node.clone();
+        async move { node.chunk(0).await }
+    });
+    let serve = async {
+        let (mut send, _recv, ask) = asked(&conn).await;
+        assert_eq!((ask.index, ask.offset), (0, 0));
+        send.write_all(&[Answer::Chunk as u8]).await.unwrap();
+        // Three pieces and a bit, then nothing.
+        send.write_all(&film[..3 * PIECE_BYTES + 100])
+            .await
+            .unwrap();
+        while node.held(0) < 3 {
+            sleep(Duration::from_millis(5)).await;
+        }
+        send.reset(0u32.into()).unwrap();
+
+        let (mut send, _recv, ask) = asked(&conn).await;
+        assert_eq!((ask.index, ask.offset as usize), (0, 3 * PIECE_BYTES));
+        send.write_all(&[Answer::Chunk as u8]).await.unwrap();
+        send.write_all(&film[3 * PIECE_BYTES..CHUNK as usize])
+            .await
+            .unwrap();
+        send.finish().unwrap();
+        wanted.await.unwrap().unwrap()
+    };
+    let bytes = party.vouching(serve).await;
+    assert!(bytes == film[..CHUNK as usize]);
+    let moved = party.guest.transfers();
+    assert_eq!((moved.from_host, moved.wasted), (CHUNK, 100));
+}
+
+/// What nobody vouched for never shows, even when the pieces before it were right.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wrong_piece_never_shows_and_the_right_ones_before_it_do() {
+    let mut party = ByHand::new(2).await;
+    party.grant();
+    let conn = party.connected().await;
+    let (film, node) = (party.film.clone(), party.guest.node());
+    let serve = async {
+        let reading = node.read(0, true);
+        let (mut send, _recv, ask) = asked(&conn).await;
+        assert!(ask.urgent);
+        send.write_all(&[Answer::Chunk as u8]).await.unwrap();
+        send.write_all(&film[..2 * PIECE_BYTES]).await.unwrap();
+        send.write_all(&vec![7; PIECE_BYTES]).await.unwrap();
+        for at in 0..2 {
+            let from = at * PIECE_BYTES;
+            assert!(reading.piece(at).await.unwrap() == film[from..from + PIECE_BYTES]);
+        }
+        let wrong = timeout(Duration::from_secs(1), reading.piece(2)).await;
+        assert!(!matches!(wrong, Ok(Ok(_))));
+    };
+    party.vouching(serve).await;
+    assert_eq!(party.guest.transfers().rejected, 1);
+    assert_eq!(node.held(0), 2);
+}
+
+/// Loaded ahead first, then the player jumps there before anyone answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ask_still_waiting_is_made_again_once_a_picture_waits_for_it() {
+    let mut party = ByHand::new(2).await;
+    party.grant();
+    let conn = party.connected().await;
+    let node = party.guest.node();
+    let serve = async {
+        let ahead = node.read(1, false);
+        let (_send, mut recv, ask) = asked(&conn).await;
+        assert!(!ask.urgent);
+        let _now = node.read(1, true);
+        let (_send, _recv, ask) = asked(&conn).await;
+        assert_eq!((ask.index, ask.urgent), (1, true));
+        assert_eq!(recv.read(&mut [0]).await.unwrap(), None);
+        drop(ahead);
+    };
+    party.vouching(serve).await;
+}
+
+/// The player reads on into a chunk that was loaded ahead, without asking for it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chunk_on_its_way_hurries_once_the_player_gets_there() {
+    let mut party = ByHand::new(2).await;
+    party.grant();
+    let conn = party.connected().await;
+    let (node, fetch) = (party.guest.node(), party.guest.fetch());
+    let serve = async {
+        let _ahead = node.read(1, false);
+        let (_send, _recv, ask) = asked(&conn).await;
+        assert!(!ask.urgent);
+        let loading = node.loading();
+        fetch.hurry(0);
+        assert_eq!(node.loading(), loading, "nothing new is asked for");
+        fetch.hurry(1);
+        let (_send, _recv, ask) = asked(&conn).await;
+        assert_eq!((ask.index, ask.urgent), (1, true));
+    };
+    party.vouching(serve).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_piece_plays_before_the_rest_of_its_chunk_is_here() {
+    let upload = Arc::new(Upload(CHUNK / 2));
+    let endpoint = links::bind_paced(MediaNetwork::Loopback, upload)
+        .await
+        .unwrap();
+    let mut party = Party::on(Links::new(endpoint, MediaNetwork::Loopback), 2);
+    let guest = party.join(1, WATCHES).await;
+    linked(&guest).await;
+    let (first, whole) = first_and_whole(&party, &guest, 0).await;
+    assert!(whole > Duration::from_secs(1), "slow enough: {whole:?}");
+    assert!(first < whole / 3, "{first:?} of {whole:?}");
+}
+
+/// A helper passes on what it gets as it gets it, or whoever asks it would wait for the whole
+/// chunk after all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_helper_passes_a_piece_on_before_it_has_the_chunk() {
+    let upload = Arc::new(Upload(CHUNK / 2));
+    let endpoint = links::bind_paced(MediaNetwork::Loopback, upload)
+        .await
+        .unwrap();
+    let mut party = Party::on(Links::new(endpoint, MediaNetwork::Loopback), 16);
+    for id in 1..=2 {
+        party.join(id, HELPS).await;
+    }
+    party.settled().await;
+    let theirs = party.owned_by(2)[0];
+    let guest = &party.guests[&1].media;
+    let (first, whole) = first_and_whole(&party, guest, theirs).await;
+    assert!(first < whole / 3, "{first:?} of {whole:?}");
+    assert!(guest.transfers().from_helpers > 0);
+}
+
+async fn linked(guest: &GuestMedia) {
+    let linked = async {
+        while guest.node_links() == 0 {
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    timeout(SOON, linked).await.expect("the party links up");
+}
+
+/// How long the player waits for the first bytes of chunk `index`, and for the last.
+async fn first_and_whole(party: &Party, guest: &GuestMedia, index: u64) -> (Duration, Duration) {
+    let began = Instant::now();
+    let fetch = guest.fetch();
+    let mut headers = HeaderMap::new();
+    let (from, len) = (index * CHUNK, party.chunk(index).len() as u64);
+    let range = format!("bytes={from}-{}", from + len - 1);
+    headers.insert(header::RANGE, range.parse().unwrap());
+    let request = FetchRequest {
+        method: Method::GET,
+        headers,
+    };
+    let mut parts = fetch.fetch(fetch.source(), request).await.unwrap().body;
+    let mut bytes = parts.next().await.unwrap().unwrap().to_vec();
+    let first = began.elapsed();
+    assert_eq!(bytes.len(), PIECE_BYTES);
+    while let Some(part) = parts.next().await {
+        bytes.extend_from_slice(&part.unwrap());
+    }
+    assert!(bytes == party.chunk(index));
+    (first, began.elapsed())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_film_agreed_to_has_its_start_and_its_end_here_before_it_opens() {
+    let mut party = Party::new(20).await;
+    let guest = party.join(1, WATCHES).await;
+    guest.preload();
+    let node = guest.node();
+    let last = pieces(party.chunk(19).len());
+    let here = async {
+        while node.held(0) < PIECES || node.held(19) < last {
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(SOON, here).await.expect("both here");
+    let sent = party.host.transfers().sent;
+    assert_eq!(sent, (party.chunk(0).len() + party.chunk(19).len()) as u64);
+    // Opening it asks for neither again.
+    assert!(guest.chunk(0).await.unwrap() == party.chunk(0));
+    assert!(guest.chunk(19).await.unwrap() == party.chunk(19));
+    assert_eq!(party.host.transfers().sent, sent);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn loading_ahead_stops_when_the_host_takes_the_film_back_and_ends_with_the_guest() {
+    let mut party = ByHand::new(3).await;
+    party.guest.preload();
+    party.grant();
+    let conn = party.connected().await;
+    let serve = async {
+        let mut asks = Vec::new();
+        for _ in 0..2 {
+            asks.push(asked(&conn).await);
+        }
+        let mut indexes = asks.iter().map(|(_, _, ask)| ask.index).collect::<Vec<_>>();
+        indexes.sort_unstable();
+        assert_eq!(indexes, [0, 2]);
+        assert!(asks.iter().all(|(_, _, ask)| !ask.urgent));
+    };
+    party.vouching(serve).await;
+
+    let generation = party.info.generation;
+    party.guest.message(MediaDown::Revoked { generation });
+    timeout(SOON, conn.closed()).await.expect("cut off");
+    let node = party.guest.node();
+    assert_eq!((node.held(0), node.held(2)), (0, 0));
+
+    // Granted again, it goes on by itself.
+    party.grant();
+    let conn = party.connected().await;
+    let again = async { asked(&conn).await };
+    party.vouching(again).await;
+
+    let left = Arc::downgrade(&node);
+    drop((node, party.guest));
+    let gone = async {
+        while left.strong_count() > 0 {
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    timeout(SOON, gone).await.expect("nothing goes on loading");
+}
+
+/// Behind a slow router the first link can take longer than all the tries together.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn loading_ahead_waits_for_a_way_to_the_film() {
+    let mut party = ByHand::new(3).await;
+    let node = party.guest.node();
+    party.guest.preload();
+    // Granted, but the host has yet to pick up.
+    party.grant();
+    let vouched = async { tokio::join!(node.vouched(0), node.vouched(2)) };
+    let digests = timeout(SOON, party.vouching(vouched)).await;
+    let (first, last) = digests.expect("no need to wait for these");
+    assert!(first.is_some() && last.is_some());
+    sleep(Duration::from_millis(300)).await;
+    assert_eq!((party.guest.node_links(), node.loading()), (0, 0));
+
+    let conn = party.connected().await;
+    let serve = async {
+        let (one, other) = (asked(&conn).await, asked(&conn).await);
+        let mut indexes = [one.2.index, other.2.index];
+        indexes.sort_unstable();
+        assert_eq!(indexes, [0, 2]);
+    };
+    party.vouching(serve).await;
 }

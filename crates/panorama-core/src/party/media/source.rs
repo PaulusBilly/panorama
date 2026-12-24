@@ -6,14 +6,14 @@ use futures::{StreamExt, future::BoxFuture, stream};
 use http::{HeaderMap, HeaderValue, Method, header};
 
 use super::{
-    CHUNK,
-    node::{CHUNK_LIMIT, Node},
+    CHUNK, PIECE_BYTES,
+    node::{CHUNK_MOST, Node},
     wire::SharedInfo,
 };
 use crate::media::{
     MediaError,
     fetch::{FetchRequest, FetchResponse, MediaFetch, MediaSource},
-    proxy::{MediaProxy, ProxyOptions},
+    proxy::{MediaProxy, ProxyOptions, waited_for},
 };
 
 /// Chunks one player loads at once. More would only make them compete for the same few uploads.
@@ -34,17 +34,18 @@ impl PartyFetch {
         SharedInfo { generation, size }.source()
     }
 
-    /// The player's proxy for this file, with `options` fitted to it. A chunk only shows once it
-    /// is whole and checked, so the proxy has to wait longer for the first byte than it does for
-    /// a server, or slow friends would start every chunk over and over. Nothing of the file is
-    /// written to this machine's disk.
+    /// The player's proxy for this file, with `options` fitted to it. A piece only shows once it
+    /// is whole and checked, and may wait behind what others are being sent, so the proxy has to
+    /// wait longer for a byte than it does for a server. Nothing of the file is written to this
+    /// machine's disk.
     pub async fn proxy(&self, mut options: ProxyOptions) -> Result<MediaProxy, MediaError> {
         options.cache.max_disk_bytes = 0;
         let options = ProxyOptions {
             stall_timeout: options
                 .stall_timeout
-                .max(CHUNK_LIMIT + Duration::from_secs(5)),
+                .max(CHUNK_MOST + Duration::from_secs(5)),
             connections: options.connections.min(PARALLEL),
+            from_peers: true,
             ..options
         };
         MediaProxy::with_fetch(options, Arc::new(self.clone()), None).await
@@ -95,7 +96,7 @@ impl PartyFetch {
         let body = if request.method == Method::HEAD {
             stream::empty().boxed()
         } else {
-            self.body(bytes)
+            self.body(bytes, waited_for(&request.headers))
         };
         Ok(FetchResponse {
             status,
@@ -105,21 +106,29 @@ impl PartyFetch {
         })
     }
 
-    fn body(&self, bytes: Range<u64>) -> crate::media::fetch::MediaBody {
+    /// The pieces that make up `bytes`, each as soon as it is here and checked. `urgent` when a
+    /// player waits for the first of them.
+    fn body(&self, bytes: Range<u64>, urgent: bool) -> crate::media::fetch::MediaBody {
         let node = self.0.clone();
-        stream::try_unfold(bytes, move |left| {
+        let first = bytes.start / CHUNK;
+        stream::try_unfold((bytes, None), move |(left, reading)| {
             let node = node.clone();
             async move {
                 if left.is_empty() {
                     return Ok(None);
                 }
                 let index = left.start / CHUNK;
-                let chunk = node.chunk(index).await?;
-                let from = (left.start - index * CHUNK) as usize;
-                let to = chunk.len().min((left.end - index * CHUNK) as usize);
-                let part = chunk.slice(from..to);
+                let reading = match reading {
+                    Some((chunk, reading)) if chunk == index => reading,
+                    _ => node.read(index, urgent && index == first),
+                };
+                let offset = (left.start % CHUNK) as usize;
+                let piece = reading.piece(offset / PIECE_BYTES).await?;
+                let from = offset % PIECE_BYTES;
+                let wanted = usize::try_from(left.end - left.start).unwrap_or(usize::MAX);
+                let part = piece.slice(from..piece.len().min(from.saturating_add(wanted)));
                 let next = left.start + part.len() as u64;
-                Ok(Some((part, next..left.end)))
+                Ok(Some((part, (next..left.end, Some((index, reading))))))
             }
         })
         .boxed()
@@ -134,6 +143,10 @@ impl MediaFetch for PartyFetch {
     ) -> BoxFuture<'static, Result<FetchResponse, MediaError>> {
         let response = self.respond(source, &request);
         Box::pin(async move { response })
+    }
+
+    fn hurry(&self, index: u64) {
+        self.0.hurry(index);
     }
 }
 

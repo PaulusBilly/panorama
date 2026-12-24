@@ -3,17 +3,19 @@
 use std::{
     fmt,
     net::{IpAddr, SocketAddr},
+    sync::Arc,
 };
 
 use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use super::{MediaNetwork, chunks};
+use super::{MediaNetwork, PIECE_BYTES, PIECES, chunks};
 use crate::{media::fetch::MediaSource, party::MAX_MEMBERS};
 
-/// Addresses one person may offer. Each is dialled, so this also bounds what a guest can make
-/// the others send packets to.
+/// Addresses one person may offer over the party. Each is dialled, so this also bounds what they
+/// can make the others send packets to that way. Once connected, a changed client can offer a few
+/// more ([`super::links`]).
 pub(super) const MAX_ADDRS: usize = 6;
 /// Chunks one digest request covers.
 pub(super) const DIGESTS: u64 = 8;
@@ -30,6 +32,10 @@ impl Generation {
         let mut bytes = [0; 8];
         getrandom::fill(&mut bytes).ok()?;
         Some(Self(u64::from_le_bytes(bytes)))
+    }
+
+    pub(super) fn to_be_bytes(self) -> [u8; 8] {
+        self.0.to_be_bytes()
     }
 }
 
@@ -91,7 +97,8 @@ impl Route {
 }
 
 /// Whether another person's machine could be at `addr`. An address is dialled on their word, so
-/// this machine itself, groups of machines and the system's own ports are never tried.
+/// this machine itself, groups of machines and the system's own ports are never dialled for a
+/// route. What a changed client offers once connected doesn't pass through here.
 pub(super) fn usable(addr: SocketAddr, network: MediaNetwork) -> bool {
     if addr.port() < 1024 {
         return false;
@@ -126,13 +133,18 @@ pub struct Card {
     pub helps: bool,
 }
 
-/// The SHA-256 of one chunk.
+/// The SHA-256 of one piece of a chunk.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Digest([u8; 32]);
 
 impl Digest {
     pub(super) fn of(bytes: &[u8]) -> Self {
         Self(Sha256::digest(bytes).into())
+    }
+
+    /// One for each piece of `chunk`.
+    pub(super) fn of_pieces(chunk: &[u8]) -> Arc<[Self]> {
+        chunk.chunks(PIECE_BYTES).map(Self::of).collect()
     }
 }
 
@@ -186,7 +198,7 @@ pub enum MediaUp {
     Leave { generation: Generation },
     /// Am I still allowed to pass chunks on? The answer repeats `nonce`.
     Renew { generation: Generation, nonce: u64 },
-    /// The digests of [`DIGESTS`] chunks from `first`.
+    /// The digests of every piece of [`DIGESTS`] chunks from `first`.
     Digests { generation: Generation, first: u64 },
 }
 
@@ -201,6 +213,7 @@ pub enum MediaDown {
     },
     /// The answer to [`MediaUp::Renew`].
     Lease { generation: Generation, nonce: u64 },
+    /// Those of whole chunks from `first`, one after another.
     Digests {
         generation: Generation,
         first: u64,
@@ -227,40 +240,60 @@ impl MediaDown {
                 peers.len() <= MAX_MEMBERS && peers.iter().all(|peer| peer.route.fits())
             }
             Self::Digests { first, digests, .. } => {
-                *first < chunks(MAX_SIZE) && digests.len() as u64 <= DIGESTS
+                *first < chunks(MAX_SIZE) && digests.len() <= DIGESTS as usize * PIECES
             }
             Self::Lease { .. } | Self::Revoked { .. } => true,
         }
     }
 }
 
-/// What a media stream opens with: which chunk of which file. Nothing else can be asked for.
+/// What a media stream opens with: which chunk of which file, and from where on. Nothing else can
+/// be asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Ask {
     pub generation: Generation,
     pub index: u64,
+    /// The first byte of the chunk still missing, where a piece begins.
+    pub offset: u32,
+    /// The player has nothing left to show without it, so it goes ahead of what is only loaded
+    /// ahead.
+    pub urgent: bool,
 }
 
 impl Ask {
-    pub const LEN: usize = 16;
+    pub const LEN: usize = 21;
 
     pub fn encode(self) -> [u8; Self::LEN] {
         let mut bytes = [0; Self::LEN];
-        bytes[..8].copy_from_slice(&self.generation.0.to_be_bytes());
-        bytes[8..].copy_from_slice(&self.index.to_be_bytes());
+        bytes[..8].copy_from_slice(&self.generation.to_be_bytes());
+        bytes[8..16].copy_from_slice(&self.index.to_be_bytes());
+        bytes[16..20].copy_from_slice(&self.offset.to_be_bytes());
+        bytes[20] = self.urgent.into();
         bytes
     }
 
-    pub fn decode(bytes: [u8; Self::LEN]) -> Self {
-        let (words, _) = bytes.as_chunks::<8>();
-        Self {
-            generation: Generation(u64::from_be_bytes(words[0])),
-            index: u64::from_be_bytes(words[1]),
-        }
+    pub fn decode(bytes: [u8; Self::LEN]) -> Option<Self> {
+        let (words, rest) = bytes.as_chunks::<8>();
+        let (offset, rest) = rest.split_first_chunk::<4>()?;
+        let offset = u32::from_be_bytes(*offset);
+        let urgent = match rest {
+            [0] => false,
+            [1] => true,
+            _ => return None,
+        };
+        (offset as usize)
+            .is_multiple_of(PIECE_BYTES)
+            .then_some(Self {
+                generation: Generation(u64::from_be_bytes(words[0])),
+                index: u64::from_be_bytes(words[1]),
+                offset,
+                urgent,
+            })
     }
 }
 
-/// The first byte of an answer. The chunk follows [`Answer::Chunk`], whole.
+/// The first byte of an answer. The chunk follows [`Answer::Chunk`], from the byte asked for. One
+/// that ends early is all there was to have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(super) enum Answer {

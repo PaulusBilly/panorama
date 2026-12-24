@@ -6,6 +6,7 @@ use std::{
 };
 
 use iroh::EndpointId;
+use sha2::{Digest as _, Sha256};
 
 use super::wire::{Card, Generation, MediaDown, MediaUp, Route};
 use crate::{
@@ -17,6 +18,25 @@ use crate::{
 const MAX_KEYS: usize = 32;
 /// People remembered in one party. Anyone new after that streams nothing.
 const MAX_PEOPLE: usize = 256;
+
+/// The one of `helpers` whose chunk `index` is. Everyone works out the same one without a word,
+/// and when a helper comes or goes only the chunks it takes or leaves change hands: each chunk
+/// falls to whoever draws the highest number for it.
+pub(super) fn owner(
+    generation: Generation,
+    index: u64,
+    helpers: impl IntoIterator<Item = EndpointId>,
+) -> Option<EndpointId> {
+    helpers.into_iter().max_by_key(|id| {
+        let drawn: [u8; 32] = Sha256::new()
+            .chain_update(generation.to_be_bytes())
+            .chain_update(index.to_be_bytes())
+            .chain_update(id.as_bytes())
+            .finalize()
+            .into();
+        drawn
+    })
+}
 
 /// Whom the host lets stream its files, for the whole party: sharing another file, or the same
 /// one again, forgets nobody who was stopped.
@@ -187,11 +207,13 @@ impl Directory {
 
     /// Whether `conn` streams this file with the host's leave.
     pub fn streams(&self, conn: ConnId, generation: Generation) -> bool {
-        generation == self.generation
-            && self
-                .seats
-                .get(&conn)
-                .is_some_and(|seat| seat.allowed && seat.streaming.is_some())
+        generation == self.generation && self.viewer(conn).is_some()
+    }
+
+    /// Who streams this file on `conn`, with the host's leave.
+    pub fn viewer(&self, conn: ConnId) -> Option<u32> {
+        let seat = self.seats.get(&conn)?;
+        (seat.allowed && seat.streaming.is_some()).then_some(seat.member_id)
     }
 
     /// Whether whoever is behind `conn` may stream as `id`: it is theirs or nobody's yet. An

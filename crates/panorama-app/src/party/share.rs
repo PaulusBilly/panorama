@@ -14,7 +14,11 @@ use panorama_core::{
 use std::{
     fmt,
     path::PathBuf,
-    sync::{MutexGuard, PoisonError},
+    sync::{
+        MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 use tokio::sync::{Mutex, mpsc::UnboundedReceiver};
 
@@ -23,6 +27,8 @@ pub const PASS_ON: &str = "Sends parts of the video to the other friends, over y
                            can see your internet address, and you theirs.";
 
 const FILM: &str = "party-file-";
+/// With no connection after this long, the two networks most likely don't allow one.
+const NO_WAY: Duration = Duration::from_secs(20);
 const MAX_NAME: usize = 200;
 
 /// What this machine plays when asked for a shared file.
@@ -144,6 +150,7 @@ pub(crate) fn preview_viewers(view: &mut super::PartyView) {
 pub struct Receiving {
     pub info: SharedInfo,
     pub media: GuestMedia,
+    way: Way,
     /// What to tell the host, for whichever party connection is up.
     ups: Mutex<UnboundedReceiver<MediaUp>>,
 }
@@ -151,6 +158,33 @@ pub struct Receiving {
 impl fmt::Debug for Receiving {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Receiving(..)")
+    }
+}
+
+/// Whether there ever was a way to the host's computer.
+struct Way {
+    /// When this person last asked for one.
+    started: std::sync::Mutex<Instant>,
+    found: AtomicBool,
+}
+
+impl Way {
+    fn new(started: Instant) -> Self {
+        Self {
+            started: started.into(),
+            found: AtomicBool::new(false),
+        }
+    }
+
+    fn look_again(&self, now: Instant) {
+        self.found.store(false, Ordering::Relaxed);
+        *self.started.lock().unwrap_or_else(PoisonError::into_inner) = now;
+    }
+
+    fn none(&self, reachable: bool, now: Instant) -> bool {
+        let found = self.found.fetch_or(reachable, Ordering::Relaxed) || reachable;
+        let started = *self.started.lock().unwrap_or_else(PoisonError::into_inner);
+        !found && now.duration_since(started) >= NO_WAY
     }
 }
 
@@ -162,11 +196,26 @@ impl Receiving {
     ) -> Result<Self, MediaSetupError> {
         let (up, ups) = tokio::sync::mpsc::unbounded_channel();
         let media = GuestMedia::start(info, me, uploads, MediaNetwork::Direct, up).await?;
+        media.preload();
         Ok(Self {
+            way: Way::new(Instant::now()),
             info,
             media,
             ups: Mutex::new(ups),
         })
+    }
+
+    /// Whether the host's computer has been out of reach since the last try began. Trying goes on,
+    /// and once it was reached a drop is only a wait.
+    pub fn no_way(&self) -> bool {
+        self.way.none(self.media.reachable(), Instant::now())
+    }
+
+    /// Tries again as `me`: back in the party, or because this person asked. Asks the host again
+    /// too, who may have stopped them.
+    pub fn retry(&self, me: u32) {
+        self.way.look_again(Instant::now());
+        self.media.rejoined(me);
     }
 
     /// The next thing to tell the host.
@@ -186,6 +235,26 @@ mod tests {
 
     fn info() -> SharedInfo {
         serde_json::from_value(serde_json::json!({ "generation": 7, "size": 5_000_000 })).unwrap()
+    }
+
+    #[test]
+    fn a_friend_hears_when_there_was_never_a_way_to_the_host_but_not_after_a_drop() {
+        let start = Instant::now();
+        let never = Way::new(start);
+        assert!(!never.none(false, start + NO_WAY / 2));
+        assert!(never.none(false, start + NO_WAY));
+        never.look_again(start + NO_WAY);
+        assert!(!never.none(false, start + NO_WAY * 3 / 2), "trying again");
+        assert!(never.none(false, start + NO_WAY * 2));
+        assert!(!never.none(true, start + NO_WAY * 2), "found late");
+
+        let dropped = Way::new(start);
+        assert!(!dropped.none(true, start));
+        assert!(!dropped.none(false, start + NO_WAY * 2));
+        // Back in the party from another network, the way there was says nothing.
+        dropped.look_again(start + NO_WAY * 2);
+        assert!(!dropped.none(false, start + NO_WAY * 5 / 2));
+        assert!(dropped.none(false, start + NO_WAY * 3));
     }
 
     fn media(selection: &PlaybackSelection) -> PartyMedia {

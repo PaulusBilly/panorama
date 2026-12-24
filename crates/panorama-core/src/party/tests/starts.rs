@@ -146,12 +146,29 @@ struct Start {
 }
 
 impl Party {
+    /// The host knows how far each friend is, from `rtts` in turn, and goes by that.
+    fn knows(&mut self, rtts: &[i64]) {
+        self.host.start_lead_ms = None;
+        for (conn, rtt_ms) in (0..).map(ConnId).zip(rtts.iter().copied()) {
+            self.host(HostInput::RoundTrip { conn, rtt_ms });
+        }
+    }
+
+    /// How far ahead the host stamps a start now.
+    fn lead(&mut self) -> i64 {
+        self.host(HostInput::Local(Action::Pause));
+        self.run(2_500);
+        self.host(HostInput::Local(Action::Play));
+        let start = self.host_start.expect("stamped ahead");
+        start.anchor_host_ms - self.now
+    }
+
     /// `lags` are each friend's one-way delay and the most jitter on top of it.
     fn new(lags: &[(i64, i64)], lead: i64, seed: u64) -> Self {
         let mut random = Random(seed);
         let settings = HostSettings::default();
         let mut host = HostSession::new("Alex".into(), secret(), settings);
-        host.start_lead_ms = lead;
+        host.start_lead_ms = Some(lead);
         let friends = lags
             .iter()
             .enumerate()
@@ -320,7 +337,10 @@ impl Party {
 
 /// The mean of `STARTS` starts, and how many corrections the friends made over all of them.
 fn measure(lags: &[(i64, i64)], lead: i64) -> (Start, usize) {
-    let mut party = Party::new(lags, lead, 0x9e37_79b9);
+    measure_in(Party::new(lags, lead, 0x9e37_79b9))
+}
+
+fn measure_in(mut party: Party) -> (Start, usize) {
     for friend in &mut party.friends {
         friend.corrections = 0;
     }
@@ -371,6 +391,62 @@ fn a_stamped_start_brings_every_picture_closer_and_needs_no_correcting() {
         assert!(stamped.apart <= within, "{name}: {stamped:?}");
         assert!(stamped.apart < at_once.apart / 2.0, "{name}: {at_once:?}");
         assert_eq!(corrections, 0, "{name}");
+    }
+}
+
+#[test]
+fn a_start_is_stamped_as_far_ahead_as_the_furthest_friend_needs() {
+    for (rtts, lead) in [
+        (&[][..], 200),
+        (&[10, 4], 80),
+        (&[180, 20], 150),
+        (&[20, 900], 400),
+        // One is still unknown, so it could be anyone.
+        (&[10], 200),
+        (&[900], 400),
+    ] {
+        let mut party = Party::new(&[(5, 5); 2], 200, 7);
+        party.knows(rtts);
+        assert_eq!(party.lead(), lead, "{rtts:?}");
+    }
+}
+
+#[test]
+fn only_friends_with_the_film_open_hold_a_start_back() {
+    let mut party = Party::new(&[(5, 5); 2], 200, 7);
+    party.knows(&[10, 900]);
+    let conn = ConnId(1);
+    party.host(HostInput::Disconnected { conn });
+    party.friends.pop();
+    assert_eq!(party.lead(), 80);
+    // A new source starts everyone over, and says nothing about how far they are.
+    party.host(HostInput::SetMedia {
+        media: media(),
+        at: 0.0,
+        link: None,
+    });
+    party.host_player.told = None;
+    party.run(8_000);
+    assert_eq!(party.lead(), 80);
+}
+
+#[test]
+fn a_lead_fitted_to_the_party_is_as_close_and_nobody_near_waits_for_it() {
+    for (name, lags, within) in [
+        ("nearby", NEARBY, 10.0),
+        ("country", COUNTRY, 20.0),
+        ("world", WORLD, 40.0),
+    ] {
+        let mut party = Party::new(lags, 200, 0x9e37_79b9);
+        let rtts = lags.iter().map(|(base, jitter)| 2 * base + jitter);
+        party.knows(&rtts.collect::<Vec<_>>());
+        let (fitted, corrections) = measure_in(party);
+        assert!(fitted.apart <= within, "{name}: {fitted:?}");
+        assert_eq!(corrections, 0, "{name}");
+        if name != "world" {
+            let (fixed, _) = measure(lags, 200);
+            assert!(fitted.wait < fixed.wait, "{name}: {fitted:?}");
+        }
     }
 }
 

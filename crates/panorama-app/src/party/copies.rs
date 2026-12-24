@@ -22,6 +22,8 @@ pub struct GuestCopy {
     pub offset: TimelineOffset,
     /// This person set the offset themselves, so matching by sound leaves it alone.
     pub by_hand: bool,
+    /// The offset before this person took a likely one, until sound is sure of any.
+    pub before_likely: Option<TimelineOffset>,
 }
 
 impl GuestCopy {
@@ -31,6 +33,7 @@ impl GuestCopy {
             mine,
             offset: TimelineOffset::default(),
             by_hand: false,
+            before_likely: None,
         }
     }
 

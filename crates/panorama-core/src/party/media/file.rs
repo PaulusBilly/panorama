@@ -97,3 +97,20 @@ impl SharedFile {
         Ok(bytes.into())
     }
 }
+
+#[cfg(test)]
+impl SharedFile {
+    /// Every read waits until what this returns is dropped, as on a disk that has to spin up.
+    pub(super) fn stall(&self) -> std::sync::mpsc::Sender<()> {
+        let (wake, over) = std::sync::mpsc::channel();
+        let (held, asleep) = std::sync::mpsc::channel();
+        let file = self.file.clone();
+        std::thread::spawn(move || {
+            let _file = lock(&file);
+            let _ = held.send(());
+            let _ = over.recv();
+        });
+        asleep.recv().unwrap();
+        wake
+    }
+}

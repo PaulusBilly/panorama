@@ -55,8 +55,13 @@ const CAUGHT_UP: f64 = 2.0;
 const JOIN_SETTLE_MS: i64 = 10_000;
 pub(super) const HOST_ID: u32 = 0;
 /// A start is stamped this far ahead on the host's clock, so it reaches every player before the
-/// moment it names. In `tests/starts.rs` a longer lead brings the pictures no closer.
+/// moment it names. In `tests/starts.rs` a longer lead brings the pictures no closer. This much
+/// while nobody knows how far a friend is.
 const START_LEAD_MS: i64 = 200;
+/// What the way to the furthest friend is given beyond its usual time: for jitter, and for their
+/// player to hear of it.
+const START_SLACK_MS: i64 = 60;
+const START_LEADS_MS: std::ops::RangeInclusive<i64> = 80..=400;
 /// How long a start waits before the host is offered to play without whoever holds it. Every
 /// seek waits a moment for everyone.
 const PLAY_ON_AFTER_MS: i64 = 2_000;
@@ -116,6 +121,11 @@ pub enum HostInput {
     },
     /// How the host's own source keeps up.
     LocalHealth(SourceHealth),
+    /// How long a line takes to `conn` and back, as its connection last measured.
+    RoundTrip {
+        conn: ConnId,
+        rtt_ms: i64,
+    },
     /// The host opened `media` at `at` seconds; everyone opens it paused there. `link` is the
     /// host's own link to it, for the friends who may have it.
     SetMedia {
@@ -219,7 +229,8 @@ pub struct HostSession {
     /// Waits already spent on this media by people who dropped, by name, so a connection that
     /// keeps breaking can't earn fresh ones by rejoining.
     spent_waits: BTreeMap<String, u8>,
-    pub(super) start_lead_ms: i64,
+    /// A lead for every start, whoever watches: only the tests that compare leads set one.
+    pub(super) start_lead_ms: Option<i64>,
     ended: bool,
 }
 
@@ -334,6 +345,8 @@ struct Participant {
     aside: Option<Aside>,
     /// How its source last kept up with this media, and when it said so.
     health: Option<(SourceHealth, i64)>,
+    /// How long a line takes there and back.
+    rtt_ms: Option<i64>,
 }
 
 impl Participant {
@@ -357,12 +370,14 @@ impl Participant {
             in_step_since: None,
             aside: None,
             health: None,
+            rtt_ms: None,
         }
     }
 
     fn reset(&mut self) {
         *self = Self {
             listens: self.listens,
+            rtt_ms: self.rtt_ms,
             ..Self::new(self.id, std::mem::take(&mut self.name))
         };
     }
@@ -500,7 +515,7 @@ impl HostSession {
             sound: Printer::default(),
             host_stalls: HostStalls::default(),
             spent_waits: BTreeMap::new(),
-            start_lead_ms: START_LEAD_MS,
+            start_lead_ms: None,
             ended: false,
         }
     }
@@ -538,6 +553,11 @@ impl HostSession {
                 }
             }
             HostInput::LocalHealth(health) => self.host.health = Some((health, now_ms)),
+            HostInput::RoundTrip { conn, rtt_ms } => {
+                if let Some(Conn::Joined(member)) = self.conns.get_mut(&conn) {
+                    member.rtt_ms = Some(rtt_ms.max(0));
+                }
+            }
             HostInput::SetMedia { media, at, link } => {
                 self.load(now_ms, media, at, link, &mut out);
             }
@@ -885,21 +905,27 @@ impl HostSession {
         }
     }
 
-    /// How far ahead to stamp a start. With nobody else watching there is nothing to line up.
+    /// How far ahead to stamp a start: as long as it takes to reach the furthest friend watching.
+    /// With nobody else watching there is nothing to line up.
     fn start_lead(&self) -> i64 {
-        if self.watching() > 1 {
-            self.start_lead_ms
-        } else {
-            0
-        }
+        let leads = self.friends_watching().map(|friend| {
+            friend.rtt_ms.map_or(START_LEAD_MS, |rtt| {
+                (rtt / 2 + START_SLACK_MS).clamp(*START_LEADS_MS.start(), *START_LEADS_MS.end())
+            })
+        });
+        let lead = leads.max().unwrap_or(0);
+        self.start_lead_ms.filter(|_| lead > 0).unwrap_or(lead)
+    }
+
+    /// The friends who have the film open or are opening it.
+    fn friends_watching(&self) -> impl Iterator<Item = &Participant> {
+        self.joined()
+            .filter(|p| !matches!(p.state, MemberState::Away | MemberState::Joining))
     }
 
     /// How many have the film open or are opening it, the host included.
     fn watching(&self) -> usize {
-        1 + self
-            .joined()
-            .filter(|p| !matches!(p.state, MemberState::Away | MemberState::Joining))
-            .count()
+        1 + self.friends_watching().count()
     }
 
     /// How many friends must stall at once to pause everyone.
@@ -1380,6 +1406,9 @@ impl HostSession {
                         friends_held += 1;
                     }
                 }
+                let track_grace = self
+                    .switched_ms
+                    .is_some_and(|at| now - at < TRACK_SWITCH_GRACE_MS);
                 if !wait || !(host_held || friends_held >= needed) {
                     Some(Phase::Playing)
                 } else if !given_up {
@@ -1387,7 +1416,9 @@ impl HostSession {
                 } else if self.host.stalls_in(self.host.state) {
                     // Given up on a friend while the host stands still: the host's picture is
                     // the party's, so the wait is the host's now.
-                    notices.push((NoticeKind::WaitingFor, self.host.name.clone()));
+                    if !track_grace {
+                        notices.push((NoticeKind::WaitingFor, self.host.name.clone()));
+                    }
                     host_stalled = true;
                     Some(Phase::WaitingFor {
                         member: HOST_ID,
