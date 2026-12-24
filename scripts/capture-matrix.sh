@@ -101,6 +101,7 @@ player-party-host|--player-state ready --party-preview host --screenshot $PLAY
 player-party-host-details|--player-state ready --party-preview host-details --open-panel party --screenshot $PLAY
 player-party-member|--player-state ready --party-preview member --screenshot $PLAY
 player-party-member-panel|--player-state ready --party-preview member --open-panel party --screenshot $PLAY
+player-party-sound-likely|--player-state ready --party-preview member --party-sound likely --open-panel party --screenshot $PLAY
 player-party-sharing-panel|--player-state ready --party-preview sharing --open-panel party --screenshot $PLAY
 player-party-offer-panel|--player-state ready --party-preview offer --open-panel party --screenshot $PLAY
 player-party-choose|--player-state ready --party-preview choose --screenshot $PLAY

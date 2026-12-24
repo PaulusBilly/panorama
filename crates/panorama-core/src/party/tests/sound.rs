@@ -177,6 +177,80 @@ fn one_matching_stretch_proves_nothing() {
     }
 }
 
+/// Plays on, five seconds at a time, and says how long it took to match and at what.
+fn matches_within<H: Fn(f64) -> Bands, G: Fn(f64) -> Bands>(
+    pair: &mut Pair<H, G>,
+    seconds: u32,
+) -> Option<(u32, f64)> {
+    (1..=seconds / 5).find_map(|fives| match pair.play(5.0) {
+        SoundMatch::Matched(offset) => Some((fives * 5, offset.seconds())),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_theme_two_episodes_share_never_moves_anyone() {
+    // Once, and again over a short episode's credits.
+    for (starts, seconds, again) in [(20.0, 90.0, 9_000.0), (0.0, 45.0, 140.0)] {
+        let episode = |seed, late: f64| {
+            move |at: f64| {
+                let at = at - late;
+                let shared = [starts, again].map(|from| (from..from + seconds).contains(&at));
+                film(if shared.contains(&true) { 7 } else { seed }, at)
+            }
+        };
+        let mut pair = Pair::new(episode(1, 0.0), episode(2, 3.0));
+        (pair.host_at, pair.guest_at) = (0.0, 0.0);
+        pair.play(starts + seconds);
+        let SoundMatch::Likely(offset) = pair.found else {
+            panic!("the theme wasn't found: {:?}", pair.found);
+        };
+        assert!((offset.seconds() - 3.0).abs() <= 0.04);
+        // Nothing after it agrees, so it is taken back rather than kept as a maybe.
+        assert_eq!(matches_within(&mut pair, 150), None, "{seconds} s");
+        if again < 200.0 {
+            assert!(matches!(pair.found, SoundMatch::Likely(_)));
+            assert_eq!(matches_within(&mut pair, 130), None);
+        }
+        assert_eq!(pair.found, SoundMatch::NoMatch, "{seconds} s");
+    }
+}
+
+#[test]
+fn an_opening_match_is_confirmed_past_the_theme_or_by_a_jump() {
+    let opening = || {
+        let mut pair = Pair::new(|at| film(1, at), |at| encoded(film(1, at - 0.31), at));
+        (pair.host_at, pair.guest_at) = (0.0, 0.0);
+        pair
+    };
+    let mut pair = opening();
+    let (after, offset) = matches_within(&mut pair, 180).expect("no match");
+    assert!((offset - 0.31).abs() <= 0.04, "{offset}");
+    assert!((90..=120).contains(&after), "{after} s");
+
+    let mut pair = opening();
+    pair.play(60.0);
+    assert!(matches!(pair.found, SoundMatch::Likely(_)));
+    pair.seek(3_000.0);
+    let (after, offset) = matches_within(&mut pair, 60).expect("no match");
+    assert!((offset - 0.31).abs() <= 0.04, "{offset}");
+    assert!(after <= 20, "{after} s");
+}
+
+#[test]
+fn a_theme_placed_apart_from_the_film_gives_way_to_the_films_own_offset() {
+    // Both copies open with the same minute, then the guest's has eight seconds more.
+    let mut pair = Pair::new(
+        |at| film(1, at),
+        |at| film(1, if at > 60.0 { at - 8.0 } else { at }),
+    );
+    (pair.host_at, pair.guest_at) = (0.0, 0.0);
+    pair.play(60.0);
+    assert_eq!(pair.found, SoundMatch::Likely(TimelineOffset::default()));
+    let (_, offset) = matches_within(&mut pair, 240).expect("no match");
+    assert!((offset - 8.0).abs() <= 0.04, "{offset}");
+}
+
 #[test]
 fn sound_that_could_lie_anywhere_is_refused() {
     for (what, sound) in [

@@ -26,8 +26,6 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::mpsc::UnboundedSender;
 
 const NAME: &str = "party.name";
-/// A match this near the offset already set isn't worth the jump: playback drifts as far.
-const SAME_OFFSET_MS: i32 = 80;
 
 /// The party this window is in, from start until the user leaves. An ended party stays, so
 /// its reason shows, until left.
@@ -395,15 +393,28 @@ impl Party {
 
     /// Member: moves this copy to the offset its sound agreed on, unless it was set by hand.
     fn follow_sound(&mut self) {
-        let SoundMatch::Matched(found) = self.view.sound else {
-            return;
-        };
+        if let SoundMatch::Matched(found) = self.view.sound {
+            self.move_to(found);
+        }
+    }
+
+    /// Member: takes the likely offset without waiting to be sure of it. Matching goes on and
+    /// still corrects it.
+    fn use_likely(&mut self) {
+        if let SoundMatch::Likely(found) = self.view.sound {
+            self.move_to(found);
+        }
+    }
+
+    fn move_to(&mut self, found: TimelineOffset) {
         if !self.matching || self.opening_copy || self.copy().is_none() {
             return;
         }
-        let Some(copy) = self.copy.as_mut().filter(|copy| {
-            !copy.by_hand && (copy.offset.millis() - found.millis()).abs() >= SAME_OFFSET_MS
-        }) else {
+        let Some(copy) = self
+            .copy
+            .as_mut()
+            .filter(|copy| !copy.by_hand && !copy.runs_at(found))
+        else {
             return;
         };
         copy.offset = found;
@@ -429,8 +440,12 @@ impl Party {
     }
 
     /// A copy that isn't the host's file, or runs a different length, is matched by sound
-    /// without anyone asking, unless this person turned that off.
+    /// without anyone asking, unless this person turned that off. A file streamed from the host
+    /// is the host's own, chunk by chunk, so there is nothing to find.
     fn match_if_apart(&mut self) {
+        if (self.hosts_media()).is_some_and(|media| media.shared.is_some()) {
+            return;
+        }
         let differs = self.view.different_length
             || self.copy().is_some_and(|copy| {
                 !copy
@@ -1279,6 +1294,14 @@ impl AppState {
         if let Some(party) = self.party.as_mut().filter(|party| !party.view.is_host()) {
             party.declined_matching = !on;
             party.set_matching(on);
+            cx.notify();
+        }
+    }
+
+    /// Member: moves to the offset sound has found but isn't sure of yet.
+    pub fn use_likely_match(&mut self, cx: &mut Context<Self>) {
+        if let Some(party) = self.party.as_mut().filter(|party| !party.view.is_host()) {
+            party.use_likely();
             cx.notify();
         }
     }
@@ -2415,6 +2438,56 @@ mod tests {
             Vec::<bool>::new(),
             "a hand-set offset stays"
         );
+    }
+
+    #[test]
+    fn the_hosts_own_file_is_not_compared_with_itself() {
+        let mut party = offered();
+        party.copy = None;
+        party.plays(Some(copy_of("Film 720p WEB-DL")));
+        assert!(!party.matching(), "whatever its release says");
+        // The party moves to a release this friend has another copy of.
+        party.media.as_mut().unwrap().shared = None;
+        party.accept(copy_of("Film 720p WEB-DL"));
+        party.plays(Some(copy_of("Film 720p WEB-DL")));
+        assert!(party.matching());
+    }
+
+    #[test]
+    fn a_likely_match_moves_nothing() {
+        let (mut party, mut received) = guest();
+        let mine = copy_of("Film 720p WEB-DL");
+        party.accept(mine.clone());
+        party.plays(Some(mine));
+        told(&mut received);
+        let offset = TimelineOffset::from_millis(1_300);
+        finds(&mut party, SoundMatch::Likely(offset));
+        assert_eq!(told(&mut received).0, None);
+        assert!(party.needs_sound(), "it goes on listening to make sure");
+        // Unless they'd rather not wait.
+        party.use_likely();
+        assert_eq!(told(&mut received).0, Some(1_300));
+        finds(&mut party, SoundMatch::Matched(offset));
+        assert_eq!(told(&mut received).0, None, "already there");
+        party.copy.as_mut().unwrap().offset = TimelineOffset::default();
+        // A shared theme ended and nothing after it agreed.
+        finds(&mut party, SoundMatch::NoMatch);
+        assert_eq!(party.copy().unwrap().offset.millis(), 0);
+        finds(&mut party, SoundMatch::Matched(offset));
+        assert_eq!(told(&mut received).0, Some(1_300));
+    }
+
+    #[test]
+    fn copies_with_one_name_are_matched_once_their_lengths_differ() {
+        let (mut party, mut received) = guest();
+        let mine = ReleaseMetadata::from(&media().release);
+        party.accept(mine.clone());
+        party.plays(Some(mine));
+        assert_eq!(listens(&mut received), Vec::<bool>::new());
+        let mut view = party.view.clone();
+        view.different_length = true;
+        party.show(view);
+        assert_eq!(listens(&mut received), [true]);
     }
 
     #[test]
