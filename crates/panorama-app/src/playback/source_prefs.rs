@@ -415,6 +415,37 @@ mod tests {
     }
 
     #[test]
+    fn an_addons_own_order_never_lifts_wrong_colours_over_another_addons_picture() {
+        let groups = [
+            aiostreams(vec![
+                link("[TB⚡]", "Film 2160p DV"),
+                link("[TB⏳]", "Film 1080p"),
+            ]),
+            StreamGroup {
+                addon: serde_json::from_value("org.other".into()).unwrap(),
+                name: "Other".into(),
+                embedded: false,
+                state: StreamState::Ready(vec![link("[TB⚡]", "Film 1080p")]),
+            },
+        ];
+        let ranked = |order| {
+            let taste = Taste {
+                sources: SourcePrefs {
+                    order,
+                    ..Default::default()
+                },
+                legacy_renderer: true,
+                ..Default::default()
+            };
+            (recommended(&groups, &taste).iter())
+                .map(|at| (at.group, at.stream))
+                .collect::<Vec<_>>()
+        };
+        // As listed, the link still to be fetched keeps its lead; the DV-only file stays last.
+        assert_eq!(ranked(Order::Addon), [(0, 1), (1, 0), (0, 0)]);
+    }
+
+    #[test]
     fn an_order_chosen_for_one_addon_leaves_the_others_alone() {
         let one = |label: &str| link("[TB⚡]", label);
         let mut other = listed().remove(0);

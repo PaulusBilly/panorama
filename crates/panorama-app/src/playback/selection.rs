@@ -487,7 +487,8 @@ fn merge_group(old: &StreamGroup, new: &StreamGroup) -> StreamGroup {
 /// preference lifts a dead torrent, or puts a torrent above a direct link that [`ranked`]
 /// puts ahead of it (an oversized link can already sit below a torrent there). The user's own
 /// order and filters, when they set any, come before all of it. An addon with an order of its
-/// own keeps the places its sources earned among the others', and fills them in that order.
+/// own keeps the places its sources earned among the others', and fills them in that order;
+/// one whose colours come out wrong here never takes the place of one whose don't.
 pub fn recommended(groups: &[StreamGroup], taste: &Taste) -> Vec<SourceRef> {
     let prefs = &taste.sources;
     let points = |source: &StreamSource, direct| {
@@ -504,14 +505,20 @@ pub fn recommended(groups: &[StreamGroup], taste: &Taste) -> Vec<SourceRef> {
         let Some(own) = prefs.own_order(group) else {
             continue;
         };
-        let kept = ordered(std::slice::from_ref(group), |source, direct| {
-            prefs
-                .keeps(source)
-                .then(|| own_rank(own, source, direct, off(source), points(source, direct)))
-        });
-        let places = order.iter_mut().filter(|at| at.group == index);
-        for (place, at) in places.zip(kept) {
-            place.stream = at.stream;
+        let StreamState::Ready(streams) = &group.state else {
+            continue;
+        };
+        for wrong in [false, true] {
+            let kept = ordered(std::slice::from_ref(group), |source, direct| {
+                (prefs.keeps(source) && off(source) == wrong)
+                    .then(|| own_rank(own, source, direct, wrong, points(source, direct)))
+            });
+            let places = order
+                .iter_mut()
+                .filter(|at| at.group == index && off(&streams[at.stream]) == wrong);
+            for (place, at) in places.zip(kept) {
+                place.stream = at.stream;
+            }
         }
     }
     order

@@ -199,11 +199,15 @@ fn cue_line(ass: &str) -> Option<String> {
     let mut plain = String::new();
     let mut position = None;
     let (mut drawing, mut placed) = (false, false);
+    // Once one brace goes unclosed none after it can close, so the line isn't searched again.
+    let mut unclosed = false;
     let mut rest = ass;
     while let Some(next) = rest.chars().next() {
-        if next == '{'
-            && let Some(end) = rest.find('}')
-        {
+        if next == '{' && !unclosed {
+            let Some(end) = rest.find('}') else {
+                unclosed = true;
+                continue;
+            };
             for tag in rest[1..end].split('\\').skip(1) {
                 // Coordinates of the film's own picture: the alignment is only their anchor.
                 placed |= tag.starts_with("pos(");
@@ -378,6 +382,14 @@ mod tests {
             cue_text("{\\an8}SIGN\n{\\an2}  \nSpoken"),
             "{\\an8}SIGN\nSpoken"
         );
+    }
+
+    #[test]
+    fn a_cue_full_of_unclosed_braces_is_kept_and_read_once() {
+        // Searching again from every brace would take minutes at this length.
+        let braces = "{".repeat(1 << 20);
+        assert_eq!(cue_text(&braces), braces);
+        assert_eq!(cue_text("{\\an8}a{b\\Nc"), "{\\an8}a{b\n{\\an8}c");
     }
 
     #[test]

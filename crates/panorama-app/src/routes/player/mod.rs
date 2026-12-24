@@ -142,8 +142,7 @@ pub struct Player {
     groups: Arc<Vec<StreamGroup>>,
     sources: Option<SourcesCache>,
     health: Health,
-    /// The source each kind of notice was dismissed for.
-    dismissed: [Option<SourceRef>; 2],
+    dismissed: overlays::Dismissed,
     measures: Rc<Measures>,
     debug_ui_applied: bool,
     ui_settled: bool,
@@ -304,7 +303,7 @@ impl Player {
                 .unwrap_or_default(),
             sources: None,
             health: Health::default(),
-            dismissed: [None; 2],
+            dismissed: Default::default(),
             measures: Rc::default(),
             debug_ui_applied: false,
             ui_settled: false,

@@ -384,9 +384,9 @@ fn moving_between_screens_swaps_the_hdr_options_once() {
 /// Half a second with the same loud tone in every channel, the worst there is to fold: 5.1 for
 /// six channels, 7.1 for eight.
 #[cfg(any(windows, target_os = "macos"))]
-fn loud_surround(path: &Path, channels: u16) {
+fn loud_surround(path: &Path, channels: u16, seconds: f64) {
     let rate = 48_000_u32;
-    let samples: Vec<u8> = (0..rate / 2)
+    let samples: Vec<u8> = (0..(f64::from(rate) * seconds) as u32)
         .flat_map(|index| {
             let tone = (f64::from(index) / f64::from(rate) * 440.0 * std::f64::consts::TAU).sin();
             vec![((tone * 0.9 * 32767.0) as i16).to_le_bytes(); channels.into()]
@@ -459,7 +459,7 @@ fn folded_and_boosted_surround_never_clips() {
     let api = Api::load(Some(Path::new(&directory))).unwrap();
     let scratch = tempfile::tempdir().unwrap();
     let film = scratch.path().join("surround.wav");
-    loud_surround(&film, 6);
+    loud_surround(&film, 6, 0.5);
     let raw = peak(&api, &film, "stereo", None);
     assert!(raw > 1.5, "mpv's own fold peaks at {raw}");
     for (night, boost) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -470,11 +470,100 @@ fn folded_and_boosted_surround_never_clips() {
         );
     }
     for (source, layout, fold) in [(8, "5.1", 6), (8, "stereo", 2), (6, "mono", 1)] {
-        loud_surround(&film, source);
+        loud_surround(&film, source, 0.5);
         let peak = peak(&api, &film, layout, audio_filter(Some(fold), true, true));
         assert!(
             (0.5..=0.96).contains(&peak),
             "{source} channels into {layout} peak at {peak}"
         );
     }
+}
+
+/// The same through the worker, with the boost asked for before the film opens. The sink is a
+/// pipe read at ten times playing speed: paced like a device, yet far enough along well inside
+/// [`SETTLE`] that a fold waiting for it is heard. What plays before the chain goes on is mpv's
+/// own fold; from there on nothing may be louder than the limiter lets through.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_boost_asked_for_before_surround_starts_never_clips() {
+    use std::io::Read;
+    // One second of stereo floats.
+    const SECOND: usize = 48_000 * 2 * 4;
+    let Some(directory) = std::env::var_os("PANORAMA_LIBMPV_DIR") else {
+        eprintln!("SKIPPED libmpv integration test: PANORAMA_LIBMPV_DIR is unset");
+        return;
+    };
+    let api = Api::load(Some(Path::new(&directory))).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let film = scratch.path().join("surround.wav");
+    let out = film.with_extension("out");
+    loud_surround(&film, 6, 8.0);
+    let raw = peak(&api, &film, "stereo", None);
+    std::fs::remove_file(&out).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&out).status();
+    assert!(made.unwrap().success());
+    let reader = {
+        let out = out.clone();
+        thread::spawn(move || {
+            let mut pipe = std::fs::File::open(out).unwrap();
+            let (mut samples, mut chunk) = (Vec::new(), vec![0; SECOND / 10]);
+            while pipe.read_exact(&mut chunk).is_ok() {
+                samples.extend_from_slice(&chunk);
+                thread::sleep(Duration::from_millis(10));
+            }
+            samples
+        })
+    };
+    let extra = [
+        ("vo", "null"),
+        ("ao", "pcm"),
+        ("ao-pcm-waveheader", "no"),
+        ("ao-pcm-file", out.to_str().unwrap()),
+        ("audio-format", "float"),
+        ("audio-channels", "stereo"),
+        ("keep-open", "no"),
+    ]
+    .map(|(name, value)| (name.into(), value.into()))
+    .into();
+    let (commands, incoming) = mpsc::channel();
+    let (updates, events) = mpsc::channel();
+    let stopping = Arc::new(AtomicBool::new(false));
+    let worker = {
+        let stopping = stopping.clone();
+        let options = PlayerOptions { wid: None, extra };
+        thread::spawn(move || {
+            let wake = Arc::new(Wake::default());
+            drop(run(api, options, incoming, updates, stopping, wake));
+        })
+    };
+    let wait = |wanted: fn(&PlayerEvent) -> bool| {
+        while !wanted(&events.recv_timeout(Duration::from_secs(15)).unwrap()) {}
+    };
+    commands
+        .send(Request::Processing {
+            night: false,
+            boost: true,
+        })
+        .unwrap();
+    let film = film.to_str().unwrap().to_owned();
+    commands
+        .send(Request::Command(vec!["loadfile".into(), film]))
+        .unwrap();
+    wait(|event| matches!(event, PlayerEvent::EndFile { .. }));
+    stopping.store(true, Ordering::Release);
+    worker.join().unwrap();
+    let samples = reader.join().unwrap();
+    let peaks: Vec<f32> = (samples.chunks(SECOND / 10))
+        .map(|window| {
+            (window.as_chunks::<4>().0.iter())
+                .map(|sample| f32::from_le_bytes(*sample).abs())
+                .fold(0.0, f32::max)
+        })
+        .skip_while(|peak| (peak - raw).abs() < 0.05)
+        .collect();
+    assert!(peaks.len() > 20, "the chain never took hold: {peaks:?}");
+    assert!(
+        peaks.iter().all(|peak| *peak <= 0.96),
+        "clips once the chain is on: {peaks:?}"
+    );
 }

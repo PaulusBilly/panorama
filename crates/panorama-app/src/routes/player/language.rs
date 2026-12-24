@@ -229,12 +229,9 @@ fn by_name(text: &str) -> Option<Lang> {
 pub fn language_id(language: Option<&str>, label: Option<&str>) -> Option<Lang> {
     let tag = language.unwrap_or("").trim().to_lowercase();
     let label = label.unwrap_or("").to_lowercase();
-    let code = by_code(&tag);
-    let lang = code
-        .filter(|lang| lang.known().is_some())
+    let lang = by_code(&tag)
         .or_else(|| by_name(&tag))
-        .or_else(|| by_name(&label))
-        .or(code)?;
+        .or_else(|| by_name(&label))?;
     // The region or script is in the tag, or only in the label (`por`, "Brazilian Portuguese").
     let says = |tags: &[&str], words: &[&str]| {
         tags.iter().any(|word| has_word(&tag, word))
@@ -320,6 +317,9 @@ mod tests {
         assert_eq!(id(Some("por"), "Brazilian").as_deref(), Some("pt-br"));
         assert_eq!(id(Some("chi"), "Traditional").as_deref(), Some("zh-hant"));
         assert_eq!(id(Some("fra"), "English signs").as_deref(), Some("fr"));
+        // A code without a name here still beats the label.
+        assert_eq!(id(Some("bod"), "French signs").as_deref(), Some("bo"));
+        assert_eq!(id(None, "French signs").as_deref(), Some("fr"));
         assert_eq!(id(None, "Commentary"), None);
         assert_eq!(language_id(None, None), None);
     }

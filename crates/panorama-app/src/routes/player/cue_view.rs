@@ -6,7 +6,15 @@ const PREVIEW: &str = "This is how your subtitles\nwill look in the film.";
 use crate::playback::subtitle_render::{
     Appearance, Side, bottom_inset, draws_cue, placed, top_inset,
 };
-use gpui::{AnyElement, div, prelude::*, px};
+use gpui::{AnyElement, Pixels, Size, div, prelude::*, px};
+
+/// The box the bottom inset is kept for: the tallest at the bottom this frame. The first one
+/// measured starts over, so a shorter cue lets the inset back up.
+fn tallest(so_far: Option<Size<Pixels>>, size: Size<Pixels>, first: bool) -> Size<Pixels> {
+    so_far
+        .filter(|so_far| !first && so_far.height > size.height)
+        .unwrap_or(size)
+}
 
 impl Player {
     /// The current cue at the preferred height, or where its lines ask to be; `None` when mpv renders the track,
@@ -45,8 +53,9 @@ impl Player {
         let mut measured = false;
         let parts = placed(text).into_iter().map(|(place, text)| {
             let cue = styled_cue(&text, &look);
-            // One box at the bottom is measured, as only those are kept off the top edge.
-            let measure = place.down == Side::End && !measured;
+            // Only the boxes at the bottom are kept off the top edge.
+            let measure = place.down == Side::End;
+            let first = measure && !measured;
             measured |= measure;
             div()
                 .absolute()
@@ -65,8 +74,9 @@ impl Player {
                 })
                 .child(cue.when(measure, |cue| {
                     cue.relative()
-                        .child(probe(&self.measures, |measures, bounds| {
-                            measures.cue.set(Some(bounds.size));
+                        .child(probe(&self.measures, move |measures, bounds| {
+                            let size = tallest(measures.cue.get(), bounds.size, first);
+                            measures.cue.set(Some(size));
                         }))
                 }))
         });
@@ -77,5 +87,20 @@ impl Player {
                 .children(parts)
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::size;
+
+    #[test]
+    fn the_tallest_box_at_the_bottom_counts_and_each_frame_starts_over() {
+        let (short, tall) = (size(px(10.0), px(20.0)), size(px(10.0), px(90.0)));
+        assert_eq!(tallest(None, short, true), short);
+        assert_eq!(tallest(Some(short), tall, false), tall);
+        assert_eq!(tallest(Some(tall), short, false), tall);
+        assert_eq!(tallest(Some(tall), short, true), short);
     }
 }

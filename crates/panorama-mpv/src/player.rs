@@ -411,7 +411,13 @@ impl Chain {
     fn heard(&mut self, source: Option<i64>, output: Option<i64>, now: Instant) {
         if (self.source, self.output) != (source, output) {
             (self.source, self.output) = (source, output);
-            self.settles = Some(now + SETTLE);
+            // With no filter on, nothing is folded to mislead, and a boost can't wait.
+            let wait = if self.boost && self.on.is_none() {
+                Duration::ZERO
+            } else {
+                SETTLE
+            };
+            self.settles = Some(now + wait);
         }
     }
 
@@ -465,7 +471,11 @@ impl Chain {
     }
 
     fn sync(&mut self, client: &Client, ear: &Ear) {
-        let wanted = (ear.playing && !ear.passthrough && !self.refused)
+        // A boost ahead of mpv's own fold would clip, so it first goes on once it is known
+        // whether there is one to make.
+        let unheard =
+            self.boost && self.on.is_none() && (self.source.is_none() || self.output.is_none());
+        let wanted = (ear.playing && !ear.passthrough && !self.refused && !unheard)
             .then(|| audio_filter(self.fold, self.night, self.boost))
             .flatten();
         if wanted == self.on {

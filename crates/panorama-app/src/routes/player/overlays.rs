@@ -34,6 +34,20 @@ enum Notice {
     Colors,
 }
 
+/// The video and source each kind of notice was dismissed for.
+#[derive(Default)]
+pub(super) struct Dismissed([Option<(String, SourceRef)>; 2]);
+
+impl Dismissed {
+    fn open(&self, notice: Notice, video: &str, source: SourceRef) -> bool {
+        !matches!(&self.0[notice as usize], Some((v, s)) if v == video && *s == source)
+    }
+
+    fn dismiss(&mut self, notice: Notice, video: &str, source: SourceRef) {
+        self.0[notice as usize] = Some((video.to_owned(), source));
+    }
+}
+
 const WRONG_COLORS: &str = "This source’s Dolby Vision may look purple or green, because Panorama had to switch to its backup renderer. Choose another source for the right colors.";
 
 impl Player {
@@ -446,8 +460,8 @@ impl Player {
 
     /// What is wrong with this source, if it is worth a notice. Colours come first: they are
     /// wrong for as long as it plays.
-    fn source_problem(&self) -> Option<(Notice, String)> {
-        let open = |notice: Notice| self.dismissed[notice as usize] != Some(self.model.source);
+    fn source_problem(&self, video: &str) -> Option<(Notice, String)> {
+        let open = |notice: Notice| self.dismissed.open(notice, video, self.model.source);
         if self.model.wrong_colors() && open(Notice::Colors) {
             return Some((Notice::Colors, WRONG_COLORS.into()));
         }
@@ -469,7 +483,9 @@ impl Player {
         if !matches!(self.model.status, Status::Ready | Status::Buffering) {
             return None;
         }
-        let (notice, copy) = self.source_problem()?;
+        let playing = self.state.read(cx).playback.as_ref();
+        let video = playing.map_or_else(String::new, |selection| selection.video_id.clone());
+        let (notice, copy) = self.source_problem(&video)?;
         let sources = self.text_button(
             ("Sources", true, &self.focus.notice_sources),
             keyboard,
@@ -480,7 +496,9 @@ impl Player {
             ("Dismiss", false, &self.focus.notice_dismiss),
             keyboard,
             move |player, _, cx| {
-                player.dismissed[notice as usize] = Some(player.model.source);
+                player
+                    .dismissed
+                    .dismiss(notice, &video, player.model.source);
                 cx.notify();
             },
             cx,
@@ -513,5 +531,23 @@ impl Player {
                         .child(div().flex().gap(space::MD).child(sources).child(dismiss)),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod dismissal_tests {
+    use super::*;
+
+    #[test]
+    fn a_dismissal_covers_one_kind_of_notice_on_one_video() {
+        let source = SourceRef::default();
+        let mut dismissed = Dismissed::default();
+        dismissed.dismiss(Notice::Colors, "tt1:1:1", source);
+        assert!(!dismissed.open(Notice::Colors, "tt1:1:1", source));
+        assert!(dismissed.open(Notice::Heavy, "tt1:1:1", source));
+        // The next episode's pick can sit at the very same place in its list.
+        assert!(dismissed.open(Notice::Colors, "tt1:1:2", source));
+        dismissed.dismiss(Notice::Heavy, "tt1:1:1", source);
+        assert!(!dismissed.open(Notice::Colors, "tt1:1:1", source));
     }
 }

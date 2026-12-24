@@ -428,7 +428,7 @@ impl State {
     }
 
     /// The place of the file to load next: within a language the very file the host shows, then
-    /// those of the remembered addon.
+    /// those of the remembered addon. The host's file loads even past the language's share.
     fn next_at(&self, prefs: &SubtitlePreferences, host: Option<&TrackKey>) -> Option<usize> {
         let wanted = self.wanted(prefs, host);
         let shown = host.and_then(|key| key.source);
@@ -439,7 +439,7 @@ impl State {
                     && shown == Some(panorama_mpv::subtitle_source(file.url.as_str()));
                 let remembered =
                     matches!(&prefs.source, Some(Source::Addon(name)) if *name == file.addon);
-                (self.offers.has_room(*lang)).then_some((rank, !hosts, !remembered, at))
+                (hosts || self.offers.has_room(*lang)).then_some((rank, !hosts, !remembered, at))
             })
             .min()
             .map(|(.., at)| at)

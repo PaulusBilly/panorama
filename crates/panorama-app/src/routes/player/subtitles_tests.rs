@@ -485,6 +485,25 @@ fn an_addon_with_dozens_of_files_for_a_language_has_them_loaded_a_few_at_a_time(
 }
 
 #[test]
+fn the_hosts_own_file_loads_past_the_languages_share() {
+    let mut state = State::default();
+    state.offer((0..30).map(|name| file("eng", "A", name)).collect());
+    let prefs = prefers(Some(Lang::EN), None);
+    assert_eq!(load(&mut state, &prefs, None).len(), PER_LANGUAGE);
+    let shown = file("eng", "A", PER_LANGUAGE);
+    let host = TrackKey {
+        language: Some("eng".into()),
+        title: None,
+        codec: None,
+        external: true,
+        source: Some(panorama_mpv::subtitle_source(shown.url.as_str())),
+    };
+    let loaded = load(&mut state, &prefs, Some(&host));
+    let paths: Vec<_> = loaded.iter().map(|file| file.url.path()).collect();
+    assert_eq!(paths, [shown.url.path()]);
+}
+
+#[test]
 fn files_made_for_the_release_go_first_and_only_once() {
     let mut state = State::default();
     state.offer(vec![file("eng", "A", 0), file("eng", "A", 1)]);
