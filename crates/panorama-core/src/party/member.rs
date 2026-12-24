@@ -5,6 +5,7 @@ use super::{
     code::RoomCode,
     drift::{Correction, SEEK_COOLDOWN_MS, SEEK_LEAD, correct},
     health::{CHANGED_EVERY_MS, REPEAT_EVERY_MS, SourceHealth},
+    media::MediaDown,
     offset::TimelineOffset,
     protocol::{
         Action, Aside, ByeReason, Down, Gate, MAX_POSITION, MemberState, MemberView, Notice,
@@ -119,6 +120,8 @@ pub enum MemberOutput {
     /// moves the player.
     Sound(SoundMatch),
     Notice(Notice),
+    /// About streaming the host's file.
+    Media(MediaDown),
     /// The host left the film: close it and wait in the lobby.
     Stop,
     /// The host ended the connection. The player keeps playing.
@@ -660,6 +663,7 @@ impl MemberSession {
             }
             Down::Roster { members } => out.push(MemberOutput::Roster(members)),
             Down::Notice(notice) => out.push(MemberOutput::Notice(notice)),
+            Down::Media { msg } => out.push(MemberOutput::Media(msg)),
             Down::Bye { reason } => {
                 self.end(out);
                 out.push(MemberOutput::Ended(reason));

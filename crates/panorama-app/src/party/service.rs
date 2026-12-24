@@ -688,6 +688,8 @@ impl Host {
                     self.view.notify(notice);
                 }
                 HostOutput::Knocks(knocks) => self.view.knocks = knocks,
+                // Nothing here shares a file yet.
+                HostOutput::Media { .. } => {}
             }
         }
         self.view.gate = Some(self.session.gate());
@@ -1197,6 +1199,8 @@ impl Member {
                     self.view.different_length |= self.view.measured_apart(&notice);
                     self.view.notify(notice);
                 }
+                // Nothing here takes a shared file yet.
+                MemberOutput::Media(_) => {}
                 MemberOutput::Stop => {
                     trace(|| "member stop".into());
                     self.events.send(Event::Stop);

@@ -38,6 +38,7 @@ fn media() -> PartyMedia {
             file_name: None,
             file_size: None,
         },
+        shared: None,
     }
 }
 

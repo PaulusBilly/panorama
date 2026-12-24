@@ -1,0 +1,154 @@
+//! The shared file as an upstream of the media proxy, so the player reads it like any other
+//! source.
+use std::{ops::Range, sync::Arc, time::Duration};
+
+use futures::{StreamExt, future::BoxFuture, stream};
+use http::{HeaderMap, HeaderValue, Method, header};
+
+use super::{
+    CHUNK,
+    node::{CHUNK_LIMIT, Node},
+};
+use crate::media::{
+    MediaError,
+    fetch::{FetchRequest, FetchResponse, MediaFetch, MediaSource},
+    proxy::{MediaProxy, ProxyOptions},
+};
+
+/// Chunks one player loads at once. More would only make them compete for the same few uploads.
+const PARALLEL: usize = 4;
+
+/// Answers for one shared file only: the address in a request must be [`PartyFetch::source`]'s.
+#[derive(Clone)]
+pub struct PartyFetch(Arc<Node>);
+
+impl PartyFetch {
+    pub(super) fn new(node: Arc<Node>) -> Self {
+        Self(node)
+    }
+
+    /// What to open in the proxy. `.invalid` never resolves, so handed to anything else by
+    /// mistake it goes nowhere.
+    pub fn source(&self) -> MediaSource {
+        MediaSource::new(&format!("https://{}.party.invalid/file", self.0.generation))
+            .expect("a fixed address")
+    }
+
+    /// The player's proxy for this file, with `options` fitted to it. A chunk only shows once it
+    /// is whole and checked, so the proxy has to wait longer for the first byte than it does for
+    /// a server, or slow friends would start every chunk over and over.
+    pub async fn proxy(&self, options: ProxyOptions) -> Result<MediaProxy, MediaError> {
+        let options = ProxyOptions {
+            stall_timeout: options
+                .stall_timeout
+                .max(CHUNK_LIMIT + Duration::from_secs(5)),
+            connections: options.connections.min(PARALLEL),
+            ..options
+        };
+        MediaProxy::with_fetch(options, Arc::new(self.clone()), None).await
+    }
+
+    fn respond(
+        &self,
+        source: MediaSource,
+        request: &FetchRequest,
+    ) -> Result<FetchResponse, MediaError> {
+        if source != self.source() {
+            return Err(MediaError::InvalidDestination);
+        }
+        let size = self.0.size;
+        let etag = format!("\"{}\"", self.0.generation);
+        let current = (request.headers.get(header::IF_RANGE))
+            .is_none_or(|value| value.as_bytes() == etag.as_bytes());
+        let range = match request.headers.get(header::RANGE).filter(|_| current) {
+            None => None,
+            Some(range) => Some(
+                range
+                    .to_str()
+                    .ok()
+                    .and_then(|range| byte_range(range, size))
+                    .ok_or(MediaError::Status(416))?,
+            ),
+        };
+        let status = if range.is_some() { 206 } else { 200 };
+        let bytes = range.unwrap_or(0..size);
+        let mut headers = HeaderMap::new();
+        let mut set = |name, value: String| {
+            headers.insert(name, HeaderValue::from_str(&value).expect("plain ASCII"));
+        };
+        set(header::ETAG, etag);
+        set(header::ACCEPT_RANGES, "bytes".into());
+        set(header::CONTENT_TYPE, "application/octet-stream".into());
+        set(
+            header::CONTENT_LENGTH,
+            (bytes.end - bytes.start).to_string(),
+        );
+        if status == 206 {
+            let (start, last) = (bytes.start, bytes.end - 1);
+            set(
+                header::CONTENT_RANGE,
+                format!("bytes {start}-{last}/{size}"),
+            );
+        }
+        let body = if request.method == Method::HEAD {
+            stream::empty().boxed()
+        } else {
+            self.body(bytes)
+        };
+        Ok(FetchResponse {
+            status,
+            headers,
+            body,
+            final_source: source,
+        })
+    }
+
+    fn body(&self, bytes: Range<u64>) -> crate::media::fetch::MediaBody {
+        let node = self.0.clone();
+        stream::try_unfold(bytes, move |left| {
+            let node = node.clone();
+            async move {
+                if left.is_empty() {
+                    return Ok(None);
+                }
+                let index = left.start / CHUNK;
+                let chunk = node.chunk(index).await?;
+                let from = (left.start - index * CHUNK) as usize;
+                let to = chunk.len().min((left.end - index * CHUNK) as usize);
+                let part = chunk.slice(from..to);
+                let next = left.start + part.len() as u64;
+                Ok(Some((part, next..left.end)))
+            }
+        })
+        .boxed()
+    }
+}
+
+impl MediaFetch for PartyFetch {
+    fn fetch(
+        &self,
+        source: MediaSource,
+        request: FetchRequest,
+    ) -> BoxFuture<'static, Result<FetchResponse, MediaError>> {
+        let response = self.respond(source, &request);
+        Box::pin(async move { response })
+    }
+}
+
+/// One `bytes=a-b`, `bytes=a-` or `bytes=-n` range within `size`.
+fn byte_range(range: &str, size: u64) -> Option<Range<u64>> {
+    let (from, to) = range.strip_prefix("bytes=")?.split_once('-')?;
+    let number = |text: &str| {
+        text.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| text.parse::<u64>().ok())
+            .flatten()
+    };
+    let range = if from.is_empty() {
+        size.saturating_sub(number(to)?)..size
+    } else {
+        let last = if to.is_empty() { size - 1 } else { number(to)? };
+        number(from)?..last.min(size - 1) + 1
+    };
+    (range.start < range.end).then_some(range)
+}

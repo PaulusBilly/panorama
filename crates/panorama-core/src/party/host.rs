@@ -4,6 +4,7 @@ use super::{
     MAX_MEMBERS, PROTOCOL_VERSION,
     code::RoomCode,
     health::{EXPIRES_MS, SourceHealth, TAKEN_EVERY_MS},
+    media::MediaUp,
     protocol::{
         Action, Aside, ByeReason, Down, Gate, MAX_NAME, MAX_POSITION, MemberState, MemberView,
         Notice, NoticeKind, PartyMedia, PlaybackState, Problem, TrackChoice, Up, WireLink,
@@ -52,7 +53,7 @@ const CAUGHT_UP: f64 = 2.0;
 /// How long they must then play in step before their stalls hold everyone: a player that has
 /// only just reached the party has little loaded, and may stop again to fetch more.
 const JOIN_SETTLE_MS: i64 = 10_000;
-const HOST_ID: u32 = 0;
+pub(super) const HOST_ID: u32 = 0;
 /// A start is stamped this far ahead on the host's clock, so it reaches every player before the
 /// moment it names. In `tests/starts.rs` a longer lead brings the pictures no closer.
 const START_LEAD_MS: i64 = 200;
@@ -177,6 +178,12 @@ pub enum HostOutput {
     Notice(Notice),
     /// Who is waiting to be let in, whenever that changes.
     Knocks(Vec<Knock>),
+    /// Someone in the party, never anyone still at the door, says something about streaming the
+    /// host's file.
+    Media {
+        conn: ConnId,
+        msg: MediaUp,
+    },
 }
 
 /// Someone who used the room code and waits for the host's answer.
@@ -669,6 +676,7 @@ impl HostSession {
                     | Up::Request { .. }
                     | Up::Listen { .. }
                     | Up::Health { .. }
+                    | Up::Media { .. }
                     | Up::Claim { .. } => {}
                 }
                 return;
@@ -727,6 +735,7 @@ impl HostSession {
             }
             Up::Request { .. } => self.deny(conn, out),
             Up::Listen { on } => joined.listens = on,
+            Up::Media { msg } => out.push(HostOutput::Media { conn, msg }),
             Up::Health { revision, health } => {
                 let current = self
                     .showing

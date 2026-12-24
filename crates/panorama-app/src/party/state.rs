@@ -182,6 +182,7 @@ impl Party {
                 file_name: None,
                 file_size: None,
             },
+            shared: None,
         });
     }
 
@@ -1405,6 +1406,7 @@ mod tests {
                 file_name: None,
                 file_size: None,
             },
+            shared: None,
         }
     }
 

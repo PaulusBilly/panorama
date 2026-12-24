@@ -1345,6 +1345,7 @@ pub(super) fn preview_copy(party: &mut Party, selection: &PlaybackSelection, cho
         video_id: selection.video_id.clone(),
         title: selection.film.name.clone(),
         release: crate::fixtures::party_release(!choosing),
+        shared: None,
     };
     let mine = crate::party::copies::describe(&selection.groups, selection.source);
     party.preview_copy(
