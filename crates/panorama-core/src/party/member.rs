@@ -76,6 +76,9 @@ pub enum MemberInput {
     /// This member is choosing or opening another copy on their own, so until that copy has
     /// caught up, its loading holds nobody.
     Detour,
+    /// Whether the party should go on without this member whenever it loads or stalls, for the
+    /// rest of the film.
+    NoWait(bool),
     /// The player opened a new file and lost whatever it was told before; the party's
     /// timeline applies again. Reports after this one are about the new file.
     Reopened,
@@ -178,6 +181,7 @@ pub struct MemberSession {
     /// Held paused at the start of a copy the party has not reached yet.
     early: bool,
     detour: bool,
+    no_wait: bool,
     player: Option<Player>,
     release_matched: bool,
     problem: Option<Problem>,
@@ -330,6 +334,7 @@ impl MemberSession {
             prints_until_ms: 0,
             early: false,
             detour: false,
+            no_wait: false,
             player: None,
             release_matched: true,
             problem: None,
@@ -439,6 +444,7 @@ impl MemberSession {
             }
             MemberInput::Health(health) => self.health = Some((health, true)),
             MemberInput::Detour => self.detour = true,
+            MemberInput::NoWait(on) => self.no_wait = on,
             MemberInput::Reopened => {
                 self.aligner.forget();
                 self.applied = None;
@@ -547,6 +553,10 @@ impl MemberSession {
                     return;
                 }
                 self.revision = Some(revision);
+                // The same film from another source is still the film it was asked for.
+                self.no_wait &= self.media.as_ref().is_some_and(|held| {
+                    (&held.film_id, &held.video_id) == (&media.film_id, &media.video_id)
+                });
                 self.media = Some(media.clone());
                 self.offer = offer;
                 self.loaded = Some(revision);
@@ -621,6 +631,7 @@ impl MemberSession {
                 }
                 self.revision = Some(revision);
                 self.media = None;
+                self.no_wait = false;
                 (self.offer, self.loaded, self.claimed) = (None, None, None);
                 (self.health, self.told_health) = (None, None);
                 self.opener = Opener::default();
@@ -789,7 +800,8 @@ impl MemberSession {
             None => playback.anchor_host_ms,
         };
         let wanted = self.offset.to_local(playback.expected_at(host_now));
-        let early = playback.playing && wanted < 0.0;
+        let starts_at = self.starts_at(playback);
+        let early = playback.playing && host_now < starts_at;
         if followed && !offset_due && early {
             return;
         }
@@ -809,7 +821,9 @@ impl MemberSession {
             });
         if (!continues && !refilling) || self.offset_due_ms.is_some() {
             let lead = if playback.playing && (offset_due || self.lead > 2.0 * SEEK_LEAD) {
-                self.lead
+                // A start still to come gives the seek that long to land.
+                let until_start = playback.anchor_host_ms.saturating_sub(host_now).max(0);
+                (self.lead - until_start as f64 / 1_000.0).max(0.0)
             } else {
                 0.0
             };
@@ -819,6 +833,47 @@ impl MemberSession {
         self.pause(now, !playback.playing || early, out);
         self.early = early;
         self.applied = Some(playback);
+    }
+
+    /// When, on the host's clock, a playing timeline reaches the spot this player waits at. That
+    /// is the start of a copy that begins later than the party, or where the player last paused:
+    /// a pause arrives late, so each player stops a little past the party's spot, and one let go
+    /// at the same moment would stay that far ahead.
+    fn starts_at(&self, playback: PlaybackState) -> i64 {
+        let anchor = self.offset.to_local(playback.anchor_position);
+        let paused_at = self
+            .player
+            .filter(|player| {
+                matches!(player.state, MemberState::Paused | MemberState::Ready)
+                    && self.landing.is_none()
+                    && self.offset_due_ms.is_none()
+                    && (player.position - anchor).abs() < JUMP
+            })
+            .map(|player| player.position);
+        let waits_at = paused_at.unwrap_or(anchor).max(0.0);
+        playback
+            .anchor_host_ms
+            .saturating_add(((waits_at - anchor) * 1_000.0) as i64)
+    }
+
+    /// When, on this member's clock, the player is due to be let go, for the caller to tick then
+    /// instead of up to a tick late. `None` when it waits for nothing timed.
+    pub fn wake_at(&self, now_ms: i64) -> Option<i64> {
+        let playback = self.applied.filter(|_| self.early)?;
+        let at = self
+            .starts_at(playback)
+            .saturating_sub(self.clock.offset_ms()?);
+        (at > now_ms).then_some(at)
+    }
+
+    /// Whether the player is held paused for a start still to come, so its pause is nobody's.
+    pub fn resumes_by_itself(&self) -> bool {
+        self.early
+    }
+
+    /// Whether the party goes on without this member, as [`MemberInput::NoWait`] last asked.
+    pub fn no_wait(&self) -> bool {
+        self.no_wait
     }
 
     fn tell_again(&mut self, now: i64, out: &mut Vec<MemberOutput>) {
@@ -905,6 +960,9 @@ impl MemberSession {
         let aside = match state {
             MemberState::Loading | MemberState::Buffering if started && self.detour => {
                 Some(Aside::Choosing)
+            }
+            MemberState::Loading | MemberState::Buffering if started && self.no_wait => {
+                Some(Aside::NoWait)
             }
             MemberState::Loading | MemberState::Buffering if started && self.background => {
                 Some(Aside::Background)

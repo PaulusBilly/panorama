@@ -4,6 +4,9 @@ use crate::party::transport::PartySecret;
 const SAM: ConnId = ConnId(1);
 const KIM: ConnId = ConnId(2);
 const LENGTH: f64 = 7_200.0;
+/// How far ahead a start is stamped, written out so that changing it fails here.
+const LEAD_MS: i64 = 200;
+const LEAD: f64 = 0.2;
 
 fn host() -> HostSession {
     HostSession::new("Alex".into(), secret(), HostSettings::default())
@@ -357,13 +360,13 @@ fn buffering_over_1500ms_pauses_party() {
     let out = tick(&mut host, 2_500);
     let (_, playback, _) = states(&out, SAM)[0];
     assert!(!playback.playing);
-    assert_eq!(playback.anchor_position, 102.5);
+    assert_eq!(playback.anchor_position, 102.5 - LEAD);
     assert_eq!(
         notices(&out),
         vec![Notice {
             kind: NoticeKind::WaitingFor,
             by: "Sam".into(),
-            at: Some(102.5)
+            at: Some(102.5 - LEAD)
         }]
     );
 }
@@ -397,7 +400,7 @@ fn resumes_when_all_playing() {
     let out = report(&mut host, 4_000, SAM, MemberState::Paused);
     let (_, playback, _) = states(&out, SAM)[0];
     assert!(playback.playing);
-    assert_eq!(playback.anchor_host_ms, 4_000);
+    assert_eq!(playback.anchor_host_ms, 4_000 + LEAD_MS);
 }
 
 #[test]
@@ -618,10 +621,10 @@ fn pause_anchor_freezes_expected_position() {
     let out = host.handle(5_000, HostInput::Local(Action::Pause));
     let (_, playback, _) = states(&out, SAM)[0];
     assert!(!playback.playing);
-    assert_eq!(playback.anchor_position, 105.0);
-    assert_eq!(playback.expected_at(60_000), 105.0);
+    assert_eq!(playback.anchor_position, 105.0 - LEAD);
+    assert_eq!(playback.expected_at(60_000), 105.0 - LEAD);
     assert!(out.contains(&HostOutput::Apply(playback)));
-    assert_eq!(notices(&out)[0].at, Some(105.0));
+    assert_eq!(notices(&out)[0].at, Some(105.0 - LEAD));
 }
 
 #[test]
@@ -654,7 +657,7 @@ fn a_seek_holds_everyone_at_the_new_spot_until_they_are_ready_there() {
     let (_, playback, _) = states(&out, SAM)[0];
     assert!(playback.playing);
     assert_eq!(playback.anchor_position, 500.0);
-    assert_eq!(playback.anchor_host_ms, 14_000);
+    assert_eq!(playback.anchor_host_ms, 14_000 + LEAD_MS);
 }
 
 #[test]
@@ -1391,10 +1394,10 @@ fn wait_for_everyone(host: &mut HostSession, now: i64, wait: bool) {
 #[test]
 fn a_pause_during_a_wait_outlasts_it() {
     let mut host = held_by_sam();
-    assert!(host.resumes_by_itself());
+    assert!(host.resumes_by_itself(3_000));
     let out = host.handle(3_000, HostInput::Local(Action::Pause));
     assert_eq!(gate(&out, SAM), Some(Gate::Ready));
-    assert!(!host.resumes_by_itself());
+    assert!(!host.resumes_by_itself(3_000));
     report(&mut host, 4_000, SAM, MemberState::Paused);
     assert_ne!(playing(&tick(&mut host, 60_000), SAM), Some(true));
     let out = host.handle(61_000, HostInput::Local(Action::Play));
@@ -1763,4 +1766,154 @@ mod properties {
             1 => any::<f64>(),
         ]
     }
+}
+
+fn join_all(host: &mut HostSession, others: &[(ConnId, &str)]) {
+    for (conn, name) in others {
+        join(host, 0, *conn, name);
+    }
+}
+
+/// Alex and `friends` watch from 100 s since host time 0, with these settings.
+fn big_party(friends: usize, settings: HostSettings) -> HostSession {
+    let mut host = host();
+    host.handle(0, HostInput::Settings(settings));
+    let names = ["Sam", "Kim", "Lee", "Max"];
+    let friends = (1..)
+        .map(ConnId)
+        .zip(names)
+        .take(friends)
+        .collect::<Vec<_>>();
+    join_all(&mut host, &friends);
+    set_media(&mut host, 0, 100.0);
+    local(&mut host, 0, MemberState::Ready);
+    for (conn, _) in &friends {
+        report(&mut host, 0, *conn, MemberState::Ready);
+    }
+    assert!(host.playing());
+    host
+}
+
+fn through_one() -> HostSettings {
+    HostSettings {
+        play_through_one: true,
+        ..HostSettings::default()
+    }
+}
+
+#[test]
+fn a_host_alone_starts_at_once() {
+    let mut host = host();
+    set_media(&mut host, 0, 100.0);
+    local(&mut host, 0, MemberState::Ready);
+    host.handle(1_000, HostInput::Local(Action::Pause));
+    let out = host.handle(5_000, HostInput::Local(Action::Play));
+    let applied = out.iter().find_map(|output| match output {
+        HostOutput::Apply(playback) => Some(*playback),
+        _ => None,
+    });
+    assert_eq!(applied.unwrap().anchor_host_ms, 5_000);
+}
+
+#[test]
+fn a_pause_before_the_start_comes_leaves_the_party_where_it_was() {
+    let mut host = party();
+    host.handle(5_000, HostInput::Local(Action::Pause));
+    local(&mut host, 5_100, MemberState::Paused);
+    report(&mut host, 5_100, SAM, MemberState::Paused);
+    let out = host.handle(8_000, HostInput::Local(Action::Play));
+    let start = states(&out, SAM)[0].1;
+    assert!(start.starts_after(8_199) && !start.starts_after(8_200));
+    assert!(host.resumes_by_itself(8_100), "its pause is not the user's");
+    let out = host.handle(8_100, HostInput::Local(Action::Pause));
+    let stopped = states(&out, SAM)[0].1;
+    assert!(!stopped.playing);
+    assert_eq!(stopped.anchor_position, start.anchor_position);
+    assert!(!host.resumes_by_itself(8_150));
+}
+
+#[test]
+fn playing_on_lets_the_stalled_friend_catch_up_alone() {
+    let mut host = held_by_sam();
+    assert!(host.can_play_on(2_600));
+    let out = host.handle(2_600, HostInput::PlayOn);
+    assert_eq!(playing(&out, SAM), Some(true));
+    assert!(!host.can_play_on(2_600));
+    // The same stall, and the ones on the way back, are Sam's own.
+    report(&mut host, 6_000, SAM, MemberState::Playing);
+    report(&mut host, 7_000, SAM, MemberState::Buffering);
+    assert_ne!(playing(&tick(&mut host, 12_000), SAM), Some(false));
+}
+
+#[test]
+fn a_friend_played_on_without_holds_the_party_again_once_back_in_step() {
+    let mut host = held_by_sam();
+    host.handle(2_600, HostInput::PlayOn);
+    for now in (13_000..=24_000).step_by(1_000) {
+        let at = host.position(now);
+        local_at(&mut host, now, at);
+        report_at(&mut host, now, SAM, MemberState::Playing, at);
+    }
+    report(&mut host, 24_500, SAM, MemberState::Buffering);
+    assert_eq!(playing(&tick(&mut host, 26_500), SAM), Some(false));
+}
+
+#[test]
+fn playing_on_never_undoes_a_pause_or_skips_a_stalled_host() {
+    let mut paused = party();
+    paused.handle(5_000, HostInput::Local(Action::Pause));
+    assert!(!paused.can_play_on(9_000));
+    let out = paused.handle(9_000, HostInput::PlayOn);
+    assert_ne!(playing(&out, SAM), Some(true));
+    assert!(!paused.playing());
+
+    let mut held = held_by_sam();
+    local(&mut held, 2_600, MemberState::Buffering);
+    assert!(!held.can_play_on(2_700));
+    held.handle(2_700, HostInput::PlayOn);
+    assert_eq!(held.gate(), Gate::Waiting(0), "the wait is the host's now");
+    assert!(!held.playing());
+}
+
+#[test]
+fn playing_on_during_a_start_skips_whoever_is_not_ready() {
+    let mut host = host();
+    join(&mut host, 0, SAM, "Sam");
+    set_media(&mut host, 0, 100.0);
+    local(&mut host, 500, MemberState::Ready);
+    assert!(!host.can_play_on(1_000), "every start waits a moment");
+    assert!(host.can_play_on(2_000));
+    let out = host.handle(2_000, HostInput::PlayOn);
+    assert_eq!(playing(&out, SAM), Some(true));
+}
+
+#[test]
+fn one_stall_pauses_a_big_party_unless_the_host_chose_otherwise() {
+    let mut waits = big_party(3, HostSettings::default());
+    report(&mut waits, 500, SAM, MemberState::Buffering);
+    tick(&mut waits, 2_500);
+    assert_eq!(waits.gate(), Gate::Waiting(1));
+
+    let mut plays = big_party(3, through_one());
+    report(&mut plays, 500, SAM, MemberState::Buffering);
+    tick(&mut plays, 2_500);
+    assert!(plays.playing());
+    report(&mut plays, 3_000, KIM, MemberState::Buffering);
+    tick(&mut plays, 5_000);
+    assert!(!plays.playing(), "two at once is likely what they share");
+    report(&mut plays, 6_000, KIM, MemberState::Paused);
+    assert!(plays.playing(), "one left again");
+}
+
+#[test]
+fn playing_through_one_stall_keeps_small_parties_and_the_host_waiting() {
+    let mut small = big_party(2, through_one());
+    report(&mut small, 500, SAM, MemberState::Buffering);
+    tick(&mut small, 2_500);
+    assert!(!small.playing());
+
+    let mut big = big_party(4, through_one());
+    local(&mut big, 500, MemberState::Buffering);
+    tick(&mut big, 2_500);
+    assert_eq!(big.gate(), Gate::Waiting(0));
 }

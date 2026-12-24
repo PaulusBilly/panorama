@@ -166,10 +166,14 @@ pub enum Aside {
     Background,
     /// They are opening a copy of their own choosing.
     Choosing,
+    /// They asked the party not to wait for them during this film.
+    NoWait,
 }
 
 /// The party's timeline. At host time `T` the expected position is
 /// `anchor_position + (T - anchor_host_ms) / 1000` while playing, else `anchor_position`.
+/// A start is stamped a moment ahead so everyone unpauses together; until it comes the timeline
+/// holds at `anchor_position`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlaybackState {
@@ -179,9 +183,15 @@ pub struct PlaybackState {
 }
 
 impl PlaybackState {
+    /// Whether this timeline plays but has yet to start at `host_ms`.
+    pub fn starts_after(&self, host_ms: i64) -> bool {
+        self.playing && host_ms < self.anchor_host_ms
+    }
+
     pub fn expected_at(&self, host_ms: i64) -> f64 {
         if self.playing {
-            self.anchor_position + host_ms.saturating_sub(self.anchor_host_ms) as f64 / 1000.0
+            let since = host_ms.saturating_sub(self.anchor_host_ms).max(0);
+            self.anchor_position + since as f64 / 1000.0
         } else {
             self.anchor_position
         }

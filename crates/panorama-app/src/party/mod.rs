@@ -82,8 +82,12 @@ pub struct PartyView {
     pub sound_epoch: u64,
     /// Host: a member matches by sound, so this player should listen to itself.
     pub wants_sound: bool,
-    /// Host: the party is paused only until those it waits for are ready.
+    /// The player is paused only until those the party waits for are ready, or its start comes.
     pub resumes: bool,
+    /// Host: only friends hold the party, so it could play on without them.
+    pub can_play_on: bool,
+    /// Member: the party goes on without this person for the rest of the film.
+    pub no_wait: bool,
     /// Host: the room code friends can type instead of the full invite.
     pub code: Option<ShortCode>,
     /// Host: who used the room code and waits to be let in, first knock first.
@@ -262,6 +266,8 @@ impl PartyView {
             sound_epoch: 0,
             wants_sound: false,
             resumes: false,
+            can_play_on: false,
+            no_wait: false,
             code: None,
             knocks: Vec::new(),
         }

@@ -43,7 +43,10 @@ pub(super) mod slot {
     pub const NIGHT: usize = 76;
     pub const BOOST: usize = 77;
     pub const PARTY_FIGURES: usize = 78;
-    pub const COUNT: usize = 79;
+    pub const PARTY_PLAY_ON: usize = 79;
+    pub const PARTY_THROUGH_ONE: usize = 80;
+    pub const PARTY_NO_WAIT: usize = 81;
+    pub const COUNT: usize = 82;
 }
 
 /// The text colour presets (`textColors`).

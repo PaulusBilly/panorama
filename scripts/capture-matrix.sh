@@ -96,6 +96,7 @@ player-panel-party|--player-state ready --open-panel party --screenshot $PLAY
 player-party-host|--player-state ready --party-preview host --screenshot $PLAY
 player-party-host-details|--player-state ready --party-preview host-details --open-panel party --screenshot $PLAY
 player-party-member|--player-state ready --party-preview member --screenshot $PLAY
+player-party-member-panel|--player-state ready --party-preview member --open-panel party --screenshot $PLAY
 player-party-choose|--player-state ready --party-preview choose --screenshot $PLAY
 player-party-ended|--player-state ready --party-preview ended --screenshot $PLAY
 player-party-reconnecting|--player-state ready --party-preview reconnecting --screenshot $PLAY
