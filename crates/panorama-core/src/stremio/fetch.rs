@@ -8,9 +8,10 @@ use stremio_core::{
 };
 use url::{Host, Origin, Url};
 
+use crate::dns::SecureDns;
+
 use super::{
     CoreError, CoreErrorKind,
-    dns::SecureDns,
     env::State,
     problem::{self, Cause},
 };
@@ -21,7 +22,7 @@ pub(super) const TIMEOUT: Duration = Duration::from_secs(30);
 /// filters a host by name often lets the connection open and then drops the handshake, which
 /// would otherwise look like a server that's slow to answer. The secure lookup may use at
 /// most four seconds of it, so the system resolver still gets its turn.
-pub(super) const CONNECT: Duration = Duration::from_secs(15);
+pub(super) const CONNECT: Duration = crate::dns::CONNECT;
 
 pub(super) fn redirect_error(
     url: &Url,

@@ -4,7 +4,7 @@ Roadmap phase 2: reliable addon DNS and one bounded, account-aware source lookup
 
 ## What changed
 
-### Secure DNS ([`stremio/dns.rs`](src/stremio/dns.rs))
+### Secure DNS ([`dns.rs`](src/dns.rs))
 
 | Before | Now |
 |---|---|
@@ -70,7 +70,7 @@ Each case starts new fixtures and a cold cache. Each fixture is a loopback HTTP 
 
 The table shows a single run, not a median. The fixture delays and timeouts account for most of each time.
 
-The [regression tests](src/stremio/dns/tests.rs) assert the behavior with short timeouts: a slow AAAA response, IPv6-only answers, shared in-flight work, a caller that gives up, the hedge, refused and hanging resolvers, the stand-in resolver (second host, retry, recovery, failure, negative answers), hosts without records, connection-failure switching and the cache bound.
+The [regression tests](src/dns/tests.rs) assert the behavior with short timeouts: a slow AAAA response, IPv6-only answers, shared in-flight work, a caller that gives up, the hedge, refused and hanging resolvers, the stand-in resolver (second host, retry, recovery, failure, negative answers), hosts without records, connection-failure switching and the cache bound.
 
 ### Not measured
 

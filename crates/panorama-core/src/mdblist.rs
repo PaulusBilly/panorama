@@ -1,6 +1,6 @@
 //! Letterboxd, IMDb and Rotten Tomatoes scores from MDBList, asked with the user's own key or through the invite service,
 //! which adds Panorama's. One request answers for many cards.
-use crate::{addons::Kind, net::Class, party::code::SHORT_HOST};
+use crate::{addons::Kind, metadata_http::MetadataClient, net::Class, party::code::SHORT_HOST};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::HashMap, fmt, time::Duration};
@@ -61,37 +61,28 @@ impl fmt::Debug for MdbListAccess {
 
 #[derive(Clone)]
 pub struct MdbListClient {
-    http: reqwest::Client,
-    class: Class,
+    client: MetadataClient,
 }
 
 impl MdbListClient {
     pub fn new() -> Result<Self, MdbListError> {
-        let http = crate::http::builder()
-            .https_only(true)
-            .referer(false)
-            .timeout(TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| MdbListError::Network)?;
-        Ok(Self {
-            http,
-            class: Class::default(),
-        })
+        let client =
+            MetadataClient::new(TIMEOUT, |builder| builder).map_err(|_| MdbListError::Network)?;
+        Ok(Self { client })
     }
 
     /// The same client, whose requests wait their turn as `class`.
     pub fn at(&self, class: Class) -> Self {
         Self {
-            class,
-            ..self.clone()
+            client: self.client.at(class),
         }
     }
 
     /// Whether MDBList accepts the key.
     pub async fn check(&self, key: &str) -> Result<(), MdbListError> {
         self.send(
-            self.http
+            self.client
+                .http
                 .get(format!("{API}/user"))
                 .query(&[("apikey", key.trim())]),
         )
@@ -123,6 +114,7 @@ impl MdbListClient {
             let asked: Vec<_> = ids.iter().filter_map(|id| provider.asks(id)).collect();
             for batch in asked.chunks(BATCH) {
                 let request = self
+                    .client
                     .http
                     .post(format!("{API}/{}/{path}/", provider.name()))
                     .query(&[("apikey", key)])
@@ -135,14 +127,15 @@ impl MdbListClient {
     }
 
     fn shared(&self, path: &str, ids: &[String]) -> reqwest::RequestBuilder {
-        self.http
+        self.client
+            .http
             .get(format!("https://{SHORT_HOST}{SHARED}/{path}"))
             .query(&[("ids", ids.join(","))])
     }
 
     /// A user's key goes in the query, where MDBList reads it, so no error may carry the address.
     async fn send(&self, request: reqwest::RequestBuilder) -> Result<Value, MdbListError> {
-        let _permit = self.class.admit().await;
+        let _permit = self.client.class.admit().await;
         let response = request.send().await.map_err(|_| MdbListError::Network)?;
         match response.status().as_u16() {
             401 | 403 => Err(MdbListError::Rejected),

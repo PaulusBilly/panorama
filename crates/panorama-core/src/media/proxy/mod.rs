@@ -310,19 +310,15 @@ impl MediaProxy {
         fetch: Arc<dyn MediaFetch>,
         resolver: Option<Arc<dyn MediaResolver>>,
     ) -> Result<Self, MediaError> {
-        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        let (listener, host) = crate::loopback::bind()
             .await
             .map_err(|_| MediaError::Transport)?;
-        let port = listener
-            .local_addr()
-            .map_err(|_| MediaError::Transport)?
-            .port();
         let cache = MediaCache::open(options.cache.clone()).await?;
         let (stop, _) = watch::channel(false);
         let shared = Arc::new(Shared {
             sessions: Default::default(),
             subtitles: Default::default(),
-            host: format!("127.0.0.1:{port}"),
+            host,
             stop,
         });
         let accept = tokio::spawn(server::accept(

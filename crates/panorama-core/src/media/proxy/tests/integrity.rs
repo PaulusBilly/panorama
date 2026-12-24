@@ -407,9 +407,9 @@ proptest! {
         ..ProptestConfig::default()
     })]
 
-    /// Guards both loopback servers reading a player's `Range` the same way (0e45388af).
+    /// Guards how both loopback servers read a player's `Range` (0e45388af).
     #[test]
-    fn both_range_parsers_match_an_independent_reading_of_the_header(
+    fn the_range_parser_matches_an_independent_reading_of_the_header(
         value in header_text(),
         size in prop_oneof![8 => 0u64..24, 1 => Just(1u64 << 40), 1 => any::<u64>()],
     ) {
@@ -424,31 +424,19 @@ proptest! {
             Asked::Between(first, last) => last < first,
             _ => false,
         };
-        // The torrent server answers with a length.
-        let torrent = if ignored {
-            Ok((0, size, false))
+        // Neither serves a file past JavaScript's safe integers.
+        let expected = if ignored {
+            Some((0, size, false))
         } else {
-            range.map(|(start, end)| (start, end - start + 1, true)).ok_or(())
-        };
-        // The media proxy answers with the last byte, has nothing to serve from an empty
-        // file and keeps to JavaScript's safe integers.
-        let media = if ignored {
-            size.checked_sub(1).map(|end| (0, end, false))
-        } else {
-            range.map(|(start, end)| (start, end, true))
+            range.map(|(start, end)| (start, end + 1, true))
         }
-        .filter(|(_, end, _)| *end <= 9_007_199_254_740_991)
-        .ok_or(());
+        .filter(|_| size <= 9_007_199_254_740_991);
 
-        let from_torrent = crate::torrent::client_range(value, size);
-        let from_media = server::client_range(value, size);
-        prop_assert_eq!(from_torrent, torrent, "torrent {:?} of {}", value, size);
-        prop_assert_eq!(from_media, media, "media {:?} of {}", value, size);
-        if let Ok((start, length, true)) = from_torrent {
-            prop_assert!(length >= 1 && start.checked_add(length).is_some_and(|end| end <= size));
-        }
-        if let Ok((start, end, true)) = from_media {
-            prop_assert!(start <= end && end < size);
+        let read = crate::loopback::parse_client_range(value, size).ok();
+        let read = read.map(|range| (range.start, range.end, range.ranged));
+        prop_assert_eq!(read, expected, "{:?} of {}", value, size);
+        if let Some((start, end, true)) = read {
+            prop_assert!(start < end && end <= size);
         }
     }
 }

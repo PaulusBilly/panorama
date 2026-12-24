@@ -10,7 +10,10 @@ use futures::{
 use image::DynamicImage;
 use tokio::sync::Semaphore;
 
-use crate::net::{Class, Network, Priority};
+use crate::{
+    guarded::{GuardedClient, GuardedError},
+    net::{Class, Network, Priority},
+};
 
 use super::{
     DecodedImage, ImageError, ImageLoaderOptions, ImageRequest, ImageUrl, cache::Cache, decode,
@@ -36,7 +39,7 @@ pub struct ImageLoader {
 
 struct Inner {
     cache: Arc<Cache>,
-    client: reqwest::Client,
+    client: GuardedClient,
     downloads: Semaphore,
     /// Decoding and resizing at once: enough to fill a screen quickly, while leaving
     /// processors for drawing it.
@@ -50,24 +53,19 @@ impl ImageLoader {
     /// Opens/rebuilds the cache and constructs an HTTPS-only, rustls HTTP client.
     /// Call off the UI thread; subsequent `load` and `clear` operations are async.
     pub fn new(options: ImageLoaderOptions) -> Result<Self, ImageError> {
-        let client = crate::http::with_system_tls(client_builder())
-            .build()
-            .map_err(|_| ImageError::Network)?;
+        let client = GuardedClient::new(client_builder).map_err(|_| ImageError::Network)?;
         Self::from_client(options, client)
     }
 
     #[cfg(test)]
     pub(super) fn with_client(
         options: ImageLoaderOptions,
-        client: reqwest::Client,
+        client: GuardedClient,
     ) -> Result<Self, ImageError> {
         Self::from_client(options, client)
     }
 
-    fn from_client(
-        options: ImageLoaderOptions,
-        client: reqwest::Client,
-    ) -> Result<Self, ImageError> {
+    fn from_client(options: ImageLoaderOptions, client: GuardedClient) -> Result<Self, ImageError> {
         if options.max_concurrent == 0 || options.max_concurrent > Semaphore::MAX_PERMITS {
             return Err(ImageError::Cache);
         }
@@ -255,8 +253,30 @@ impl Inner {
         Ok(image)
     }
 
+    /// Requests `url` and at most five redirects after it, each checked before it is asked for.
+    async fn follow(&self, mut url: reqwest::Url) -> Result<reqwest::Response, ImageError> {
+        for _ in 0..=5 {
+            let response = self
+                .client
+                .send(&url, |client| client.get(url.clone()))
+                .await
+                .map_err(network_error)?;
+            if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+                return Ok(response);
+            }
+            let next = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|location| location.to_str().ok())
+                .and_then(|location| url.join(location).ok())
+                .filter(valid_url);
+            url = next.ok_or(ImageError::Network)?;
+        }
+        Err(ImageError::Network)
+    }
+
     async fn fetch(&self, url: ImageUrl) -> Result<Vec<u8>, ImageError> {
-        let response = self.client.get(url.0).send().await.map_err(network_error)?;
+        let response = self.follow(url.0).await?;
         if response.status() != reqwest::StatusCode::OK {
             return Err(ImageError::Network);
         }
@@ -279,22 +299,15 @@ impl Inner {
 
 pub(super) fn client_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
-        .no_proxy()
+        // Some image hosts refuse a request with no User-Agent.
+        .user_agent(crate::http::USER_AGENT)
         // Image URLs can carry addon tokens; never forward them to a redirect target.
         .referer(false)
-        .dns_resolver(Arc::new(super::destination::SafeDns))
         .https_only(true)
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if !valid_url(attempt.url()) || attempt.previous().len() > 5 {
-                attempt.error("image redirect rejected")
-            } else {
-                attempt.follow()
-            }
-        }))
 }
 
-fn network_error(error: reqwest::Error) -> ImageError {
-    if error.is_timeout() {
+fn network_error(error: impl Into<GuardedError>) -> ImageError {
+    if error.into().is_timeout() {
         ImageError::Timeout
     } else {
         ImageError::Network

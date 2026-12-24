@@ -4,6 +4,7 @@
 use crate::{
     addons::{Episode, Kind},
     credits::text,
+    metadata_http::MetadataClient,
     net::Class,
     party::code::SHORT_HOST,
 };
@@ -84,30 +85,20 @@ pub enum TmdbError {
 
 #[derive(Clone)]
 pub struct TmdbClient {
-    http: reqwest::Client,
-    class: Class,
+    client: MetadataClient,
 }
 
 impl TmdbClient {
     pub fn new() -> Result<Self, TmdbError> {
-        let http = crate::http::builder()
-            .https_only(true)
-            .referer(false)
-            .timeout(TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| TmdbError::Network)?;
-        Ok(Self {
-            http,
-            class: Class::default(),
-        })
+        let client =
+            MetadataClient::new(TIMEOUT, |builder| builder).map_err(|_| TmdbError::Network)?;
+        Ok(Self { client })
     }
 
     /// The same client, whose requests wait their turn as `class`.
     pub fn at(&self, class: Class) -> Self {
         Self {
-            class,
-            ..self.clone()
+            client: self.client.at(class),
         }
     }
 
@@ -246,13 +237,14 @@ impl TmdbClient {
         let key = match access {
             TmdbAccess::Shared => {
                 return self
+                    .client
                     .http
                     .get(format!("https://{SHORT_HOST}{SHARED}{path}"))
                     .query(query);
             }
             TmdbAccess::Own(key) => key.trim(),
         };
-        let request = self.http.get(format!("{API}{path}")).query(query);
+        let request = self.client.http.get(format!("{API}{path}")).query(query);
         if key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
             request.query(&[("api_key", key)])
         } else {
@@ -267,7 +259,7 @@ impl TmdbClient {
         query: &[(&str, &str)],
     ) -> Result<Value, TmdbError> {
         let request = self.request(access, path, query);
-        let _permit = self.class.admit().await;
+        let _permit = self.client.class.admit().await;
         let response = request.send().await.map_err(|_| TmdbError::Network)?;
         match response.status().as_u16() {
             401 => return Err(TmdbError::Rejected),

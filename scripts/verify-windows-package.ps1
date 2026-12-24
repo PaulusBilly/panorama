@@ -64,7 +64,24 @@ try {
     # The release exe is a GUI-subsystem app, so --help output is not capturable; detect the flag in the binary.
     $exePath = Join-Path $extract 'panorama.exe'
     if (-not [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exePath)).Contains('--screenshot')) {
-        Write-Host 'SKIPPED screenshot smoke: this build of panorama.exe does not support --screenshot.'
+        # A shipped build has no --screenshot, so check that it opens and stays open.
+        $dataDir = Join-Path $tmp 'data'
+        New-Item -ItemType Directory $dataDir | Out-Null
+        # Launching points this user's panorama:// links at the exe, which is deleted below: put them back.
+        $linkKey = 'HKCU:\Software\Classes\panorama'
+        $linkCommand = "$linkKey\shell\open\command"
+        $hadLinks = Test-Path -LiteralPath $linkKey
+        $previous = if (Test-Path -LiteralPath $linkCommand) { (Get-Item -LiteralPath $linkCommand).GetValue('') }
+        $p = Start-Process -FilePath $exePath -ArgumentList '--data-dir', "`"$dataDir`"", '--size', '1280x800' -WorkingDirectory $extract -PassThru
+        try {
+            Start-Sleep -Seconds 10
+            Assert (-not $p.HasExited) "panorama.exe exited within 10 s of launch with $(if ($p.HasExited) { $p.ExitCode })"
+        } finally {
+            if (-not $p.HasExited) { $p.Kill($true); $p.WaitForExit(10000) | Out-Null }
+            if ($previous) { Set-Item -LiteralPath $linkCommand -Value $previous }
+            elseif (-not $hadLinks -and (Test-Path -LiteralPath $linkKey)) { Remove-Item -LiteralPath $linkKey -Recurse }
+        }
+        Write-Host 'OK: launch smoke (still running after 10 s)'
     } else {
         $png = Join-Path $tmp 'home.png'
         $p = Start-Process -FilePath $exePath -ArgumentList '--screenshot', 'home', $png -WorkingDirectory $extract -PassThru

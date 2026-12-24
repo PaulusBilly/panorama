@@ -70,7 +70,9 @@ PANORAMA_PARTY_TRACE=1 PANORAMA_LIBMPV_DIR=$PWD/target/libmpv \
 ```
 
 The person then starts a party on Windows, sends the invite link to the Mac, and joins with it.
-To join without clicking, the Mac can launch with `--party-join '<link>'` instead.
+To join without clicking, the Mac can launch with the bare link as its only argument instead:
+`./target/release/panorama '<link>'`. `--party-join '<link>'` does the same beside other flags, but
+only in a debug build or one built with `--features capture`.
 
 **Following the log.** Use Monitor or a background tail filtered to the party lines, for example
 `tail -f "$log" | grep --line-buffered 'party wall_ms'`. On Windows, use

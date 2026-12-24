@@ -268,7 +268,7 @@ impl Render for Film {
             && self.revealed.is_some()
             && self.selected.is_some()
         {
-            self.args.open_panel = None;
+            self.args.spend(|capture| capture.open_panel = None);
             self.open_sources(window, cx);
         }
         let mut page = div()

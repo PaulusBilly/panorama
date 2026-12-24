@@ -111,12 +111,12 @@ Measured later the same day with the same fixtures: three full runs of the `curr
 | 10 plays for 1 film, allocated in all (MiB) | 11.3 | 1.19 |
 | Heap for 24 full lookups (MiB) | 10.3 | 10.3 |
 
-- The first host still waits out the 1 s hedge, and so do other new hosts looked up in that same second. While the first resolver stays down, one new host every two minutes waits again to check on it. The benchmark doesn't cover that check; [`dns/tests.rs`](../../crates/panorama-core/src/stremio/dns/tests.rs) does.
+- The first host still waits out the 1 s hedge, and so do other new hosts looked up in that same second. While the first resolver stays down, one new host every two minutes waits again to check on it. The benchmark doesn't cover that check; [`dns/tests.rs`](../../crates/panorama-core/src/dns/tests.rs) does.
 - The 1.19 MiB left is the simulated addon client building each cumulative answer. The app's client also copies rows there, once per answer.
 - The cache harness stops at the lookup. The copies also removed from `launch.rs`, the film page and the player aren't in these numbers.
 - The hang cases have 9 samples per side, or 6 when both hang. The load average was about 3.
 
-The recorded runs precede a review fix that discards stale DNS cooldowns after resolver switches. The [resolver tests](../../crates/panorama-core/src/stremio/dns/tests.rs) cover that race.
+The recorded runs precede a review fix that discards stale DNS cooldowns after resolver switches. The [resolver tests](../../crates/panorama-core/src/dns/tests.rs) cover that race.
 
 Tables: [DNS](results/followup/dns.md), [cache](results/followup/cache.md), [environment and source hashes](results/followup/environment.txt).
 

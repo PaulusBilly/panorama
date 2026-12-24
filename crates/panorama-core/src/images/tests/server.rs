@@ -28,6 +28,12 @@ use tokio_rustls::{
     server::TlsStream,
 };
 
+use super::super::loader::client_builder;
+use crate::{
+    dns::SafeDns,
+    guarded::{GuardedClient, fixture::Proxy},
+};
+
 use super::{ImageFormat, ImageLoader, ImageLoaderOptions, encoded};
 
 pub(super) struct Counts {
@@ -37,6 +43,7 @@ pub(super) struct Counts {
     pub peak: AtomicUsize,
     pub entered: Notify,
     pub release: Semaphore,
+    pub user_agent: std::sync::Mutex<Option<String>>,
     cards: std::sync::OnceLock<Arc<Vec<Vec<u8>>>>,
 }
 
@@ -49,6 +56,7 @@ impl Default for Counts {
             peak: AtomicUsize::new(0),
             entered: Notify::new(),
             release: Semaphore::new(0),
+            user_agent: Default::default(),
             cards: Default::default(),
         }
     }
@@ -63,9 +71,12 @@ pub(super) struct Server {
 
 impl Server {
     pub async fn start() -> Self {
-        let rcgen::CertifiedKey { cert, signing_key } =
-            rcgen::generate_simple_self_signed(vec!["localhost".into(), "127.0.0.1".into()])
-                .unwrap();
+        let rcgen::CertifiedKey { cert, signing_key } = rcgen::generate_simple_self_signed(vec![
+            "localhost".into(),
+            "127.0.0.1".into(),
+            "art.example".into(),
+        ])
+        .unwrap();
         // The client's provider, deprecated for lacking post-quantum key exchange; see `http`.
         #[allow(deprecated)]
         let provider = rustls::crypto::ring::default_provider();
@@ -105,13 +116,31 @@ impl Server {
     }
 
     pub fn loader(&self, options: ImageLoaderOptions) -> ImageLoader {
-        let client = super::super::loader::client_builder()
-            .no_proxy()
-            .resolve("localhost", self.address)
-            .add_root_certificate(self.cert.clone())
-            .build()
-            .unwrap();
-        ImageLoader::with_client(options, client).unwrap()
+        let client = GuardedClient::build(SafeDns::offline(), None, || {
+            client_builder()
+                .resolve("localhost", self.address)
+                .add_root_certificate(self.cert.clone())
+        });
+        ImageLoader::with_client(options, client.unwrap()).unwrap()
+    }
+
+    /// A loader whose hosts are found at `addresses`, or not at all, on a system with a proxy.
+    pub fn loader_behind(
+        &self,
+        proxy: &Proxy,
+        addresses: &[&str],
+        options: ImageLoaderOptions,
+    ) -> ImageLoader {
+        let dns = SafeDns::answering(addresses);
+        let client = GuardedClient::build(dns, Some(proxy.system()), || {
+            client_builder().add_root_certificate(self.cert.clone())
+        });
+        ImageLoader::with_client(options, client.unwrap()).unwrap()
+    }
+
+    /// A proxy whose every tunnel leads to this server.
+    pub async fn proxy(&self) -> Proxy {
+        Proxy::start(self.address).await
     }
 
     /// Serves `bodies` at `/card/<index>`.
@@ -187,7 +216,18 @@ async fn handler(
     counts.peak.fetch_max(active, Ordering::SeqCst);
     let _active = Active(Arc::clone(&counts));
     counts.entered.notify_waiters();
+    *counts.user_agent.lock().unwrap() = headers
+        .get("user-agent")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
     let path = uri.path();
+    if path == "/to" {
+        return Response::builder()
+            .status(StatusCode::FOUND)
+            .header("location", uri.query().unwrap())
+            .body(Body::empty())
+            .unwrap();
+    }
     if path == "/loopback" {
         return Response::builder()
             .status(StatusCode::FOUND)

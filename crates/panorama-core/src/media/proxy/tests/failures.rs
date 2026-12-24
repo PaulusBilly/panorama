@@ -148,19 +148,19 @@ fn non_loopback_peers_and_absolute_form_requests_are_rejected() {
     let mut headers = http::HeaderMap::new();
     headers.insert("host", "127.0.0.1:1234".parse().unwrap());
     let uri = "/media/token".parse().unwrap();
-    assert!(server::authorized(
+    assert!(crate::loopback::authorized(
         &headers,
         &uri,
         "127.0.0.1:9999".parse().unwrap(),
         "127.0.0.1:1234"
     ));
-    assert!(!server::authorized(
+    assert!(!crate::loopback::authorized(
         &headers,
         &uri,
         "192.0.2.1:9999".parse().unwrap(),
         "127.0.0.1:1234"
     ));
-    assert!(!server::authorized(
+    assert!(!crate::loopback::authorized(
         &headers,
         &"http://127.0.0.1:1234/media/token".parse().unwrap(),
         "127.0.0.1:9999".parse().unwrap(),

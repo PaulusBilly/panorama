@@ -334,7 +334,7 @@ impl Home {
                 crate::debug::log(report);
                 // Dev only: stay open, so what is kept after browsing can be measured.
                 if std::env::var_os("PANORAMA_BENCH_HOLD").is_some() {
-                    self.args.bench_scroll = false;
+                    self.args.spend(|capture| capture.bench_scroll = false);
                 } else {
                     cx.quit();
                 }

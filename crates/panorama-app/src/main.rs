@@ -116,11 +116,12 @@ fn main() -> ExitCode {
         if !capture_requested {
             panorama_app::app_menu::install(cx);
         }
-        let bounds = Bounds::centered(None, size(px(args.size.0), px(args.size.1)), cx);
+        let (width, height) = args.size.unwrap_or((1280.0, 800.0));
+        let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
         let result = cx.open_window(
             WindowOptions {
-                // Screenshots need the exact --size; a normal launch fills the screen without entering full screen.
-                window_bounds: Some(if args.screenshot.is_some() {
+                // A window asked for at a size, as every screenshot is, gets it; a normal launch fills the screen without entering full screen.
+                window_bounds: Some(if args.size.is_some() || args.screenshot.is_some() {
                     WindowBounds::Windowed(bounds)
                 } else {
                     WindowBounds::Maximized(bounds)

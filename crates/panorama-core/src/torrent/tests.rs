@@ -119,7 +119,7 @@ fn tracker_filter_caps_encoding_round_trip_and_debug_redaction() {
 
 #[test]
 fn only_a_local_peer_asking_for_this_server_by_one_host_is_served() {
-    use super::server::authorized;
+    use crate::loopback::authorized;
     let mut headers = http::HeaderMap::new();
     headers.insert("host", "127.0.0.1:1234".parse().unwrap());
     let uri = "/torrent/token".parse().unwrap();
