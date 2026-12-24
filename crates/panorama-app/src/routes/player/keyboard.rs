@@ -58,6 +58,27 @@ pub fn route(key: &str, zone: FocusZone, panel_open: bool) -> Route {
     }
 }
 
+/// What a key does inside an open panel that lists rows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PanelKey {
+    /// Highlight another row, this far away.
+    Move(i32),
+    /// Pick the highlighted row.
+    Choose,
+    /// Nothing here: it goes to what has focus, and a button presses itself.
+    Leave,
+}
+
+/// A key inside a panel, by whether a button there has focus rather than the panel itself.
+pub fn panel_key(key: &str, button: bool) -> PanelKey {
+    match key {
+        "up" | "left" => PanelKey::Move(-1),
+        "down" | "right" => PanelKey::Move(1),
+        "enter" | "space" | " " if !button => PanelKey::Choose,
+        _ => PanelKey::Leave,
+    }
+}
+
 /// The shortcut for a key, mirroring `handleShortcut` in `PlayerDialog.tsx`.
 pub fn shortcut(key: &str, model: &PlaybackModel, seek_step: f64) -> Option<Shortcut> {
     let command = match key {
@@ -108,6 +129,19 @@ mod tests {
         }
         assert_eq!(route("m", Button, false), Route::Shortcut);
         assert_eq!(route("space", Panel, false), Route::Shortcut);
+    }
+
+    #[test]
+    fn a_focused_button_in_a_panel_presses_itself_rather_than_the_highlighted_row() {
+        for key in ["enter", "space", " "] {
+            assert_eq!(panel_key(key, true), PanelKey::Leave, "{key}");
+            assert_eq!(panel_key(key, false), PanelKey::Choose, "{key}");
+        }
+        for button in [true, false] {
+            assert_eq!(panel_key("up", button), PanelKey::Move(-1));
+            assert_eq!(panel_key("down", button), PanelKey::Move(1));
+            assert_eq!(panel_key("tab", button), PanelKey::Leave);
+        }
     }
 
     #[test]

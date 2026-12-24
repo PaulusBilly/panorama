@@ -134,6 +134,7 @@ mod tests {
                 agreeing: 0,
                 from: Micros::ZERO,
                 until: Micros::ZERO,
+                coverage: 1.0,
                 margin: 0.0,
             },
         }

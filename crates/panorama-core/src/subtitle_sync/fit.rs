@@ -7,8 +7,8 @@ use super::{
 /// Seconds of subtitle in a window. Every other one is kept out of the fit, to judge it by.
 pub(super) const WINDOW: f64 = 30.0;
 /// The furthest a subtitle is looked for, each way: a long recap or opening.
-const REACH: f64 = 300.0;
-const OFFSETS: usize = 2 * (REACH / COARSE) as usize + 1;
+pub(super) const REACH: f64 = 300.0;
+pub(super) const OFFSETS: usize = 2 * (REACH / COARSE) as usize + 1;
 /// The speeds one release is made from another at: 23.976, 24 and 25 frames a second.
 const SPEEDS: [Rate; 6] = [
     speed(1000, 1001),
@@ -29,24 +29,35 @@ const DRIFT: f64 = 1e-4;
 const CUT: f64 = 22.0;
 /// Offsets closer than this are one stretch.
 const SAME: f64 = 0.3;
+/// Speeds tried with cuts: those that fit best without any. Cuts leave the right one several
+/// smaller peaks, so the runner-up gets a chance too.
+const LIKELY: usize = 2;
 
 /// When a line starts as written.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Line {
     pub(super) at: f64,
     pub(super) window: usize,
+    /// Kept out of the fit, to judge it by.
+    pub(super) held_out: bool,
 }
 
 impl Line {
     pub(super) fn new(at: f64) -> Self {
+        let window = (at / WINDOW) as usize;
         Self {
             at,
-            window: (at / WINDOW) as usize,
+            window,
+            held_out: window % 2 == 1,
         }
     }
 
-    pub(super) fn held_out(&self) -> bool {
-        self.window % 2 == 1
+    /// The same line for the other half of a comparison made both ways.
+    pub(super) fn swapped(self) -> Self {
+        Self {
+            held_out: !self.held_out,
+            ..self
+        }
     }
 }
 
@@ -129,7 +140,16 @@ fn sum(profile: &Profile, lines: &[Line], place: impl Fn(f64) -> f64) -> f64 {
         .sum()
 }
 
-/// Each window's score at every offset, for one rate.
+/// The score of all these lines at every offset, for one rate.
+fn total(profile: &Profile, lines: &[Line], rate: f64) -> Vec<f32> {
+    let mut scores = vec![0.0f32; OFFSETS];
+    for line in lines {
+        profile.add(line.at * rate - REACH, &mut scores);
+    }
+    scores
+}
+
+/// Each window's score at every offset, for one rate. A long film's take megabytes.
 struct Curves {
     /// The middle of each window that has lines, as written.
     middles: Vec<f64>,
@@ -203,45 +223,49 @@ pub(super) struct Whole {
     pub(super) shift: Fit,
     pub(super) speed: Fit,
     pub(super) drift: Option<Fit>,
+    pub(super) coarse: Coarse,
+}
+
+/// What looking for a map without cuts already worked out for one with them.
+pub(super) struct Coarse {
+    rate: Rate,
+    curves: Curves,
+    speeds: [Rate; LIKELY],
 }
 
 /// The best shift at one rate.
+#[derive(Clone, Copy)]
 struct Tried {
     score: f32,
     rate: Rate,
     offset: f64,
-    curves: Curves,
 }
 
 pub(super) fn whole(profile: &Profile, lines: &[Line], stop: Stop) -> Option<Whole> {
     let try_rate = |rate: Rate| {
-        let curves = Curves::new(profile, lines, rate.as_f64());
-        let (score, offset) = curves.best(0.0);
+        let (at, score) = peak(&total(profile, lines, rate.as_f64()));
         Tried {
             score,
             rate,
-            offset,
-            curves,
+            offset: offset(at),
         }
     };
     let shifted = try_rate(Rate::ONE);
-    // Only the best curves are kept: a long film's take megabytes for each rate.
-    let mut sped: Option<Tried> = None;
+    let mut speeds = Vec::with_capacity(SPEEDS.len());
     for rate in SPEEDS {
         if stop() {
             return None;
         }
-        let tried = try_rate(rate);
-        if sped.as_ref().is_none_or(|best| tried.score > best.score) {
-            sped = Some(tried);
-        }
+        speeds.push(try_rate(rate));
     }
-    let sped = sped?;
+    speeds.sort_by(|a, b| b.score.total_cmp(&a.score));
+    let sped = speeds[0];
     let nearest = if sped.score > shifted.score {
-        &sped
+        sped
     } else {
-        &shifted
+        shifted
     };
+    let curves = Curves::new(profile, lines, nearest.rate.as_f64());
 
     let mut best = (f32::NEG_INFINITY, 0.0, 0.0);
     for step in -DRIFTS..=DRIFTS {
@@ -249,7 +273,7 @@ pub(super) fn whole(profile: &Profile, lines: &[Line], stop: Stop) -> Option<Who
             return None;
         }
         let drift = f64::from(step) * DRIFT;
-        let (score, offset) = nearest.curves.best(drift);
+        let (score, offset) = curves.best(drift);
         if score > best.0 {
             best = (score, drift, offset);
         }
@@ -262,6 +286,11 @@ pub(super) fn whole(profile: &Profile, lines: &[Line], stop: Stop) -> Option<Who
         speed: fixed(sped.rate, sped.offset),
         // A handful of lines close together can give any slope at all.
         drift: Rate::new((rate * 1e9) as u32, 1_000_000_000).map(|rate| Fit::whole(rate, offset)),
+        coarse: Coarse {
+            rate: nearest.rate,
+            curves,
+            speeds: std::array::from_fn(|at| speeds[at].rate),
+        },
     })
 }
 
@@ -327,15 +356,25 @@ fn refine_both(profile: &Profile, lines: &[Line], rate: f64, offset: f64) -> (f6
 }
 
 /// The best maps with cuts, at the original speed and at the best other one. Fewer when a speed
-/// needs no cut, or more than a map may have. `None` when stopped.
-pub(super) fn cut(profile: &Profile, lines: &[Line], stop: Stop) -> Option<Vec<Fit>> {
+/// needs no cut, or more than a map may have. `coarse` is from the same lines. `None` when
+/// stopped.
+pub(super) fn cut(
+    profile: &Profile,
+    lines: &[Line],
+    coarse: &Coarse,
+    stop: Stop,
+) -> Option<Vec<Fit>> {
     let try_rate = |rate: Rate| {
-        let curves = Curves::new(profile, lines, rate.as_f64());
-        let (score, runs) = path(&curves, CUT * profile.spread);
+        let penalty = CUT * profile.spread;
+        let (score, runs) = if rate == coarse.rate {
+            path(&coarse.curves, penalty)
+        } else {
+            path(&Curves::new(profile, lines, rate.as_f64()), penalty)
+        };
         (score, rate, runs)
     };
     let mut found = vec![try_rate(Rate::ONE)];
-    for rate in SPEEDS {
+    for rate in coarse.speeds {
         if stop() {
             return None;
         }

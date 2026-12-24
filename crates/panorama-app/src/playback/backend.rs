@@ -7,6 +7,7 @@ use super::{
     runtime::RuntimeProblem,
     selection::PlaybackSelection,
     source::{self, HttpRoute, ResolvedSource},
+    subtitle_timing::SharedHistory,
 };
 use crate::party::share::Local;
 use futures::future::BoxFuture;
@@ -92,6 +93,14 @@ pub trait Playback: Send {
     fn torrent(&self) -> Option<TorrentStats> {
         None
     }
+    /// Whether the film's own subtitles can be read to time an addon's by.
+    fn can_compare_subtitles(&self) -> bool {
+        false
+    }
+    /// How the subtitles whose timing the viewer had checked fared since the last call.
+    fn timings(&mut self) -> Vec<(i64, Option<super::subtitle_timing::Timing>)> {
+        vec![]
+    }
     fn stop(&mut self);
     fn close_session(&mut self) -> BoxFuture<'_, ()>;
     fn close_player(self: Box<Self>) -> BoxFuture<'static, ()>;
@@ -104,14 +113,16 @@ pub struct NativeBackend {
     route: HttpRoute,
     /// Proxy transfer chosen by the environment, over the setting.
     transfer: Option<HttpTransfer>,
-    /// Client for the direct-playback probe; built on first use.
-    probe: OnceCell<Arc<HttpMediaFetch>>,
+    /// Client for the direct-playback probe and for subtitles to correct; built on first use.
+    client: Arc<OnceCell<Arc<HttpMediaFetch>>>,
     stats: OnceCell<Option<super::diagnostics::Diagnostics>>,
     library: OnceCell<MpvLibrary>,
     proxy: Mutex<Option<MediaProxy>>,
     /// Serves the file a watch party shares. It holds a friend's film in memory only.
     shared: Mutex<Option<MediaProxy>>,
     torrent: Mutex<Option<Arc<TorrentEngine>>>,
+    /// The subtitles corrected so far, for when the same film plays again.
+    corrected: SharedHistory,
 }
 
 impl NativeBackend {
@@ -126,12 +137,13 @@ impl NativeBackend {
             diagnostics,
             route: HttpRoute::from_env(),
             transfer: source::transfer_from_env(),
-            probe: OnceCell::new(),
+            client: Default::default(),
             stats: OnceCell::new(),
             library: OnceCell::new(),
             proxy: Mutex::new(None),
             shared: Mutex::new(None),
             torrent: Mutex::new(None),
+            corrected: Default::default(),
         }
     }
 
@@ -161,7 +173,7 @@ impl NativeBackend {
         let result = match route {
             HttpRoute::Proxy => Err("selected"),
             HttpRoute::Direct(_) => match self
-                .probe
+                .client
                 .get_or_try_init(|| async { HttpMediaFetch::new().map(Arc::new) })
                 .await
             {
@@ -433,6 +445,12 @@ impl NativeBackend {
                 reported_time: false,
                 close_started: None,
                 subtitles_due: Vec::new(),
+                timings: Default::default(),
+                downloads: Default::default(),
+                served: Default::default(),
+                recognising: None,
+                corrected: self.corrected.clone(),
+                client: self.client.clone(),
                 file_loaded: false,
                 network,
                 torrent_pace: (std::env::var("PANORAMA_PACE_TORRENTS").as_deref() != Ok("0"))

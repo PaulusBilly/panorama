@@ -49,6 +49,10 @@ pub enum Command {
     SetAudioDelay(i32),
     SelectAudio(i64),
     SelectSubtitle(Option<i64>),
+    /// Compare an addon's subtitle track with the film's own subtitles, and correct its timing.
+    MatchTiming(i64),
+    /// Put the track back to how it came, or stop looking.
+    UndoTiming(i64),
     /// Subtitle preferences and which renderer draws the selected track.
     Subtitles(Box<SubtitleSetup>),
     /// Subtitle files to add to the loaded file; sent by the runner, not the UI.

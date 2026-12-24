@@ -1,6 +1,6 @@
 use crate::{
     MpvError, MpvValue, PlayerEvent, PlayerOptions, PropertyValue, SeekMode, SoundProblem,
-    events::Properties,
+    events::{Properties, fingerprint},
     ffi::{Api, Client, Wake},
     sound::{self, Tap},
 };
@@ -17,12 +17,15 @@ use std::{
 };
 
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
-/// Reply userdata of `sub-add` commands, which the worker does not wait on.
-const SUBTITLE_REPLY: u64 = 1;
-/// The same for the filter that listens.
+/// Reply userdata of the filter that listens, which the worker does not wait on.
 const SOUND_REPLY: u64 = 2;
 /// The same for night mode's filter: refused, the film plays as it is.
 const NIGHT_REPLY: u64 = 3;
+/// The same for the first `sub-add`. Each later one takes the next number, so a failure names
+/// its own file however many are loading.
+const SUBTITLE_REPLIES: u64 = 16;
+/// Largest subtitle [`Player::add_subtitle_text`] takes.
+const MAX_SUBTITLE_TEXT: usize = 8 * 1024 * 1024;
 
 /// Runtime loader namespace. Load on an application background thread.
 pub struct Mpv;
@@ -45,8 +48,12 @@ pub struct MpvLibrary {
 
 enum Request {
     Command(Vec<String>),
-    /// `sub-add`: its failure is the subtitle's, reported as `SubtitleFailed`, not playback's.
-    Subtitle(Vec<String>),
+    /// `sub-add` of the file `source` names: its failure is the subtitle's, reported as
+    /// `SubtitleFailed`, not playback's.
+    Subtitle {
+        source: u64,
+        args: Vec<String>,
+    },
     Property(String, PropertyValue),
     Properties(Vec<(String, PropertyValue)>),
     Listen(bool),
@@ -236,17 +243,43 @@ impl Player {
     /// Adds a remote subtitle file to the loaded file without selecting it. Only `http(s)`
     /// URLs are accepted, so an addon cannot point mpv at local files or other protocols.
     /// Call after the file has loaded: mpv refuses tracks while nothing plays.
-    pub fn add_subtitle(&self, url: &str, title: &str, lang: &str) -> Result<(), MpvError> {
+    /// Returns the [`crate::Track::source`] its track will have.
+    pub fn add_subtitle(&self, url: &str, title: &str, lang: &str) -> Result<u64, MpvError> {
         if !(url.starts_with("https://") || url.starts_with("http://")) {
             return Err(MpvError::InvalidArgument);
         }
+        self.sub_add(url, title, lang)
+    }
+    /// Adds a subtitle held in memory, also without selecting it, and returns the
+    /// [`crate::Track::source`] its track will have. The text never touches the disk. Only
+    /// SubRip and WebVTT are taken: mpv trusts what it is handed in memory, and would follow
+    /// the addresses in a playlist.
+    pub fn add_subtitle_text(&self, text: &[u8], title: &str, lang: &str) -> Result<u64, MpvError> {
+        if text.len() > MAX_SUBTITLE_TEXT || !opens_as_subtitle(text) {
+            return Err(MpvError::InvalidArgument);
+        }
+        // Hex, as mpv takes commands as UTF-8 and a subtitle may be in an older encoding.
+        let digit = |value: u8| char::from(b"0123456789abcdef"[usize::from(value)]);
+        let mut url = String::with_capacity(6 + text.len() * 2);
+        url.push_str("hex://");
+        url.extend(text.iter().flat_map(|b| [digit(b >> 4), digit(b & 15)]));
+        self.sub_add(&url, title, lang)
+    }
+    fn sub_add(&self, url: &str, title: &str, lang: &str) -> Result<u64, MpvError> {
         let args = ["sub-add", url, "auto", title, lang];
         for arg in args {
             validate(arg)?;
         }
-        self.send(Request::Subtitle(
-            args.iter().map(|s| (*s).to_owned()).collect(),
-        ))
+        let source = fingerprint(url);
+        self.send(Request::Subtitle {
+            source,
+            args: args.iter().map(|s| (*s).to_owned()).collect(),
+        })?;
+        Ok(source)
+    }
+    /// Takes an added subtitle off the loaded file. One built into the film stays.
+    pub fn remove_subtitle(&self, id: i64) -> Result<(), MpvError> {
+        self.command(&["sub-remove", &id.to_string()])
     }
     /// Queues volume in the inclusive range 0 through 150; above 100 is a boost.
     pub fn set_volume(&self, volume: f64) -> Result<(), MpvError> {
@@ -557,6 +590,8 @@ fn run(
         let mut batch = std::collections::VecDeque::new();
         let mut ear = Ear::new(&options);
         let mut night = Night::default();
+        // The file behind each `sub-add` so far, by its reply number.
+        let mut subtitles = Vec::new();
         while !stopping.load(Ordering::Acquire) {
             if !pending {
                 let next = if let Some((name, value)) = batch.pop_front() {
@@ -615,9 +650,11 @@ fn run(
                     // `sub-add` replies only once its file has downloaded, which can take as
                     // long as the server likes, so nothing waits on it: a slow subtitle host
                     // would otherwise hold pause, seeks and track changes until it answered.
-                    Some(Request::Subtitle(args)) => {
-                        if client.command_tagged(&args, SUBTITLE_REPLY).is_err() {
-                            let _ = updates.send(PlayerEvent::SubtitleFailed);
+                    Some(Request::Subtitle { source, args }) => {
+                        let tag = SUBTITLE_REPLIES + subtitles.len() as u64;
+                        subtitles.push(source);
+                        if client.command_tagged(&args, tag).is_err() {
+                            let _ = updates.send(PlayerEvent::SubtitleFailed { source });
                         }
                         continue;
                     }
@@ -635,10 +672,14 @@ fn run(
                 }
             }
             let received = client.receive(&mut properties);
-            let subtitle_reply = received.reply && received.tag == SUBTITLE_REPLY;
+            let subtitle_reply = received
+                .tag
+                .checked_sub(SUBTITLE_REPLIES)
+                .filter(|_| received.reply)
+                .and_then(|index| subtitles.get(index as usize).copied());
             let sound_reply = received.reply && received.tag == SOUND_REPLY;
             let night_reply = received.reply && received.tag == NIGHT_REPLY;
-            if received.reply && !subtitle_reply && !sound_reply && !night_reply {
+            if received.reply && subtitle_reply.is_none() && !sound_reply && !night_reply {
                 pending = false;
                 if direct_curl && loading {
                     open.entry = received.command_entry;
@@ -664,8 +705,11 @@ fn run(
                     ear.sync(&client, &updates);
                     night.sync(&client, &ear);
                 }
+                if let (PlayerEvent::Error(_), Some(source)) = (&event, subtitle_reply) {
+                    let _ = updates.send(PlayerEvent::SubtitleFailed { source });
+                    continue;
+                }
                 let _ = updates.send(match event {
-                    PlayerEvent::Error(_) if subtitle_reply => PlayerEvent::SubtitleFailed,
                     PlayerEvent::Error(_) if night_reply => {
                         night.refused = true;
                         continue;
@@ -741,6 +785,66 @@ pub const PROPERTIES: &[&str] = &[
     "target-prim",
     "target-trc",
 ];
+
+/// Most of a line FFmpeg reads to tell what a file is.
+const PROBED_LINE: usize = 63;
+/// How much of the file must be enough to tell. mpv hands FFmpeg 2 KiB at first, and a file it
+/// couldn't tell from those would be tried as other formats before more is read.
+const PROBED_HEAD: usize = 1024;
+
+/// Whether a player reading these first bytes would take them for SubRip or WebVTT and nothing
+/// else: `WEBVTT`, or a cue's number with its times on the next line. This follows FFmpeg's own
+/// checks and is never looser, as what those turn down is tried as every other format. Like
+/// them, it takes anything after the number or after the end time.
+pub fn opens_as_subtitle(file: &[u8]) -> bool {
+    let text = file.strip_prefix(b"\xef\xbb\xbf").unwrap_or(file);
+    if let Some(rest) = text.strip_prefix(b"WEBVTT") {
+        return matches!(rest.first(), None | Some(b'\n' | b'\r' | b' ' | b'\t'));
+    }
+    let line_end = |byte: &u8| matches!(byte, b'\n' | b'\r');
+    let start = text.iter().position(|byte| !line_end(byte)).unwrap_or(0);
+    let text = &text[start..];
+    let Some(end) = text.iter().position(line_end) else {
+        return false;
+    };
+    let (number, rest) = text.split_at(end);
+    let rest = &rest[if rest.starts_with(b"\r\n") { 2 } else { 1 }..];
+    let times = rest.split(line_end).next().unwrap_or_default();
+    let times = &times[..times.len().min(PROBED_LINE)];
+    if file.len() - rest.len() + times.len() > PROBED_HEAD {
+        return false;
+    }
+    // A longer first line runs on into what FFmpeg takes for the second.
+    number.len() <= PROBED_LINE
+        && after_number(number).is_some()
+        && !number.contains(&0)
+        && !times.contains(&0)
+        && opens_with_times(times)
+}
+
+/// `start --> end` from the start of the line, with at least a space on each side of the arrow.
+fn opens_with_times(line: &[u8]) -> bool {
+    line.first().is_some_and(u8::is_ascii_digit)
+        && line.windows(5).any(|part| part == b" --> ")
+        && after_stamp(line)
+            .and_then(|rest| rest.trim_ascii_start().strip_prefix(b"-->"))
+            .and_then(after_stamp)
+            .is_some()
+}
+
+/// What follows `hours:minutes:seconds,milliseconds`, of any length each.
+fn after_stamp(text: &[u8]) -> Option<&[u8]> {
+    let text = after_number(text)?.strip_prefix(b":")?;
+    let text = after_number(text)?.strip_prefix(b":")?;
+    let text = after_number(text)?;
+    after_number(text.strip_prefix(b",").or(text.strip_prefix(b"."))?)
+}
+
+fn after_number(text: &[u8]) -> Option<&[u8]> {
+    let text = text.trim_ascii_start();
+    let digits = text.iter().take_while(|byte| byte.is_ascii_digit()).count();
+    (digits > 0).then(|| &text[digits..])
+}
 
 fn validate(value: &str) -> Result<(), MpvError> {
     if value.contains('\0') {

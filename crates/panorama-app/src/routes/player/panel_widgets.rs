@@ -49,7 +49,8 @@ pub(super) mod slot {
     pub const PARTY_PASS_ON: usize = 82;
     /// Host: a switch for each friend offered the shared video, up to a full party.
     pub const PARTY_STREAMS: usize = 83;
-    pub const COUNT: usize = 90;
+    pub const TIMING: usize = 90;
+    pub const COUNT: usize = 91;
 }
 
 /// The text colour presets (`textColors`).

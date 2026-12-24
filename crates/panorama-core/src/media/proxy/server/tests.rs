@@ -24,6 +24,7 @@ async fn accept_errors_back_off_resume_serving_and_stop_without_waiting() {
     let (stop, _) = watch::channel(false);
     let shared = Arc::new(Shared {
         sessions: Default::default(),
+        subtitles: Default::default(),
         host: address.to_string(),
         stop: stop.clone(),
     });

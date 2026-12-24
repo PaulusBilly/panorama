@@ -50,8 +50,12 @@ impl Swarm {
         let data: Vec<_> = (0..size)
             .map(|idx| (idx.wrapping_mul(31) ^ (idx >> 16)) as u8)
             .collect();
+        (self.file(name, &data).await, data)
+    }
+
+    pub async fn file(&self, name: &str, data: &[u8]) -> TorrentSource {
         let path = self.dir.path().join(name);
-        std::fs::write(&path, &data).unwrap();
+        std::fs::write(&path, data).unwrap();
         let meta = create_torrent(
             &path,
             CreateTorrentOptions {
@@ -80,9 +84,7 @@ impl Swarm {
             .unwrap()
             .unwrap();
         assert!(handle.stats().finished);
-        let source =
-            TorrentSource::from_stream(&handle.info_hash().as_string(), None, &[]).unwrap();
-        (source, data)
+        TorrentSource::from_stream(&handle.info_hash().as_string(), None, &[]).unwrap()
     }
 
     pub async fn bundle(&self) -> (TorrentSource, Vec<u8>, usize) {

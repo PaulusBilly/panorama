@@ -4,6 +4,7 @@ mod fixture;
 mod pacing;
 mod policy;
 mod stall;
+mod subtitles;
 mod swarm;
 mod teardown;
 

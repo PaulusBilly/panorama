@@ -53,6 +53,16 @@ jobs:
         run: cargo test -p panorama-app --locked --lib two_real_files_are_matched_by_what_their_players_heard -- --nocapture
         env:
           PANORAMA_LIBMPV_DIR: ${{ github.workspace }}/.cache/panorama/windows-libmpv/current
+      - name: Load a corrected subtitle from memory
+        if: "!cancelled() && steps.direct.outcome != 'skipped'"
+        run: cargo test -p panorama-mpv --locked --test playback a_subtitle_from_memory_loads_shows_and_comes_off_again -- --nocapture
+        env:
+          PANORAMA_LIBMPV_DIR: ${{ github.workspace }}/.cache/panorama/windows-libmpv/current
+      - name: Correct a subtitle's timing in a real player
+        if: "!cancelled() && steps.direct.outcome != 'skipped'"
+        run: cargo test -p panorama-app --locked --lib real_mpv_shows_the_corrected_lines_and_then_the_original_again -- --nocapture
+        env:
+          PANORAMA_LIBMPV_DIR: ${{ github.workspace }}/.cache/panorama/windows-libmpv/current
       - name: Identify the faulting native module on a player crash
         if: failure() && steps.direct.outcome != 'skipped'
         shell: pwsh

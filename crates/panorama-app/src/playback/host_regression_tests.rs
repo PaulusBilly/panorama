@@ -27,6 +27,23 @@ async fn end_file_eof_still_finishes_progress_once() {
 }
 
 #[tokio::test]
+async fn whether_subtitles_can_be_compared_is_told_for_each_source() {
+    let (mut runner, backend, _) = setup();
+    for comparable in [false, true, false] {
+        lock(&backend.scripts).push_back(Script {
+            comparable,
+            ..Default::default()
+        });
+        runner
+            .control(Command::Headless(Box::new(selection())))
+            .await;
+        assert!(!runner.model.can_compare_subtitles, "not before it opens");
+        resolve(&mut runner).await;
+        assert_eq!(runner.model.can_compare_subtitles, comparable);
+    }
+}
+
+#[tokio::test]
 async fn stop_before_resume_seek_lands_never_reports_zero() {
     let (mut runner, backend, progress) = setup();
     lock(&backend.scripts).push_back(Script {

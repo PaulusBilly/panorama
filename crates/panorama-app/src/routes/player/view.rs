@@ -348,6 +348,10 @@ impl Player {
                     self.open_color(window, cx);
                 }
             }
+            Some("tracks") => {
+                self.ui.subs.tab = super::subtitles::Tab::Variants;
+                self.tab_motion = crate::transition::Tween::fixed(1.0);
+            }
             Some("select") => self.toggle_select(super::prefs_ui::SelectId::Device, cx),
             Some("scroll") => self.scrolls
                 [self.args.open_panel.unwrap_or(PanelId::Settings) as usize]

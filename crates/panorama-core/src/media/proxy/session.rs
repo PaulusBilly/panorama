@@ -4,6 +4,7 @@ use super::{
     CHUNK_BYTES, FIRST, HttpTransfer, MediaProxyStats, PRIORITY, ProxyOptions,
     adaptive::Adaptive,
     pace::{self, Band, Pace},
+    side,
 };
 use super::{EventSink, MediaProxyEvent};
 use crate::media::policy::MAX_PARALLEL;
@@ -98,6 +99,8 @@ pub(super) struct State {
     pub cooldown: Duration,
     pub last_stall: Instant,
     pub active: usize,
+    /// Downloads beside playback, which `active` leaves out: they are none of its rate.
+    pub beside: usize,
     sampling_since: Instant,
     pub samples: VecDeque<(Instant, usize)>,
     pub policy: BufferingPolicy,
@@ -218,6 +221,8 @@ pub(super) struct Session {
     /// When downloads may slow down, if at all; `lifted` wakes the ones waiting.
     pub pace: Option<Band>,
     pub lifted: Notify,
+    /// Playback needs the whole connection, as of the last player sample.
+    pub strained: watch::Sender<bool>,
     pub observer: Arc<Mutex<Option<EventSink>>>,
     pub created_at: Instant,
     pub unix_epoch_ms: u64,
@@ -289,6 +294,7 @@ impl Session {
                 cooldown: base_cooldown,
                 last_stall: now,
                 active: 0,
+                beside: 0,
                 sampling_since: now,
                 samples: Default::default(),
                 policy: BufferingPolicy::starting_with(opening),
@@ -321,6 +327,7 @@ impl Session {
                 HttpTransfer::Adaptive => pace::ADAPTIVE,
             }),
             lifted: Notify::new(),
+            strained: watch::channel(false).0,
             observer,
             created_at: now,
             unix_epoch_ms: SystemTime::now()
@@ -331,20 +338,6 @@ impl Session {
     }
     pub fn key(&self, index: u64) -> String {
         format!("{}{index}", self.id)
-    }
-    /// The bytes of `range`, if all of them were already downloaded.
-    pub async fn held(&self, range: std::ops::Range<u64>) -> Option<Bytes> {
-        let mut bytes = BytesMut::with_capacity(usize::try_from(range.end - range.start).ok()?);
-        let mut at = range.start;
-        while at < range.end {
-            let index = at / CHUNK_BYTES;
-            let chunk = self.cache.get(&self.key(index)).await?;
-            let start = index * CHUNK_BYTES;
-            let end = range.end.min(start + CHUNK_BYTES);
-            bytes.extend_from_slice(chunk.get((at - start) as usize..(end - start) as usize)?);
-            at = end;
-        }
-        Some(bytes.freeze())
     }
     pub fn emit(&self, event: MediaProxyEvent) {
         let observer = lock(&self.observer).clone();
@@ -470,6 +463,9 @@ impl Session {
             || (sample.buffered_seconds).is_none_or(|seconds| seconds < SHORT_SECONDS);
         let runs_short = state.short && !was_short;
         self.pace_sample(&mut state, &sample);
+        let strained = side::strained(&state, &sample, self.transfer == HttpTransfer::Chunked);
+        self.strained
+            .send_if_modified(|was| std::mem::replace(was, strained) != strained);
         let previous = state.parallel();
         if state.stall_cap < MAX_PARALLEL
             && Instant::now() >= state.paused_until

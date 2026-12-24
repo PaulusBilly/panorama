@@ -1,4 +1,21 @@
-use super::*;
+use super::{
+    super::{
+        subtitle_files::{Desk, Downloads, Fetch, deliver},
+        subtitle_timing::{Check, Known, Timing, text_of},
+    },
+    *,
+};
+use crate::services::Job;
+use futures::FutureExt;
+use panorama_core::{
+    addons::SubtitleSource,
+    media::{fetch::MediaFetch, local},
+    subtitle_sync::{
+        Fingerprint,
+        embedded::{EmbeddedTrack, Unreadable},
+    },
+};
+use std::{cell::RefCell, collections::HashMap};
 
 /// Seconds left to play at which the film needs the network to itself. Efficiency playback
 /// holds 10 to 12, so this is below what it lets the buffer fall to.
@@ -57,6 +74,17 @@ pub(super) struct NativePlayback {
     pub(super) subtitles_due: Vec<panorama_core::addons::SubtitleSource>,
     /// The file has loaded (its track list arrived), so subtitle files can be added.
     pub(super) file_loaded: bool,
+    /// Corrected copies of the addons' subtitles.
+    pub(super) timings: super::super::subtitle_timing::Timings,
+    /// The addons' subtitles on their way, when the proxy is to serve them.
+    pub(super) downloads: Downloads,
+    /// The proxy's token for each of those mpv has.
+    pub(super) served: RefCell<HashMap<u64, String>>,
+    /// Finding out which film this is, once it has loaded.
+    pub(super) recognising: Option<Job<Option<Fingerprint>>>,
+    pub(super) corrected: super::super::subtitle_timing::SharedHistory,
+    /// Downloads subtitles; built on first use and shared by every source.
+    pub(super) client: Arc<OnceCell<Arc<HttpMediaFetch>>>,
     /// Tells the other clients how much of the network playing needs; `None` for a file.
     pub(super) network: Option<Play>,
     /// Whether the torrent downloads at a limit, and when a seek last lifted it. `None` when
@@ -70,14 +98,120 @@ pub(super) struct TorrentPace {
     sought: Option<tokio::time::Instant>,
 }
 
+/// Builds the client on first use.
+fn client(cell: &Arc<OnceCell<Arc<HttpMediaFetch>>>) -> BoxFuture<'static, Fetch> {
+    let cell = cell.clone();
+    Box::pin(async move {
+        let client = cell
+            .get_or_try_init(|| async { HttpMediaFetch::new().map(Arc::new) })
+            .await
+            .ok()?;
+        Some(client.clone() as Arc<dyn MediaFetch>)
+    })
+}
+
+/// mpv, with the proxy the film plays through if there is one.
+fn desk<'a>(
+    player: &'a Player,
+    transport: &'a Transport,
+    served: &'a RefCell<HashMap<u64, String>>,
+) -> Desk<'a> {
+    let session = match transport {
+        Transport::Http(session) => Some(session),
+        _ => None,
+    };
+    Desk {
+        player,
+        session,
+        served,
+    }
+}
+
+impl Transport {
+    /// Reads the film's own subtitles. `None` where only mpv reads the film.
+    fn own_subtitles(
+        &self,
+        url: &str,
+    ) -> Option<BoxFuture<'static, Result<Vec<EmbeddedTrack>, Unreadable>>> {
+        match self {
+            Self::File => Some(local::own_subtitles(url.into()).boxed()),
+            Self::Http(session) => Some(session.own_subtitles().boxed()),
+            Self::Torrent(stream) => Some(stream.own_subtitles().boxed()),
+            Self::Direct { .. } => None,
+        }
+    }
+
+    /// What tells this film from any other, where its subtitles can be corrected.
+    fn identity(&self, url: &str) -> Option<BoxFuture<'static, Option<Fingerprint>>> {
+        match self {
+            Self::File => Some(local::identity(url.into()).boxed()),
+            Self::Http(session) => Some(session.identity().boxed()),
+            Self::Torrent(stream) => Some(std::future::ready(Some(stream.identity())).boxed()),
+            Self::Direct { .. } => None,
+        }
+    }
+}
+
 impl NativePlayback {
     fn add_due_subtitles(&mut self) {
         let Some(player) = self.player.as_ref().filter(|_| self.file_loaded) else {
             return;
         };
-        for file in self.subtitles_due.drain(..) {
+        let due = self.subtitles_due.drain(..);
+        if matches!(self.transport, Transport::Http(_)) {
+            self.downloads.add(due);
+            return;
+        }
+        for file in due {
             // One refused file (a bad URL) never stops the rest.
-            let _ = player.add_subtitle(file.url.as_str(), &file.addon, &file.lang);
+            if let Ok(source) = player.add_subtitle(file.url.as_str(), &file.addon, &file.lang) {
+                self.timings.added(source, file);
+            }
+        }
+    }
+
+    /// Hands mpv the subtitles that finished downloading. One that couldn't be had this way, as
+    /// from an addon on this computer, mpv is left to fetch as it would without the proxy.
+    /// Returns the sources of those that won't come at all.
+    fn add_downloaded_subtitles(&mut self) -> Vec<u64> {
+        let Some(player) = &self.player else {
+            return Vec::new();
+        };
+        let desk = desk(player, &self.transport, &self.served);
+        let source_of = |file: &SubtitleSource| panorama_mpv::subtitle_source(file.url.as_str());
+        let done = self.downloads.poll(
+            |file| text_of(&self.corrected, source_of(file)),
+            || client(&self.client),
+        );
+        let mut failed = Vec::new();
+        for (file, downloaded) in done {
+            let original = source_of(&file);
+            let (title, lang) = (&file.addon, &file.lang);
+            let added = deliver(
+                downloaded,
+                |held| desk.serve(held.bytes.clone(), title, lang),
+                || player.add_subtitle(file.url.as_str(), title, lang).ok(),
+            );
+            match added {
+                Some((source, held)) => self.timings.serving(source, original, file, held),
+                None => failed.push(original),
+            }
+        }
+        failed
+    }
+
+    /// Finds out which film plays once it has loaded, for the corrections made to it before.
+    fn recognise(&mut self) {
+        if let Some(job) = &mut self.recognising
+            && let Some(film) = (&mut job.0).now_or_never()
+        {
+            self.recognising = None;
+            if let Ok(Some(film)) = film {
+                self.timings.recognise(Known {
+                    history: self.corrected.clone(),
+                    film,
+                });
+            }
         }
     }
 
@@ -204,6 +338,7 @@ impl Playback for NativePlayback {
             self.add_due_subtitles();
             return Ok(());
         }
+        let desk = desk(player, &self.transport, &self.served);
         match command {
             Command::Background(background) => {
                 if let Transport::Http(session) = &self.transport {
@@ -231,10 +366,25 @@ impl Playback for NativePlayback {
             }
             Command::SetSpeed(speed) => player.set_property("speed", *speed),
             Command::SelectAudio(id) => player.set_audio_track(Some(*id)),
-            Command::SelectSubtitle(id) => player.set_subtitle_track(*id),
-            Command::Subtitles(setup) => player
-                .set_property("sub-visibility", setup.mpv_visible)
-                .and_then(|()| player.set_subtitle_style(setup.style.clone())),
+            Command::SelectSubtitle(id) => self.timings.select(&desk, *id),
+            Command::MatchTiming(id) => {
+                let own = self.transport.own_subtitles(&self.url);
+                let fetch = client(&self.client);
+                self.timings.check(&desk, *id, |original| {
+                    Some(Check::start(fetch, original, own?))
+                });
+                Ok(())
+            }
+            Command::UndoTiming(id) => {
+                self.timings.undo(&desk, *id);
+                Ok(())
+            }
+            Command::Subtitles(setup) => {
+                self.timings.set_up(&desk, setup);
+                player
+                    .set_property("sub-visibility", setup.mpv_visible)
+                    .and_then(|()| player.set_subtitle_style(setup.style.clone()))
+            }
             Command::Listen(on) => player.listen(*on),
             Command::Output(properties) => properties
                 .iter()
@@ -245,17 +395,45 @@ impl Playback for NativePlayback {
     }
 
     fn events(&mut self) -> Vec<PlayerEvent> {
-        let events: Vec<_> = self
+        let mut events: Vec<_> = self
             .events
             .as_ref()
             .map(|events| events.try_iter().collect())
             .unwrap_or_default();
+        self.recognise();
+        let failed = self.add_downloaded_subtitles();
+        if let Some(player) = &self.player {
+            let desk = desk(player, &self.transport, &self.served);
+            self.timings.poll(&desk);
+            events.retain_mut(|event| match event {
+                PlayerEvent::SubtitleFailed { source } => {
+                    let copy = self.timings.failed(&desk, *source);
+                    *source = self.timings.original(*source);
+                    !copy
+                }
+                PlayerEvent::TrackList(tracks) => {
+                    *tracks = self.timings.tracks(&desk, std::mem::take(tracks));
+                    true
+                }
+                _ => true,
+            });
+        }
+        // Whoever waits for these to load would otherwise wait on.
+        events.extend(
+            failed
+                .into_iter()
+                .map(|source| PlayerEvent::SubtitleFailed { source }),
+        );
         if !self.file_loaded
             && events
                 .iter()
                 .any(|event| matches!(event, PlayerEvent::TrackList(tracks) if !tracks.is_empty()))
         {
             self.file_loaded = true;
+            self.recognising = self
+                .transport
+                .identity(&self.url)
+                .map(|film| Job(tokio::spawn(film)));
             self.add_due_subtitles();
         }
         if events
@@ -349,8 +527,12 @@ impl Playback for NativePlayback {
             .filter(|(_, duration)| *duration > 0.0)
             .map(|(bytes, duration)| bytes as f64 * 8.0 / duration / 1_000_000.0);
         let Some((session, stats)) = proxied else {
+            let need = network_need(cache, 0.0, duration);
+            if let Transport::Torrent(stream) = &self.transport {
+                stream.set_strained(need == Need::Urgent);
+            }
             if let Some(network) = &self.network {
-                network.report(network_need(cache, 0.0, duration));
+                network.report(need);
             }
             return match &self.transport {
                 Transport::Direct { size } => Some(direct_health(cache, *size, duration)),
@@ -428,6 +610,20 @@ impl Playback for NativePlayback {
             Transport::Torrent(stream) => Some(stream.stats()),
             _ => None,
         }
+    }
+
+    fn can_compare_subtitles(&self) -> bool {
+        match &self.transport {
+            // The proxy can only read ahead in a file whose size it knows.
+            Transport::Http(session) => session.stats().size_bytes.is_some(),
+            Transport::File | Transport::Torrent(_) => true,
+            // mpv alone reads this one.
+            Transport::Direct { .. } => false,
+        }
+    }
+
+    fn timings(&mut self) -> Vec<(i64, Option<Timing>)> {
+        self.timings.news()
     }
 
     fn stop(&mut self) {

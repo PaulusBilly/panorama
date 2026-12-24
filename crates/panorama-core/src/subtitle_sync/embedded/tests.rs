@@ -58,6 +58,8 @@ pub(crate) mod matroska {
         pub seek_head: bool,
         /// Bytes of picture between the header and the index.
         pub picture: usize,
+        /// The time of the first cluster, behind a checksum.
+        pub opens: Option<u64>,
     }
 
     impl Film {
@@ -68,6 +70,7 @@ pub(crate) mod matroska {
                 cues: cues.to_vec(),
                 seek_head: true,
                 picture: 300_000,
+                opens: None,
             }
         }
 
@@ -87,7 +90,12 @@ pub(crate) mod matroska {
                 tracks.extend(element(0xAE, &described.concat()));
             }
             let tracks = element(0x1654_AE6B, &tracks);
-            let cluster = element(0x1F43_B675, &vec![7; self.picture]);
+            let mut cluster = self
+                .opens
+                .map(|at| [element(0xBF, &[0; 4]), number(0xE7, at)].concat())
+                .unwrap_or_default();
+            cluster.extend(vec![7; self.picture]);
+            let cluster = element(0x1F43_B675, &cluster);
             let mut points = Vec::new();
             for (track, time, shows) in &self.cues {
                 let mut position = [number(0xF7, *track), number(0xF1, 99)].concat();
@@ -225,6 +233,68 @@ fn times_follow_the_files_own_clock_and_first_picture() {
 }
 
 #[test]
+fn times_count_from_the_first_cluster_rather_than_the_first_picture_listed() {
+    // The index lists its first picture two seconds in.
+    let mut film = Mkv::new(&[(1, 7_000, None), (2, 8_000, Some(500))]);
+    assert_eq!(millis(&index(&film.write()).unwrap()[0]), [(1_000, 1_500)]);
+    film.opens = Some(5_000);
+    assert_eq!(millis(&index(&film.write()).unwrap()[0]), [(3_000, 3_500)]);
+    film.opens = Some(0);
+    assert_eq!(millis(&index(&film.write()).unwrap()[0]), [(8_000, 8_500)]);
+}
+
+#[test]
+fn a_time_too_large_to_count_is_refused() {
+    let mut film = Mkv::new(&[(2, u64::MAX, Some(500))]);
+    film.scale = u64::MAX;
+    assert_eq!(index(&film.write()), Err(Unreadable::Malformed));
+    let mut film = Mkv::new(&[(2, 1, Some(500))]);
+    (film.scale, film.opens) = (u64::MAX, Some(u64::MAX));
+    assert_eq!(index(&film.write()), Err(Unreadable::Malformed));
+}
+
+#[test]
+fn a_name_says_what_a_track_leaves_out_or_adds() {
+    for part in [
+        "Signs & Songs",
+        "Foreign Parts Only",
+        "Forced",
+        "Español (Forzados)",
+        "Français [FORCÉS]",
+        "Karaoke",
+    ] {
+        assert!(names_a_part(part), "{part}");
+    }
+    for full in [
+        "Dialogue + Signs & Songs",
+        "Full Subtitles [Songs]",
+        "English (Non-Forced)",
+        "Designs by Ann",
+        "Unsigned",
+        "",
+    ] {
+        assert!(!names_a_part(full), "{full}");
+    }
+    for sounds in [
+        "English SDH",
+        "English [CC]",
+        "HoH",
+        "Hearing Impaired",
+        "Hard of hearing",
+    ] {
+        assert!(names_sounds(sounds), "{sounds}");
+    }
+    for none in ["English", "Accent", "Success"] {
+        assert!(!names_sounds(none), "{none}");
+    }
+    assert!(names_a_commentary("Director's Commentary"));
+    assert!(!names_a_commentary("English"));
+    let mut film = Mkv::new(&[(2, 1_000, Some(500))]);
+    film.subtitles = vec![("S_TEXT/UTF8", named("English SDH"))];
+    assert!(index(&film.write()).unwrap()[0].hearing_impaired);
+}
+
+#[test]
 fn a_line_whose_length_is_missing_still_has_a_start() {
     let tracks = index(&Mkv::new(&[(2, 900, None), (2, 900, None)]).write()).unwrap();
     assert_eq!(millis(&tracks[0]), [(900, 900)], "one line, once");
@@ -261,26 +331,62 @@ fn a_track_says_what_it_leaves_out() {
     assert_eq!(whole, [(5, Some("eng"), true), (6, Some("pt-BR"), false)]);
 }
 
+/// A film with each of these subtitles, and every `n`th line of the dialogue in it.
+fn speaking(subtitles: &[(Vec<u8>, usize)]) -> Vec<EmbeddedTrack> {
+    let spoken = speech(300);
+    let mut cues: Vec<_> = subtitles
+        .iter()
+        .enumerate()
+        .flat_map(|(at, (_, every))| {
+            let lines = spoken.iter().step_by(*every);
+            lines.map(move |(start, _)| (at as u64 + 2, *start, Some(500)))
+        })
+        .collect();
+    cues.sort_by_key(|(_, at, _)| *at);
+    let mut film = Mkv::new(&cues);
+    film.subtitles = subtitles
+        .iter()
+        .map(|(extra, _)| ("S_TEXT/UTF8", extra.clone()))
+        .collect();
+    index(&film.write()).unwrap()
+}
+
 #[test]
 fn the_reference_is_a_full_subtitle_and_rather_in_the_same_language() {
-    let cue = |track| (track, 1_000, Some(500));
-    let mut film = Mkv::new(&[cue(2), cue(3), cue(4), cue(5)]);
     let english = || language(0x22_B59C, "eng");
-    film.subtitles = vec![
-        ("S_TEXT/UTF8", [english(), flag(0x55AA)].concat()),
-        ("S_TEXT/UTF8", [english(), flag(0x55AB)].concat()),
-        ("S_TEXT/UTF8", english()),
-        ("S_TEXT/UTF8", language(0x22_B59C, "ger")),
-    ];
-    let mut tracks = index(&film.write()).unwrap();
-    let chosen = |tracks: &[EmbeddedTrack], language| {
-        reference(tracks, |other| other == language).map(|(track, same)| (track.number, same))
+    let mut tracks = speaking(&[
+        ([english(), flag(0x55AA)].concat(), 1),
+        ([english(), flag(0x55AB)].concat(), 1),
+        (english(), 1),
+        (language(0x22_B59C, "ger"), 1),
+    ]);
+    let chosen = |tracks: &[EmbeddedTrack], language| -> Vec<(u64, bool)> {
+        references(tracks, |other| other == language)
+            .into_iter()
+            .map(|(track, same)| (track.number, same))
+            .collect()
     };
-    assert_eq!(chosen(&tracks, "eng"), Some((4, true)));
-    assert_eq!(chosen(&tracks, "ger"), Some((5, true)));
-    assert!(chosen(&tracks, "fre").is_some_and(|(_, same)| !same));
+    assert_eq!(chosen(&tracks, "eng"), [(4, true), (3, true), (5, false)]);
+    assert_eq!(chosen(&tracks, "ger")[0], (5, true));
+    assert!(chosen(&tracks, "fre").iter().all(|(_, same)| !same));
     tracks.truncate(1);
-    assert_eq!(chosen(&tracks, "eng"), None, "forced lines only");
+    assert_eq!(chosen(&tracks, "eng"), [], "forced lines only");
+}
+
+#[test]
+fn a_track_of_signs_that_does_not_say_so_never_stands_before_the_dialogue() {
+    let tag = |code: &'static str| language(0x22_B59C, code);
+    // One in five lines still comes often enough to look like dialogue by itself.
+    let tracks = speaking(&[(tag("eng"), 5), (tag("jpn"), 1), (tag("eng"), 40)]);
+    let chosen = references(&tracks, |other| other == "eng");
+    let chosen: Vec<_> = chosen.iter().map(|(track, _)| track.number).collect();
+    assert_eq!(chosen, [3]);
+}
+
+#[test]
+fn at_most_three_references_are_tried() {
+    let tracks = speaking(&[(vec![], 1), (vec![], 1), (vec![], 1), (vec![], 1)]);
+    assert_eq!(references(&tracks, |_| true).len(), 3);
 }
 
 #[test]

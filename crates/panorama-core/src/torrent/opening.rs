@@ -266,6 +266,7 @@ pub(super) async fn open(
         index,
         size,
         stop: cancel.child_token(),
+        strained: tokio::sync::watch::channel(false).0,
     });
     lock(&entry.activity).opens += 1;
     lock(&shared.routes).insert(token.clone(), playback.clone());

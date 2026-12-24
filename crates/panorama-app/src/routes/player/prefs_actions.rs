@@ -12,6 +12,7 @@ use crate::playback::{
     prefs::{self, Loaded},
     subtitle_prefs::{self, Field, FontWeight, Rgb},
     subtitle_render::{self, Renderer, SubtitleSetup, renderer_for},
+    subtitle_timing::Timing,
 };
 use gpui::{Context, Window};
 use std::sync::Arc;
@@ -74,6 +75,11 @@ impl Player {
 
     /// Tell the host when the preferences or the selected track's renderer changed.
     pub(super) fn sync_subtitles(&mut self, cx: &mut Context<Self>) {
+        self.send_setup(false, cx);
+    }
+
+    /// `delay_moved` when it is the viewer who moved the delay.
+    fn send_setup(&mut self, delay_moved: bool, cx: &mut Context<Self>) {
         if !self.ui.loaded {
             return;
         }
@@ -82,7 +88,10 @@ impl Player {
         else {
             return;
         };
-        let setup = SubtitleSetup::new(&state.0, state.1);
+        let setup = SubtitleSetup {
+            delay_moved,
+            ..SubtitleSetup::new(&state.0, state.1)
+        };
         self.ui.applied = Some(state);
         self.send(Command::Subtitles(Box::new(setup)), cx);
     }
@@ -148,7 +157,7 @@ impl Player {
     }
 
     fn prefs_changed(&mut self, field: Field, cx: &mut Context<Self>) {
-        self.sync_subtitles(cx);
+        self.send_setup(field == Field::Delay, cx);
         if field != Field::Delay {
             self.schedule_save(0, cx);
         }
@@ -351,7 +360,40 @@ impl Player {
         // The old cue belongs to the old selection; mpv sends the next one.
         self.model.cue = None;
         self.send(Command::SelectSubtitle(id), cx);
+        self.settle_delay();
         self.sync_subtitles(cx);
+    }
+
+    pub(super) fn shown_subtitle(&self) -> Option<i64> {
+        let mut tracks = self.model.subtitles.iter();
+        tracks.find(|track| track.selected).map(|track| track.id)
+    }
+
+    /// Correct the timing of the track that shows by the film's own subtitles.
+    pub(super) fn match_timing(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.send(Command::MatchTiming(id), cx);
+        cx.notify();
+    }
+
+    /// Put a corrected track back, or stop correcting it.
+    pub(super) fn undo_timing(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.send(Command::UndoTiming(id), cx);
+        cx.notify();
+    }
+
+    /// Drop the viewer's delay, as the track matches the film without it.
+    pub(super) fn reset_delay(&mut self, cx: &mut Context<Self>) {
+        self.set_field(Field::Delay, 0.0, cx);
+    }
+
+    /// Set the viewer's delay aside while a corrected track shows, and put it back once one
+    /// that isn't does. Needed whenever another track shows or a correction lands or goes.
+    pub(super) fn settle_delay(&mut self) {
+        let Some(id) = self.shown_subtitle() else {
+            return;
+        };
+        let corrected = matches!(self.model.timings.get(&id), Some(Timing::Fixed(_)));
+        self.ui.prefs.delay = self.delay_aside.follow(corrected, self.ui.prefs.delay);
     }
 
     /// Start editing a stepper's value.

@@ -108,7 +108,10 @@ impl Session {
                             .readers
                             .values()
                             .any(|reader| reader.position / CHUNK_BYTES == index);
-                    if state.active < state.parallel() + usize::from(waited_on) {
+                    let extra = usize::from(waited_on);
+                    if state.active < state.parallel() + extra
+                        && state.active + state.beside < state.hard_limit() + extra
+                    {
                         state.start_transfer();
                         break (Active(self.clone()), Connected::new(chunk));
                     }

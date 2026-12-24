@@ -373,7 +373,7 @@ fn a_subtitle_that_cannot_load_fails_alone() {
             !matches!(event, PlayerEvent::Error(_)),
             "a subtitle failure surfaced as a playback error: {event:?}"
         );
-        if event == PlayerEvent::SubtitleFailed {
+        if matches!(event, PlayerEvent::SubtitleFailed { .. }) {
             break;
         }
     }
@@ -792,4 +792,76 @@ fn a_clip_whose_frames_nobody_takes_pauses_until_they_are_taken_again() {
     assert_eq!(clip.position(), Some(paused), "still playing unseen");
     watch(10);
     assert_ne!(clip.position(), Some(paused), "never woke");
+}
+
+fn srt(lines: impl IntoIterator<Item = (f64, &'static str)>) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (index, (at, text)) in lines.into_iter().enumerate() {
+        let stamp = |at: f64| {
+            let ms = (at * 1_000.0).round() as u64;
+            format!("00:00:{:02},{:03}", ms / 1_000, ms % 1_000)
+        };
+        let (from, to) = (stamp(at), stamp(at + 1.0));
+        write!(out, "{}\n{from} --> {to}\n{text}\n\n", index + 1).unwrap();
+    }
+    out
+}
+
+#[test]
+fn a_subtitle_from_memory_loads_shows_and_comes_off_again() {
+    let (_media, video, _) = media();
+    let Some((player, events)) = player(&[]) else {
+        return;
+    };
+    player.load_at(video.to_str().unwrap(), Some(1.0)).unwrap();
+    wait(
+        &events,
+        |event| matches!(event, PlayerEvent::TrackList(tracks) if !tracks.is_empty()),
+    );
+    // A real film's file is about 200 KB; this one ends in padding to match.
+    let mut text = srt([(0.0, "Selamat pagi"), (1.0, "Apa kabar"), (2.0, "Baik")]);
+    text.extend(
+        format!("4\n00:00:59,000 --> 00:00:59,500\n{}\n", "a ".repeat(6_000))
+            .repeat(16)
+            .bytes(),
+    );
+    let source = player.add_subtitle_text(&text, "Addon", "ind").unwrap();
+    // One that fails at the same time is told apart.
+    player
+        .add_subtitle("http://127.0.0.1:9/missing.srt", "Other", "eng")
+        .unwrap();
+    let mut failed = None;
+    let mut id = None;
+    wait(&events, |event| {
+        match event {
+            PlayerEvent::SubtitleFailed { source } => failed = Some(*source),
+            PlayerEvent::TrackList(tracks) => {
+                id = tracks
+                    .iter()
+                    .find(|track| track.source == Some(source))
+                    .map(|track| {
+                        assert!(track.external && !track.selected);
+                        assert_eq!(track.title.as_deref(), Some("Addon"));
+                        assert_eq!(track.codec.as_deref(), Some("subrip"));
+                        track.id
+                    })
+                    .or(id);
+            }
+            _ => {}
+        }
+        failed.is_some() && id.is_some()
+    });
+    assert_ne!(failed, Some(source));
+    let id = id.unwrap();
+    player.set_subtitle_track(Some(id)).unwrap();
+    wait(
+        &events,
+        |event| matches!(event, PlayerEvent::SubText(Some(text)) if text == "Apa kabar"),
+    );
+    player.remove_subtitle(id).unwrap();
+    wait(
+        &events,
+        |event| matches!(event, PlayerEvent::TrackList(tracks) if tracks.iter().all(|track| track.source != Some(source))),
+    );
+    close(player);
 }

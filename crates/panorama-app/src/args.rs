@@ -481,13 +481,13 @@ impl Args {
                     match value.to_str() {
                         Some(
                             value @ ("edit" | "color" | "select" | "scroll" | "appearance"
-                            | "confirm"),
+                            | "tracks" | "confirm"),
                         ) => {
                             result.open_control = Some(value.to_owned());
                         }
                         _ => {
                             return Err(
-                                "--open-control needs edit, color, select, scroll, appearance or confirm"
+                                "--open-control needs edit, color, select, scroll, appearance, tracks or confirm"
                                     .into(),
                             );
                         }

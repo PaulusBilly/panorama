@@ -195,8 +195,14 @@ pub(crate) fn chapters(node: &Node) -> Vec<Chapter> {
         .collect()
 }
 
+/// The [`crate::Track::source`] of a subtitle added by this URL, for one that is added by another
+/// address than the one everyone else knows it by.
+pub fn subtitle_source(url: &str) -> u64 {
+    fingerprint(url)
+}
+
 /// FNV-1a: stable across platforms and builds, unlike the standard hasher.
-fn fingerprint(text: &str) -> u64 {
+pub(crate) fn fingerprint(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
     })

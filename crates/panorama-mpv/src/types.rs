@@ -283,7 +283,10 @@ pub enum PlayerEvent {
     /// Sanitized startup or asynchronous operation failure.
     Error(MpvError),
     /// A subtitle file could not be added; playback is unaffected.
-    SubtitleFailed,
+    SubtitleFailed {
+        /// The [`Track::source`] its track would have had.
+        source: u64,
+    },
     /// Levels heard since the last of these, in order, while [`crate::Player::listen`] is on.
     Sound {
         /// The first after a seek, a track change or a new file: nothing before it joins on.

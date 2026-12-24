@@ -249,6 +249,8 @@ pub struct SubtitleSetup {
     pub mpv_visible: bool,
     /// Properties mpv supports: scale, position, delay, colours, weight.
     pub style: SubtitleStyle,
+    /// The viewer just moved the delay, rather than it giving way to a corrected track.
+    pub delay_moved: bool,
 }
 
 impl SubtitleSetup {
@@ -257,6 +259,7 @@ impl SubtitleSetup {
         Self {
             mpv_visible: matches!(renderer, Renderer::Mpv(_)),
             style: mpv_style(prefs),
+            delay_moved: false,
         }
     }
 }
