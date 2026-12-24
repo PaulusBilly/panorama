@@ -237,6 +237,15 @@ impl Store {
         Ok(())
     }
 
+    /// Deletes a key only when its stored bytes still match `expected`.
+    pub fn remove_if(&self, key: &Key, expected: &[u8]) -> Result<bool, StoreError> {
+        let rows = self.lock().execute(
+            "DELETE FROM kv WHERE key = ?1 AND value = ?2",
+            rusqlite::params![key.as_str(), expected],
+        )?;
+        Ok(rows > 0)
+    }
+
     pub(crate) fn clear_addon_catalogs(&self, addon: &str) -> Result<(), StoreError> {
         let prefix = format!("catalog:{addon}|");
         let connection = self.lock();

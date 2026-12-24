@@ -177,6 +177,7 @@ fn category(error: PlaybackError) -> &'static str {
         PlaybackError::SourceUnavailable => "Source unavailable",
         PlaybackError::SourceExpired => "Source expired",
         PlaybackError::SourceNotReady => "Source not ready yet",
+        PlaybackError::Account => "Debrid account refused",
         PlaybackError::RateLimited => "Rate limited",
         PlaybackError::VideoServerUnavailable => "Video server unavailable",
         PlaybackError::NoPeers => "No torrent peers",

@@ -78,6 +78,9 @@ pub fn film_id(info: SharedInfo) -> String {
     format!("{FILM}{}", info.generation)
 }
 
+/// The addon key a shared file plays under.
+pub const SHARED_FILE: &str = "panorama.party#file";
+
 /// Whether `film_id` is a file someone shares in a party rather than a film a catalog knows.
 pub fn is_shared(film_id: &str) -> bool {
     film_id.starts_with(FILM)
@@ -90,7 +93,7 @@ pub fn selection(info: SharedInfo, title: &str, file_name: &str) -> Option<Playb
     PlaybackSelection::on_its_own(
         film_id(info),
         title,
-        "panorama.party#file",
+        SHARED_FILE,
         "Shared file",
         serde_json::json!({
             "url": info.source().as_str(),

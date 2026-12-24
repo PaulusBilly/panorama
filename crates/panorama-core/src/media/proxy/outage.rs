@@ -4,16 +4,32 @@ use super::{
     MediaProxyEvent,
     session::{Session, cancelled},
 };
-use crate::media::{MediaError, lock};
+use crate::media::{MediaError, fetch::MediaSource, lock};
 use std::{sync::Arc, time::Duration};
 use tokio::time::Instant;
 
 /// Longest wait between tries once a transfer is past its usual give-up point.
 const MAX_PAUSE: Duration = Duration::from_secs(30);
+/// The same while a reader is out of bytes: a connection that returns is picked up soon.
+const STARVED_PAUSE: Duration = Duration::from_secs(10);
+/// How often a wait looks at whether a reader has come to need its chunk.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
 /// Least time between link refreshes while the connection is down.
 const REFRESH_EVERY: Duration = Duration::from_secs(60);
 /// How long a refresh counts toward the limit on link refreshes, as in `reresolve`.
 const REFRESH_KEPT: Duration = Duration::from_secs(600);
+/// Most links one refresh tries.
+pub const MAX_CANDIDATES: usize = 5;
+/// Longest a link refresh takes, from asking for links to comparing what they lead to. Every
+/// transfer that needs the fresh link waits behind it.
+pub(super) const REFRESH_LIMIT: Duration = Duration::from_secs(30);
+/// The time one link gets of what is left until `deadline`. One that hangs leaves half to those
+/// after it.
+pub(super) fn share(deadline: Instant, last: bool) -> Duration {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if last { left } else { left / 2 }
+}
+
 /// Failed tries in a row before the player is told the connection is being re-established.
 const RECONNECT_AFTER: u32 = 2;
 
@@ -87,22 +103,53 @@ impl Session {
     }
 
     /// Whether `error` only pauses this session rather than ending it. Once the film has
-    /// played, a dropped connection, a stalled or busy host, or a link that expired is
-    /// waited out: the film stays open while the proxy asks again, with a fresh link now
-    /// and then. A source that never played fails as before, so another can be tried, even
-    /// one that answered the player's first reads and then stopped.
+    /// played, everything is waited out but proof that the bytes are another file's: a login
+    /// page in the way, an answer for the wrong range or a name that stops resolving all pass.
+    /// The film stays open while the proxy asks again, with a fresh link now and then. A source
+    /// that never played fails as before, so another can be tried, even one that answered the
+    /// player's first reads and then stopped.
     pub(super) fn outlasts(&self, error: &MediaError) -> bool {
-        lock(&self.state).played
-            && (error.link_refused()
-                || matches!(
-                    error,
-                    MediaError::Transport
-                        | MediaError::Timeout
-                        | MediaError::ResolverFailed
-                        | MediaError::ResolveLimit
-                        | MediaError::Notice(_)
-                        | MediaError::Status(429 | 500..=599)
-                ))
+        lock(&self.state).played && *error != MediaError::Closed && !error.other_file()
+    }
+
+    /// Waits until the host may be asked for chunk `index` again. A pause this session chose
+    /// itself is cut to [`STARVED_PAUSE`] while a reader is out of bytes, and one the host asked
+    /// for is shown to the player when it is longer than that, until a seek takes the reader
+    /// elsewhere.
+    pub(super) async fn cooldown_for(
+        &self,
+        index: u64,
+        trouble: &mut Troubled<'_>,
+    ) -> Result<(), MediaError> {
+        loop {
+            let now = Instant::now();
+            let (needed, starved, until) = {
+                let mut state = lock(&self.state);
+                let needed = state.needs(index);
+                let starved = state.played && needed;
+                if starved {
+                    let soon = state.paused_at + STARVED_PAUSE;
+                    state.paused_until = state.paused_until.min(soon.max(state.host_until));
+                }
+                (needed, starved, state.paused_until)
+            };
+            if !needed {
+                trouble.clear();
+            }
+            if self.stopped() {
+                return Err(MediaError::Closed);
+            }
+            if now >= until {
+                return Ok(());
+            }
+            if starved && until - now > STARVED_PAUSE {
+                trouble.mark();
+            }
+            tokio::select! {
+                _ = cancelled(self.stop_signal.subscribe()) => return Err(MediaError::Closed),
+                _ = tokio::time::sleep_until(until.min(now + LOOK_AGAIN)) => {}
+            }
+        }
     }
 
     /// A try on chunk `index` failed. Returns whether the transfer goes on past its usual
@@ -122,11 +169,13 @@ impl Session {
     }
 
     /// The wait between tries once a transfer is past its usual give-up point: a fresh link
-    /// is asked for in the background, then 4, 8, 16 and 30 seconds, and 30 from there on.
-    /// Time a host that is backing the transfer off already waits in `cooldown` counts. A
-    /// transfer whose chunk is no longer wanted, after a seek, stops waiting with it.
+    /// is asked for in the background, then 4, 8, 16 and 30 seconds, and 30 from there on, but
+    /// never more than 10 while a reader is out of bytes. Time a host that is backing the
+    /// transfer off already waits in `cooldown_for` counts. A transfer whose chunk is no longer
+    /// wanted, after a seek, stops waiting with it.
     pub(super) async fn wait_out(
         self: &Arc<Self>,
+        index: u64,
         attempt: u32,
         generation: u64,
         dropped: tokio::sync::watch::Receiver<bool>,
@@ -138,17 +187,45 @@ impl Session {
         let pause = (Duration::from_secs(4) * 2_u32.pow(attempt.saturating_sub(6).min(3)))
             .min(MAX_PAUSE)
             .saturating_sub(cooling);
+        let began = Instant::now();
+        let waiting = async {
+            loop {
+                let longest = if self.needed(index) {
+                    STARVED_PAUSE
+                } else {
+                    MAX_PAUSE
+                };
+                let left = pause.min(longest).saturating_sub(began.elapsed());
+                if left.is_zero() {
+                    return;
+                }
+                tokio::time::sleep(left.min(LOOK_AGAIN)).await;
+            }
+        };
         tokio::select! {
             _ = cancelled(self.stop_signal.subscribe()) => Err(MediaError::Closed),
             _ = cancelled(dropped) => Err(MediaError::Closed),
-            _ = tokio::time::sleep(pause) => Ok(()),
+            _ = waiting => Ok(()),
         }
+    }
+
+    /// Links to the same media, the likeliest first: the resolver's, or the original again when
+    /// there is none.
+    pub(super) async fn candidates(&self) -> Result<Vec<MediaSource>, MediaError> {
+        let Some(resolver) = &self.resolver else {
+            return Ok(vec![self.original.clone()]);
+        };
+        let mut found = resolver
+            .candidates(self.original.clone())
+            .await
+            .map_err(|_| MediaError::ResolverFailed)?;
+        found.truncate(MAX_CANDIDATES);
+        Ok(found)
     }
 
     /// Asks for a fresh link without holding the transfer up: at most one a minute however
     /// many transfers are waiting. Transfers pick it up on their next try. A refresh that
-    /// fails for a reason on the network's side is simply tried again later; one that finds
-    /// another file ends the session.
+    /// fails, or finds only other files, is simply tried again later.
     fn refresh_link(self: &Arc<Self>, generation: u64) {
         {
             let mut state = lock(&self.state);
@@ -173,11 +250,8 @@ impl Session {
         }
         let session = self.clone();
         self.spawn(async move {
-            let result = session.refresh(generation).await;
+            let _ = session.refresh(generation).await;
             lock(&session.state).refreshing = false;
-            if let Err(error @ MediaError::Representation(_)) = result {
-                session.fail(error);
-            }
         });
     }
 

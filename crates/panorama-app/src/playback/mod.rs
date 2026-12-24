@@ -20,6 +20,7 @@ pub mod runtime;
 pub mod selection;
 pub mod shell;
 pub mod source;
+mod source_match;
 pub mod source_prefs;
 mod subtitle_files;
 pub mod subtitle_prefs;

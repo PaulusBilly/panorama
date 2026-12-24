@@ -73,8 +73,11 @@ impl Shared {
                 activity.last_used = Instant::now();
             }
             let _guard = playback.entry.control.lock().await;
-            let inactive = lock(&playback.entry.activity).opens == 0
-                && self.operations.load(Ordering::Acquire) == 0;
+            let no_opens = lock(&playback.entry.activity).opens == 0;
+            if no_opens {
+                lock(&playback.entry.activity).unplayed();
+            }
+            let inactive = no_opens && self.operations.load(Ordering::Acquire) == 0;
             if inactive {
                 lock(&playback.entry.anchor).take();
                 playback.entry.snapshot();

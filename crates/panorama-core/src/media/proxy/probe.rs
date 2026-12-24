@@ -2,15 +2,48 @@
 
 use super::{
     CHUNK_BYTES, MediaWarmResult,
+    outage::{REFRESH_LIMIT, share},
     session::{Mode, Session, cancelled},
 };
 use super::{MediaProxyEvent, ProbeResult};
 use crate::media::{
-    MediaError, lock,
+    MediaError,
+    fetch::{FetchResponse, MediaSource},
+    lock,
     range::{header, media_validator, validate_media_range},
 };
 use std::{sync::Arc, time::Duration};
 use tokio::time::Instant;
+
+/// How a source answered a probe. Nothing of the session changes until [`Session::take`].
+enum Answer {
+    Ranged { response: FetchResponse, total: u64 },
+    Whole { source: MediaSource, page: bool },
+}
+
+/// Whether an answer is a page or a message, such as a login or an expiry notice, not a video.
+/// Explicit document/API types are always rejected; `text/plain` is only rejected when there is
+/// no multi-megabyte ranged video (`total` missing or under one chunk) so a sloppy host serving
+/// an MKV/MP4 as `text/plain` still plays.
+fn is_page(headers: &http::HeaderMap, total: Option<u64>) -> bool {
+    let kind = header(headers, "content-type")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if [
+        "text/html",
+        "text/xml",
+        "application/json",
+        "application/xhtml+xml",
+        "application/xml",
+    ]
+    .iter()
+    .any(|page| kind.starts_with(page))
+    {
+        return true;
+    }
+    kind.starts_with("text/") && total.is_none_or(|size| size < CHUNK_BYTES)
+}
 
 impl Session {
     pub async fn prepare(self: &Arc<Self>) -> Result<Mode, MediaError> {
@@ -53,44 +86,116 @@ impl Session {
         }
         result
     }
+    /// Finds out how the source can be read. A link the host turns down, such as a saved one
+    /// that ran out, is replaced by a fresh one: the first that can be read in ranges and has
+    /// the size the addon states, else the first with ranges, else the first without.
     async fn probe(self: &Arc<Self>) -> Result<Mode, MediaError> {
-        for attempt in 0..=6 {
-            self.cooldown().await?;
+        let refused = match self.probe_source(&self.original, true).await {
+            Err(error) if error.link_refused() && self.resolver.is_some() => error,
+            result => return result.map(|answer| self.take(answer)),
+        };
+        lock(&self.state).resolves.push_back(Instant::now());
+        let deadline = Instant::now() + REFRESH_LIMIT;
+        let expected = lock(&self.state).expected_size;
+        // Kept outside the search, which the deadline may end before it has tried every link.
+        let (mut resized, mut whole) = (None, None);
+        let search = async {
+            let mut candidates = self.candidates().await.ok()?;
+            candidates.retain(|candidate| *candidate != self.original);
+            for (tried, candidate) in candidates.iter().enumerate() {
+                let share = share(deadline, tried + 1 == candidates.len());
+                let Ok(Ok(answer)) =
+                    tokio::time::timeout(share, self.probe_source(candidate, false)).await
+                else {
+                    continue;
+                };
+                match &answer {
+                    Answer::Ranged { response, total }
+                        if is_page(&response.headers, Some(*total)) => {}
+                    Answer::Ranged { total, .. } if expected.is_none_or(|size| size == *total) => {
+                        return Some(answer);
+                    }
+                    Answer::Ranged { .. } => {
+                        resized.get_or_insert(answer);
+                    }
+                    Answer::Whole { page: true, .. } => {}
+                    Answer::Whole { .. } => {
+                        whole.get_or_insert(answer);
+                    }
+                }
+            }
+            None
+        };
+        let found = tokio::select! {
+            _ = cancelled(self.stop_signal.subscribe()) => return Err(MediaError::Closed),
+            found = tokio::time::timeout_at(deadline, search) => found.ok().flatten(),
+        };
+        found
+            .or(resized)
+            .or(whole)
+            .map(|answer| self.take(answer))
+            .ok_or(refused)
+    }
+    /// Plays from the source that gave `answer`.
+    fn take(self: &Arc<Self>, answer: Answer) -> Mode {
+        let mut state = lock(&self.state);
+        match answer {
+            Answer::Ranged { response, total } => {
+                state.size = Some(total);
+                state.source = response.final_source.clone();
+                state.validator = media_validator(&response.headers);
+                state.content_type = header(&response.headers, "content-type")
+                    .unwrap_or("application/octet-stream")
+                    .to_owned();
+                state.mode = Some(Mode::Ranged);
+                state.error = None;
+                state.unreachable_at = None;
+                drop(state);
+                self.chunk(0, Some(response));
+                Mode::Ranged
+            }
+            Answer::Whole { source, .. } => {
+                state.source = source;
+                state.mode = Some(Mode::Passthrough);
+                Mode::Passthrough
+            }
+        }
+    }
+    async fn probe_source(
+        &self,
+        source: &MediaSource,
+        throttle_session: bool,
+    ) -> Result<Answer, MediaError> {
+        let attempts = if throttle_session { 0..=6 } else { 0..=0 };
+        for attempt in attempts {
+            if throttle_session {
+                self.cooldown().await?;
+            }
             let response = self
-                .request(
-                    self.original.clone(),
-                    0,
-                    CHUNK_BYTES - 1,
-                    Duration::from_secs(90),
-                )
+                .request(source.clone(), 0, CHUNK_BYTES - 1, Duration::from_secs(90))
                 .await?;
             if matches!(response.status, 429 | 503) {
-                self.throttle(header(&response.headers, "retry-after"));
-                if attempt == 6 {
-                    return Err(MediaError::Status(response.status));
+                if throttle_session {
+                    self.throttle(header(&response.headers, "retry-after"));
+                    if attempt == 6 {
+                        return Err(MediaError::Status(response.status));
+                    }
+                    continue;
                 }
-                continue;
+                return Err(MediaError::Status(response.status));
             }
             if response.status == 206 {
                 let range = validate_media_range(&response.headers, 0, CHUNK_BYTES - 1, None)?;
-                {
-                    let mut state = lock(&self.state);
-                    state.size = Some(range.total);
-                    state.source = response.final_source.clone();
-                    state.validator = media_validator(&response.headers);
-                    state.content_type = header(&response.headers, "content-type")
-                        .unwrap_or("application/octet-stream")
-                        .to_owned();
-                    state.mode = Some(Mode::Ranged);
-                    state.error = None;
-                    state.unreachable_at = None;
-                }
-                self.chunk(0, Some(response));
-                return Ok(Mode::Ranged);
+                return Ok(Answer::Ranged {
+                    response,
+                    total: range.total,
+                });
             }
             if (200..300).contains(&response.status) {
-                lock(&self.state).mode = Some(Mode::Passthrough);
-                return Ok(Mode::Passthrough);
+                return Ok(Answer::Whole {
+                    source: source.clone(),
+                    page: is_page(&response.headers, None),
+                });
             }
             return Err(MediaError::Status(response.status));
         }

@@ -70,7 +70,7 @@ async fn start_ready_ended_and_progress_order() {
     let (mut runner, backend, progress) = setup();
     lock(&backend.scripts).push_back(Script {
         events: vec![
-            PlayerEvent::Duration(Some(600.0)),
+            PlayerEvent::Duration(Some(13.0)),
             PlayerEvent::TimePos(Some(1.0)),
             PlayerEvent::TimePos(Some(12.0)),
             PlayerEvent::EofReached(false),

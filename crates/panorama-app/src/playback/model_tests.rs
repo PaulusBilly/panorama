@@ -233,6 +233,7 @@ fn every_event_and_error_debug_is_secret_free() {
         PlaybackError::Runtime(crate::playback::runtime::RuntimeProblem::Missing),
         PlaybackError::SourceUnavailable,
         PlaybackError::SourceExpired,
+        PlaybackError::Account,
         PlaybackError::NoPeers,
         PlaybackError::NoVideoFile,
         PlaybackError::Network,

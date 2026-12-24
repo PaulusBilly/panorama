@@ -6,6 +6,7 @@ use super::selection::{
 };
 use crate::{
     app_state::AppState,
+    party::copies::{HOST_COPY, OWN_TORBOX, PARTY_LINK},
     performance::Taste,
     services::{Job, Services},
 };
@@ -152,7 +153,7 @@ fn host_copy(release: &PartyRelease) -> Option<StreamGroup> {
         "fileIdx": torrent.file_idx,
     });
     Some(StreamGroup {
-        addon: serde_json::from_value::<AddonKey>("party.host#copy".into()).ok()?,
+        addon: serde_json::from_value::<AddonKey>(HOST_COPY.into()).ok()?,
         name: "Host's copy".into(),
         state: StreamState::Ready(vec![StreamSource {
             stream: serde_json::from_value(stream).ok()?,
@@ -176,7 +177,7 @@ fn link_group(host: &PartyRelease, name: &str, url: &url::Url) -> Option<StreamG
     });
     let mut label = host.label.splitn(3, '\n').map(str::to_owned);
     Some(StreamGroup {
-        addon: serde_json::from_value::<AddonKey>(format!("{}#party-link", host.addon).into())
+        addon: serde_json::from_value::<AddonKey>(format!("{}{PARTY_LINK}", host.addon).into())
             .ok()?,
         name: name.into(),
         state: StreamState::Ready(vec![StreamSource {
@@ -195,7 +196,7 @@ fn torbox_group(file_name: &str, size: u64, url: &url::Url) -> Option<StreamGrou
         "behaviorHints": { "filename": file_name, "videoSize": size },
     });
     Some(StreamGroup {
-        addon: serde_json::from_value::<AddonKey>("party.torbox#own".into()).ok()?,
+        addon: serde_json::from_value::<AddonKey>(OWN_TORBOX.into()).ok()?,
         name: "Your TorBox".into(),
         state: StreamState::Ready(vec![StreamSource {
             stream: serde_json::from_value(stream).ok()?,
@@ -621,6 +622,31 @@ mod tests {
             panorama_core::party::find_exact(&host(), std::slice::from_ref(&group)),
             Some((0, 0))
         );
+    }
+
+    /// What keeps these links out of the store goes by the addon key.
+    #[test]
+    fn every_group_built_for_a_party_is_known_as_one() {
+        let url = url::Url::parse("https://cdn.example/film.mkv").unwrap();
+        let release = PartyRelease {
+            torrent: Some(panorama_core::party::TorrentRef {
+                info_hash: "0123456789abcdef0123456789abcdef01234567".into(),
+                file_idx: None,
+            }),
+            ..host()
+        };
+        let groups = [
+            host_copy(&release),
+            link_group(&release, "Host's link", &url),
+            torbox_group("The.Film.2160p.mkv", 1, &url),
+        ];
+        for group in groups {
+            let addon = group.expect("a group").addon;
+            assert!(crate::party::copies::is_party_only(addon.as_str()));
+        }
+        for own in ["com.aiostreams.viren070#5f3a", "panorama.magnet#link"] {
+            assert!(!crate::party::copies::is_party_only(own));
+        }
     }
 
     #[test]

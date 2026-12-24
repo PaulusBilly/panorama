@@ -97,11 +97,9 @@ async fn resolved_file_has_a_different_size_rejected() {
             .is_err()
     );
     assert_eq!(hits.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        handle.stats().error,
-        Some(MediaError::Representation("Resolved media size changed"))
-    );
-    assert!(handle.stats().representation_changed);
+    // The film never played, so it ends, though not as one whose own bytes changed.
+    assert_eq!(handle.stats().error, Some(MediaError::ResolverFailed));
+    assert!(!handle.stats().representation_changed);
     drive(proxy.close()).await;
 }
 #[tokio::test(start_paused = true)]

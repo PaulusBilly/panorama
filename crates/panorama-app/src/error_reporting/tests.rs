@@ -466,6 +466,7 @@ async fn a_play_is_reported_once_and_only_when_it_is_out_of_options() {
     for quiet in [
         PlaybackError::NoSource,
         PlaybackError::ChooseCopy,
+        PlaybackError::Account,
         PlaybackError::NoPeers,
     ] {
         reports.begin(Kind::Film, false).exhausted(quiet);

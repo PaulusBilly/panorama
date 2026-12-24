@@ -84,7 +84,7 @@ impl Failure {
     }
 
     /// `None` for what a person can fix or wait out: nothing to play, a choice still to make,
-    /// a source the provider is still fetching,
+    /// a source the provider is still fetching, a debrid account to renew,
     /// Panorama run from a zip, or a torrent nobody is sharing yet.
     pub fn playback_cause(error: PlaybackError) -> Option<&'static str> {
         Some(match error {
@@ -98,6 +98,7 @@ impl Failure {
             PlaybackError::NoSource
             | PlaybackError::ChooseCopy
             | PlaybackError::SourceNotReady
+            | PlaybackError::Account
             | PlaybackError::NoPeers => {
                 return None;
             }

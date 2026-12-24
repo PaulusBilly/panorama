@@ -3,7 +3,7 @@
 use super::{
     CHUNK_BYTES,
     download::Active,
-    session::{Chunk, ChunkState, Reader, Session, cancelled},
+    session::{Chunk, ChunkState, PREFETCH_RETRY, Reader, Session, cancelled},
 };
 use crate::media::{MediaError, fetch::FetchResponse, lock};
 use bytes::{Bytes, BytesMut};
@@ -21,10 +21,7 @@ use tokio::{
 
 impl Session {
     pub fn needed(&self, index: u64) -> bool {
-        lock(&self.state)
-            .readers
-            .values()
-            .any(|reader| reader.position / CHUNK_BYTES == index)
+        lock(&self.state).needs(index)
     }
     pub fn chunk(self: &Arc<Self>, index: u64, initial: Option<FetchResponse>) -> Arc<Chunk> {
         let mut state = lock(&self.state);
@@ -48,6 +45,7 @@ impl Session {
             running: AtomicBool::new(true),
             connected: AtomicBool::new(false),
         });
+        state.set_aside.remove(&index);
         state.chunks.insert(index, chunk.clone());
         state.chunk_order.push_back(index);
         // Already an open connection, so it counts as one before another chunk can start.
@@ -66,17 +64,8 @@ impl Session {
             };
             if let Err(error) = result {
                 lock(&work.data).error = Some(error.clone());
-                if !matches!(error, MediaError::Admission | MediaError::Closed) {
+                if session.drop_failed(index, &work, &error) {
                     session.fail(error);
-                }
-                let mut state = lock(&session.state);
-                if state
-                    .chunks
-                    .get(&index)
-                    .is_some_and(|entry| Arc::ptr_eq(entry, &work))
-                {
-                    state.chunks.remove(&index);
-                    state.chunk_order.retain(|old| *old != index);
                 }
             }
             work.running.store(false, Ordering::SeqCst);
@@ -85,6 +74,35 @@ impl Session {
             session.schedule();
         });
         chunk
+    }
+    /// Lets go of `chunk`, which failed with `error`, so the next to want it asks afresh.
+    /// Returns whether that ends the session: when a reader waits for the chunk, or when the
+    /// link turned out to lead to another file, whose bytes a later try could splice in. Any
+    /// other chunk read-ahead could not get is nobody's loss yet, and playback goes on with
+    /// what it holds.
+    fn drop_failed(&self, index: u64, chunk: &Arc<Chunk>, error: &MediaError) -> bool {
+        let mut state = lock(&self.state);
+        if state
+            .chunks
+            .get(&index)
+            .is_some_and(|entry| Arc::ptr_eq(entry, chunk))
+        {
+            state.chunks.remove(&index);
+            state.chunk_order.retain(|old| *old != index);
+        }
+        if matches!(error, MediaError::Admission | MediaError::Closed) {
+            return false;
+        }
+        if error.other_file() {
+            return true;
+        }
+        let waited_for = state.needs(index);
+        if !waited_for {
+            state
+                .set_aside
+                .insert(index, Instant::now() + PREFETCH_RETRY);
+        }
+        waited_for
     }
     async fn load(
         self: &Arc<Self>,
@@ -238,6 +256,7 @@ impl Session {
             .filter(|chunk| chunk.running.load(Ordering::SeqCst))
             .count();
         let parallel = state.parallel();
+        state.set_aside.retain(|_, until| Instant::now() < *until);
         let mut wanted = Vec::new();
         for offset in 0..=window {
             for (_, first, foreground) in &readers {
@@ -248,6 +267,9 @@ impl Session {
                     continue;
                 }
                 let index = first + offset;
+                if offset > 0 && state.set_aside.contains_key(&index) {
+                    continue;
+                }
                 if index < size.div_ceil(CHUNK_BYTES)
                     && !state.chunks.contains_key(&index)
                     && !self.cache.has(&self.key(index))

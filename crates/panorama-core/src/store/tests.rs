@@ -1146,3 +1146,18 @@ mod properties {
         }
     }
 }
+
+#[test]
+fn remove_if_deletes_only_matching_bytes() {
+    let store = Store::open_in_memory().unwrap();
+    let key = Key::last_source("tt1234567").unwrap();
+    store.set(&key, b"old-party").unwrap();
+    store.set(&key, b"new-personal").unwrap();
+    assert!(!store.remove_if(&key, b"old-party").unwrap());
+    assert_eq!(
+        store.get(&key).unwrap().as_deref(),
+        Some(&b"new-personal"[..])
+    );
+    assert!(store.remove_if(&key, b"new-personal").unwrap());
+    assert_eq!(store.get(&key).unwrap(), None);
+}
