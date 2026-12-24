@@ -99,8 +99,9 @@ impl Player {
                 // Everyone opens paused; the party's timeline starts them.
                 self.send_direct(Command::SetPaused(true), cx);
                 let mine = copies::describe(&self.groups, source);
+                let release = copies::release_group(&self.groups, source);
                 self.state
-                    .update(cx, |state, cx| state.party_playing(mine, cx));
+                    .update(cx, |state, cx| state.party_playing(mine, release, cx));
             }
             if opened {
                 self.state.read(cx).party_reopened();
@@ -233,6 +234,11 @@ impl Player {
     /// an addon's file arrives, and the remembered language then switches that file on.
     pub(super) fn follows_host_subtitles(&self, cx: &Context<Self>) -> bool {
         self.host_tracks(cx).is_some_and(|(_, sync)| sync.subtitles)
+    }
+
+    /// Member: the host's audio choice governs, for the reason above.
+    pub(super) fn follows_host_audio(&self, cx: &Context<Self>) -> bool {
+        self.host_tracks(cx).is_some_and(|(_, sync)| sync.audio)
     }
 
     fn report(&mut self, host: bool, cx: &mut Context<Self>) {

@@ -545,7 +545,9 @@ impl Runner {
             }
             Command::Groups(groups) => {
                 if let Some(selection) = &mut self.selection {
-                    selection.groups = groups;
+                    // `source` and `tried` point into the list this replaces.
+                    selection.groups =
+                        crate::playback::selection::keep_places(&selection.groups, groups);
                 }
             }
             Command::Party(release) => self.party = release,

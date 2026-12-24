@@ -120,6 +120,8 @@ pub enum TorrentError {
     NoPeers,
     /// Metadata contains no recognized video file.
     NoVideoFile,
+    /// The torrent has videos, but none named for the episode asked for.
+    EpisodeNotFound,
     /// Invalid hash, file index, or options.
     InvalidSource,
     /// Caller cancelled, stream closed, or engine stopped.
@@ -136,6 +138,7 @@ impl fmt::Display for TorrentError {
             Self::MetadataTimeout => "torrent metadata timed out",
             Self::NoPeers => "torrent has no available payload/peers within the deadline",
             Self::NoVideoFile => "torrent contains no video file",
+            Self::EpisodeNotFound => "torrent names no file for the episode",
             Self::InvalidSource => "invalid torrent source or options",
             Self::Cancelled => "torrent operation cancelled",
             Self::Disk(DiskError::Full) => "torrent cache is full",

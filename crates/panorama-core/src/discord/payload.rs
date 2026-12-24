@@ -23,6 +23,8 @@ pub struct DiscordPlayback {
     pub kind: crate::addons::Kind,
     /// Trimmed, non-empty title.
     pub title: String,
+    /// Season and number of the episode playing.
+    pub episode: Option<(u32, u32)>,
     /// Four-digit release year.
     pub year: Option<String>,
     /// TMDB person ID of the director, for the director link.
@@ -84,6 +86,12 @@ pub fn discord_artwork(urls: &[Option<&str>]) -> Option<String> {
 pub fn discord_activity(playback: &DiscordPlayback, now_ms: f64) -> Value {
     let start = (now_ms / 1000.0 - playback.time).floor() as i64;
     let details = match &playback.year {
+        // Which episode says more than the year the show began.
+        _ if let Some((season, number)) = playback.episode => {
+            let code = format!("S{season}E{number}");
+            let room = 125 - code.len();
+            format!("{} · {code}", take(&playback.title, room))
+        }
         Some(year) if !year.is_empty() => format!("{} ({year})", take(&playback.title, 121)),
         _ => take(&playback.title, 128),
     };
@@ -230,6 +238,7 @@ pub fn parse_discord_playback(value: &Value) -> Result<Option<DiscordPlayback>, 
             .and_then(crate::addons::Kind::parse)
             .unwrap_or_default(),
         title,
+        episode: None,
         year,
         director_tmdb_id,
         director: director.map(|d| d.trim().to_owned()),

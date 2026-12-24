@@ -302,6 +302,7 @@ impl Runner {
                     | VideoServerUnavailable
                     | NoPeers
                     | NoVideoFile
+                    | EpisodeNotFound
                     | Network
                     | Decode
             )

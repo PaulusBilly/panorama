@@ -66,6 +66,7 @@ impl UpNext {
         ended: bool,
         now: Instant,
         controls: crate::playback::controls::Controls,
+        reading: bool,
     ) -> Self {
         if !controls.autoplay {
             return Self::Hidden;
@@ -75,7 +76,9 @@ impl UpNext {
         });
         match self {
             Self::Dismissed if ended || closing => self,
-            Self::Counting(_) | Self::Asking(_) if ended => self,
+            // An open panel is someone choosing, so the count starts over once it closes.
+            Self::Counting(_) | Self::Asking(_) if ended && !reading => self,
+            _ if ended && reading => Self::Offered,
             _ if ended => Self::Counting(now),
             _ if closing => Self::Offered,
             _ => Self::Hidden,
@@ -110,9 +113,10 @@ impl Player {
         let left = time.zip(duration).map(|(time, duration)| duration - time);
         let ended = self.model.status == Status::Ended;
         let was = self.up_next;
+        let reading = self.panels.active().is_some();
         self.up_next = self
             .up_next
-            .advance(left, duration, ended, now, self.controls);
+            .advance(left, duration, ended, now, self.controls, reading);
         if was == UpNext::Hidden && self.up_next != UpNext::Hidden {
             self.prefetch_next(cx);
         }
@@ -165,15 +169,14 @@ impl Player {
         if !self.up_next_allowed(cx) {
             return;
         }
-        let Some(next) = self.next.take() else {
-            return;
-        };
         let Some(selection) = self.selection(cx) else {
             return;
         };
-        let group = selection
-            .selected()
-            .and_then(|source| source.stream.behavior_hints.binge_group.clone());
+        let Some(next) = self.next.take() else {
+            return;
+        };
+        // What plays now, which a switch or a fallback may have moved since the film opened.
+        let group = crate::party::copies::release_group(&self.groups, self.model.source);
         self.restart(cx);
         self.state.update(cx, |state, cx| {
             state.launch(
@@ -192,6 +195,11 @@ impl Player {
         self.release(cx);
         self.party_ui.ask = None;
         self.up_next = UpNext::Hidden;
+        self.next = None;
+        self.episode_line = None;
+        // The next episode's sources are placed on their own, not after these.
+        self.groups = Arc::default();
+        self.pending_source = None;
         self.late_subtitles = None;
         self.ui.subs.withdraw();
         self.match_hold = false;
@@ -303,15 +311,24 @@ mod tests {
     #[test]
     fn the_card_follows_the_closing_stretch_and_the_end() {
         let now = Instant::now();
-        let at =
-            |state: UpNext, left| state.advance(Some(left), LONG, false, now, Default::default());
+        let at = |state: UpNext, left| {
+            state.advance(Some(left), LONG, false, now, Default::default(), false)
+        };
         assert_eq!(at(UpNext::Hidden, 60.0), UpNext::Hidden);
         assert_eq!(at(UpNext::Hidden, 30.0), UpNext::Offered);
         assert_eq!(at(UpNext::Offered, 60.0), UpNext::Hidden, "seeked back");
-        let counting = UpNext::Offered.advance(Some(0.0), LONG, true, now, Default::default());
+        let counting =
+            UpNext::Offered.advance(Some(0.0), LONG, true, now, Default::default(), false);
         assert_eq!(counting, UpNext::Counting(now));
         assert_eq!(
-            counting.advance(Some(0.0), LONG, true, now + COUNTDOWN, Default::default()),
+            counting.advance(
+                Some(0.0),
+                LONG,
+                true,
+                now + COUNTDOWN,
+                Default::default(),
+                false
+            ),
             counting,
             "the countdown keeps its start"
         );
@@ -325,8 +342,9 @@ mod tests {
             popup_seconds: 15,
             ..Default::default()
         };
-        let at =
-            |left, ended, controls| UpNext::Hidden.advance(Some(left), LONG, ended, now, controls);
+        let at = |left, ended, controls| {
+            UpNext::Hidden.advance(Some(left), LONG, ended, now, controls, false)
+        };
         assert_eq!(at(16., false, controls), UpNext::Hidden);
         assert_eq!(at(15., false, controls), UpNext::Offered);
         controls.autoplay = false;
@@ -339,23 +357,46 @@ mod tests {
         let now = Instant::now();
         let dismissed = UpNext::Dismissed;
         assert_eq!(
-            dismissed.advance(Some(0.0), LONG, true, now, Default::default()),
+            dismissed.advance(Some(0.0), LONG, true, now, Default::default(), false),
             dismissed
         );
         assert_eq!(
-            dismissed.advance(Some(10.0), LONG, false, now, Default::default()),
+            dismissed.advance(Some(10.0), LONG, false, now, Default::default(), false),
             dismissed
         );
         assert_eq!(
-            dismissed.advance(Some(600.0), LONG, false, now, Default::default()),
+            dismissed.advance(Some(600.0), LONG, false, now, Default::default(), false),
             UpNext::Hidden
         );
     }
 
     #[test]
+    fn an_open_panel_holds_the_countdown() {
+        let now = Instant::now();
+        let ended = |state: UpNext, reading| {
+            state.advance(Some(0.0), LONG, true, now, Default::default(), reading)
+        };
+        let counting = UpNext::Counting(now - Duration::from_secs(8));
+        assert_eq!(ended(counting, true), UpNext::Offered);
+        assert_eq!(
+            ended(UpNext::Offered, false),
+            UpNext::Counting(now),
+            "closing it gives the whole count again"
+        );
+        assert_eq!(ended(UpNext::Dismissed, true), UpNext::Dismissed);
+    }
+
+    #[test]
     fn a_short_video_is_not_offered_early() {
         let now = Instant::now();
-        let brief = UpNext::Hidden.advance(Some(20.0), Some(60.0), false, now, Default::default());
+        let brief = UpNext::Hidden.advance(
+            Some(20.0),
+            Some(60.0),
+            false,
+            now,
+            Default::default(),
+            false,
+        );
         assert_eq!(brief, UpNext::Hidden);
     }
 
@@ -394,7 +435,7 @@ mod tests {
         let now = Instant::now();
         let asking = UpNext::Asking(now);
         assert_eq!(
-            asking.advance(Some(0.0), LONG, true, now, Default::default()),
+            asking.advance(Some(0.0), LONG, true, now, Default::default(), false),
             asking
         );
         assert_eq!(asking.seconds_left(now), Some(60));

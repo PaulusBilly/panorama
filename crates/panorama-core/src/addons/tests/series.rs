@@ -129,6 +129,47 @@ async fn videos_without_series_info_are_numbered_by_position_in_season_one() {
     assert_eq!(numbered, [("custom:1:a", 1, 1), ("custom:1:b", 1, 2)]);
 }
 
+#[tokio::test(start_paused = true)]
+async fn an_unnumbered_video_among_numbered_ones_is_a_special() {
+    let fake = Fake::default();
+    let addons = [typed_addon(
+        "meta.test",
+        json!(["series"]),
+        json!([]),
+        json!(["meta"]),
+    )];
+    fake.set(
+        "meta.test",
+        "meta",
+        "tt1",
+        Reply::json(json!({"meta": {
+            "id":"tt1","type":"series","name":"Show",
+            "videos":[{"id":"bonus","title":"Bonus"}, video("tt1:0:1", 0, 1), video("tt1:1:1", 1, 1)]
+        }})),
+    );
+    let client = client(&fake).await;
+    let events = client
+        .details(&addons, Kind::Series, "tt1", None)
+        .collect::<Vec<_>>()
+        .await;
+    let ResourceEvent::Fresh(film) = &events[0] else {
+        panic!("expected fresh details, got {events:?}");
+    };
+    let places = film
+        .episodes
+        .iter()
+        .map(|episode| (episode.id.as_str(), episode.season, episode.numbered))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        places,
+        [
+            ("tt1:1:1", 1, true),
+            ("tt1:0:1", 0, true),
+            ("bonus", 0, false)
+        ]
+    );
+}
+
 /// Addons for channels and personal files put an episode's streams in its metadata.
 #[tokio::test(start_paused = true)]
 async fn streams_inside_a_video_are_kept_bounded_and_never_stored() {

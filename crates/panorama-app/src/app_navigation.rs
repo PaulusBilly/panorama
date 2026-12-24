@@ -279,6 +279,10 @@ impl AppShell {
             let images = self.state.read(cx).images.clone();
             images.update(cx, |images, _| images.leave());
         }
+        let from_player = self
+            .mounted
+            .as_ref()
+            .is_some_and(|entry| entry.id != id && matches!(entry.route, Route::Player { .. }));
         let existing = self
             .cache
             .iter()
@@ -311,6 +315,9 @@ impl AppShell {
             self.cache.pop_front();
         }
         self.mounted = Some(mounted);
+        if from_player && let Some(film) = self.current_view::<routes::film::Film>() {
+            film.update(cx, |film, cx| film.follow_play(cx));
+        }
     }
 
     pub(super) fn key_down(

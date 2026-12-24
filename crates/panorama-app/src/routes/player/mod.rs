@@ -104,6 +104,8 @@ pub struct Player {
     episode_line: Option<String>,
     controls: crate::playback::controls::Controls,
     audio_delay_ms: i32,
+    /// Whether this source's audio was already put in the language the show is watched in.
+    audio_restored: bool,
     up_next: up_next::UpNext,
     streak: up_next::Streak,
     party: party::PartyTap,
@@ -226,6 +228,7 @@ impl Player {
         let images = cx.observe(&state.read(cx).images.clone(), |_, _, cx| cx.notify());
         let streams = cx.observe(&state, |player, _, cx| {
             player.sync_groups(cx);
+            player.sync_episodes(cx);
             player.guard_fallbacks(false, cx);
             player.follow_host_tracks(cx);
             player.sync_listening(cx);
@@ -265,6 +268,7 @@ impl Player {
             episode_line: None,
             controls: Default::default(),
             audio_delay_ms: 0,
+            audio_restored: false,
             up_next: Default::default(),
             streak: Default::default(),
             party: Default::default(),
@@ -400,6 +404,35 @@ impl Player {
         cx.notify();
     }
 
+    /// Which episode plays and which comes after it.
+    fn name_episode(&mut self, episodes: &[panorama_core::addons::Episode], video_id: &str) {
+        let playing = episodes.iter().find(|ep| ep.id == video_id);
+        self.episode_line = playing.map(up_next::episode_line);
+        let today = panorama_core::addons::today();
+        self.next = panorama_core::addons::next_after(episodes, video_id, &today).cloned();
+    }
+
+    /// A show opened without its episode list learns which episode this is once one arrives.
+    fn sync_episodes(&mut self, cx: &mut Context<Self>) {
+        if !self.mounted || self.episode_line.is_some() {
+            return;
+        }
+        let state = self.state.read(cx);
+        let listed = state
+            .playback
+            .as_ref()
+            .filter(|playing| playing.film.id == self.id && !playing.film.episodes.is_empty())
+            .map(|playing| (playing.film.episodes.clone(), playing.video_id.clone()));
+        let Some((episodes, video_id)) = listed else {
+            return;
+        };
+        self.name_episode(&episodes, &video_id);
+        if self.episode_line.is_some() {
+            self.sync_media(cx);
+            cx.notify();
+        }
+    }
+
     /// Gives the playback report how this film's source lookup is going.
     fn report_lookup(&self, cx: &gpui::App) {
         let state = self.state.read(cx);
@@ -505,6 +538,7 @@ impl Player {
         }
         if source_changed {
             self.audio_delay_ms = 0;
+            self.audio_restored = false;
             self.health = Health::default();
             self.ui.subs.reset();
             // Corrections go with the source.
@@ -521,6 +555,7 @@ impl Player {
         }
         if tracks {
             self.restore_language(cx);
+            self.restore_audio(cx);
         }
         if failed {
             self.subtitle_wait = None;
@@ -556,7 +591,7 @@ impl Player {
         self.tap_party(changed, cx);
         self.heard(sound, cx);
         self.sync_shell(cx);
-        self.sync_media();
+        self.sync_media(cx);
         if !quiet_sample {
             cx.notify();
         }
@@ -697,16 +732,10 @@ impl Player {
         }
         self.mounted = true;
         self.opened = true;
+        // The host plays by this list, so the player's rows must point into the same one.
+        self.groups = selection.groups.clone();
         self.model.title.clone_from(&selection.film.name);
-        let episodes = &selection.film.episodes;
-        let playing = episodes.iter().find(|ep| ep.id == selection.video_id);
-        self.episode_line = playing.map(up_next::episode_line);
-        self.next = panorama_core::addons::next_after(
-            episodes,
-            &selection.video_id,
-            &panorama_core::addons::today(),
-        )
-        .cloned();
+        self.name_episode(&selection.film.episodes, &selection.video_id);
         self.report_lookup(cx);
         // Files already found go through the same queue as late ones, after Start.
         let early = std::mem::take(&mut selection.subtitles);

@@ -227,10 +227,10 @@ impl Home {
         let (job, mut receiver) = services.library_flags(id.to_string());
         let task = cx.spawn(async move |home, cx| {
             let _job = job;
-            while let Some((saved, _)) = receiver.next().await {
+            while let Some(flags) = receiver.next().await {
                 if home
                     .update(cx, |home, cx| {
-                        home.saved = saved;
+                        home.saved = flags.saved;
                         cx.notify();
                     })
                     .is_err()
@@ -440,9 +440,7 @@ pub(crate) fn zoom_film<V: 'static>(
         film = crate::artwork::dressed(film);
         card.film = crate::artwork::dressed(card.film);
     }
-    state.update(cx, |state, cx| {
-        state.prefetch_sources(film.kind, &film.id, cx)
-    });
+    state.update(cx, |state, cx| state.prefetch_sources(&film, cx));
     // The zoom shows the card's small copy; fetch the page's full-size banner (its backdrop,
     // else its poster, as in `banners`) while it runs, so the page mounts on the sharp one.
     let banner = film.background.as_ref().or(film.poster.as_ref());

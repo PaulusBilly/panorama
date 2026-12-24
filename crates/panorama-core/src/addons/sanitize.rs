@@ -470,11 +470,17 @@ const EPISODE_LIMIT: usize = 5000;
 /// At most this many streams inside one episode of a title's metadata.
 const EMBEDDED_LIMIT: usize = 50;
 
-/// Episodes in watch order with specials last. A video without `series_info` is numbered by
-/// its position in season 1. Videos with unusable ids are dropped; ids are kept verbatim.
+/// Episodes in watch order with specials last. When no video has `series_info` they are numbered
+/// by position in season 1; a video without it among numbered ones goes with the specials, where
+/// it takes no episode's number. Videos with unusable ids are dropped; ids are kept verbatim.
 /// Streams a video carries are credited to `addon`, displayed as `name`.
 pub(super) fn episodes(videos: &[Video], addon: &AddonKey, name: &str) -> Vec<Episode> {
     let name = text(name, 300);
+    let extras_from = videos
+        .iter()
+        .filter_map(|video| video.series_info.as_ref())
+        .map(|info| if info.season == 0 { info.episode } else { 0 })
+        .max();
     let mut episodes = videos
         .iter()
         .enumerate()
@@ -482,7 +488,13 @@ pub(super) fn episodes(videos: &[Video], addon: &AddonKey, name: &str) -> Vec<Ep
         .map(|(position, video)| {
             let (season, number) = match &video.series_info {
                 Some(info) => (info.season, info.episode),
-                None => (1, u32::try_from(position + 1).unwrap_or(u32::MAX)),
+                None => {
+                    let place = u32::try_from(position + 1).unwrap_or(u32::MAX);
+                    match extras_from {
+                        Some(last) => (0, last.saturating_add(place)),
+                        None => (1, place),
+                    }
+                }
             };
             Episode {
                 id: video.id.clone(),

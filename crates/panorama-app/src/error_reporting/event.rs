@@ -107,6 +107,7 @@ impl Failure {
             PlaybackError::RateLimited => "rate limited",
             PlaybackError::VideoServerUnavailable => "video server unavailable",
             PlaybackError::NoVideoFile => "no video file",
+            PlaybackError::EpisodeNotFound => "episode not in torrent",
             PlaybackError::TorrentCache => "torrent cache",
             PlaybackError::Network => "network",
             PlaybackError::Decode => "decode",

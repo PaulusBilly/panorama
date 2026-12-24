@@ -64,6 +64,12 @@ pub fn describe(groups: &[StreamGroup], source: SourceRef) -> Option<ReleaseMeta
     Some(ReleaseMetadata::of(group, stream))
 }
 
+/// The addon's name for the release `source` belongs to, which its other episodes share.
+pub fn release_group(groups: &[StreamGroup], source: SourceRef) -> Option<String> {
+    let (_, stream) = stream_at(groups, source)?;
+    stream.stream.behavior_hints.binge_group.clone()
+}
+
 fn stream_at(groups: &[StreamGroup], at: SourceRef) -> Option<(&StreamGroup, &StreamSource)> {
     let group = groups.get(at.group)?;
     match &group.state {

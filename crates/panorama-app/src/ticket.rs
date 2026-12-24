@@ -60,18 +60,21 @@ const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
+/// `2026-11-06`, or a timestamp that starts so, as `Nov 6, 2026`.
+pub fn date(text: &str) -> Option<String> {
+    let mut parts = text.get(..10)?.split('-');
+    let year: u32 = parts.next()?.parse().ok()?;
+    let month: usize = parts.next()?.parse().ok()?;
+    let day: u32 = parts.next()?.parse().ok()?;
+    let month = MONTHS.get(month.checked_sub(1)?)?;
+    (1..=31)
+        .contains(&day)
+        .then(|| format!("{month} {day}, {year}"))
+}
+
 /// The release date when the addon sends one, as `Nov 6, 2026`, else its year.
 pub fn released(film: &FilmDetails) -> Option<String> {
-    let date = film.released.as_deref().and_then(|date| {
-        let mut parts = date.get(..10)?.split('-');
-        let year: u32 = parts.next()?.parse().ok()?;
-        let month: usize = parts.next()?.parse().ok()?;
-        let day: u32 = parts.next()?.parse().ok()?;
-        let month = MONTHS.get(month.checked_sub(1)?)?;
-        (1..=31)
-            .contains(&day)
-            .then(|| format!("{month} {day}, {year}"))
-    });
+    let date = film.released.as_deref().and_then(date);
     date.or_else(|| film.release_info.clone())
 }
 

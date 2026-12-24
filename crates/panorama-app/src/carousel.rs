@@ -96,6 +96,16 @@ impl Carousel {
         }
     }
 
+    /// The row shows other items now: start it over, forgetting where the last ones were. The
+    /// handle is new too, so it has no room to scroll until the new items are laid out.
+    pub fn reset(&mut self) {
+        self.scroll = ScrollHandle::new();
+        self.wheeled = None;
+        self.glide = None;
+        self.focused = None;
+        self.drag = None;
+    }
+
     /// Frames are needed while the row waits to settle, glides, or fades an arrow.
     pub fn moving(&self, reduced: bool) -> bool {
         let now = Instant::now();
@@ -572,6 +582,21 @@ mod tests {
         );
         assert!(!row.dragging());
         assert!(!row.drag_to(10.0, true), "and later moves do nothing");
+    }
+
+    #[test]
+    fn a_row_given_other_items_starts_over() {
+        use gpui::{point, px};
+        let mut row = Carousel::default();
+        row.scroll.set_offset(point(px(-400.0), px(0.0)));
+        row.wheel();
+        row.follow(3, 100.0);
+        row.press(10.0);
+        row.reset();
+        assert_eq!(row.scroll.offset().x, px(0.0));
+        assert!(!row.moving(true) && !row.dragging());
+        row.follow(3, 100.0);
+        assert!(row.glide.is_some(), "the same place is new to these items");
     }
 
     #[test]

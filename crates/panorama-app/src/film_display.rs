@@ -21,6 +21,10 @@ pub enum Primary {
     Unavailable,
     /// Start playback using the selected source.
     Play,
+    /// Every episode out so far is watched; the control only says so.
+    CaughtUp,
+    /// None of a show's episodes is out yet.
+    ComingSoon,
 }
 impl Primary {
     /// Resolve every adapted TSX primary-label row.
@@ -42,6 +46,8 @@ impl Primary {
             Self::Loading => "Loading sources",
             Self::Unavailable => "Retry sources",
             Self::Play => "Play",
+            Self::CaughtUp => "Caught up",
+            Self::ComingSoon => "Coming soon",
         }
     }
     /// Whether activating this state can perform an action.
@@ -76,8 +82,9 @@ pub fn sources_trouble(groups: &[StreamGroup], failed: bool) -> Option<(Problem,
 }
 
 /// The sentence for a source problem, naming the addon where it's known, so a friend
-/// elsewhere can read out what their screen says.
-pub fn trouble_text(problem: Problem, addon: Option<&str>) -> String {
+/// elsewhere can read out what their screen says. `episode` when it is about one of a show's.
+pub fn trouble_text(problem: Problem, addon: Option<&str>, episode: bool) -> String {
+    let this = if episode { "this episode" } else { "this film" };
     match (problem, addon) {
         (Problem::Unreachable, Some(name)) => {
             format!("Couldn't connect to {name}. This network may be blocking it.")
@@ -89,12 +96,13 @@ pub fn trouble_text(problem: Problem, addon: Option<&str>) -> String {
         (Problem::Slow, None) => "Your addons took too long to answer.".to_owned(),
         (Problem::AddonError, Some(name)) => format!("{name} answered with an error."),
         (Problem::AddonError, None) => "Your addons answered with an error.".to_owned(),
-        (Problem::NoSources, Some(name)) => format!("{name} has no sources for this film."),
-        (Problem::NoSources, None) => "None of your addons has a source for this film.".to_owned(),
-        (Problem::WontPlay, _) => "Your copy of this film won't play.".to_owned(),
+        (Problem::NoSources, Some(name)) => format!("{name} has no sources for {this}."),
+        (Problem::NoSources, None) => format!("None of your addons has a source for {this}."),
+        (Problem::WontPlay, _) => format!("Your copy of {this} won't play."),
         (Problem::SignedOut, _) => "Sign in to watch.".to_owned(),
+        (Problem::NoAddons, _) if episode => "None of your addons stream shows.".to_owned(),
         (Problem::NoAddons, _) => "None of your addons stream films.".to_owned(),
-        (Problem::FilmNotFound, _) => "Couldn't find this film in your addons.".to_owned(),
+        (Problem::FilmNotFound, _) => format!("Couldn't find {this} in your addons."),
         (Problem::NoDirect, _) => "Couldn't connect straight to the host's computer.".to_owned(),
     }
 }
@@ -139,7 +147,7 @@ pub fn addon_message(group: &StreamGroup) -> Option<(bool, String)> {
 /// [`sources_trouble`] as the film page says it, or the addon's own words: an error it reports
 /// comes before everything, since the user can act on it, and another message before "no
 /// sources".
-pub fn sources_problem(groups: &[StreamGroup], failed: bool) -> Option<String> {
+pub fn sources_problem(groups: &[StreamGroup], failed: bool, episode: bool) -> Option<String> {
     let said = |error: bool| {
         groups.iter().find_map(|group| {
             let (marked, text) = addon_message(group)?;
@@ -155,7 +163,13 @@ pub fn sources_problem(groups: &[StreamGroup], failed: bool) -> Option<String> {
     {
         return Some(text);
     }
-    Some(trouble_text(problem, addon.as_deref()))
+    Some(trouble_text(problem, addon.as_deref(), episode))
+}
+
+/// What to say when the user's own filters leave none of the sources found.
+pub fn all_hidden(episode: bool) -> String {
+    let this = if episode { "episode" } else { "film" };
+    format!("Your source settings hide every source for this {this}.")
 }
 
 /// Optional video and audio badges extracted from a playable source.
@@ -311,22 +325,26 @@ mod tests {
         let blocked = group("AIOStreams", StreamState::Failed(FailureKind::Offline));
         let slow = group("AIOStreams", StreamState::Failed(FailureKind::Timeout));
         assert_eq!(
-            sources_problem(&[empty.clone(), blocked], false).as_deref(),
+            sources_problem(&[empty.clone(), blocked], false, false).as_deref(),
             Some("Couldn't connect to AIOStreams. This network may be blocking it.")
         );
         assert_eq!(
-            sources_problem(&[slow], false).as_deref(),
+            sources_problem(&[slow], false, false).as_deref(),
             Some("AIOStreams took too long to answer.")
         );
         assert_eq!(
-            sources_problem(std::slice::from_ref(&empty), false).as_deref(),
+            sources_problem(std::slice::from_ref(&empty), false, false).as_deref(),
             Some("Cinemeta Streams has no sources for this film.")
         );
         assert_eq!(
-            sources_problem(&[], true).as_deref(),
+            sources_problem(std::slice::from_ref(&empty), false, true).as_deref(),
+            Some("Cinemeta Streams has no sources for this episode.")
+        );
+        assert_eq!(
+            sources_problem(&[], true, false).as_deref(),
             Some("Couldn't reach your addons. Check the internet connection.")
         );
-        assert_eq!(sources_problem(&[], false), None);
+        assert_eq!(sources_problem(&[], false, false), None);
     }
     fn reporting(name: &str, rows: serde_json::Value) -> StreamGroup {
         let rows = rows.as_array().expect("rows").iter().map(|row| {
@@ -364,7 +382,11 @@ mod tests {
             ..reporting("", serde_json::json!([]))
         };
         let says = |rows: serde_json::Value| {
-            sources_problem(&[blocked.clone(), reporting("AIOStreams", rows)], false)
+            sources_problem(
+                &[blocked.clone(), reporting("AIOStreams", rows)],
+                false,
+                false,
+            )
         };
         // The error the addon marks comes before its statistics and before another's failure.
         assert_eq!(
@@ -382,7 +404,7 @@ mod tests {
         );
         let alone = reporting("AIOStreams", serde_json::json!([stats]));
         assert_eq!(
-            sources_problem(std::slice::from_ref(&alone), false).as_deref(),
+            sources_problem(std::slice::from_ref(&alone), false, false).as_deref(),
             Some("AIOStreams: Statistics: 0 of 12 kept.")
         );
         // With something to play, the row is only a link.

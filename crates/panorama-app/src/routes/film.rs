@@ -36,9 +36,15 @@ pub struct Film {
     art: Option<Option<Arc<panorama_core::tmdb::Artwork>>>,
     loading: bool,
     details_error: bool,
+    /// The last details lookup failed, whatever the card already gave the page.
+    details_failed: bool,
     groups: Arc<Vec<StreamGroup>>,
     selected: Option<crate::playback::selection::SourceRef>,
     resume: Option<panorama_core::stremio::ResumePoint>,
+    /// The episode the account stands at, wherever in it.
+    pointer: Option<panorama_core::stremio::EpisodePointer>,
+    /// Where this computer last left each episode.
+    resumes: crate::playback::habits::EpisodeResumes,
     meta_base: Option<url::Url>,
     sources_loading: bool,
     sources_error: bool,
@@ -68,6 +74,8 @@ pub struct Film {
     kind: Kind,
     /// What Play plays: the film, or an episode once a show's are known.
     target: Option<String>,
+    /// Why a show has nothing to play, when that is no fault: caught up, or not out yet.
+    rest: Option<crate::film_display::Primary>,
     /// A show's episodes in watch order. `metadata` keeps none, since it is cloned to render.
     episodes: Arc<Vec<Episode>>,
     tabs: Vec<episodes::Tab>,
@@ -82,7 +90,13 @@ pub struct Film {
     season_slide: crate::tab_strip::Slide,
     episode_focus: Vec<FocusHandle>,
     episode_rail: crate::carousel::Carousel,
+    /// The target the episodes last scrolled to; they go to each only once.
+    arrived: Option<String>,
     watched: HashSet<String>,
+    /// One per episode shown, for its watched toggle.
+    watched_focus: Vec<FocusHandle>,
+    season_watched: FocusHandle,
+    mark_task: Option<Task<()>>,
     watched_task: Option<Task<()>>,
     /// The Cast & Crew carousel.
     people_rail: crate::carousel::Carousel,
@@ -198,6 +212,7 @@ impl Film {
         let mut film = Self {
             kind,
             target,
+            rest: None,
             episodes: Arc::default(),
             tabs: vec![],
             tab: None,
@@ -205,6 +220,10 @@ impl Film {
             season_slide: Default::default(),
             episode_focus: vec![],
             episode_rail: Default::default(),
+            arrived: None,
+            watched_focus: vec![],
+            season_watched: cx.focus_handle(),
+            mark_task: None,
             watched: HashSet::new(),
             watched_task: None,
             shell,
@@ -217,9 +236,12 @@ impl Film {
             art,
             loading: true,
             details_error: false,
+            details_failed: false,
             groups: Arc::default(),
             selected: None,
             resume: None,
+            pointer: None,
+            resumes: Default::default(),
             meta_base: None,
             sources_loading: true,
             host_on_open,

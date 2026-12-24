@@ -2,26 +2,56 @@ use stremio_core::types::library::LibraryItem;
 
 use crate::addons::Kind;
 
-use super::{CoreSession, FilmMeta, ResumePoint, progress::resume_point};
+use super::{
+    CoreSession, FilmMeta, ResumePoint, Standing,
+    progress::{pointer, resume_point},
+};
 
-const CAP: usize = 20;
+const PLAYING: usize = 20;
+/// Shows between episodes, with room for those the row drops for being caught up.
+const BETWEEN: usize = 40;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContinueItem {
     pub film: FilmMeta,
-    /// Where to resume; already past the resume rule.
+    /// Where to resume; past the resume rule while `standing` is [`Standing::InProgress`], else
+    /// at the start of an episode.
     pub resume: ResumePoint,
+    /// For a show between episodes, whether `resume` names the next one or the one just ended.
+    pub standing: Standing,
 }
 
 impl ContinueItem {
     pub fn progress(&self) -> f32 {
-        (self.resume.offset_secs / self.resume.duration_secs) as f32
+        self.resume.progress()
     }
 }
 
+/// What `item` offers to continue. A film needs a position worth resuming; a show also stays
+/// while it points at an episode still to come.
+fn standing(item: &LibraryItem) -> Option<(ResumePoint, Standing)> {
+    if let Some(resume) = resume_point(&item.state) {
+        return Some((resume, Standing::InProgress));
+    }
+    let pointer = pointer(&item.state)?;
+    let between = matches!(pointer.standing, Standing::Next | Standing::Ended)
+        && Kind::parse(&item.r#type) != Some(Kind::Movie)
+        // A title that plays by its own id has no next episode.
+        && pointer.video_id != item.id;
+    between.then(|| {
+        let resume = ResumePoint {
+            offset_secs: 0.0,
+            duration_secs: item.state.duration as f64 / 1000.0,
+            video_id: Some(pointer.video_id),
+        };
+        (resume, pointer.standing)
+    })
+}
+
 impl CoreSession {
-    /// Films worth resuming, last watched first, at most 20. Empty while signed
-    /// out. Reads the rehydrated library, so it works offline.
+    /// Films worth resuming and shows with an episode to go on with, last watched first: at most
+    /// 20 part way and 40 between episodes, which the row narrows once it knows what has aired.
+    /// Empty while signed out. Reads the rehydrated library, so it works offline.
     pub fn continue_watching(&self) -> Vec<ContinueItem> {
         let Some(running) = self.running().filter(|_| self.is_signed_in()) else {
             return Vec::new();
@@ -37,14 +67,22 @@ pub(super) fn select<'a>(items: impl IntoIterator<Item = &'a LibraryItem>) -> Ve
     let mut found: Vec<_> = items
         .into_iter()
         .filter(|item| Kind::parse(&item.r#type).is_some() && (!item.removed || item.temp))
-        .filter_map(|item| Some((item, resume_point(&item.state)?)))
+        .filter_map(|item| Some((item, standing(item)?)))
         .collect();
     let seen = |item: &LibraryItem| item.state.last_watched.unwrap_or(item.mtime);
     found.sort_by(|(a, _), (b, _)| seen(b).cmp(&seen(a)).then_with(|| a.id.cmp(&b.id)));
+    let (mut playing, mut between) = (0, 0);
     found
         .into_iter()
-        .take(CAP)
-        .filter_map(|(item, resume)| {
+        .filter(|(_, (_, standing))| {
+            let (count, limit) = match standing {
+                Standing::InProgress => (&mut playing, PLAYING),
+                _ => (&mut between, BETWEEN),
+            };
+            *count += 1;
+            *count <= limit
+        })
+        .filter_map(|(item, (resume, standing))| {
             Some(ContinueItem {
                 film: FilmMeta {
                     id: item.id.clone(),
@@ -53,6 +91,7 @@ pub(super) fn select<'a>(items: impl IntoIterator<Item = &'a LibraryItem>) -> Ve
                     poster: item.poster.clone(),
                 },
                 resume,
+                standing,
             })
         })
         .collect()
@@ -177,6 +216,38 @@ mod tests {
     }
 
     #[test]
+    fn a_show_between_episodes_stays_with_the_one_it_points_at() {
+        let show = |kind: &str, video: &str, offset_ms: u64, duration_ms: u64| -> LibraryItem {
+            serde_json::from_value(json!({
+                "_id": "s", "name": "Show", "type": kind, "removed": false, "temp": false,
+                "_mtime": T1, "state": {
+                    "video_id": video, "timeWatched": 0, "timeOffset": offset_ms,
+                    "overallTimeWatched": 0, "timesWatched": 0, "flaggedWatched": 0,
+                    "duration": duration_ms,
+                },
+            }))
+            .unwrap()
+        };
+        let read = |item: LibraryItem| {
+            let found = select([&item]).pop()?;
+            assert!(found.progress().is_finite());
+            Some((found.standing, found.resume.offset_secs))
+        };
+        // The core moved on to the next episode, one millisecond in.
+        let next = Some((Standing::Next, 0.0));
+        assert_eq!(read(show("series", "s:2:1", 1, 2_400_000)), next);
+        assert_eq!(read(show("anime", "s:2:1", 1, 0)), next);
+        assert_eq!(read(show("series", "s:2:1", 29_000, 2_400_000)), next);
+        let ended = Some((Standing::Ended, 0.0));
+        assert_eq!(read(show("series", "s:1:1", 250_000, 300_000)), ended);
+        // Finished with nothing after it, or taken off the row.
+        assert_eq!(read(show("series", "s:1:1", 0, 2_400_000)), None);
+        // Neither a film nor a title that plays whole has a next episode.
+        assert_eq!(read(show("movie", "s", 1, 2_400_000)), None);
+        assert_eq!(read(show("other", "s", 1, 2_400_000)), None);
+    }
+
+    #[test]
     fn orders_by_last_watched_with_mtime_fallback_then_id() {
         let cases = [
             Case {
@@ -231,6 +302,27 @@ mod tests {
     }
 
     #[test]
+    fn shows_between_episodes_leave_room_for_what_is_part_way() {
+        let item = |id: String, kind: &str, offset_ms: u64, day: usize| -> LibraryItem {
+            let at = format!("2024-{:02}-{:02}T00:00:00Z", 1 + day / 28, 1 + day % 28);
+            serde_json::from_value(json!({
+                "_id": id, "name": "n", "type": kind, "removed": false, "temp": false,
+                "_mtime": at, "state": {
+                    "video_id": "v", "timeWatched": 0, "timeOffset": offset_ms,
+                    "overallTimeWatched": 0, "timesWatched": 0, "flaggedWatched": 0,
+                    "duration": 7_200_000,
+                },
+            }))
+            .unwrap()
+        };
+        let mut library = vec![item("film".into(), "movie", 600_000, 0)];
+        library.extend((1..=45).map(|day| item(format!("show{day}"), "series", 1, day)));
+        let found = select(&library);
+        assert_eq!(found.len(), BETWEEN + 1);
+        assert_eq!(found.last().unwrap().film.id, "film");
+    }
+
+    #[test]
     fn maps_film_and_resume() {
         let items: Vec<LibraryItem> = vec![
             serde_json::from_value(json!({
@@ -258,6 +350,7 @@ mod tests {
                     duration_secs: 7200.0,
                     video_id: Some("m".into()),
                 },
+                standing: Standing::InProgress,
             }]
         );
         assert_eq!(picked[0].progress(), 0.25);

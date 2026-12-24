@@ -13,7 +13,10 @@ use crate::{
 use futures::{FutureExt, StreamExt};
 use gpui::{AsyncApp, Context, Task, WeakEntity};
 use panorama_core::{
-    addons::{AddonKey, FilmDetails, Kind, StreamGroup, StreamSource, StreamState, StreamsEvent},
+    addons::{
+        AddonKey, FilmDetails, Kind, ResourceEvent, StreamGroup, StreamSource, StreamState,
+        StreamsEvent,
+    },
     debrid::{ApiKey, FileHint, TorBox},
     net::Priority,
     party::{PartyRelease, ReleaseMetadata},
@@ -33,7 +36,13 @@ const TORBOX_WAIT: Duration = Duration::from_secs(25);
 /// How long a resume holds out for the source it last played from once something else is
 /// playable. Debrid labels drift between lookups, and the last source's addon may be the slow
 /// one, so waiting for every addon could leave Continue Watching spinning for 25 seconds.
-const LAST_SOURCE_WAIT: Duration = Duration::from_secs(3);
+pub(super) const LAST_SOURCE_WAIT: Duration = Duration::from_secs(3);
+/// How long the next episode holds out for the release the last one played. A little longer: a
+/// change of release can change the picture and the audio mid-show.
+pub(super) const BINGE_WAIT: Duration = Duration::from_secs(4);
+/// How long a show opened without its episode list waits for one. The list says which file of a
+/// season pack to play and what comes next.
+const EPISODES_WAIT: Duration = Duration::from_secs(3);
 
 /// Which source a launch starts with.
 #[derive(Clone, Debug, Default)]
@@ -93,10 +102,18 @@ impl Pick {
         found.or_else(|| automatic(groups, taste))
     }
 
-    /// The source to start with once [`LAST_SOURCE_WAIT`] ran out while addons were still
-    /// answering: the same choice as when every addon has answered. A party copy and a binge
-    /// keep waiting: another copy may be another cut, and the next episode belongs to the
-    /// release the last one played.
+    /// How long to hold out for the wanted source once something else is playable; `None` waits
+    /// for every addon. A party copy does: another copy may be another cut.
+    pub fn holds_out(&self) -> Option<Duration> {
+        match self {
+            Self::Ranked => Some(LAST_SOURCE_WAIT),
+            Self::Binge(_) => Some(BINGE_WAIT),
+            Self::Party { .. } => None,
+        }
+    }
+
+    /// The source to start with once [`Pick::holds_out`] ran out while addons were still
+    /// answering: the same choice as when every addon has answered.
     pub fn after_wait(
         &self,
         groups: &[StreamGroup],
@@ -104,8 +121,8 @@ impl Pick {
         taste: &Taste,
     ) -> Option<SourceRef> {
         match self {
-            Self::Party { .. } | Self::Binge(_) => None,
-            Self::Ranked => self.last(groups, last, taste),
+            Self::Party { .. } => None,
+            Self::Ranked | Self::Binge(_) => self.last(groups, last, taste),
         }
     }
 }
@@ -370,12 +387,21 @@ impl AppState {
         }
         // What a party watches opens by the party's rules, whichever way it was asked for.
         let pick = self.guest_pick(&film.id, &video_id).unwrap_or(pick);
+        let carried = self.carried_release(&film.id, &video_id);
         let id = film.id.clone();
         let kind = film.kind;
         let kept = film.clone();
         let addons = self.installed.clone();
         // The source this video last played from, tried before the ranking's pick.
         let last = services.last_source(&video_id);
+        // An episode never played goes on with the release the show was last watched in.
+        let pick = match pick {
+            Pick::Ranked if last.is_none() && video_id != film.id => services
+                .series_habits(&film.id)
+                .binge_group
+                .map_or(Pick::Ranked, Pick::Binge),
+            pick => pick,
+        };
         let subtitles = subtitle_lookup(&services, addons.clone(), film.kind, video_id.clone());
         // Which metadata addon the progress belongs to; ready long before the streams.
         let meta_base = Job(services.runtime.clone().spawn({
@@ -399,234 +425,293 @@ impl AppState {
             }
         };
         self.embed_sources(film.kind, &film.episodes, cx);
+        // Continue Watching can open a show before its details came, or after they failed.
+        let listing = (film.episodes.is_empty()
+            && matches!(kind, Kind::Series | Kind::Anime)
+            && video_id != film.id)
+            .then(|| services.details(kind, id.clone()));
+        // Another episode's sources are not this one's.
+        self.streams = None;
         let start = resume.as_ref().map_or(StartMode::Restart, |point| {
             StartMode::Resume(point.offset_secs)
         });
-        let task = cx.spawn({
-            let id = id.clone();
-            let video_id = video_id.clone();
-            let services = services.clone();
-            async move |state, cx| {
-                let mut meta_base = meta_base;
-                let meta_base = (&mut meta_base.0).await.ok().flatten();
-                if let Some(host) = &host
-                    && let Some(group) = host_source(&state, cx, host, &services).await
-                {
-                    let groups = Arc::new(vec![group]);
-                    let _ = state.update(cx, |state, cx| {
-                        state.streams = Some((id.clone(), groups.clone()));
-                        state.playback = Some(PlaybackSelection {
-                            film,
-                            video_id: video_id.clone(),
-                            groups,
-                            source: SourceRef::default(),
-                            start,
-                            meta_base,
-                            subtitles: vec![],
-                            late_subtitles: Some(subtitles),
-                        });
-                        cx.notify();
-                    });
-                    return;
-                }
-                let receiver = match receiver.take() {
-                    Some(receiver) => Some(receiver),
-                    None => state
-                        .update(cx, |state, cx| state.follow_sources(kind, &video_id, cx))
-                        .ok()
-                        .flatten(),
-                };
-                let Some(mut receiver) = receiver else {
-                    return;
-                };
-                let seconds = crate::film_display::seconds(
-                    film.runtime.as_deref(),
-                    &film.episodes,
-                    &video_id,
-                );
-                let mut film = Some(film);
-                let mut latest: Arc<Vec<StreamGroup>> = Arc::default();
-                let mut gave_up = false;
-                let mut wait_until: Option<Instant> = None;
-                // Starts the best there is, or leaves a guest to choose. With nothing to play,
-                // `film` stays for a late answer to start.
-                let settle = |state: &mut AppState,
-                              latest: &mut Arc<Vec<StreamGroup>>,
-                              film: &mut Option<FilmDetails>,
-                              gave_up: bool,
-                              cx: &mut Context<AppState>| {
-                    let answered = latest.len();
-                    let mut fallback = pick.settle(latest, last.as_ref(), &state.taste(seconds));
-                    // None of their own addons has the host's file: the host may lend its link.
-                    if fallback.is_none()
-                        && let Some(host) = &host
-                        && let Some(lent) = state
-                            .party
-                            .as_ref()
-                            .and_then(|party| party.host_source.lent.clone())
-                        && let Some(group) = link_group(host, "Host's link (lent)", &lent.url)
-                    {
-                        Arc::make_mut(latest).push(group);
-                        fallback = Some(SourceRef {
-                            group: latest.len() - 1,
-                            stream: 0,
-                        });
-                    }
-                    if latest.len() != answered {
-                        state.streams = Some((id.clone(), latest.clone()));
-                    }
-                    if film.is_none() {
-                        return;
-                    }
-                    cx.notify();
-                    let playable = !ranked(latest).is_empty();
-                    if fallback.is_none() && !playable {
-                        if let Some(launch) = state.launch.as_mut().filter(|l| l.id == id) {
-                            launch.failed = true;
-                            launch.problem = crate::film_display::sources_trouble(latest, gave_up);
-                        }
-                        return;
-                    }
-                    let Some(film) = film.take() else {
-                        return;
-                    };
-                    // A late addon answered, or the host lent a link, after nothing had.
-                    if let Some(launch) = state.launch.as_mut().filter(|l| l.id == id) {
-                        launch.failed = false;
-                        launch.problem = None;
-                    }
-                    let selection = PlaybackSelection {
-                        film,
-                        video_id: video_id.clone(),
-                        groups: latest.clone(),
-                        source: fallback.unwrap_or_default(),
-                        start,
-                        meta_base: meta_base.clone(),
-                        subtitles: vec![],
-                        late_subtitles: Some(subtitles.clone()),
-                    };
-                    if fallback.is_some() {
-                        state.playback = Some(selection);
-                    } else if let Some(launch) = state.launch.as_mut().filter(|l| l.id == id) {
-                        launch.choice = Some(Box::new(selection));
-                    }
-                };
-                loop {
-                    let event = match wait_until.filter(|_| film.is_some()) {
-                        Some(until) => {
-                            let next = Box::pin(receiver.next());
-                            let timer = Box::pin(
-                                cx.background_executor()
-                                    .timer(until.saturating_duration_since(Instant::now())),
-                            );
-                            match futures::future::select(next, timer).await {
-                                futures::future::Either::Left((event, _)) => event,
-                                futures::future::Either::Right(_) => {
-                                    wait_until = None;
-                                    let picked = state.update(cx, |state, cx| {
-                                        let taste = state.taste(seconds);
-                                        let Some(source) =
-                                            pick.after_wait(&latest, last.as_ref(), &taste)
-                                        else {
-                                            return;
-                                        };
-                                        let Some(film) = film.take() else {
-                                            return;
-                                        };
-                                        state.playback = Some(PlaybackSelection {
-                                            film,
-                                            video_id: video_id.clone(),
-                                            groups: latest.clone(),
-                                            source,
-                                            start,
-                                            meta_base: meta_base.clone(),
-                                            subtitles: vec![],
-                                            late_subtitles: Some(subtitles.clone()),
-                                        });
-                                        cx.notify();
-                                    });
-                                    if picked.is_err() {
-                                        return;
-                                    }
-                                    continue;
+        let task =
+            cx.spawn({
+                let id = id.clone();
+                let video_id = video_id.clone();
+                let services = services.clone();
+                async move |state, cx| {
+                    let mut meta_base = meta_base;
+                    let meta_base = (&mut meta_base.0).await.ok().flatten();
+                    let mut film = film;
+                    if let Some((job, mut details)) = listing {
+                        let mut listed = Box::pin(async move {
+                            let _job = job;
+                            while let Some(event) = details.next().await {
+                                if let ResourceEvent::CacheHit(details)
+                                | ResourceEvent::Fresh(details) = event
+                                    && !details.episodes.is_empty()
+                                {
+                                    return Some(details);
                                 }
                             }
+                            None
+                        });
+                        let timer = Box::pin(cx.background_executor().timer(EPISODES_WAIT));
+                        match futures::future::select(&mut listed, timer).await {
+                            futures::future::Either::Left((Some(details), _)) => {
+                                film = details;
+                                let _ = state.update(cx, |state, cx| {
+                                    state.list_episodes(&film, &video_id, cx);
+                                });
+                            }
+                            futures::future::Either::Left((None, _)) => {}
+                            // Playing matters more; what comes next is filled in when it arrives.
+                            futures::future::Either::Right(_) => {
+                                let (state, video_id) = (state.clone(), video_id.clone());
+                                cx.spawn(async move |cx| {
+                                    if let Some(details) = listed.await {
+                                        let _ = state.update(cx, |state, cx| {
+                                            state.list_episodes(&details, &video_id, cx);
+                                        });
+                                    }
+                                })
+                                .detach();
+                            }
                         }
-                        None => receiver.next().await,
-                    };
-                    let Some(event) = event else {
-                        break;
-                    };
-                    let (groups, slow) = match event {
-                        StreamsEvent::Groups(groups) => (groups, false),
-                        StreamsEvent::Slow(groups) => (groups, true),
-                        StreamsEvent::Failed(_) => {
-                            gave_up = true;
-                            continue;
-                        }
-                        StreamsEvent::NoSources => continue,
-                    };
-                    let picked = state.update(cx, |state, cx| {
-                        state.streams = Some((id.clone(), groups.clone()));
-                        // Holding out for the release in progress, or for the source this video
-                        // last played from; without either, the best so far starts at once.
-                        let source = pick.early(&groups, last.as_ref(), &state.taste(seconds));
-                        latest = groups.clone();
-                        let taste = state.taste(seconds);
-                        if let Some(launch) = state.launch.as_mut().filter(|l| l.id == id)
-                            && let Some(found) = launch.hear(&pick, &groups, last.as_ref(), &taste)
-                        {
-                            state.playback = Some(found);
-                        }
-                        // Something else is playable: give the held-out source a little longer.
-                        if source.is_none()
-                            && wait_until.is_none()
-                            && matches!(pick, Pick::Ranked)
-                            && !ranked(&groups).is_empty()
-                        {
-                            wait_until = Some(Instant::now() + LAST_SOURCE_WAIT);
-                        }
-                        if let Some(source) = source
-                            && let Some(film) = film.take()
-                        {
+                    }
+                    if let Some(host) = &host
+                        && let Some(group) = host_source(&state, cx, host, &services).await
+                    {
+                        let groups = Arc::new(vec![group]);
+                        let _ = state.update(cx, |state, cx| {
+                            state.streams = Some((id.clone(), groups.clone()));
                             state.playback = Some(PlaybackSelection {
                                 film,
                                 video_id: video_id.clone(),
                                 groups,
-                                source,
+                                source: SourceRef::default(),
                                 start,
-                                meta_base: meta_base.clone(),
+                                meta_base,
                                 subtitles: vec![],
-                                late_subtitles: Some(subtitles.clone()),
+                                late_subtitles: Some(subtitles),
                             });
-                        }
-                        cx.notify();
-                        let waiting = film.is_some();
-                        // The addons left to answer are late. Whatever can play has waited
-                        // enough; with nothing, say so and start a late answer if one comes.
-                        let lent = (state.party.as_ref())
-                            .is_some_and(|party| party.host_source.lent.is_some());
-                        let settles = !ranked(&latest).is_empty() || host.is_some() && lent;
-                        if let Some(launch) = state.launch.as_mut().filter(|l| l.id == id) {
-                            launch.failed = waiting && slow && !settles;
-                            launch.problem = (launch.failed)
-                                .then(|| crate::film_display::sources_trouble(&latest, gave_up))
-                                .flatten();
-                        }
-                        // The late ones are still heard: their sources join the player's.
-                        if waiting && slow && settles {
-                            settle(state, &mut latest, &mut film, gave_up, cx);
-                        }
-                    });
-                    if picked.is_err() {
+                            cx.notify();
+                        });
                         return;
                     }
+                    let receiver = match receiver.take() {
+                        Some(receiver) => Some(receiver),
+                        None => state
+                            .update(cx, |state, cx| state.follow_sources(kind, &video_id, cx))
+                            .ok()
+                            .flatten(),
+                    };
+                    let Some(mut receiver) = receiver else {
+                        return;
+                    };
+                    let seconds = crate::film_display::seconds(
+                        film.runtime.as_deref(),
+                        &film.episodes,
+                        &video_id,
+                    );
+                    let mut film = Some(film);
+                    let mut latest: Arc<Vec<StreamGroup>> = Arc::default();
+                    let mut gave_up = false;
+                    let mut wait_until: Option<Instant> = None;
+                    // Starts the best there is, or leaves a guest to choose. With nothing to play,
+                    // `film` stays for a late answer to start.
+                    let settle = |state: &mut AppState,
+                                  latest: &mut Arc<Vec<StreamGroup>>,
+                                  film: &mut Option<FilmDetails>,
+                                  gave_up: bool,
+                                  cx: &mut Context<AppState>| {
+                        let answered = latest.len();
+                        let mut fallback =
+                            pick.settle(latest, last.as_ref(), &state.taste(seconds));
+                        // None of their own addons has the host's file: the host may lend its link.
+                        if fallback.is_none()
+                            && let Some(host) = &host
+                            && let Some(lent) = state
+                                .party
+                                .as_ref()
+                                .and_then(|party| party.host_source.lent.clone())
+                            && let Some(group) = link_group(host, "Host's link (lent)", &lent.url)
+                        {
+                            Arc::make_mut(latest).push(group);
+                            fallback = Some(SourceRef {
+                                group: latest.len() - 1,
+                                stream: 0,
+                            });
+                        }
+                        if latest.len() != answered {
+                            state.streams = Some((id.clone(), latest.clone()));
+                        }
+                        if film.is_none() {
+                            return;
+                        }
+                        // Nor is there a way to the host's file: go on with the release this person
+                        // agreed to for the episode before.
+                        if fallback.is_none()
+                            && let (Some(host), Some(group)) = (&host, &carried)
+                            && let Some(source) =
+                                carried_source(host, latest, group, &state.taste(seconds))
+                            && let Some(mine) = crate::party::copies::describe(latest, source)
+                        {
+                            state.party_accept(mine, cx);
+                            fallback = Some(source);
+                        }
+                        cx.notify();
+                        let playable = !ranked(latest).is_empty();
+                        if fallback.is_none() && !playable {
+                            if let Some(launch) = state.launch.as_mut().filter(|l| l.id == id) {
+                                launch.failed = true;
+                                launch.problem =
+                                    crate::film_display::sources_trouble(latest, gave_up);
+                            }
+                            return;
+                        }
+                        let Some(film) = film.take() else {
+                            return;
+                        };
+                        // A late addon answered, or the host lent a link, after nothing had.
+                        if let Some(launch) = state.launch.as_mut().filter(|l| l.id == id) {
+                            launch.failed = false;
+                            launch.problem = None;
+                        }
+                        let selection = PlaybackSelection {
+                            film,
+                            video_id: video_id.clone(),
+                            groups: latest.clone(),
+                            source: fallback.unwrap_or_default(),
+                            start,
+                            meta_base: meta_base.clone(),
+                            subtitles: vec![],
+                            late_subtitles: Some(subtitles.clone()),
+                        };
+                        if fallback.is_some() {
+                            state.playback = Some(selection);
+                        } else if let Some(launch) = state.launch.as_mut().filter(|l| l.id == id) {
+                            launch.choice = Some(Box::new(selection));
+                        }
+                    };
+                    loop {
+                        let event = match wait_until.filter(|_| film.is_some()) {
+                            Some(until) => {
+                                let next = Box::pin(receiver.next());
+                                let timer = Box::pin(
+                                    cx.background_executor()
+                                        .timer(until.saturating_duration_since(Instant::now())),
+                                );
+                                match futures::future::select(next, timer).await {
+                                    futures::future::Either::Left((event, _)) => event,
+                                    futures::future::Either::Right(_) => {
+                                        wait_until = None;
+                                        let picked = state.update(cx, |state, cx| {
+                                            let taste = state.taste(seconds);
+                                            let Some(source) =
+                                                pick.after_wait(&latest, last.as_ref(), &taste)
+                                            else {
+                                                return;
+                                            };
+                                            let Some(film) = film.take() else {
+                                                return;
+                                            };
+                                            state.playback = Some(PlaybackSelection {
+                                                film,
+                                                video_id: video_id.clone(),
+                                                groups: latest.clone(),
+                                                source,
+                                                start,
+                                                meta_base: meta_base.clone(),
+                                                subtitles: vec![],
+                                                late_subtitles: Some(subtitles.clone()),
+                                            });
+                                            cx.notify();
+                                        });
+                                        if picked.is_err() {
+                                            return;
+                                        }
+                                        continue;
+                                    }
+                                }
+                            }
+                            None => receiver.next().await,
+                        };
+                        let Some(event) = event else {
+                            break;
+                        };
+                        let (groups, slow) = match event {
+                            StreamsEvent::Groups(groups) => (groups, false),
+                            StreamsEvent::Slow(groups) => (groups, true),
+                            StreamsEvent::Failed(_) => {
+                                gave_up = true;
+                                continue;
+                            }
+                            StreamsEvent::NoSources => continue,
+                        };
+                        let picked = state.update(cx, |state, cx| {
+                            state.streams = Some((id.clone(), groups.clone()));
+                            // Holding out for the release in progress, or for the source this video
+                            // last played from; without either, the best so far starts at once.
+                            let source = pick.early(&groups, last.as_ref(), &state.taste(seconds));
+                            latest = groups.clone();
+                            let taste = state.taste(seconds);
+                            if let Some(launch) = state.launch.as_mut().filter(|l| l.id == id)
+                                && let Some(found) =
+                                    launch.hear(&pick, &groups, last.as_ref(), &taste)
+                            {
+                                state.playback = Some(found);
+                            }
+                            // Something else is playable: give the held-out source a little longer.
+                            if source.is_none()
+                                && wait_until.is_none()
+                                && let Some(patience) = pick.holds_out()
+                                && !ranked(&groups).is_empty()
+                            {
+                                wait_until = Some(Instant::now() + patience);
+                            }
+                            if let Some(source) = source
+                                && let Some(film) = film.take()
+                            {
+                                state.playback = Some(PlaybackSelection {
+                                    film,
+                                    video_id: video_id.clone(),
+                                    groups,
+                                    source,
+                                    start,
+                                    meta_base: meta_base.clone(),
+                                    subtitles: vec![],
+                                    late_subtitles: Some(subtitles.clone()),
+                                });
+                            }
+                            cx.notify();
+                            let waiting = film.is_some();
+                            // The addons left to answer are late. Whatever can play has waited
+                            // enough; with nothing, say so and start a late answer if one comes.
+                            let lent = (state.party.as_ref())
+                                .is_some_and(|party| party.host_source.lent.is_some());
+                            let settles = !ranked(&latest).is_empty() || host.is_some() && lent;
+                            if let Some(launch) = state.launch.as_mut().filter(|l| l.id == id) {
+                                launch.failed = waiting && slow && !settles;
+                                launch.problem = (launch.failed)
+                                    .then(|| crate::film_display::sources_trouble(&latest, gave_up))
+                                    .flatten();
+                            }
+                            // The late ones are still heard: their sources join the player's.
+                            if waiting && slow && settles {
+                                settle(state, &mut latest, &mut film, gave_up, cx);
+                            }
+                        });
+                        if picked.is_err() {
+                            return;
+                        }
+                    }
+                    let _ = state.update(cx, |state, cx| {
+                        settle(state, &mut latest, &mut film, gave_up, cx)
+                    });
                 }
-                let _ = state.update(cx, |state, cx| {
-                    settle(state, &mut latest, &mut film, gave_up, cx)
-                });
-            }
-        });
+            });
         self.playback = None;
         let replaced = self.launch.replace(Launch {
             id,
@@ -644,6 +729,39 @@ impl AppState {
         self.source_lookups.release();
         cx.notify();
     }
+
+    /// Gives a show that opened without its episode list the one `details` has.
+    fn list_episodes(&mut self, details: &FilmDetails, video_id: &str, cx: &mut Context<Self>) {
+        self.embed_sources(details.kind, &details.episodes, cx);
+        let opened = self
+            .launch
+            .as_mut()
+            .filter(|launch| launch.video_id == video_id)
+            .map(|launch| &mut launch.film);
+        let playing = self
+            .playback
+            .as_mut()
+            .filter(|playing| playing.video_id == video_id)
+            .map(|playing| &mut playing.film);
+        for film in opened.into_iter().chain(playing) {
+            if film.id == details.id && film.episodes.is_empty() {
+                film.episodes.clone_from(&details.episodes);
+            }
+        }
+        cx.notify();
+    }
+}
+
+/// The best stream of the release `group` that does not contradict the host's.
+fn carried_source(
+    host: &PartyRelease,
+    groups: &[StreamGroup],
+    group: &str,
+    taste: &Taste,
+) -> Option<SourceRef> {
+    let source = binge_source(groups, group, taste)?;
+    let mine = crate::party::copies::describe(groups, source)?;
+    (!mine.against(&host.into()).blocked()).then_some(source)
 }
 
 #[cfg(test)]
@@ -790,6 +908,27 @@ mod tests {
             .hear(&pick_with_accepted, &all, None, &taste)
             .expect("host exact file resolves pending choice");
         assert_eq!(found.selected(), Some(source(&exact)));
+    }
+
+    #[test]
+    fn the_next_episode_goes_on_with_the_release_a_guest_agreed_to() {
+        let mut host = host();
+        host.file_name = Some("Show.S01E02.2160p.mkv".into());
+        let offer = |file: &str, group: &str| {
+            let mut offer = offers("mine#1", file, 5, "https://a.invalid/1");
+            let StreamState::Ready(streams) = &mut offer.state else {
+                unreachable!()
+            };
+            streams[0].stream.behavior_hints.binge_group = Some(group.into());
+            offer
+        };
+        let taste = Taste::default();
+        let found = |offer: StreamGroup| carried_source(&host, &[offer], "mine|1080p", &taste);
+        let same = offer("Show.S01E02.1080p.mkv", "mine|1080p");
+        assert_eq!(found(same), Some(SourceRef::default()));
+        assert_eq!(found(offer("Show.S01E02.720p.mkv", "mine|720p")), None);
+        // An addon that answers with another episode's file is not taken at its word.
+        assert_eq!(found(offer("Show.S01E03.1080p.mkv", "mine|1080p")), None);
     }
 
     #[test]

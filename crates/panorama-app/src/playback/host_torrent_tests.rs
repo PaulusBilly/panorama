@@ -252,6 +252,7 @@ fn debug_output_and_error_text_carry_no_hash_or_magnet() {
         PlaybackError::SourceExpired,
         PlaybackError::NoPeers,
         PlaybackError::NoVideoFile,
+        PlaybackError::EpisodeNotFound,
         PlaybackError::TorrentCache,
         PlaybackError::Network,
         PlaybackError::Decode,

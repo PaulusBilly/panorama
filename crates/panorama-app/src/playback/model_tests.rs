@@ -237,6 +237,7 @@ fn every_event_and_error_debug_is_secret_free() {
         PlaybackError::Account,
         PlaybackError::NoPeers,
         PlaybackError::NoVideoFile,
+        PlaybackError::EpisodeNotFound,
         PlaybackError::Network,
         PlaybackError::Decode,
         PlaybackError::Unknown,

@@ -87,14 +87,22 @@ pub fn unsupported_kind(stream: &StreamSource) -> &'static str {
 }
 
 /// The season and number of the episode playing, so a season pack opens on its file. An
-/// episode the addon left unnumbered gives none rather than a guess.
+/// episode the addon left unnumbered gives none rather than a guess. A show whose episode list
+/// never arrived still says it in an IMDb episode id, `tt0903747:2:5`.
 pub(super) fn episode(selection: &super::selection::PlaybackSelection) -> Option<(u32, u32)> {
-    selection
-        .film
-        .episodes
-        .iter()
-        .find(|episode| episode.numbered && episode.id == selection.video_id)
-        .map(|episode| (episode.season, episode.number))
+    let episodes = &selection.film.episodes;
+    match episodes.iter().find(|ep| ep.id == selection.video_id) {
+        Some(episode) => episode.numbered.then_some((episode.season, episode.number)),
+        None => numbered_id(&selection.video_id),
+    }
+}
+
+/// The season and number in an IMDb episode id.
+pub(crate) fn numbered_id(video_id: &str) -> Option<(u32, u32)> {
+    let mut parts = video_id.strip_prefix("tt")?.split(':');
+    let _title = parts.next()?;
+    let found = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+    parts.next().is_none().then_some(found)
 }
 
 /// How long an addon may take to answer when a link ran out. The proxy gives a whole refresh

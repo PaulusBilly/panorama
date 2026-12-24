@@ -150,6 +150,7 @@ async fn core_progress(
         error_reporting: Default::default(),
         prefs_writer: None,
         settings_lock: Default::default(),
+        habits_lock: Default::default(),
         shared: Default::default(),
         fixture_file: None,
         credits: None,
@@ -159,4 +160,150 @@ async fn core_progress(
         trailers: None,
         clips: tokio::sync::OnceCell::new(),
     }))
+}
+
+/// A guest's play counts for them too, without the core keeping the link the host lent.
+#[test]
+fn a_partys_copy_is_recorded_under_the_catalog_and_never_with_its_link() {
+    let args = crate::args::Args::parse(["--fixtures".into()]).unwrap();
+    let selection = crate::playback::debug::selection("tmdb:100", &args).unwrap();
+    let mut lent = selection.selected().unwrap().clone();
+    let url = "https://lent.invalid/account-token/file.mkv";
+    lent.stream = serde_json::from_value(serde_json::json!({ "url": url })).unwrap();
+    let catalog = url::Url::parse("https://catalog.invalid/manifest.json").unwrap();
+    let addon = url::Url::parse("https://addon.invalid/manifest.json").unwrap();
+    for copy in [
+        "com.example.addon#party-link",
+        "party.host#copy",
+        "party.torbox#own",
+    ] {
+        // Even one whose addon this person has as well.
+        for installed in [None, Some(addon.clone())] {
+            let (base, kept) = recorded(copy, installed, &catalog, &lent).unwrap();
+            assert_eq!(base, catalog);
+            assert!(kept.name.is_none() && kept.title.is_none() && kept.description.is_none());
+            let kept = serde_json::to_string(&kept.stream).unwrap();
+            assert!(!kept.contains("lent.invalid") && !kept.contains("account-token"));
+        }
+    }
+    let own = recorded("com.example.addon", Some(addon.clone()), &catalog, &lent).unwrap();
+    assert_eq!((own.0, own.1 == lent), (addon, true));
+    assert!(recorded("com.example.addon", None, &catalog, &lent).is_none());
+}
+
+#[tokio::test]
+async fn a_show_keeps_its_release_and_every_episodes_place() {
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let progress = core_progress(store.clone(), None, Some(store.clone())).await;
+    let args = crate::args::Args::parse(["--fixtures".into()]).unwrap();
+    let show = crate::fixtures::details("tmdb:200").unwrap();
+    let playing = |episode: usize, group: &str, addon: Option<&str>| {
+        let mut selection = crate::playback::debug::selection("tmdb:100", &args).unwrap();
+        selection.film = show.clone();
+        selection.video_id = show.episodes[episode].id.clone();
+        let at = selection.source;
+        let from = &mut Arc::make_mut(&mut selection.groups)[at.group];
+        if let Some(addon) = addon {
+            from.addon = serde_json::from_value(addon.into()).unwrap();
+        }
+        let panorama_core::addons::StreamState::Ready(streams) = &mut from.state else {
+            panic!("the fixture source is ready");
+        };
+        streams[at.stream].stream.behavior_hints.binge_group = Some(group.into());
+        Progress::Begin(Box::new(selection), 0.0)
+    };
+    let left_at = |time_secs| {
+        let sample = PlaybackSample {
+            time_secs,
+            duration_secs: 2400.0,
+            paused: false,
+        };
+        Progress::Sample(show.id.clone(), sample)
+    };
+    let stop = || Progress::Stop(show.id.clone());
+    let place = |episode: usize| {
+        let kept = progress.services.episode_resumes(&show.id);
+        let point = kept.get(&show.episodes[episode].id)?;
+        Some(point.offset_secs)
+    };
+    for event in [playing(2, "web-1080p", None), left_at(900.0), stop()] {
+        progress.send(event).await;
+    }
+    // Opening another for a moment.
+    for event in [playing(4, "web-1080p", None), left_at(8.0), stop()] {
+        progress.send(event).await;
+    }
+    assert_eq!((place(2), place(4)), (Some(900.0), None));
+    let release = || progress.services.series_habits(&show.id).binge_group;
+    assert_eq!(release().as_deref(), Some("web-1080p"));
+    // A party's copy says nothing about the release this person watches.
+    for event in [
+        playing(2, "the-hosts", Some("party.host#copy")),
+        left_at(2000.0),
+        Progress::Finish(show.id.clone()),
+        stop(),
+    ] {
+        progress.send(event).await;
+    }
+    assert_eq!(release().as_deref(), Some("web-1080p"));
+    assert_eq!(place(2), None, "finished");
+}
+
+#[tokio::test]
+async fn using_a_shows_habits_keeps_them_from_ageing_out() {
+    let now = Arc::new(std::sync::atomic::AtomicI64::new(1_000));
+    let clock = now.clone();
+    let store =
+        Store::open_in_memory_with_clock(move || clock.load(std::sync::atomic::Ordering::Relaxed))
+            .unwrap();
+    let store = Arc::new(store);
+    let progress = core_progress(store.clone(), None, Some(store.clone())).await;
+    let keep = || {
+        (progress.services)
+            .update_series_habits("tt1", |habits| habits.binge_group = Some("web".into()))
+    };
+    let key = Key::series_habits("tt1").unwrap();
+    let written = || store.get_entry(&key).unwrap().unwrap().updated_at;
+    keep();
+    assert_eq!(written(), 1_000);
+    now.store(90_000_000, std::sync::atomic::Ordering::Relaxed);
+    keep();
+    assert_eq!(written(), 90_000_000);
+}
+
+/// The playback thread keeps the release while the player keeps the audio.
+#[tokio::test]
+async fn habits_written_at_once_keep_each_others_changes() {
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let progress = core_progress(store.clone(), None, Some(store)).await;
+    let services = &progress.services;
+    let audio = crate::playback::habits::AudioHabit::of(&crate::playback::model::Track {
+        id: 1,
+        label: "Japanese".into(),
+        description: None,
+        lang: Some("jpn".into()),
+        codec: None,
+        selected: true,
+        external: false,
+        source: None,
+    });
+    for show in 0..100 {
+        let show = format!("tt{show}");
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                services.update_series_habits(&show, |habits| {
+                    std::thread::yield_now();
+                    habits.binge_group = Some("web".into());
+                });
+            });
+            scope.spawn(|| {
+                services.update_series_habits(&show, |habits| habits.audio = audio.clone());
+            });
+        });
+        let kept = services.series_habits(&show);
+        assert_eq!(
+            (kept.binge_group.as_deref(), kept.audio),
+            (Some("web"), audio.clone())
+        );
+    }
 }

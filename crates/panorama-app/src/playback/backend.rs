@@ -307,7 +307,23 @@ impl NativeBackend {
                     ResolvedSource::Torrent(torrent) => {
                         record.transport(Reported::Torrent);
                         let source = match source::episode(&selection) {
-                            Some((season, number)) => torrent.for_episode(season, number),
+                            Some((season, number)) => {
+                                torrent.for_episode(season, number).with_absolute(
+                                    panorama_core::addons::absolute_number(
+                                        &selection.film.episodes,
+                                        &selection.video_id,
+                                    ),
+                                    selection
+                                        .film
+                                        .episodes
+                                        .iter()
+                                        .filter(|episode| {
+                                            episode.season == season && episode.numbered
+                                        })
+                                        .map(|episode| episode.number)
+                                        .max(),
+                                )
+                            }
                             None => torrent,
                         };
                         let options = settings.torrent_options(&cache_dir);
@@ -480,6 +496,7 @@ pub(super) fn torrent_error(error: TorrentError) -> PlaybackError {
     match error {
         TorrentError::NoPeers | TorrentError::MetadataTimeout => PlaybackError::NoPeers,
         TorrentError::NoVideoFile => PlaybackError::NoVideoFile,
+        TorrentError::EpisodeNotFound => PlaybackError::EpisodeNotFound,
         TorrentError::Disk(_) => PlaybackError::TorrentCache,
         TorrentError::InvalidSource => PlaybackError::SourceUnavailable,
         _ => PlaybackError::Network,
