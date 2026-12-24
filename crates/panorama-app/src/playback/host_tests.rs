@@ -459,7 +459,11 @@ async fn subtitle_and_output_setup_replay_onto_every_new_player() {
         delay: 1.5,
         ..Default::default()
     };
-    let output = output::properties(&PlaybackSettings::default(), &[], true);
+    let output = output::properties(
+        &PlaybackSettings::default(),
+        true,
+        output::Situation::default(),
+    );
     // Settings sent before any player exists are held, not lost.
     runner
         .control(Command::Subtitles(Box::new(SubtitleSetup::new(
@@ -731,6 +735,7 @@ fn video(selected: bool) -> PlayerEvent {
         forced: false,
         external: false,
         source: None,
+        dolby_vision_profile: None,
         hearing_impaired: false,
         selected,
     }])

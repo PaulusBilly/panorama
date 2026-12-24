@@ -193,6 +193,7 @@ mod tests {
             forced: false,
             external: false,
             source: None,
+            dolby_vision_profile: None,
             hearing_impaired: false,
             selected,
         }])

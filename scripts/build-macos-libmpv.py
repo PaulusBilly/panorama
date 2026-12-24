@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tarfile
 
+from libmpv_cache import forget, reuse_build, reuse_source, signature
+
 root = pathlib.Path(__file__).resolve().parents[1]
 manifest_path = root / 'libmpv/macos.json'
 manifest = json.loads(manifest_path.read_text())
@@ -36,6 +38,7 @@ if not (tools / 'bin/meson').exists():
          'jinja2==3.1.6', 'packaging==24.2', 'MarkupSafe==3.0.3'])
 
 paths = {}
+checksums = {item['name']: item['sha256'] for item in manifest['sources']}
 for item in manifest['sources']:
     archive = downloads / item['archive']
     if not archive.exists():
@@ -45,7 +48,12 @@ for item in manifest['sources']:
     if hashlib.sha256(archive.read_bytes()).hexdigest() != item['sha256']:
         sys.exit(f"Checksum mismatch: {item['name']}")
     destination = sources / item['name']
-    if not destination.exists():
+    if not reuse_source(destination, item['sha256']):
+        forget(builds, item['name'])
+        extracted = destination.with_name(destination.name + '.unpacked')
+        for leftover in (destination, extracted):
+            if leftover.exists():
+                shutil.rmtree(leftover)
         destination.mkdir()
         with tarfile.open(archive) as content:
             members = content.getmembers()
@@ -58,42 +66,39 @@ for item in manifest['sources']:
             metadata.unlink()
         children = list(destination.iterdir())
         if len(children) == 1 and children[0].is_dir():
-            extracted = destination.with_name(destination.name + '.unpacked')
             children[0].rename(extracted)
             destination.rmdir()
             extracted.rename(destination)
+        # Last, so an interrupted run unpacks it again.
+        (destination / '.sha256').write_text(item['sha256'])
     paths[item['name']] = destination
 
 jobs = min(os.cpu_count() or 2, 6)
 
 def meson(name, options):
     build = builds / name
-    stamp = build / '.installed'
-    signature = json.dumps(options)
-    if stamp.exists() and stamp.read_text() == signature:
+    wanted = signature(checksums[name], options)
+    if reuse_build(builds, name, wanted):
         return
-    if not (build / 'build.ninja').exists():
-        run(['meson', 'setup', build, paths[name], f'--prefix={prefix}', '--libdir=lib',
-             '--buildtype=release', '--wrap-mode=nodownload', '-Ddefault_library=static',
-             '-Db_staticpic=true', '-Db_ndebug=true', *options])
-    run(['meson', 'configure', build, '-Db_ndebug=true', *options])
+    run(['meson', 'setup', build, paths[name], f'--prefix={prefix}', '--libdir=lib',
+         '--buildtype=release', '--wrap-mode=nodownload', '-Ddefault_library=static',
+         '-Db_staticpic=true', '-Db_ndebug=true', *options])
     run(['meson', 'compile', '-C', build, '-j', jobs])
     run(['meson', 'install', '-C', build])
-    stamp.write_text(signature)
+    (build / '.installed').write_text(wanted)
 
 
 def cmake(name, options):
     build = builds / name
-    stamp = build / '.installed'
-    signature = json.dumps(options)
-    if stamp.exists() and stamp.read_text() == signature:
+    wanted = signature(checksums[name], options)
+    if reuse_build(builds, name, wanted):
         return
     run(['cmake', '-S', paths[name], '-B', build, '-G', 'Ninja',
          f'-DCMAKE_INSTALL_PREFIX={prefix}', '-DCMAKE_BUILD_TYPE=Release',
          '-DCMAKE_POSITION_INDEPENDENT_CODE=ON', '-DBUILD_SHARED_LIBS=OFF', *options])
     run(['cmake', '--build', build, '--parallel', jobs])
     run(['cmake', '--install', build])
-    stamp.write_text(signature)
+    (build / '.installed').write_text(wanted)
 
 (prefix / 'lib/pkgconfig').mkdir(parents=True, exist_ok=True)
 shutil.copytree(paths['vulkan-headers'] / 'include', prefix / 'include', dirs_exist_ok=True)
@@ -123,26 +128,23 @@ host_import_patch = root / 'libmpv/patches/libplacebo-moltenvk-host-import.patch
 if not (paths['libplacebo'] / '.panorama-host-import-patch').exists():
     run(['patch', '-p1', '-i', host_import_patch], paths['libplacebo'])
     (paths['libplacebo'] / '.panorama-host-import-patch').touch()
-    for name in ('libplacebo', 'mpv'):
-        (builds / name / '.installed').unlink(missing_ok=True)
-placebo_stamp = (builds / 'libplacebo' / '.installed').read_text() if (builds / 'libplacebo' / '.installed').exists() else None
+    forget(builds, 'libplacebo')
 meson('libplacebo', ['-Dauto_features=disabled', '-Dvulkan=enabled', '-Dvk-proc-addr=enabled',
                     f"-Dvulkan-registry={paths['vulkan-headers']}/registry/vk.xml",
                     '-Dglslang=enabled', '-Dshaderc=disabled', '-Ddovi=enabled',
                     '-Ddemos=false', '-Dtests=false'])
-# mpv links libplacebo statically, so a rebuilt libplacebo means relinking mpv.
-if (builds / 'libplacebo' / '.installed').read_text() != placebo_stamp:
-    (builds / 'mpv' / '.installed').unlink(missing_ok=True)
 ffmpeg = builds / 'ffmpeg'
-if not (ffmpeg / '.installed').exists():
-    ffmpeg.mkdir(exist_ok=True)
-    run([paths['ffmpeg'] / 'configure', f'--prefix={prefix}', '--disable-autodetect',
-         '--disable-programs', '--disable-doc', '--disable-debug', '--disable-shared', '--enable-static',
-         '--enable-pic', '--enable-securetransport', '--enable-videotoolbox', '--enable-audiotoolbox',
-         '--enable-libdav1d', '--enable-zlib', '--pkg-config-flags=--static'], ffmpeg)
+ffmpeg_options = ['--disable-autodetect',
+                  '--disable-programs', '--disable-doc', '--disable-debug', '--disable-shared', '--enable-static',
+                  '--enable-pic', '--enable-securetransport', '--enable-videotoolbox', '--enable-audiotoolbox',
+                  '--enable-libdav1d', '--enable-zlib', '--pkg-config-flags=--static']
+ffmpeg_wanted = signature(checksums['ffmpeg'], ffmpeg_options)
+if not reuse_build(builds, 'ffmpeg', ffmpeg_wanted):
+    ffmpeg.mkdir()
+    run([paths['ffmpeg'] / 'configure', f'--prefix={prefix}', *ffmpeg_options], ffmpeg)
     run(['make', f'-j{jobs}'], ffmpeg)
     run(['make', 'install'], ffmpeg)
-    (ffmpeg / '.installed').touch()
+    (ffmpeg / '.installed').write_text(ffmpeg_wanted)
 
 patch = root / 'libmpv/patches/panorama-macvk.patch'
 if patch.exists():

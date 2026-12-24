@@ -494,10 +494,11 @@ pub fn recommended(groups: &[StreamGroup], taste: &Taste) -> Vec<SourceRef> {
         let video = Traits::of(source);
         score(source, video, direct, taste.seconds, taste.budget) + preference(video, taste)
     };
+    let off = |source: &StreamSource| off_colour(Traits::of(source), taste);
     let mut order = ordered(groups, |source, direct| {
         prefs
             .keeps(source)
-            .then(|| prefs.rank(source, direct, points(source, direct)))
+            .then(|| prefs.rank(source, direct, off(source), points(source, direct)))
     });
     for (index, group) in groups.iter().enumerate() {
         let Some(own) = prefs.own_order(group) else {
@@ -506,7 +507,7 @@ pub fn recommended(groups: &[StreamGroup], taste: &Taste) -> Vec<SourceRef> {
         let kept = ordered(std::slice::from_ref(group), |source, direct| {
             prefs
                 .keeps(source)
-                .then(|| own_rank(own, source, direct, points(source, direct)))
+                .then(|| own_rank(own, source, direct, off(source), points(source, direct)))
         });
         let places = order.iter_mut().filter(|at| at.group == index);
         for (place, at) in places.zip(kept) {
@@ -514,6 +515,11 @@ pub fn recommended(groups: &[StreamGroup], taste: &Taste) -> Vec<SourceRef> {
         }
     }
     order
+}
+
+/// Whether the renderer in use would show the picture purple and green.
+fn off_colour(video: Traits, taste: &Taste) -> bool {
+    taste.legacy_renderer && video.dv_only
 }
 
 /// Points for or against a source on this computer. A trait the label leaves out, or support
@@ -546,6 +552,10 @@ fn preference(video: Traits, taste: &Taste) -> i32 {
     }
     if taste.strained.iter().any(|slow| video.as_heavy_as(slow)) {
         points -= 300;
+    }
+    // Purple and green is worse than any lower resolution.
+    if off_colour(video, taste) {
+        points -= 500;
     }
     points.max(-500)
 }
@@ -938,6 +948,48 @@ mod ranking {
             "Film 1080p HEVC"
         );
         assert_eq!(best(&["Film 2160p HEVC"], &taste), "Film 2160p HEVC");
+    }
+
+    #[test]
+    fn dolby_vision_alone_gives_way_while_the_older_renderer_draws() {
+        let labels = ["Film 2160p DV HEVC", "Film 1080p HEVC", "Film 720p"];
+        let taste = |legacy_renderer| Taste {
+            legacy_renderer,
+            decoders: ALL,
+            ..Default::default()
+        };
+        assert_eq!(best(&labels, &taste(false)), labels[0]);
+        assert_eq!(best(&labels, &taste(true)), labels[1]);
+        assert_eq!(best(&labels[..1], &taste(true)), labels[0]);
+        let hybrid = ["Film 2160p DV HDR10 HEVC", "Film 1080p HEVC"];
+        assert_eq!(best(&hybrid, &taste(true)), hybrid[0]);
+
+        // Even in the order the addon lists them, whether chosen for every addon or for this one.
+        let one = groups(vec![
+            labels
+                .iter()
+                .map(|label| source(serde_json::json!({"url": "https://x.invalid/a"}), label))
+                .collect(),
+        ]);
+        use crate::playback::source_prefs::{Order, SourcePrefs};
+        let everyone = SourcePrefs {
+            order: Order::Addon,
+            ..Default::default()
+        };
+        let mut this_one = SourcePrefs::default();
+        this_one.set_order(&one[0], Order::Addon);
+        for sources in [everyone, this_one] {
+            let listed = |legacy_renderer| -> Vec<usize> {
+                let taste = Taste {
+                    sources: sources.clone(),
+                    ..taste(legacy_renderer)
+                };
+                let order = recommended(&one, &taste);
+                order.iter().map(|at| at.stream).collect()
+            };
+            assert_eq!(listed(false), [0, 1, 2]);
+            assert_eq!(listed(true), [1, 2, 0]);
+        }
     }
 
     pub(super) fn playing(groups: Vec<StreamGroup>, at: SourceRef) -> LastSource {

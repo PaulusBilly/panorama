@@ -94,8 +94,8 @@ fn the_json_round_trips_without_the_session_delay() {
     let mut prefs = SubtitlePreferences {
         text_color: [0xff, 0xe0, 0x66],
         font_weight: FontWeight::Bold,
-        language: Some(crate::routes::player::subtitles::Lang::Id),
-        secondary_language: Some(crate::routes::player::subtitles::Lang::En),
+        language: Some(crate::routes::player::subtitles::Lang::ID),
+        secondary_language: Some(crate::routes::player::subtitles::Lang::EN),
         preferred_only: true,
         outline_color: [1, 2, 3],
         box_color: [4, 5, 6],

@@ -27,6 +27,15 @@ const FLASH_HOLD: std::time::Duration = std::time::Duration::from_millis(500);
 /// ...then swells and fades out, fully gone at this point.
 const FLASH_OUT: std::time::Duration = std::time::Duration::from_millis(700);
 
+/// Why another source is suggested over the picture.
+#[derive(Clone, Copy, PartialEq)]
+enum Notice {
+    Heavy,
+    Colors,
+}
+
+const WRONG_COLORS: &str = "This source’s Dolby Vision may look purple or green, because Panorama had to switch to its backup renderer. Choose another source for the right colors.";
+
 impl Player {
     /// Whether the centre mark still needs frames: entering after a pause, or anywhere in the
     /// resume crossfade, hold and exit.
@@ -435,21 +444,32 @@ impl Player {
             .child(second)
     }
 
-    /// Warn when the source outpaces the connection, once playback has stalled.
-    pub(super) fn heavy_notice(
+    /// What is wrong with this source, if it is worth a notice. Colours come first: they are
+    /// wrong for as long as it plays.
+    fn source_problem(&self) -> Option<(Notice, String)> {
+        let open = |notice: Notice| self.dismissed[notice as usize] != Some(self.model.source);
+        if self.model.wrong_colors() && open(Notice::Colors) {
+            return Some((Notice::Colors, WRONG_COLORS.into()));
+        }
+        if self.health.too_heavy && open(Notice::Heavy) {
+            return Some((Notice::Heavy, self.health.heavy_copy()?));
+        }
+        None
+    }
+
+    /// Warn when the source outpaces the connection, once playback has stalled, or when its
+    /// colours can't be shown.
+    pub(super) fn source_notice(
         &self,
         theme: Theme,
         keyboard: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
-        if !self.health.too_heavy
-            || self.dismissed == Some(self.model.source)
-            || !matches!(self.model.status, Status::Ready | Status::Buffering)
-        {
+        if !matches!(self.model.status, Status::Ready | Status::Buffering) {
             return None;
         }
-        let copy = self.health.heavy_copy()?;
+        let (notice, copy) = self.source_problem()?;
         let sources = self.text_button(
             ("Sources", true, &self.focus.notice_sources),
             keyboard,
@@ -459,15 +479,15 @@ impl Player {
         let dismiss = self.text_button(
             ("Dismiss", false, &self.focus.notice_dismiss),
             keyboard,
-            |player, _, cx| {
-                player.dismissed = Some(player.model.source);
+            move |player, _, cx| {
+                player.dismissed[notice as usize] = Some(player.model.source);
                 cx.notify();
             },
             cx,
         );
         Some(
             div()
-                .id("player-heavy-notice")
+                .id("player-source-notice")
                 .role(gpui::Role::Status)
                 .absolute()
                 .left_0()

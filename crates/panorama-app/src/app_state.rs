@@ -318,6 +318,7 @@ impl AppState {
                         hdr: panorama_mpv::displays_hdr(),
                         ..sample
                     };
+                    let hdr = sample.hdr;
                     services.performance.sampled(sample);
                     let decision = services.performance.decision();
                     state.images.update(cx, |images, cx| {
@@ -329,7 +330,8 @@ impl AppState {
                         images.set_budget(budget, cx);
                         images.release_textures(cx);
                     });
-                    if before.replace(decision) != Some(decision) {
+                    // A player that is on follows HDR being turned on or off.
+                    if before.replace((decision, hdr)) != Some((decision, hdr)) {
                         cx.notify();
                     }
                 });

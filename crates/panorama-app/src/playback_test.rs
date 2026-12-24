@@ -233,8 +233,11 @@ impl PlaybackTest {
                 });
                 host.player.send(Command::Output(output::properties(
                     &self.output,
-                    &[],
                     output::HINT_SUPPORTED,
+                    output::Situation {
+                        solo: true,
+                        hdr: None,
+                    },
                 )));
                 self.surface = Some(surface);
                 self.place(window);

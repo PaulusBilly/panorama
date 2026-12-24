@@ -25,7 +25,10 @@ const OBSERVED: &[&str] = &[
     "track-list",
     "chapter-list",
     "audio-device-list",
-    "sub-text",
+    "audio-params/channel-count",
+    "audio-out-params/channel-count",
+    // Keeps the tags `sub-text` drops, among them where a line goes.
+    "sub-text/ass",
     "sub-start/full",
     "sub-end/full",
 ];

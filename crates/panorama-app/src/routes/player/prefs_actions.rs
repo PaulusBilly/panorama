@@ -4,7 +4,7 @@ use super::{
     edit::{Edit, Outcome, Target},
     picker::{Hsv, Part},
     prefs_ui::{OpenSelect, SelectId, apply_select, select_items},
-    subtitles::{self, Choice, Source},
+    subtitles::{Choice, Lang, Source},
 };
 use crate::playback::{
     host::Command,
@@ -113,15 +113,34 @@ impl Player {
 
     fn apply_output(&mut self, cx: &mut Context<Self>) {
         self.send(Command::Sound(self.ui.output.sound), cx);
-        let devices = output::select_devices(&self.model.devices);
+        self.ui.situation = self.situation(cx);
         self.send(
             Command::Output(output::properties(
                 &self.ui.output,
-                &devices,
                 output::HINT_SUPPORTED,
+                self.ui.situation,
             )),
             cx,
         );
+    }
+
+    fn situation(&self, cx: &gpui::App) -> output::Situation {
+        output::Situation {
+            solo: self.state.read(cx).active_party().is_none(),
+            hdr: self
+                .services(cx)
+                .and_then(|services| services.performance.view().hdr),
+        }
+    }
+
+    /// Mid-film, a party that starts or ends changes what may pace playback, and HDR turned on
+    /// or off whether the monitor's profile applies.
+    pub(super) fn sync_output(&mut self, cx: &mut Context<Self>) {
+        if self.ui.loaded
+            && output::outdated(&self.ui.output, self.ui.situation, self.situation(cx))
+        {
+            self.apply_output(cx);
+        }
     }
 
     fn set_output(&mut self, settings: PlaybackSettings, cx: &mut Context<Self>) {
@@ -170,8 +189,12 @@ impl Player {
         if let Some(id) = selection {
             self.select_subtitle(id, cx);
         }
+        // What the viewer asks for doesn't wait behind what was only likely.
+        self.subtitle_wait = None;
         let language = match choice {
             Choice::Off => None,
+            // Says nothing about the next film.
+            Choice::Lang(Lang::UNKNOWN) => self.ui.prefs.language,
             Choice::Lang(lang) => Some(lang),
         };
         if self.ui.prefs.language != language {
@@ -181,18 +204,23 @@ impl Player {
             self.ui.prefs.language = language;
             self.schedule_save(0, cx);
         }
+        self.send_subtitles(cx);
         cx.notify();
     }
 
     /// Turn on the remembered language once its track shows up: built-in tracks arrive with
-    /// the file, an addon's a few seconds later.
+    /// the file, an addon's a few seconds later. So does one chosen before it was loaded.
     pub(super) fn restore_language(&mut self, cx: &mut Context<Self>) {
-        let Some(lang) = self.ui.prefs.language.filter(|_| self.ui.loaded) else {
-            return;
-        };
         if self.follows_host_subtitles(cx) {
             return;
         }
+        if let Some(id) = self.ui.subs.arrived(&self.model.subtitles) {
+            self.select_subtitle(Some(id), cx);
+            return;
+        }
+        let Some(lang) = self.ui.prefs.language.filter(|_| self.ui.loaded) else {
+            return;
+        };
         let source = self.ui.prefs.source.as_ref();
         if let Some(id) = self.ui.subs.restore(
             lang,
@@ -204,18 +232,18 @@ impl Player {
         }
     }
 
-    /// Add the addons' files, the likely auto-pick first.
+    /// List the addons' files and load the likely ones.
     pub(super) fn queue_subtitles(
         &mut self,
         files: Vec<panorama_core::addons::SubtitleSource>,
         cx: &mut Context<Self>,
     ) {
-        self.subtitle_queue.extend(files);
+        self.ui.subs.offer(files);
         self.send_subtitles(cx);
     }
 
     /// Ask the subtitle addons again, telling them what file plays, and put what they answer
-    /// ahead of the queue, as Stremio does once a video has loaded. The queue holds until then,
+    /// ahead of the others, as Stremio does once a video has loaded. Those hold until then,
     /// so the auto-pick can be a file made for this release; a slow answer is let go.
     pub(super) fn match_subtitles(
         &mut self,
@@ -262,48 +290,34 @@ impl Player {
             };
             let _ = entity.update(cx, |player, cx| {
                 player.match_hold = false;
-                // Matched files go first; one the plain lookup also found keeps that place.
-                let mut seen = std::collections::HashSet::new();
-                let queue = std::mem::take(&mut player.subtitle_queue);
-                player.subtitle_queue = matched
-                    .into_iter()
-                    .chain(queue)
-                    .filter(|file| seen.insert(file.url.clone()))
-                    .collect();
+                player.ui.subs.offer_first(matched);
                 player.send_subtitles(cx);
             });
         }));
     }
 
-    /// Send the queued files once the preferences say what to auto-pick. mpv downloads each
-    /// in turn before its next command, so when the first file is in the remembered language
-    /// it goes alone and the rest follow once it loaded (or failed) and restore selected it.
+    /// Load the files somebody may watch, once the preferences say which. mpv downloads each in
+    /// turn before its next command, so each goes alone and the next follows once it loaded (or
+    /// failed) and restore selected it.
     pub(super) fn send_subtitles(&mut self, cx: &mut Context<Self>) {
         let external = self.external_subtitles();
         if self.subtitle_wait.is_some_and(|before| external <= before) {
             return;
         }
         self.subtitle_wait = None;
-        if self.match_hold || !self.ui.loaded || self.subtitle_queue.is_empty() {
+        if self.match_hold || !self.ui.loaded {
             return;
         }
-        let lang = self.ui.prefs.language;
-        let mut files = subtitles::order_files(
-            std::mem::take(&mut self.subtitle_queue),
-            lang,
-            self.ui.prefs.source.as_ref(),
-        );
-        let first_is_pick = files.first().is_some_and(|file| {
-            let first = subtitles::language_id(Some(&file.lang), None);
-            lang.is_some() && (first == lang || first == self.ui.prefs.secondary_language)
-        });
-        if first_is_pick && files.len() > 1 {
-            self.subtitle_queue = files.split_off(1);
-            self.subtitle_wait = Some(external);
+        let host = self.host_subtitle(cx);
+        if let Some(file) = self.ui.subs.take_due(&self.ui.prefs, host.as_ref()) {
+            if self.ui.subs.has_due(&self.ui.prefs, host.as_ref()) {
+                self.subtitle_wait = Some(external);
+            }
+            self.subtitles_expected = self.subtitles_expected.max(external) + 1;
+            self.send(Command::AddSubtitles(vec![file]), cx);
         }
-        if !files.is_empty() {
-            self.subtitles_expected = self.subtitles_expected.max(external) + files.len();
-            self.send(Command::AddSubtitles(files), cx);
+        if !self.subtitles_loading(cx) {
+            self.ui.subs.stop_awaiting();
         }
     }
 
@@ -315,12 +329,12 @@ impl Player {
             .count()
     }
 
-    /// Addon subtitle files are still being looked up, queued, or downloaded by mpv.
-    pub(super) fn subtitles_loading(&self) -> bool {
+    /// Addon subtitle files somebody may watch are still being looked up, queued, or downloaded.
+    pub(super) fn subtitles_loading(&self, cx: &Context<Self>) -> bool {
         self.late_subtitles.is_some()
             || self.match_hold
-            || !self.subtitle_queue.is_empty()
             || self.external_subtitles() < self.subtitles_expected
+            || (self.ui.subs).has_due(&self.ui.prefs, self.host_subtitle(cx).as_ref())
     }
 
     /// Pick a track in the Track column.
@@ -587,26 +601,28 @@ impl Player {
         true
     }
 
+    /// Change one of the output settings, and apply it.
+    pub(super) fn change_output(
+        &mut self,
+        change: impl FnOnce(&mut PlaybackSettings),
+        cx: &mut Context<Self>,
+    ) {
+        let mut next = self.ui.output.clone();
+        change(&mut next);
+        self.set_output(next, cx);
+    }
+
     /// Toggle receiver passthrough for the current device.
-    pub(super) fn toggle_night(&mut self, cx: &mut Context<Self>) {
-        let mut next = self.ui.output.clone();
-        next.sound.night = !next.sound.night;
-        self.set_output(next, cx);
-    }
-
-    pub(super) fn toggle_boost(&mut self, cx: &mut Context<Self>) {
-        let mut next = self.ui.output.clone();
-        next.sound.boost = !next.sound.boost;
-        self.set_output(next, cx);
-    }
-
     pub(super) fn toggle_passthrough(&mut self, cx: &mut Context<Self>) {
-        let device = output::select_devices(&self.model.devices)
-            .into_iter()
-            .find(|device| device.name == self.ui.output.device);
-        if device.is_some_and(|device| device.passthrough_available()) {
+        if self.ui.output.passthrough_available() {
             let next = output::with_passthrough(&self.ui.output, !self.ui.output.passthrough());
             self.set_output(next, cx);
         }
+    }
+
+    /// Toggle whether the current device's receiver takes `codec`.
+    pub(super) fn toggle_codec(&mut self, codec: &'static str, cx: &mut Context<Self>) {
+        let takes = self.ui.output.receiver_takes(codec);
+        self.set_output(output::with_codec(&self.ui.output, codec, !takes), cx);
     }
 }

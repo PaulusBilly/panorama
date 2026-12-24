@@ -228,7 +228,7 @@ fn subtitle_rows_follow_the_view_and_explain_empty_columns() {
     let on = subtitles(&State::default().view(&tracks), false);
     assert_eq!(
         on.sections[0].rows[2].key,
-        RowKey::Language(Choice::Lang(Lang::Id))
+        RowKey::Language(Choice::Lang(Lang::ID))
     );
     assert!(on.sections[0].rows[2].selected);
     assert_eq!(on.sections[1].rows.len(), 1);
@@ -240,8 +240,17 @@ fn subtitle_rows_follow_the_view_and_explain_empty_columns() {
     let none = subtitles(&State::default().view(&[]), false);
     assert_eq!(none.sections[0].rows.len(), 1);
     let mut chosen = State::default();
-    chosen.choose(Choice::Lang(Lang::En), &[track(9, "fra", "French", false)]);
+    chosen.choose(Choice::Lang(Lang::EN), &[track(9, "fra", "French", false)]);
     let empty = subtitles(&chosen.view(&[track(9, "fra", "French", false)]), false);
+    assert_eq!(
+        empty.sections[1]
+            .note
+            .as_ref()
+            .map(|note| note.text.as_str()),
+        Some("Loading subtitles\u{2026}")
+    );
+    chosen.stop_awaiting();
+    let empty = subtitles(&chosen.view(&[]), false);
     assert_eq!(
         empty.sections[1]
             .note
@@ -507,4 +516,39 @@ fn the_copy_being_asked_about_shows_its_question() {
     let asking: Vec<_> = page.rows().filter(|row| row.confirm).collect();
     assert_eq!(asking.len(), 1);
     assert_eq!(asking[0].key, RowKey::Source(asked));
+}
+
+#[test]
+fn the_keyboard_reaches_each_of_many_languages_and_wraps_round() {
+    use super::super::panel::{initial_row, next_row};
+    use subtitles::{Choice, Lang, State};
+    let tracks: Vec<_> = Lang::common()
+        .enumerate()
+        .map(|(index, lang)| Track {
+            id: index as i64 + 1,
+            label: "OpenSubtitles".into(),
+            description: None,
+            lang: Some(lang.code().into()),
+            codec: Some("subrip".into()),
+            selected: lang == Lang::EN,
+            external: true,
+            source: None,
+        })
+        .collect();
+    let content = subtitles(&State::default().view(&tracks), false);
+    let languages = content.sections[0].rows.len();
+    assert_eq!(languages, tracks.len() + 1);
+    // The open tab's rows alone, as the player hands them over.
+    let reachable: Vec<bool> = (0..content.enabled().len())
+        .map(|row| row < languages)
+        .collect();
+    assert_eq!(initial_row(content.selected(), &reachable), Some(1));
+    let mut row = initial_row(Some(0), &reachable);
+    for expected in 0..languages {
+        assert_eq!(row, Some(expected));
+        let key = content.row(expected).unwrap().key;
+        assert_eq!(expected == 0, key == RowKey::Language(Choice::Off));
+        row = next_row(row, 1, &reachable);
+    }
+    assert_eq!(row, Some(0), "never into the tracks");
 }

@@ -150,6 +150,8 @@ pub struct Track {
     /// A fingerprint of an external track's file URL, the same on every machine that loads
     /// the same file. Never the URL itself, which can carry addon credentials.
     pub source: Option<u64>,
+    /// The Dolby Vision profile a video stream carries. Profile 5 has no HDR10 underneath.
+    pub dolby_vision_profile: Option<i64>,
     /// Accessibility subtitle flag.
     pub hearing_impaired: bool,
     /// Currently selected stream.
@@ -267,7 +269,8 @@ pub enum PlayerEvent {
     Chapters(Vec<Chapter>),
     /// Copied output device list.
     AudioDeviceList(Vec<AudioDevice>),
-    /// Subtitle text for a renderer bridge; mpv keeps rendering by default.
+    /// Subtitle text for a renderer bridge; mpv keeps rendering by default. Styling tags are
+    /// gone except a line's position, as `{\an8}`.
     SubText(Option<String>),
     /// Full subtitle start time, including delayed cues.
     SubStart(Option<f64>),

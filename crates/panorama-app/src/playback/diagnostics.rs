@@ -74,9 +74,14 @@ impl Diagnostics {
         let _ = self.0.try_send(format!("transport={path}"));
     }
 
-    pub(super) fn drawing(&self, setup: super::picture::Setup, light: bool, buffer: u64) {
+    pub(super) fn drawing(
+        &self,
+        setup: super::picture::Setup,
+        detail: crate::performance::Detail,
+        buffer: u64,
+    ) {
         let _ = self.0.try_send(format!(
-            "renderer={} light={light} hardware_allowed={} buffer_limit_mib={}",
+            "renderer={} detail={detail:?} hardware_allowed={} buffer_limit_mib={}",
             setup.renderer.mpv(),
             setup.hardware,
             buffer >> 20,

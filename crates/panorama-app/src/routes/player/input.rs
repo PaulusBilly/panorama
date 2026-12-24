@@ -546,6 +546,9 @@ impl Player {
             self.ui.color_open = false;
             self.party_ui.ask = None;
         }
+        if self.panels.active() == Some(PanelId::Subtitles) && change != Change::Closed {
+            self.ui.subs.pin(&self.ui.prefs, &self.model.subtitles);
+        }
         if self.panels.active() == Some(PanelId::Settings) && change != Change::Closed {
             self.refresh_discord(cx);
         }

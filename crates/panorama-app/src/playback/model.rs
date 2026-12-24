@@ -176,6 +176,7 @@ pub struct PlaybackModel {
     pub renderer: Option<String>,
     pub dropped: panorama_mpv::DroppedFrames,
     video_codec: Option<&'static str>,
+    dolby_vision: Option<i64>,
     pub fullscreen: bool,
     /// Set from the start for a torrent source, then updated from the engine's stats.
     pub torrent: Option<TorrentHealth>,
@@ -275,6 +276,13 @@ impl PlaybackModel {
         self.video_codec
     }
 
+    /// Profile 5 Dolby Vision has colours only GPU Next can read. The renderer that stands in for
+    /// it shows them purple and green.
+    pub fn wrong_colors(&self) -> bool {
+        self.dolby_vision == Some(5)
+            && self.renderer.as_deref() == Some(crate::performance::Renderer::Gpu.mpv())
+    }
+
     /// The decoder mpv named, whether or not it has shown a frame.
     pub fn decoder(&self) -> Option<&'static str> {
         Some(match self.hwdec.as_deref()? {
@@ -325,6 +333,7 @@ impl PlaybackModel {
             renderer: None,
             dropped: Default::default(),
             video_codec: None,
+            dolby_vision: None,
             fullscreen: false,
             torrent: None,
             known_file: false,
@@ -380,6 +389,7 @@ impl PlaybackModel {
                 self.renderer = None;
                 self.dropped = Default::default();
                 self.video_codec = None;
+                self.dolby_vision = None;
                 self.torrent = None;
                 if self.picture == Picture::Shown {
                     self.picture = Picture::Replacing;
@@ -543,26 +553,25 @@ impl PlaybackModel {
                     .map(|device| super::output::Device {
                         name: device.name,
                         label: device.description,
-                        passthrough: vec![],
                     })
                     .collect();
             }
             PlayerEvent::Chapters(chapters) => self.chapters = chapters,
             PlayerEvent::TrackList(tracks) => {
-                self.video_codec = tracks
-                    .iter()
-                    .find(|track| track.kind == TrackKind::Video && track.selected)
-                    .and_then(|track| match track.codec.as_deref()? {
-                        "hevc" | "h265" => Some("HEVC"),
-                        "h264" => Some("H.264"),
-                        "av1" => Some("AV1"),
-                        "vp9" => Some("VP9"),
-                        "vp8" => Some("VP8"),
-                        "mpeg2video" => Some("MPEG-2"),
-                        "mpeg4" => Some("MPEG-4"),
-                        "vc1" => Some("VC-1"),
-                        _ => None,
-                    });
+                let video =
+                    (tracks.iter()).find(|track| track.kind == TrackKind::Video && track.selected);
+                self.dolby_vision = video.and_then(|track| track.dolby_vision_profile);
+                self.video_codec = video.and_then(|track| match track.codec.as_deref()? {
+                    "hevc" | "h265" => Some("HEVC"),
+                    "h264" => Some("H.264"),
+                    "av1" => Some("AV1"),
+                    "vp9" => Some("VP9"),
+                    "vp8" => Some("VP8"),
+                    "mpeg2video" => Some("MPEG-2"),
+                    "mpeg4" => Some("MPEG-4"),
+                    "vc1" => Some("VC-1"),
+                    _ => None,
+                });
                 self.audio = tracks
                     .iter()
                     .filter(|track| track.kind == TrackKind::Audio)

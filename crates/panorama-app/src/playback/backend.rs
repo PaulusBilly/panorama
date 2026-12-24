@@ -355,21 +355,17 @@ impl NativeBackend {
             })
             .await
             .map_err(|_| PlaybackError::Unknown)?;
-            let (setup, light) = services.performance.setup(output);
+            let (setup, detail) = services.performance.setup(output);
             let playback: Box<dyn Playback> = Box::new(NativePlayback {
                 library,
                 setup: Setup {
                     hardware: settings.hardware,
                     ..setup
                 },
-                light,
-                fine: services.performance.fine(),
-                sharp: services.performance.sharp(),
+                detail,
                 video_buffer: services.performance.decision().video_buffer(),
                 buffer_limits: None,
                 opening: Default::default(),
-                volume: 100,
-                sound: Default::default(),
                 services: self.services.clone(),
                 device: settings.device,
                 fonts,
@@ -387,6 +383,7 @@ impl NativeBackend {
                 pending_seek: None,
                 reported_time: false,
                 close_started: None,
+                output: Default::default(),
                 subtitles_due: Vec::new(),
                 timings: Default::default(),
                 downloads: Default::default(),

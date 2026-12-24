@@ -3,11 +3,13 @@ use super::{Player, measure::probe, panel::PanelId, styled_cue, subtitles::Tab};
 
 /// The stand-in cue: two lines, so line height and padding show too.
 const PREVIEW: &str = "This is how your subtitles\nwill look in the film.";
-use crate::playback::subtitle_render::{Appearance, bottom_inset, draws_cue};
+use crate::playback::subtitle_render::{
+    Appearance, Side, bottom_inset, draws_cue, placed, top_inset,
+};
 use gpui::{AnyElement, div, prelude::*, px};
 
 impl Player {
-    /// The current cue, centred at the preferred height; `None` when mpv renders the track,
+    /// The current cue at the preferred height, or where its lines ask to be; `None` when mpv renders the track,
     /// nothing is showing or the preferences have not loaded. While the Appearance tab is open
     /// a stand-in line shows in its place, so every change previews on the film itself.
     pub(super) fn cue_overlay(&self) -> Option<AnyElement> {
@@ -40,20 +42,39 @@ impl Player {
             .map_or(0.0, |size| f32::from(size.height));
         let bottom = bottom_inset(height, box_height, self.ui.prefs.vertical_position as f32);
         let look = Appearance::from(&self.ui.prefs);
-        Some(
+        let mut measured = false;
+        let parts = placed(text).into_iter().map(|(place, text)| {
+            let cue = styled_cue(&text, &look);
+            // One box at the bottom is measured, as only those are kept off the top edge.
+            let measure = place.down == Side::End && !measured;
+            measured |= measure;
             div()
                 .absolute()
                 .left(px(16.0))
                 .right(px(16.0))
-                .bottom(px(bottom))
+                .map(|at| match place.down {
+                    Side::Start => at.top(px(top_inset(height))),
+                    Side::Middle => at.top_0().bottom_0().items_center(),
+                    Side::End => at.bottom(px(bottom)),
+                })
                 .flex()
-                .justify_center()
-                .child(styled_cue(text, &look).relative().child(probe(
-                    &self.measures,
-                    |measures, bounds| {
-                        measures.cue.set(Some(bounds.size));
-                    },
-                )))
+                .map(|at| match place.across {
+                    Side::Start => at.justify_start(),
+                    Side::Middle => at.justify_center(),
+                    Side::End => at.justify_end(),
+                })
+                .child(cue.when(measure, |cue| {
+                    cue.relative()
+                        .child(probe(&self.measures, |measures, bounds| {
+                            measures.cue.set(Some(bounds.size));
+                        }))
+                }))
+        });
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .children(parts)
                 .into_any_element(),
         )
     }

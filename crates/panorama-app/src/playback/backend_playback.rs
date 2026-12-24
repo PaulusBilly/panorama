@@ -5,7 +5,7 @@ use super::{
     },
     *,
 };
-use crate::services::Job;
+use crate::{performance::Detail, services::Job};
 use futures::FutureExt;
 use panorama_core::{
     addons::SubtitleSource,
@@ -31,15 +31,7 @@ pub(super) enum Transport {
 pub(super) struct NativePlayback {
     pub(super) library: MpvLibrary,
     pub(super) setup: Setup,
-    /// Skip costly scaling and dithering.
-    pub(super) light: bool,
-    /// Scale finer and deband; never with `light`.
-    pub(super) fine: bool,
-    /// And upscale with the costliest filter; only with `fine`.
-    pub(super) sharp: bool,
-    /// The slider's volume, and night mode and boost, which scale it.
-    pub(super) volume: u8,
-    pub(super) sound: crate::playback::output::Sound,
+    pub(super) detail: Detail,
     /// mpv's forward buffer limit, followed while the video plays.
     pub(super) video_buffer: u64,
     /// The forward and backward limits the player last took.
@@ -65,6 +57,8 @@ pub(super) struct NativePlayback {
     pub(super) pending_seek: Option<f64>,
     pub(super) reported_time: bool,
     pub(super) close_started: Option<tokio::time::Instant>,
+    /// The output properties the player has.
+    pub(super) output: super::super::output::Applied,
     /// Subtitle files waiting for the file to load; mpv refuses tracks before then.
     pub(super) subtitles_due: Vec<panorama_core::addons::SubtitleSource>,
     /// The file has loaded (its track list arrived), so subtitle files can be added.
@@ -252,7 +246,7 @@ impl Playback for NativePlayback {
         start: Option<f64>,
     ) -> Result<(), PlaybackError> {
         if let Some(log) = &self.stats {
-            log.drawing(self.setup, self.light, self.video_buffer);
+            log.drawing(self.setup, self.detail, self.video_buffer);
         }
         let mut player = self
             .library
@@ -264,13 +258,7 @@ impl Playback for NativePlayback {
                     self.setup.hardware,
                 )
                 .into_iter()
-                .chain(draw_options(
-                    self.setup,
-                    self.light,
-                    self.fine,
-                    self.sharp,
-                    self.video_buffer,
-                ))
+                .chain(draw_options(self.setup, self.detail, self.video_buffer))
                 .chain(self.device.mpv())
                 .chain([(
                     "cache-pause-wait".to_owned(),
@@ -285,9 +273,8 @@ impl Playback for NativePlayback {
             })
             .map_err(PlaybackError::from)?;
         self.events = Some(player.events().map_err(PlaybackError::from)?);
-        self.volume = volume;
         player
-            .set_volume(self.sound.volume(volume))
+            .set_volume(volume.min(100).into())
             .map_err(PlaybackError::from)?;
         player
             .set_property("mute", muted)
@@ -297,8 +284,9 @@ impl Playback for NativePlayback {
             .load_at(&self.url, start)
             .map_err(PlaybackError::from)?;
         self.player = Some(player);
+        self.output = Default::default();
         self.record
-            .started(self.setup, self.light, self.video_buffer);
+            .started(self.setup, self.detail == Detail::Fast, self.video_buffer);
         Ok(())
     }
 
@@ -343,16 +331,8 @@ impl Playback for NativePlayback {
             Command::TogglePause => player.toggle_pause(),
             Command::Seek(seconds) => player.seek(*seconds, SeekMode::Absolute),
             Command::SeekRelative(seconds) => player.seek(*seconds, SeekMode::Relative),
-            Command::SetVolume(volume) => {
-                self.volume = (*volume).min(100);
-                player.set_volume(self.sound.volume(self.volume))
-            }
-            Command::Sound(sound) => {
-                self.sound = *sound;
-                player
-                    .set_night(sound.night)
-                    .and_then(|()| player.set_volume(sound.volume(self.volume)))
-            }
+            Command::SetVolume(volume) => player.set_volume((*volume).min(100).into()),
+            Command::Sound(sound) => player.set_processing(sound.night, sound.boost),
             Command::SetMuted(muted) => player.set_property("mute", *muted),
             Command::SetAudioDelay(ms) => {
                 player.set_property("audio-delay", f64::from(*ms) / 1000.)
@@ -379,7 +359,7 @@ impl Playback for NativePlayback {
                     .and_then(|()| player.set_subtitle_style(setup.style.clone()))
             }
             Command::Listen(on) => player.listen(*on),
-            Command::Output(properties) => properties
+            Command::Output(properties) => (self.output.changes(properties))
                 .iter()
                 .try_for_each(|(name, value)| player.set_property(name, value.as_str())),
             _ => Ok(()),
@@ -721,21 +701,19 @@ fn http_options(transport: &Transport) -> &'static [(&'static str, &'static str)
 }
 
 /// The renderer, its cost and the memory it may read ahead into.
-fn draw_options(
-    setup: Setup,
-    light: bool,
-    fine: bool,
-    sharp: bool,
-    video_buffer: u64,
-) -> Vec<(String, String)> {
-    let detail: &[(&str, &str)] = if light {
-        panorama_mpv::FAST_RENDER_OPTIONS
-    } else if fine {
-        panorama_mpv::FINE_RENDER_OPTIONS
-    } else {
-        // Measuring every HDR frame's brightness is a compute pass most films' own metadata
-        // makes unnecessary; only High performance spends it.
-        &[("hdr-compute-peak", "no")]
+fn draw_options(setup: Setup, detail: Detail, video_buffer: u64) -> Vec<(String, String)> {
+    let options: &[(&str, &str)] = match detail {
+        Detail::Fast => panorama_mpv::FAST_RENDER_OPTIONS,
+        Detail::Integrated => panorama_mpv::INTEGRATED_RENDER_OPTIONS,
+        Detail::Fine | Detail::Sharp => panorama_mpv::FINE_RENDER_OPTIONS,
+        Detail::Standard | Detail::Measured => &[],
+    };
+    // Measuring every HDR frame's brightness is a compute pass that most films' own metadata
+    // makes unnecessary, and one a fanless Mac feels.
+    let peak = match detail {
+        Detail::Fast | Detail::Integrated => None,
+        Detail::Standard => Some(("hdr-compute-peak", "no")),
+        Detail::Measured | Detail::Fine | Detail::Sharp => Some(("hdr-compute-peak", "auto")),
     };
     [
         ("vo".to_owned(), setup.renderer.mpv().to_owned()),
@@ -743,10 +721,10 @@ fn draw_options(
     ]
     .into_iter()
     .chain(
-        detail
-            .iter()
-            .chain((fine && sharp && !light).then_some(&panorama_mpv::SHARP_SCALE))
-            .map(|&(name, value)| (name.into(), value.into())),
+        (options.iter().copied())
+            .chain(peak)
+            .chain((detail == Detail::Sharp).then_some(panorama_mpv::SHARP_SCALE))
+            .map(|(name, value)| (name.into(), value.into())),
     )
     .collect()
 }
@@ -990,54 +968,46 @@ mod tests {
     }
 
     #[test]
-    fn a_light_profile_draws_fast_and_keeps_hardware_decoding() {
-        let setup = Setup {
-            renderer: crate::performance::Renderer::Gpu,
-            hardware: true,
-        };
-        // Light wins over fine.
-        let light = draw_options(setup, true, true, true, 64 << 20);
-        assert!(light.contains(&("vo".into(), "gpu".into())));
-        assert!(light.contains(&("demuxer-max-bytes".into(), "67108864".into())));
-        assert!(light.contains(&("scale".into(), "bilinear".into())));
-        assert!(!light.iter().any(|(name, _)| name == "hwdec"));
-        for (name, _) in &light {
-            assert!(
-                panorama_mpv::EXTRA_OPTIONS.contains(&name.as_str()),
-                "{name}"
-            );
-        }
-        let standard = draw_options(setup, false, false, false, 1);
-        assert!(standard.contains(&("hdr-compute-peak".into(), "no".into())));
-        assert!(!standard.iter().any(|(name, _)| name == "scale"));
-    }
-
-    #[test]
-    fn a_fine_profile_debands_and_only_a_strong_gpu_gets_the_sharpest_scaler() {
+    fn each_level_of_detail_asks_mpv_for_its_own_scaling() {
         let setup = Setup {
             renderer: crate::performance::Renderer::GpuNext,
             hardware: true,
         };
-        let scaler = |options: &[(String, String)]| {
-            (options.iter()).find_map(|(name, value)| (name == "scale").then(|| value.clone()))
+        let value = |detail, wanted: &str| {
+            let options = draw_options(setup, detail, 64 << 20);
+            assert!(options.contains(&("vo".into(), "gpu-next".into())));
+            assert!(options.contains(&("demuxer-max-bytes".into(), "67108864".into())));
+            for (name, _) in &options {
+                assert!(
+                    panorama_mpv::EXTRA_OPTIONS.contains(&name.as_str()),
+                    "{name}"
+                );
+                assert!(!name.starts_with("dither") && name != "hwdec", "{name}");
+            }
+            (options.into_iter()).find_map(|(name, value)| (name == wanted).then_some(value))
         };
-        assert_eq!(scaler(&draw_options(setup, false, true, false, 1)), None);
-        let fine = draw_options(setup, false, true, true, 1);
-        assert_eq!(scaler(&fine).as_deref(), Some("ewa_lanczossharp"));
-        assert!(fine.contains(&("deband".into(), "yes".into())));
-        assert!(!fine.iter().any(|(name, _)| name == "hdr-compute-peak"));
-        for (name, _) in &fine {
-            assert!(
-                panorama_mpv::EXTRA_OPTIONS.contains(&name.as_str()),
-                "{name}"
+        for (detail, scale, peak, deband) in [
+            (Detail::Fast, Some("bilinear"), "no", None),
+            (Detail::Integrated, Some("spline36"), "no", None),
+            (Detail::Standard, None, "no", None),
+            (Detail::Measured, None, "auto", None),
+            (Detail::Fine, None, "auto", Some("yes")),
+            (Detail::Sharp, Some("ewa_lanczossharp"), "auto", Some("yes")),
+        ] {
+            assert_eq!(value(detail, "scale").as_deref(), scale, "{detail:?}");
+            assert_eq!(
+                value(detail, "hdr-compute-peak").as_deref(),
+                Some(peak),
+                "{detail:?}"
             );
+            assert_eq!(value(detail, "deband").as_deref(), deband, "{detail:?}");
         }
     }
 
     #[test]
     fn runtime_properties_are_all_accepted_by_the_mpv_host() {
         let settings = crate::playback::output::PlaybackSettings::default();
-        let output = crate::playback::output::properties(&settings, &[], true);
+        let output = crate::playback::output::properties(&settings, true, Default::default());
         let names: Vec<_> = output.iter().map(|(name, _)| *name).collect();
         assert_eq!(
             names,
@@ -1049,7 +1019,10 @@ mod tests {
                 "target-colorspace-hint",
                 "target-prim",
                 "target-trc",
-                "target-colorspace-hint-mode"
+                "target-colorspace-hint-mode",
+                "deinterlace",
+                "icc-profile-auto",
+                "video-sync"
             ]
         );
         for name in names

@@ -67,6 +67,7 @@ fn track(kind: TrackKind, codec: &str) -> Track {
         forced: false,
         external: false,
         source: Some(0x5717_4e7c),
+        dolby_vision_profile: None,
         hearing_impaired: false,
         selected: true,
     }

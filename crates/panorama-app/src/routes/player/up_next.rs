@@ -193,7 +193,7 @@ impl Player {
         self.party_ui.ask = None;
         self.up_next = UpNext::Hidden;
         self.late_subtitles = None;
-        self.subtitle_queue.clear();
+        self.ui.subs.withdraw();
         self.match_hold = false;
         self.subtitle_match = None;
         self.subtitle_wait = None;

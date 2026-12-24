@@ -77,6 +77,7 @@ pub(crate) fn tracks(node: &Node) -> Vec<Track> {
                     .get("external-filename")
                     .string()
                     .map(|url| fingerprint(&url)),
+                dolby_vision_profile: entry.get("dolby-vision-profile").integer(),
                 hearing_impaired: entry.get("hearing-impaired").flag(),
                 selected: entry.get("selected").flag(),
             })
@@ -87,6 +88,9 @@ pub(crate) fn tracks(node: &Node) -> Vec<Track> {
 pub(crate) struct Properties {
     cache: CacheState,
     dropped: DroppedFrames,
+    /// Channels in the film's decoded sound, and in what the output takes.
+    pub(crate) source_channels: Option<i64>,
+    pub(crate) output_channels: Option<i64>,
 }
 
 impl Default for Properties {
@@ -97,6 +101,8 @@ impl Default for Properties {
                 ..Default::default()
             },
             dropped: DroppedFrames::default(),
+            source_channels: None,
+            output_channels: None,
         }
     }
 }
@@ -152,7 +158,15 @@ impl Properties {
                 };
                 PlayerEvent::AudioDeviceList(devices)
             }
-            "sub-text" => PlayerEvent::SubText(value.string()),
+            "audio-params/channel-count" => {
+                self.source_channels = value.integer();
+                return events;
+            }
+            "audio-out-params/channel-count" => {
+                self.output_channels = value.integer();
+                return events;
+            }
+            "sub-text/ass" => PlayerEvent::SubText(value.string().map(|text| cue_text(&text))),
             "sub-start/full" => PlayerEvent::SubStart(value.number()),
             "sub-end/full" => PlayerEvent::SubEnd(value.number()),
             _ => {
@@ -172,6 +186,64 @@ impl Properties {
         events.push(event);
         events
     }
+}
+
+/// A cue as plain text, as mpv's own `sub-text` has it, but with the position its line asks for
+/// kept in front: `sub-text` drops the `{\an8}` that moves a line clear of a caption on screen.
+fn cue_text(ass: &str) -> String {
+    let lines: Vec<_> = ass.split('\n').filter_map(cue_line).collect();
+    lines.join("\n")
+}
+
+fn cue_line(ass: &str) -> Option<String> {
+    let mut plain = String::new();
+    let mut position = None;
+    let (mut drawing, mut placed) = (false, false);
+    let mut rest = ass;
+    while let Some(next) = rest.chars().next() {
+        if next == '{'
+            && let Some(end) = rest.find('}')
+        {
+            for tag in rest[1..end].split('\\').skip(1) {
+                // Coordinates of the film's own picture: the alignment is only their anchor.
+                placed |= tag.starts_with("pos(");
+                let digit = tag.strip_prefix("an").and_then(|tag| tag.bytes().next());
+                if let Some(digit @ b'1'..=b'9') = digit {
+                    // The first counts, as in libass.
+                    position.get_or_insert(digit);
+                } else if let Some(level) = tag.strip_prefix('p') {
+                    // `\p1` draws shapes until `\p0`; `\pos` and `\pbo` are other tags.
+                    if level.bytes().all(|byte| byte.is_ascii_digit()) {
+                        drawing = level.bytes().any(|byte| byte != b'0');
+                    }
+                }
+            }
+            rest = &rest[end + 1..];
+            continue;
+        }
+        let (text, len) = match rest.as_bytes() {
+            [b'\\', b'N' | b'n', ..] => ('\n', 2),
+            [b'\\', b'h', ..] => (' ', 2),
+            _ => (next, next.len_utf8()),
+        };
+        if !drawing || (next == '\\' && len == 2) {
+            plain.push(text);
+        }
+        rest = &rest[len..];
+    }
+    if plain.trim_matches([' ', '\t']).is_empty() {
+        return None;
+    }
+    Some(match position.filter(|_| !placed) {
+        // On each of its lines, as the next event's follow with nothing between them.
+        Some(digit) => plain
+            .split('\n')
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| format!("{{\\an{}}}{line}", char::from(digit)))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        None => plain,
+    })
 }
 
 /// At most this many chapters are kept; a file listing more is not marking scenes.
@@ -223,6 +295,7 @@ mod tests {
             ("default", Node::Flag(true)),
             ("forced", Node::Flag(false)),
             ("external", Node::Flag(true)),
+            ("dolby-vision-profile", Node::Integer(5)),
             ("hearing-impaired", Node::Flag(true)),
             ("selected", Node::Flag(true)),
         ];
@@ -243,6 +316,7 @@ mod tests {
                 forced: false,
                 external: true,
                 source: None,
+                dolby_vision_profile: Some(5),
                 hearing_impaired: true,
                 selected: true
             }]
@@ -279,6 +353,31 @@ mod tests {
             ]
         );
         assert!(chapters(&Node::None).is_empty());
+    }
+
+    #[test]
+    fn a_cue_keeps_its_position_and_loses_every_other_tag() {
+        for (ass, plain) in [
+            ("Apa kabar", "Apa kabar"),
+            (r"{\an8}On the sign", r"{\an8}On the sign"),
+            (r"{\i1}So{\i0}\Nit goes", "So\nit goes"),
+            (r"{\an8\i1}Up{\i0} here", r"{\an8}Up here"),
+            (r"{\i1}{\an3\an9}Low", r"{\an3}Low"),
+            (r"{\an8}No\Nentry", "{\\an8}No\n{\\an8}entry"),
+            (r"{\an1}{\pos(1,2)}Still text", "Still text"),
+            (r"{\p1}m 0 0 l 1 1{\p0}After", "After"),
+            (r"Two\hwords", "Two words"),
+            ("{open", "{open"),
+            (r"{\an0}Nowhere", "Nowhere"),
+            (r"{\an8}", ""),
+            ("", ""),
+        ] {
+            assert_eq!(cue_text(ass), plain, "{ass}");
+        }
+        assert_eq!(
+            cue_text("{\\an8}SIGN\n{\\an2}  \nSpoken"),
+            "{\\an8}SIGN\nSpoken"
+        );
     }
 
     #[test]
