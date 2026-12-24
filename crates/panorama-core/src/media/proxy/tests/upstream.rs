@@ -48,7 +48,7 @@ impl MediaFetch for CheckedFetch {
         request: FetchRequest,
     ) -> futures::future::BoxFuture<'static, Result<crate::media::fetch::FetchResponse, MediaError>>
     {
-        if crate::media::range::header(&request.headers, "range") != Some("bytes=0-0")
+        if crate::media::range::header(&request.headers, "range") != Some("bytes=0-4095")
             && let Some(session) = lock(&self.session)
                 .as_ref()
                 .and_then(std::sync::Weak::upgrade)
@@ -104,7 +104,7 @@ async fn origin(bytes: Bytes, faults: bool) -> Origin {
                                 assert!(request.headers().get("cookie").is_none()); assert_eq!(request.headers()["cache-control"], "no-store");
                                 let range = request.headers()["range"].to_str().unwrap().strip_prefix("bytes=").unwrap(); let (start,end) = range.split_once('-').unwrap(); let start = start.parse::<usize>().unwrap(); let end = end.parse::<usize>().unwrap().min(bytes.len()-1);
                                 lock(&requests).push((start as u64, tokio::time::Instant::now()));
-                                if faults && start > 0 { assert_eq!(request.headers()["if-range"], "\"fixture-v1\""); assert_eq!(request.headers()["accept-encoding"], "identity"); }
+                                if faults && start > 0 { assert!(request.headers().get("if-range").is_none()); assert_eq!(request.headers()["accept-encoding"], "identity"); }
                                 if faults && path == "/old" && old_requests.fetch_add(1, Ordering::SeqCst) >= 10 { *response.status_mut() = http::StatusCode::FORBIDDEN; return Ok(response); }
                                 if faults && start == CHUNK_BYTES as usize && !throttle.swap(true, Ordering::SeqCst) { *response.status_mut() = http::StatusCode::TOO_MANY_REQUESTS; response.headers_mut().insert("retry-after", "1".parse().unwrap()); return Ok(response); }
                                 if faults && start == 2*CHUNK_BYTES as usize && !unavailable.swap(true, Ordering::SeqCst) { *response.status_mut() = http::StatusCode::SERVICE_UNAVAILABLE; return Ok(response); }

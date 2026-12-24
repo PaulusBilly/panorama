@@ -3,6 +3,7 @@
 mod adaptive;
 mod download;
 mod events;
+mod identity;
 mod outage;
 mod pace;
 mod probe;

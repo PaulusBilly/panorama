@@ -61,7 +61,6 @@ impl Session {
                     self.original.clone(),
                     0,
                     CHUNK_BYTES - 1,
-                    None,
                     Duration::from_secs(90),
                 )
                 .await?;

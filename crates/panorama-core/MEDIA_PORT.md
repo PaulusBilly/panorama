@@ -84,9 +84,9 @@ current policy (refresh probes are separate), with one-connection and urgent tes
   scaled exponential stall cooldown; Retry-After precedence; 60-second stall-cap
   recovery; five-second rate window; 250 ms reader-gap grace; first three chunks
   plus tail warm-up; ten-minute warm TTL; two-minute unreachable hold; passthrough;
-  suffix/clamped ranges and malformed Range fallback; strong validator checks.
-- Preserved oddities have comments: write reservations count again for memory
-  residency; refreshed media without a validator is refused despite equal size.
+  suffix/clamped ranges and malformed Range fallback.
+- Preserved oddity with a comment: write reservations count again for memory
+  residency.
 - Requested native changes: exclusive owner lock instead of PID probing; safe
   fs4 allocation/free-space queries; strict Host and loopback-peer checks returning
   404; caller resolver and refresh budget; redacted source/session diagnostics;
@@ -114,8 +114,9 @@ current policy (refresh probes are separate), with one-connection and urgent tes
   rejects them: [RFC 9110 section 13.1.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.5)
   requires an entity tag or HTTP-date. Standard and obsolete HTTP dates remain
   supported by httpdate.
-- Final bytes wait for upstream EOF/validation, as in TS. A complete prefix whose
-  body then stalls is retried from the beginning, also matching TS.
+- Final bytes wait for upstream EOF/validation, as in TS. A complete chunk whose
+  body then stalls asks for its last byte again, with 4 KiB before it to compare; TS
+  fetched the whole chunk again.
 - The Hyper disconnect fixture waits 50 virtual milliseconds after its prefix,
   allowing those bytes to flush before aborting. This makes the end-to-end
   assertion exercise partial resume instead of a pre-body failure. Sequential
@@ -163,20 +164,31 @@ No dependencies were added for these fixes.
 
 ## Refresh contract
 
-401/403/404/410, status 200 after range mode, a changed validator or a changed
-range/total trigger a serialized refresh. Concurrent failures carry a source
-generation; once refreshed, failures from the old generation share that result.
+400/401/403/404/410/416, status 200 after range mode or a changed range/total trigger
+a serialized refresh. Concurrent failures carry a source generation; once refreshed,
+failures from the old generation share that result.
 There are at most three refresh attempts per rolling ten minutes, separated by
 the original 30-second backoff. A supplied `MediaResolver` receives the redacted
 `MediaSource` and returns a validated fresh source. Without a resolver the
 original URL is fetched again, preserving the TS redirect-resolver behavior.
 
-Before switching, a `bytes=0-0` request must return 206, the original total size,
-and the original strong ETag or Last-Modified validator. Equal size alone cannot
-prove byte identity. Mismatch, resolver failure, timeout or budget exhaustion is
-terminal, visible through `SessionHandle::stats().error`; changed size reports
+Before switching, a `bytes=0-4095` request must return 206, the original total size
+and the same bytes the file opened with (`media/proxy/identity.rs`). The validator may
+differ or be missing. It is compared only when later chunks arrived but the start of the file
+did not, and then only when both links sent one. The 4096 bytes must arrive within the stall
+timeout, and are asked for once more if they do not. Mismatch, resolver failure, timeout
+or budget exhaustion is terminal, visible through `SessionHandle::stats().error`; changed size reports
 `Resolved media size changed`. Existing buffers and reader positions survive
-successful refresh. Dropping futures/bodies cancels obsolete upstream requests.
+successful refresh.
+
+A missing or changed validator is no failure, since CDN servers often disagree on it, and no
+`If-Range` is sent. A transfer that resumes inside a chunk asks for up to 4 KiB it already
+holds and compares it, unless the validator is still the one those bytes came with. Different
+bytes end the session with `Media content changed`, and so does a start of the file that
+differs from the one already known. Any other chunk requested from its start has nothing to
+compare, so there only the total size is checked.
+
+Dropping futures/bodies cancels obsolete upstream requests.
 
 ## Dependencies and Phase 3.3 calls
 
