@@ -149,6 +149,7 @@ async fn core_progress(
         reports: Default::default(),
         error_reporting: Default::default(),
         prefs_writer: None,
+        settings_lock: Default::default(),
         shared: Default::default(),
         fixture_file: None,
         credits: None,

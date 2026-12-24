@@ -196,6 +196,24 @@ impl Services {
         self.performance.choose(next.performance, next.hardware);
         Ok(())
     }
+
+    /// Reads the latest saved settings, applies `change`, and writes the result under one lock so
+    /// concurrent edits from Settings and the Sources sheet cannot overwrite each other.
+    pub(crate) fn update_settings(
+        &self,
+        change: impl FnOnce(&mut Settings),
+    ) -> Result<Settings, Settings> {
+        let _guard = self
+            .settings_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = self.settings();
+        let mut next = previous.clone();
+        change(&mut next);
+        self.save_settings(&next)
+            .map(|()| next)
+            .map_err(|()| previous)
+    }
 }
 
 #[cfg(test)]

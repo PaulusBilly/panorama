@@ -75,6 +75,8 @@ pub struct Services {
     pub storage_reset: bool,
     /// Ordered preference writes; present exactly when `store` is.
     pub prefs_writer: Option<crate::playback::prefs::PrefsWriter>,
+    /// Serializes settings read-modify-write updates across Settings and the Sources sheet.
+    pub(crate) settings_lock: std::sync::Mutex<()>,
     /// The file shared in this window's watch party, for the player to open.
     pub shared: std::sync::Mutex<Option<crate::party::share::Local>>,
     /// The fixture presence's opt-in file, removed with the services.
@@ -182,6 +184,7 @@ impl ServicesHost {
                 reports: Default::default(),
                 error_reporting: crate::error_reporting::Reporting::preview(),
                 prefs_writer: None,
+                settings_lock: Default::default(),
                 shared: Default::default(),
                 fixture_file: Some(fixture_file),
                 credits: None,
@@ -306,6 +309,7 @@ impl ServicesHost {
             prefs_writer: Some(
                 crate::playback::prefs::PrefsWriter::spawn(&self.runtime, store.clone()).0,
             ),
+            settings_lock: Default::default(),
             store: Some(store),
             storage_reset: self
                 .storage_reset

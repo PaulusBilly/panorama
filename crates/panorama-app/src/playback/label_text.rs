@@ -48,8 +48,9 @@ pub fn plain(text: &str, cap: usize) -> String {
         }
     }
     // Hidden and reordering characters go first, or they would hold an empty bracket open.
-    let mut out = display_text(&out, usize::MAX);
-    loop {
+    // Bound input and passes so hostile nested brackets cannot cause quadratic work.
+    let mut out = display_text(&out, cap.saturating_mul(8).max(512));
+    for _ in 0..4 {
         let words = out.split_whitespace().collect::<Vec<_>>().join(" ");
         let next = ["[]", "[ ]", "()", "( )", "〈〉", "〈 〉"]
             .iter()
@@ -81,5 +82,7 @@ mod tests {
             assert_eq!(plain(label, 100), expected, "{label}");
         }
         assert_eq!(plain("abcdef", 3), "abc");
+        let hostile = format!("{}{}Film", "[".repeat(4_000), "]".repeat(4_000));
+        assert!(plain(&hostile, 64).len() <= 64);
     }
 }

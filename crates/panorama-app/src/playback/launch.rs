@@ -315,7 +315,7 @@ impl Launch {
     ) -> Option<PlaybackSelection> {
         let choice = self.choice.as_mut()?;
         choice.groups = keep_places(&choice.groups, groups.clone());
-        choice.source = pick.early(&choice.groups, last, taste)?;
+        choice.source = pick.last(&choice.groups, last, taste)?;
         self.choice.take().map(|choice| *choice)
     }
 }
@@ -398,7 +398,7 @@ impl AppState {
                 Some(receiver)
             }
         };
-        self.embed_sources(&film.episodes, cx);
+        self.embed_sources(film.kind, &film.episodes, cx);
         let start = resume.as_ref().map_or(StartMode::Restart, |point| {
             StartMode::Resume(point.offset_secs)
         });
@@ -762,12 +762,34 @@ mod tests {
             host.file_size.unwrap(),
             "https://b.invalid/1",
         );
-        let all = Arc::new(vec![exact.clone(), third, other]);
+        let all = Arc::new(vec![exact.clone(), third, other.clone()]);
         let found = launch.hear(&pick, &all, None, &taste).expect("a match");
         assert_eq!(found.selected(), Some(source(&exact)));
         assert!(launch.choice.is_none());
         // Once it plays, a later answer doesn't start it again.
         assert!(launch.hear(&pick, &all, None, &taste).is_none());
+
+        // When an accepted copy is absent, the host's exact file arriving late still resolves it.
+        let missing = offers("missing#1", "Gone.1080p.mkv", 999, "https://gone.invalid/1");
+        let accepted = Box::new(ReleaseMetadata::of(&missing, source(&missing)));
+        let pick_with_accepted = Pick::Party {
+            host: host.clone(),
+            accepted: Some(accepted),
+        };
+        let mut choice = Launch::preview_choice(PlaybackSelection {
+            film: crate::fixtures::details("tmdb:100").unwrap(),
+            video_id: "tmdb:100".into(),
+            groups: Arc::new(vec![other.clone()]),
+            source: SourceRef::default(),
+            start: StartMode::Restart,
+            meta_base: None,
+            subtitles: vec![],
+            late_subtitles: None,
+        });
+        let found = choice
+            .hear(&pick_with_accepted, &all, None, &taste)
+            .expect("host exact file resolves pending choice");
+        assert_eq!(found.selected(), Some(source(&exact)));
     }
 
     #[test]

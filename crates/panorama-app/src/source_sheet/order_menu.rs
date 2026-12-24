@@ -222,16 +222,33 @@ impl AppState {
         let addons = self.source_prefs.addons.clone();
         let saved = addons.clone();
         let job = services.runtime.clone().spawn_blocking(move || {
-            let mut next = services.settings();
-            next.sources.addons = addons;
-            services.save_settings(&next)
+            services.update_settings(move |next| next.sources.addons = addons)
         });
         cx.spawn(async move |state, cx| {
-            let _ = job.await;
+            let outcome = job.await;
             let _ = state.update(cx, |state, cx| {
                 state.saving_orders = false;
-                if state.source_prefs.addons != saved {
-                    state.save_orders(cx);
+                match outcome {
+                    Ok(Ok(_)) => {
+                        if state.source_prefs.addons != saved {
+                            state.save_orders(cx);
+                        }
+                    }
+                    Ok(Err(previous)) => {
+                        crate::debug::log("Could not save addon source order.".into());
+                        if state.source_prefs.addons == saved {
+                            state.source_prefs.addons = previous.sources.addons;
+                            cx.notify();
+                        } else {
+                            state.save_orders(cx);
+                        }
+                    }
+                    Err(error) => {
+                        crate::debug::log(format!("Addon order save task failed: {error}"));
+                        if state.source_prefs.addons != saved {
+                            state.save_orders(cx);
+                        }
+                    }
                 }
             });
         })

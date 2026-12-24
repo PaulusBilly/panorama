@@ -411,10 +411,16 @@ fn an_episodes_own_streams_join_whatever_the_addons_answer() {
     let mut lookups = SourceLookups::default();
     let (early, late) = (key("ep1"), key("ep2"));
     let mut started = vec![];
-    assert!(!lookups.embed(&[episode("ep1", Some(own("Library"))), episode("ep2", None)]));
+    assert!(!lookups.embed(
+        Kind::Movie,
+        &[episode("ep1", Some(own("Library"))), episode("ep2", None)]
+    ));
     ensure(&mut lookups, &early, false, FRESH, true, now, &mut started);
     ensure(&mut lookups, &late, false, FRESH, true, now, &mut started);
     // Known before the lookup starts, they play before any addon answers.
+    assert_eq!(names(&lookups, "ep1"), ["Library"]);
+    // Embedding under another title kind leaves Movie's embedded sources alone.
+    assert!(!lookups.embed(Kind::Series, &[episode("ep1", Some(own("OtherKind")))]));
     assert_eq!(names(&lookups, "ep1"), ["Library"]);
     // No stream addon to ask is no reason to lose them.
     lookups.apply(&early, started[0], StreamsEvent::NoSources);
@@ -426,16 +432,25 @@ fn an_episodes_own_streams_join_whatever_the_addons_answer() {
     lookups.apply(&late, started[1], StreamsEvent::Groups(answer));
     let mut play = lookups.subscribe(&late).unwrap();
     drain(&mut play);
-    assert!(lookups.embed(&[episode("ep2", Some(own("Library")))]));
+    assert!(lookups.embed(Kind::Movie, &[episode("ep2", Some(own("Library")))]));
     assert_eq!(
         names(&lookups, "ep2"),
         ["Last played", "Library", "Fixture"]
     );
     assert_eq!(drain(&mut play).0.len(), 1);
     // The same details again change nothing; new ones replace the old group.
-    assert!(!lookups.embed(&[episode("ep2", Some(own("Library")))]));
-    assert!(lookups.embed(&[episode("ep2", Some(own("Newer")))]));
+    assert!(!lookups.embed(Kind::Movie, &[episode("ep2", Some(own("Library")))]));
+    assert!(lookups.embed(Kind::Movie, &[episode("ep2", Some(own("Newer")))]));
     assert_eq!(names(&lookups, "ep2"), ["Last played", "Newer", "Fixture"]);
+    // Evicting when full preserves embedded groups for active lookups.
+    for index in 0..EMBEDDED {
+        lookups.embedded.insert(
+            (Kind::Series, format!("filler-{index}")),
+            Arc::new(own("Filler")),
+        );
+    }
+    lookups.embed(Kind::Series, &[episode("overflow", Some(own("Overflow")))]);
+    assert!(lookups.embedded.contains_key(&late));
     lookups.invalidate();
     ensure(&mut lookups, &early, false, FRESH, true, now, &mut started);
     assert!(names(&lookups, "ep1").is_empty(), "another account's");

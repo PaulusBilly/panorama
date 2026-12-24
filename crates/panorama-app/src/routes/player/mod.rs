@@ -604,14 +604,19 @@ impl Player {
         if self.sourceless && found(self) {
             self.sourceless = false;
             self.mounted = false;
+            self.groups = self
+                .selection(cx)
+                .map(|selection| selection.groups)
+                .unwrap_or_default();
             self.model.apply(HostEvent::Resolving);
         }
         // A late addon had the host's file, so there is nothing left to choose.
         if self.model.status == crate::playback::model::Status::Error(PlaybackError::ChooseCopy)
             && !self.choosing(cx)
-            && self.selection(cx).is_some()
+            && let Some(selection) = self.selection(cx)
         {
             self.mounted = false;
+            self.groups = selection.groups;
             self.model.apply(HostEvent::Resolving);
         }
         if self.mounted {

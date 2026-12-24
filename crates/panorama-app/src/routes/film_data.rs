@@ -42,9 +42,10 @@ impl Film {
                                 let mut meta = trusted(film.card.as_ref(), meta);
                                 film.retitle(&mut meta);
                                 film.set_episodes(std::mem::take(&mut meta.episodes));
+                                let kind = meta.kind;
                                 let episodes = film.episodes.clone();
                                 film.state.update(cx, |state, cx| {
-                                    state.embed_sources(&episodes, cx);
+                                    state.embed_sources(kind, &episodes, cx);
                                 });
                                 if let Some(services) = &film.state.read(cx).services {
                                     services.remember_film(&meta);

@@ -437,13 +437,14 @@ pub fn ranked(groups: &[StreamGroup]) -> Vec<SourceRef> {
     })
 }
 
-/// `new` with every group `old` has in its old place, so a [`SourceRef`] into `old` still names
-/// the same source. Lookups list addons in account order, so a late answer lands in the middle.
+/// `new` with every group and stream `old` has kept in its old place, so a [`SourceRef`] into
+/// `old` still names the same source. Lookups list addons in account order, so a late answer
+/// lands in the middle, and fresh embedded metadata can reorder streams within a group.
 pub fn keep_places(old: &[StreamGroup], new: Arc<Vec<StreamGroup>>) -> Arc<Vec<StreamGroup>> {
     let same = |a: &StreamGroup, b: &StreamGroup| {
         a.addon == b.addon && a.name == b.name && a.embedded == b.embedded
     };
-    if new.len() >= old.len() && old.iter().zip(new.iter()).all(|(old, new)| same(old, new)) {
+    if new.len() >= old.len() && old.iter().zip(new.iter()).all(|(old, new)| old == new) {
         return new;
     }
     let mut rest: Vec<&StreamGroup> = new.iter().collect();
@@ -452,11 +453,34 @@ pub fn keep_places(old: &[StreamGroup], new: Arc<Vec<StreamGroup>>) -> Arc<Vec<S
         .map(|old| {
             let at = (rest.iter().position(|new| *new == old))
                 .or_else(|| rest.iter().position(|new| same(old, new)));
-            at.map_or(old, |at| rest.remove(at)).clone()
+            match at {
+                Some(at) => merge_group(old, rest.remove(at)),
+                None => old.clone(),
+            }
         })
         .collect();
     placed.extend(rest.into_iter().cloned());
     Arc::new(placed)
+}
+
+fn merge_group(old: &StreamGroup, new: &StreamGroup) -> StreamGroup {
+    match (&old.state, &new.state) {
+        (StreamState::Ready(old_streams), StreamState::Ready(new_streams))
+            if old_streams != new_streams =>
+        {
+            let mut merged = old_streams.clone();
+            for stream in new_streams {
+                if !merged.contains(stream) {
+                    merged.push(stream.clone());
+                }
+            }
+            StreamGroup {
+                state: StreamState::Ready(merged),
+                ..new.clone()
+            }
+        }
+        _ => new.clone(),
+    }
 }
 
 /// [`ranked`], moved by what this computer plays well. Reliability still comes first: no
@@ -992,13 +1016,21 @@ mod ranking {
             state: StreamState::Ready(vec![link("v2")]),
             ..playing.clone()
         };
-        for answer in [playing.clone(), newer] {
-            let placed = keep_places(
-                std::slice::from_ref(&playing),
-                Arc::new(vec![embedded.clone(), answer.clone()]),
-            );
-            assert_eq!(*placed, [answer, embedded.clone()]);
-        }
+        let placed = keep_places(
+            std::slice::from_ref(&playing),
+            Arc::new(vec![embedded.clone(), playing.clone()]),
+        );
+        assert_eq!(*placed, [playing.clone(), embedded.clone()]);
+
+        let placed = keep_places(
+            std::slice::from_ref(&playing),
+            Arc::new(vec![embedded.clone(), newer]),
+        );
+        let merged = StreamGroup {
+            state: StreamState::Ready(vec![link("v1"), link("v2")]),
+            ..playing
+        };
+        assert_eq!(*placed, [merged, embedded]);
     }
 
     #[test]
@@ -1174,5 +1206,19 @@ mod ranking {
         // An addon that stops naming its files is still matched by label.
         let plain = groups(vec![vec![link("Else"), link("👥 12")]]);
         assert_eq!(last.find(&plain), Some(at(0, 1)));
+    }
+
+    #[test]
+    fn keep_places_preserves_stream_indices_when_a_group_reorders() {
+        let a = link("Stream A");
+        let b = link("Stream B");
+        let c = link("Stream C");
+        let old = groups(vec![vec![a.clone(), b.clone()]]);
+        let new = Arc::new(groups(vec![vec![b.clone(), c.clone(), a.clone()]]));
+        let merged = keep_places(&old, new);
+        let StreamState::Ready(streams) = &merged[0].state else {
+            panic!("expected ready group");
+        };
+        assert_eq!(streams, &[a, b, c]);
     }
 }

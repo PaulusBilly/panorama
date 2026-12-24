@@ -373,6 +373,9 @@ impl AddonClient {
                     .iter()
                     .all(|group| group.state == StreamState::Failed(FailureKind::Offline));
                 if offline {
+                    if late.iter().any(|(is_late, _)| *is_late) {
+                        let _ = sender.send(StreamsEvent::Groups(Arc::new(groups))).await;
+                    }
                     let _ = sender
                         .send(StreamsEvent::Failed(FailureKind::Offline))
                         .await;

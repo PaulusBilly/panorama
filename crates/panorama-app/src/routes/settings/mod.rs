@@ -334,19 +334,13 @@ impl Page {
         .detach();
     }
 
-    fn save(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
-        // The Sources sheet gives one addon an order while this page may be open.
-        if let Some(shell) = self.shell.upgrade() {
-            let state = shell.read(cx).state.clone();
-            let live = &state.read(cx).source_prefs;
-            self.settings.sources.addons.clone_from(&live.addons);
-        }
-        let mut next = self.settings.clone();
-        change(&mut next);
+    fn save(&mut self, cx: &mut Context<Self>, change: impl Fn(&mut Settings) + Send + 'static) {
+        let mut preview = self.settings.clone();
+        change(&mut preview);
         let Some(services) = self.services.clone() else {
             return;
         };
-        if self.saving || next == self.settings {
+        if self.saving || preview == self.settings {
             return;
         }
         self.saving = true;
@@ -354,7 +348,7 @@ impl Page {
         let job = services
             .runtime
             .clone()
-            .spawn_blocking(move || services.save_settings(&next).map(|()| next));
+            .spawn_blocking(move || services.update_settings(change));
         cx.spawn(async move |this, cx| {
             let saved = job.await;
             let _ = this.update(cx, |page, cx| {
@@ -366,8 +360,15 @@ impl Page {
                     // Film pages left open pick again by the new preferences.
                     let _ = page.shell.update(cx, |shell, cx| {
                         shell.state.update(cx, |state, cx| {
-                            if state.source_prefs != sources {
-                                state.source_prefs = sources;
+                            let updated = if state.saving_orders {
+                                let mut merged = state.source_prefs.clone();
+                                merged.choose(sources);
+                                merged
+                            } else {
+                                sources
+                            };
+                            if state.source_prefs != updated {
+                                state.source_prefs = updated;
                                 cx.notify();
                             }
                             if limited {
@@ -490,12 +491,12 @@ impl Page {
                 })
                 .detach();
             }
-            Action::Device(d) => self.save(cx, |s| s.device = d),
-            Action::Sources(sources) => self.save(cx, |s| s.sources.choose(sources)),
+            Action::Device(d) => self.save(cx, move |s| s.device = d),
+            Action::Sources(sources) => self.save(cx, move |s| s.sources.choose(sources.clone())),
             Action::ShareFiles => self.save(cx, |s| s.share_files = !s.share_files),
-            Action::ShareLimit(mbps) => self.save(cx, |s| s.share_mbps = mbps),
-            Action::Profile(profile) => self.save(cx, |s| s.torrent_profile = profile),
-            Action::TorrentCache(n) => self.save(cx, |s| s.torrent_cache_gib = n),
+            Action::ShareLimit(mbps) => self.save(cx, move |s| s.share_mbps = mbps),
+            Action::Profile(profile) => self.save(cx, move |s| s.torrent_profile = profile),
+            Action::TorrentCache(n) => self.save(cx, move |s| s.torrent_cache_gib = n),
             Action::Controls(c) => {
                 self.player.controls = c;
                 if let Some(w) = &services.prefs_writer {
@@ -509,8 +510,8 @@ impl Page {
                 }
             }
             Action::Hardware => self.save(cx, |s| s.hardware = !s.hardware),
-            Action::Performance(choice) => self.save(cx, |s| s.performance = choice),
-            Action::Cache(size) => self.save(cx, |s| s.cache_gib = size),
+            Action::Performance(choice) => self.save(cx, move |s| s.performance = choice),
+            Action::Cache(size) => self.save(cx, move |s| s.cache_gib = size),
             Action::Reset => self.save(cx, |s| s.cache_root = None),
             Action::Import => {
                 let paths = cx.prompt_for_paths(PathPromptOptions {
@@ -537,7 +538,7 @@ impl Page {
                     let _ = this.update(cx, |page, cx| {
                         if let Some(device) = imported {
                             page.error = None;
-                            page.save(cx, |s| s.device = device);
+                            page.save(cx, move |s| s.device = device);
                         } else {
                             page.error = Some(
                                 "Couldn’t import mpv.conf. Use only cache-secs (15–300) and cache-pause-wait (1–10).",
@@ -561,7 +562,7 @@ impl Page {
                     let _ = this.update(cx, |page, cx| match paths {
                         Ok(Ok(Some(mut paths))) => {
                             if let Some(root) = paths.pop() {
-                                page.save(cx, |s| s.cache_root = Some(root));
+                                page.save(cx, move |s| s.cache_root = Some(root.clone()));
                             }
                         }
                         Ok(Ok(None)) => {}

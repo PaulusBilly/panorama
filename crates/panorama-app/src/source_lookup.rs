@@ -127,9 +127,10 @@ pub struct SourceLookups {
     films: HashMap<LookupKey, SourceLookup>,
     /// Identifies each lookup started, so a replaced one's late answers are recognised.
     tokens: u64,
-    /// Streams that came inside an episode's metadata, by its video id. They join whatever the
-    /// addons answer for it, and go with everything else when the account or addons change.
-    embedded: HashMap<String, Arc<StreamGroup>>,
+    /// Streams that came inside an episode's metadata, keyed by title kind and video id. They
+    /// join whatever the addons answer for it, and go with everything else when the account or
+    /// addons change.
+    embedded: HashMap<LookupKey, Arc<StreamGroup>>,
     // Play may still be waiting for metadata when an old answer is already queued.
     generation: Rc<()>,
 }
@@ -199,7 +200,7 @@ impl SourceLookups {
             .retain(|_, lookup| !lookup.finished || now.duration_since(lookup.started) < FRESH);
         self.tokens += 1;
         let token = self.tokens;
-        let groups = match self.embedded.get(&key.1) {
+        let groups = match self.embedded.get(&key) {
             Some(group) => Arc::new(vec![(**group).clone()]),
             None => Arc::default(),
         };
@@ -237,7 +238,7 @@ impl SourceLookups {
         let Some(lookup) = self.films.get_mut(key).filter(|l| l.token == token) else {
             return false;
         };
-        if let Some(group) = self.embedded.get(&key.1) {
+        if let Some(group) = self.embedded.get(key) {
             match &mut event {
                 StreamsEvent::Groups(groups) | StreamsEvent::Slow(groups) => {
                     insert_embedded(groups, group);
@@ -331,24 +332,24 @@ impl SourceLookups {
 
     /// Takes the streams `episodes` carry. A lookup already running or finished for one of them
     /// gains its group at once, since cached details arrive without any. Returns whether any did.
-    fn embed(&mut self, episodes: &[Episode]) -> bool {
+    fn embed(&mut self, kind: Kind, episodes: &[Episode]) -> bool {
         let mut joined = false;
         for episode in episodes {
             let Some(group) = &episode.streams else {
                 continue;
             };
-            if self.embedded.len() >= EMBEDDED {
-                self.embedded.clear();
+            let key = (kind, episode.id.clone());
+            if self.embedded.len() >= EMBEDDED && !self.embedded.contains_key(&key) {
+                self.embedded.retain(|k, _| self.films.contains_key(k));
+                if self.embedded.len() >= EMBEDDED {
+                    self.embedded.clear();
+                }
             }
-            let old = self.embedded.insert(episode.id.clone(), group.clone());
+            let old = self.embedded.insert(key.clone(), group.clone());
             if old.as_ref() == Some(group) {
                 continue;
             }
-            let lookups = self
-                .films
-                .iter_mut()
-                .filter(|((_, id), _)| *id == episode.id);
-            for (_, lookup) in lookups {
+            if let Some(lookup) = self.films.get_mut(&key) {
                 if let Some(old) = &old {
                     Arc::make_mut(&mut lookup.groups).retain(|group| group != &**old);
                 }
@@ -457,8 +458,8 @@ impl AppState {
     }
 
     /// Takes the streams a title's metadata carries for its episodes, once its details arrive.
-    pub fn embed_sources(&mut self, episodes: &[Episode], cx: &mut Context<Self>) {
-        if !self.source_lookups.embed(episodes) {
+    pub fn embed_sources(&mut self, kind: Kind, episodes: &[Episode], cx: &mut Context<Self>) {
+        if !self.source_lookups.embed(kind, episodes) {
             return;
         }
         if let Some((kind, id)) = &self.streams_for
