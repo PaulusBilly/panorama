@@ -47,9 +47,12 @@ jobs:
       - run: pwsh scripts/stage-windows-libmpv.ps1
         id: stage
       - name: Play against the pinned Windows runtime
-        run: |
-          cargo test -p panorama-mpv --locked --test playback light_rendering_and_a_smaller_buffer_are_accepted_and_playback_is_measured -- --test-threads=1 --nocapture
-          cargo test -p panorama-mpv --locked --test playback a_clip_whose_frames_nobody_takes_pauses_until_they_are_taken_again -- --test-threads=1 --nocapture
+        run: cargo test -p panorama-mpv --locked --test playback light_rendering_and_a_smaller_buffer_are_accepted_and_playback_is_measured -- --test-threads=1 --nocapture
+        env:
+          PANORAMA_LIBMPV_DIR: ${{ github.workspace }}/.cache/panorama/windows-libmpv/current
+      - name: Play over loopback HTTP against the pinned Windows runtime
+        if: "!cancelled() && steps.stage.outcome == 'success'"
+        run: cargo test -p panorama-mpv --locked --test playback a_clip_whose_frames_nobody_takes_pauses_until_they_are_taken_again -- --test-threads=1 --nocapture
         env:
           PANORAMA_LIBMPV_DIR: ${{ github.workspace }}/.cache/panorama/windows-libmpv/current
       - name: Match audio with two real players
