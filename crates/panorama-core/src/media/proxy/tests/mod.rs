@@ -3,6 +3,7 @@ mod adaptive;
 mod failures;
 mod faults;
 mod fixture;
+mod identity;
 mod integrity;
 mod outage;
 mod pace;

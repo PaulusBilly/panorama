@@ -65,7 +65,12 @@ pub(super) struct State {
     pub mode: Option<Mode>,
     pub size: Option<u64>,
     pub source: MediaSource,
+    /// The current link's validator, while every response has carried the same one.
     pub validator: Option<String>,
+    /// The first bytes of the file, which a refreshed link must match.
+    pub fingerprint: Option<Bytes>,
+    /// Bytes past the first chunk were received, so a new link must continue them.
+    pub past_opening: bool,
     pub generation: u64,
     pub content_type: String,
     pub error: Option<MediaError>,
@@ -239,6 +244,8 @@ impl Session {
                 size: None,
                 source,
                 validator: None,
+                fingerprint: None,
+                past_opening: false,
                 generation: 0,
                 content_type: "application/octet-stream".into(),
                 error: None,
@@ -528,12 +535,13 @@ impl Session {
         }
         state.cooldown = (state.cooldown * 2).min(self.max_cooldown);
     }
+    /// Sends no `If-Range`: a CDN whose servers disagree on the validator would answer with the
+    /// whole file.
     pub async fn request(
         &self,
         source: MediaSource,
         start: u64,
         end: u64,
-        validator: Option<String>,
         timeout: Duration,
     ) -> Result<FetchResponse, MediaError> {
         let mut headers = http::HeaderMap::new();
@@ -546,12 +554,6 @@ impl Session {
             "accept-encoding",
             http::HeaderValue::from_static("identity"),
         );
-        if let Some(validator) = validator {
-            headers.insert(
-                "if-range",
-                http::HeaderValue::from_str(&validator).map_err(|_| MediaError::Transport)?,
-            );
-        }
         tokio::select! {
             _ = cancelled(self.stop_signal.subscribe()) => Err(MediaError::Closed),
             result = tokio::time::timeout(timeout, self.fetch.fetch(source, FetchRequest { method: http::Method::GET, headers })) => result.map_err(|_| MediaError::Timeout)?,

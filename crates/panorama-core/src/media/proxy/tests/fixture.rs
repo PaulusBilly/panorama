@@ -139,7 +139,9 @@ impl MediaFetch for Fixture {
             if failed {
                 return Err(MediaError::Transport);
             }
-            let opening = if start == 0 && end > 0 {
+            // A refreshed link is asked only for the first few KiB, which opens nothing.
+            let opens = start == 0 && end as u64 >= crate::media::proxy::identity::OPENING_BYTES;
+            let opening = if opens {
                 fixture.0.opening.fetch_add(1, Ordering::SeqCst)
             } else {
                 0
@@ -160,7 +162,7 @@ impl MediaFetch for Fixture {
             {
                 status = refusal;
             }
-            if probe_throttle && start == 0 && opening == 0 && end > 0 {
+            if probe_throttle && opens && opening == 0 {
                 status = 503;
             }
             let count = fixture.0.open.fetch_add(1, Ordering::SeqCst) + 1;
@@ -185,7 +187,7 @@ impl MediaFetch for Fixture {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             let total = fixture.0.bytes.len()
-                + usize::from(changed_size && source.as_str().contains("/new"));
+                + usize::from(changed_size && final_source.as_str().contains("/new"));
             let end = end.min(fixture.0.bytes.len() - 1);
             let mut headers = http::HeaderMap::new();
             headers.insert("etag", "\"fixture-v1\"".parse().unwrap());
