@@ -54,6 +54,18 @@ impl MediaFetch for Shelf {
                 response.status = 403;
                 response.body = Box::pin(futures::stream::empty());
             }
+            if path == "/throttled" {
+                response.status = 429;
+                response
+                    .headers
+                    .insert("retry-after", "60".parse().unwrap());
+                response.body = Box::pin(futures::stream::empty());
+            }
+            if path == "/text-ranged" {
+                response
+                    .headers
+                    .insert("content-type", "text/plain".parse().unwrap());
+            }
             if path == "/whole" {
                 response.status = 200;
             }
@@ -303,6 +315,7 @@ async fn a_page_in_place_of_the_video_is_passed_over_for_the_next_link() {
     for page in [
         "/page/text/html;charset=utf-8",
         "/page/Text/HTML",
+        "/page/text/plain",
         "/page/application/json",
         "/page/application/xhtml+xml",
         "/page/application/xml",
@@ -317,6 +330,30 @@ async fn a_page_in_place_of_the_video_is_passed_over_for_the_next_link() {
         );
         drive(world.proxy.close()).await;
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_throttled_candidate_does_not_hold_back_the_next_link() {
+    let started = Instant::now();
+    settles_on(
+        &["/throttled", "/good"],
+        None,
+        &["/throttled", "/good"],
+        "/good",
+    )
+    .await;
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_ranged_film_mislabeled_as_plain_text_still_plays() {
+    settles_on(
+        &["/text-ranged", "/good"],
+        None,
+        &["/text-ranged"],
+        "/text-ranged",
+    )
+    .await;
 }
 
 #[tokio::test(start_paused = true)]

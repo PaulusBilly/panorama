@@ -567,7 +567,7 @@ impl Services {
         let bytes = store.get(&key).ok()??;
         let source: crate::playback::selection::LastSource = serde_json::from_slice(&bytes).ok()?;
         if source.is_party_only() {
-            let _ = store.remove(&key);
+            let _ = store.remove_if(&key, &bytes);
             return None;
         }
         Some(source)

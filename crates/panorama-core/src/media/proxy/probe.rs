@@ -22,19 +22,27 @@ enum Answer {
 }
 
 /// Whether an answer is a page or a message, such as a login or an expiry notice, not a video.
-fn is_page(headers: &http::HeaderMap) -> bool {
+/// Explicit document/API types are always rejected; `text/plain` is only rejected when there is
+/// no multi-megabyte ranged video (`total` missing or under one chunk) so a sloppy host serving
+/// an MKV/MP4 as `text/plain` still plays.
+fn is_page(headers: &http::HeaderMap, total: Option<u64>) -> bool {
     let kind = header(headers, "content-type")
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
-    [
-        "text/",
+    if [
+        "text/html",
+        "text/xml",
         "application/json",
         "application/xhtml+xml",
         "application/xml",
     ]
     .iter()
     .any(|page| kind.starts_with(page))
+    {
+        return true;
+    }
+    kind.starts_with("text/") && total.is_none_or(|size| size < CHUNK_BYTES)
 }
 
 impl Session {
@@ -82,7 +90,7 @@ impl Session {
     /// that ran out, is replaced by a fresh one: the first that can be read in ranges and has
     /// the size the addon states, else the first with ranges, else the first without.
     async fn probe(self: &Arc<Self>) -> Result<Mode, MediaError> {
-        let refused = match self.probe_source(&self.original).await {
+        let refused = match self.probe_source(&self.original, true).await {
             Err(error) if error.link_refused() && self.resolver.is_some() => error,
             result => return result.map(|answer| self.take(answer)),
         };
@@ -97,12 +105,13 @@ impl Session {
             for (tried, candidate) in candidates.iter().enumerate() {
                 let share = share(deadline, tried + 1 == candidates.len());
                 let Ok(Ok(answer)) =
-                    tokio::time::timeout(share, self.probe_source(candidate)).await
+                    tokio::time::timeout(share, self.probe_source(candidate, false)).await
                 else {
                     continue;
                 };
                 match &answer {
-                    Answer::Ranged { response, .. } if is_page(&response.headers) => {}
+                    Answer::Ranged { response, total }
+                        if is_page(&response.headers, Some(*total)) => {}
                     Answer::Ranged { total, .. } if expected.is_none_or(|size| size == *total) => {
                         return Some(answer);
                     }
@@ -152,18 +161,28 @@ impl Session {
             }
         }
     }
-    async fn probe_source(&self, source: &MediaSource) -> Result<Answer, MediaError> {
-        for attempt in 0..=6 {
-            self.cooldown().await?;
+    async fn probe_source(
+        &self,
+        source: &MediaSource,
+        throttle_session: bool,
+    ) -> Result<Answer, MediaError> {
+        let attempts = if throttle_session { 0..=6 } else { 0..=0 };
+        for attempt in attempts {
+            if throttle_session {
+                self.cooldown().await?;
+            }
             let response = self
                 .request(source.clone(), 0, CHUNK_BYTES - 1, Duration::from_secs(90))
                 .await?;
             if matches!(response.status, 429 | 503) {
-                self.throttle(header(&response.headers, "retry-after"));
-                if attempt == 6 {
-                    return Err(MediaError::Status(response.status));
+                if throttle_session {
+                    self.throttle(header(&response.headers, "retry-after"));
+                    if attempt == 6 {
+                        return Err(MediaError::Status(response.status));
+                    }
+                    continue;
                 }
-                continue;
+                return Err(MediaError::Status(response.status));
             }
             if response.status == 206 {
                 let range = validate_media_range(&response.headers, 0, CHUNK_BYTES - 1, None)?;
@@ -175,7 +194,7 @@ impl Session {
             if (200..300).contains(&response.status) {
                 return Ok(Answer::Whole {
                     source: source.clone(),
-                    page: is_page(&response.headers),
+                    page: is_page(&response.headers, None),
                 });
             }
             return Err(MediaError::Status(response.status));
