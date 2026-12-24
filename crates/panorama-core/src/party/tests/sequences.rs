@@ -1343,6 +1343,24 @@ mod found {
             ],
         );
     }
+
+    /// Playing on without a stalled friend right after the host switches tracks must not turn
+    /// the host's brief track-reload stall into a new wait.
+    #[test]
+    fn playing_on_during_a_host_track_switch_does_not_hold_the_party() {
+        use Op::*;
+        play_out(
+            &[(0, 4_100, 4_100)],
+            vec![
+                Tracks,
+                Wait(4_700),
+                Switch(0),
+                Wait(9_900),
+                SwitchTrack(0, 500),
+                PlayOn,
+            ],
+        );
+    }
 }
 
 /// On a slow connection every seek aimed at the party itself lands seconds behind it.

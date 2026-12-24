@@ -1406,6 +1406,9 @@ impl HostSession {
                         friends_held += 1;
                     }
                 }
+                let track_grace = self
+                    .switched_ms
+                    .is_some_and(|at| now - at < TRACK_SWITCH_GRACE_MS);
                 if !wait || !(host_held || friends_held >= needed) {
                     Some(Phase::Playing)
                 } else if !given_up {
@@ -1413,7 +1416,9 @@ impl HostSession {
                 } else if self.host.stalls_in(self.host.state) {
                     // Given up on a friend while the host stands still: the host's picture is
                     // the party's, so the wait is the host's now.
-                    notices.push((NoticeKind::WaitingFor, self.host.name.clone()));
+                    if !track_grace {
+                        notices.push((NoticeKind::WaitingFor, self.host.name.clone()));
+                    }
                     host_stalled = true;
                     Some(Phase::WaitingFor {
                         member: HOST_ID,
