@@ -5,6 +5,7 @@ mod cue_view;
 mod edit;
 mod input;
 pub mod keyboard;
+mod language;
 mod measure;
 mod media;
 mod overlays;
@@ -141,7 +142,7 @@ pub struct Player {
     groups: Arc<Vec<StreamGroup>>,
     sources: Option<SourcesCache>,
     health: Health,
-    dismissed: Option<SourceRef>,
+    dismissed: overlays::Dismissed,
     measures: Rc<Measures>,
     debug_ui_applied: bool,
     ui_settled: bool,
@@ -154,14 +155,12 @@ pub struct Player {
     events: Option<Task<()>>,
     /// Addon subtitle files still being looked up when the play started.
     late_subtitles: Option<Task<()>>,
-    /// Addon files not yet sent: the rest wait while the auto-pick loads, so its selection
-    /// reaches mpv ahead of their downloads.
-    subtitle_queue: Vec<panorama_core::addons::SubtitleSource>,
-    /// External tracks mpv had when the auto-pick file was sent; set while it loads.
+    /// External tracks mpv had when an addon's file was sent; set while it loads and others
+    /// wait, so its selection reaches mpv ahead of their downloads.
     subtitle_wait: Option<usize>,
     /// External tracks mpv will have once every file sent so far loaded or failed.
     subtitles_expected: usize,
-    /// The queue waits for the addons' answer about this very file, so a subtitle made for the
+    /// The addons' files wait for their answer about this very file, so a subtitle made for the
     /// release wins the auto-pick; cleared by that answer or after `MATCH_WAIT`.
     match_hold: bool,
     delay_aside: subtitles::DelayAside,
@@ -230,6 +229,7 @@ impl Player {
             player.guard_fallbacks(false, cx);
             player.follow_host_tracks(cx);
             player.sync_listening(cx);
+            player.sync_output(cx);
             cx.notify();
         });
         let selection = current_selection(state.read(cx), &id, &args);
@@ -303,7 +303,7 @@ impl Player {
                 .unwrap_or_default(),
             sources: None,
             health: Health::default(),
-            dismissed: None,
+            dismissed: Default::default(),
             measures: Rc::default(),
             debug_ui_applied: false,
             ui_settled: false,
@@ -314,7 +314,6 @@ impl Player {
             surface: None,
             events: None,
             late_subtitles: None,
-            subtitle_queue: vec![],
             subtitle_wait: None,
             subtitles_expected: 0,
             match_hold: false,

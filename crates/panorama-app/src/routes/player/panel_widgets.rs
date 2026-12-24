@@ -50,7 +50,12 @@ pub(super) mod slot {
     /// Host: a switch for each friend offered the shared video, up to a full party.
     pub const PARTY_STREAMS: usize = 83;
     pub const TIMING: usize = 90;
-    pub const COUNT: usize = 91;
+    /// One for each codec a receiver may take.
+    pub const RECEIVER: usize = 91;
+    pub const DEINTERLACE: usize = 96;
+    pub const MONITOR_PROFILE: usize = 97;
+    pub const DISPLAY_SYNC: usize = 98;
+    pub const COUNT: usize = 99;
 }
 
 /// The text colour presets (`textColors`).

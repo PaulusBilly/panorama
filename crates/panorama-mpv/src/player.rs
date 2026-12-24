@@ -1,7 +1,10 @@
+#[cfg(target_os = "macos")]
+use crate::options::{HEADROOM_OPTIONS, LOW_HEADROOM_OPTIONS};
 use crate::{
     MpvError, MpvValue, PlayerEvent, PlayerOptions, PropertyValue, SeekMode, SoundProblem,
     events::{Properties, fingerprint},
     ffi::{Api, Client, Wake},
+    options::{AUDIO_LABEL, audio_filter},
     sound::{self, Tap},
 };
 use std::{
@@ -13,14 +16,14 @@ use std::{
         mpsc::{self, Receiver, Sender},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Reply userdata of the filter that listens, which the worker does not wait on.
 const SOUND_REPLY: u64 = 2;
-/// The same for night mode's filter: refused, the film plays as it is.
-const NIGHT_REPLY: u64 = 3;
+/// The same for the audio chain: refused, the film plays as it is.
+const CHAIN_REPLY: u64 = 3;
 /// The same for the first `sub-add`. Each later one takes the next number, so a failure names
 /// its own file however many are loading.
 const SUBTITLE_REPLIES: u64 = 16;
@@ -57,7 +60,10 @@ enum Request {
     Property(String, PropertyValue),
     Properties(Vec<(String, PropertyValue)>),
     Listen(bool),
-    Night(bool),
+    Processing {
+        night: bool,
+        boost: bool,
+    },
 }
 
 /// Non-blocking command sender. The worker owns all playback operations.
@@ -281,9 +287,10 @@ impl Player {
     pub fn remove_subtitle(&self, id: i64) -> Result<(), MpvError> {
         self.command(&["sub-remove", &id.to_string()])
     }
-    /// Queues volume in the inclusive range 0 through 150; above 100 is a boost.
+    /// Queues volume in the inclusive range 0 through 100. Louder is `set_processing`'s boost,
+    /// which can't clip.
     pub fn set_volume(&self, volume: f64) -> Result<(), MpvError> {
-        if !(0.0..=150.0).contains(&volume) {
+        if !(0.0..=100.0).contains(&volume) {
             return Err(MpvError::InvalidArgument);
         }
         self.property("volume", volume)
@@ -299,10 +306,11 @@ impl Player {
     pub fn listen(&self, on: bool) -> Result<(), MpvError> {
         self.send(Request::Listen(on))
     }
-    /// Night mode, which evens out quiet and loud passages. Like listening, it starts once a
-    /// file plays, and stays off while a receiver decodes the audio.
-    pub fn set_night(&self, on: bool) -> Result<(), MpvError> {
-        self.send(Request::Night(on))
+    /// Night mode, which evens out quiet and loud passages, and a boost that makes everything
+    /// louder. Like listening, both start once a file plays, and stay off while a receiver
+    /// decodes the audio.
+    pub fn set_processing(&self, night: bool, boost: bool) -> Result<(), MpvError> {
+        self.send(Request::Processing { night, boost })
     }
     /// Signals stop and wakeup, then returns a completion receiver immediately.
     /// Poll it off GPUI; the two-second deadline includes event-thread join and
@@ -374,48 +382,164 @@ impl Drop for Player {
     }
 }
 
-/// Keeps night mode's filter in step with what was asked, under the same conditions as the
+/// How long the output takes to settle after a change that can reopen it. Until then the
+/// channels mpv reports may still be the old ones.
+const SETTLE: Duration = Duration::from_millis(500);
+
+/// Keeps [`audio_filter`] in step with what was asked, under the same conditions as the
 /// listening filter: only while a file plays, never under passthrough.
 #[derive(Default)]
-struct Night {
-    wanted: bool,
-    on: bool,
+struct Chain {
+    night: bool,
+    boost: bool,
+    /// How many channels the film is folded into here, as it has more than the output.
+    fold: Option<i64>,
+    source: Option<i64>,
+    output: Option<i64>,
+    /// The device and layout last asked for.
+    device: Option<String>,
+    layout: Option<String>,
+    /// When to look at the channels again.
+    settles: Option<Instant>,
+    /// The filter mpv holds.
+    on: Option<String>,
     refused: bool,
 }
 
-impl Night {
+impl Chain {
+    /// The channels as mpv last reported them.
+    fn heard(&mut self, source: Option<i64>, output: Option<i64>, now: Instant) {
+        if (self.source, self.output) != (source, output) {
+            (self.source, self.output) = (source, output);
+            // With no filter on, nothing is folded to mislead, and a boost can't wait.
+            let wait = if self.boost && self.on.is_none() {
+                Duration::ZERO
+            } else {
+                SETTLE
+            };
+            self.settles = Some(now + wait);
+        }
+    }
+
+    /// Another device or layout may take every channel. While folded the output never reports
+    /// more than it is given, so the film is unfolded to find out.
+    fn output_set(&mut self, name: &str, value: &str, now: Instant) {
+        let last = match name {
+            "audio-device" => &mut self.device,
+            "audio-channels" => &mut self.layout,
+            _ => return,
+        };
+        if last.as_deref() != Some(value) {
+            *last = Some(value.to_owned());
+            self.fold = self.exceeding(self.asked());
+            self.settles = Some(now + SETTLE);
+        }
+    }
+
+    /// The channels of the layout asked for; `None` leaves them to the output.
+    fn asked(&self) -> Option<i64> {
+        match self.layout.as_deref()? {
+            "mono" => Some(1),
+            "stereo" => Some(2),
+            "5.1" => Some(6),
+            "7.1" => Some(8),
+            _ => None,
+        }
+    }
+
+    /// `room`, when the film has more channels than that.
+    fn exceeding(&self, room: Option<i64>) -> Option<i64> {
+        room.filter(|room| *room > 0 && self.source.is_some_and(|channels| channels > *room))
+    }
+
+    /// Settles whether to fold, once the reported channels can be believed.
+    fn settle(&mut self, now: Instant) -> bool {
+        if self.settles.is_none_or(|at| now < at) {
+            return false;
+        }
+        self.settles = None;
+        let room = [self.fold, self.output, self.asked()];
+        self.fold = self.exceeding(room.into_iter().flatten().filter(|room| *room > 0).min());
+        true
+    }
+
     fn lift(&mut self, client: &Client) {
-        if self.on {
-            let args = [
-                "af".into(),
-                "remove".into(),
-                crate::options::NIGHT_LABEL.into(),
-            ];
-            let _ = client.command_tagged(&args, NIGHT_REPLY);
-            self.on = false;
+        if self.on.take().is_some() {
+            let args = ["af".into(), "remove".into(), AUDIO_LABEL.into()];
+            let _ = client.command_tagged(&args, CHAIN_REPLY);
         }
     }
 
     fn sync(&mut self, client: &Client, ear: &Ear) {
-        let wanted = self.wanted && ear.playing && !ear.passthrough && !self.refused;
+        // A boost ahead of mpv's own fold would clip, so it first goes on once it is known
+        // whether there is one to make.
+        let unheard =
+            self.boost && self.on.is_none() && (self.source.is_none() || self.output.is_none());
+        let wanted = (ear.playing && !ear.passthrough && !self.refused && !unheard)
+            .then(|| audio_filter(self.fold, self.night, self.boost))
+            .flatten();
         if wanted == self.on {
             return;
         }
-        let args = if wanted {
-            [
-                "af".into(),
-                "add".into(),
-                crate::options::NIGHT_FILTER.into(),
-            ]
-        } else {
-            [
-                "af".into(),
-                "remove".into(),
-                crate::options::NIGHT_LABEL.into(),
-            ]
+        let Some(filter) = wanted else {
+            self.lift(client);
+            return;
         };
-        self.on = client.command_tagged(&args, NIGHT_REPLY).is_ok() && wanted;
+        // One with the same label is replaced where it stands.
+        let args = ["af".into(), "add".into(), filter.clone()];
+        self.on = client
+            .command_tagged(&args, CHAIN_REPLY)
+            .is_ok()
+            .then_some(filter);
     }
+}
+
+/// The screen the picture is on, on macOS: one with little HDR headroom has HDR mapped here
+/// rather than by the system, and the window can move between the two mid-film.
+#[cfg(target_os = "macos")]
+struct Screen {
+    low: bool,
+    /// The signalling last asked for, which a screen with little headroom overrides.
+    hint: String,
+}
+
+#[cfg(target_os = "macos")]
+impl Screen {
+    fn new(options: &PlayerOptions) -> Self {
+        Self {
+            low: low_headroom(options),
+            hint: "auto".into(),
+        }
+    }
+
+    fn asked(&mut self, name: &str, value: &PropertyValue) {
+        if let ("target-colorspace-hint", PropertyValue::String(hint)) = (name, value) {
+            self.hint.clone_from(hint);
+        }
+    }
+
+    /// The properties to set once the window is on another kind of screen.
+    fn moved(&mut self, low: bool) -> Vec<(String, PropertyValue)> {
+        if std::mem::replace(&mut self.low, low) == low {
+            return Vec::new();
+        }
+        let options = if low {
+            LOW_HEADROOM_OPTIONS
+        } else {
+            HEADROOM_OPTIONS
+        };
+        options
+            .iter()
+            .copied()
+            .chain((!low).then_some(("target-colorspace-hint", self.hint.as_str())))
+            .map(|(name, value)| (name.to_owned(), PropertyValue::String(value.to_owned())))
+            .collect()
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn low_headroom(options: &PlayerOptions) -> bool {
+    (options.wid.as_ref()).is_some_and(|window| window.lease.low_headroom())
 }
 
 /// Keeps the listening filter in step with what was asked and what can be heard.
@@ -522,15 +646,24 @@ fn run(
         let mut seeking = false;
         let mut batch = std::collections::VecDeque::new();
         let mut ear = Ear::new(&options);
-        let mut night = Night::default();
+        let mut chain = Chain::default();
+        #[cfg(target_os = "macos")]
+        let mut screen = Screen::new(&options);
         // The file behind each `sub-add` so far, by its reply number.
         let mut subtitles = Vec::new();
         while !stopping.load(Ordering::Acquire) {
+            #[cfg(target_os = "macos")]
+            batch.extend(screen.moved(low_headroom(&options)));
             if !pending {
                 let next = if let Some((name, value)) = batch.pop_front() {
                     Some(Request::Property(name, value))
                 } else {
-                    incoming.try_recv().ok()
+                    let request = incoming.try_recv().ok();
+                    #[cfg(target_os = "macos")]
+                    if let Some(Request::Property(name, value)) = &request {
+                        screen.asked(name, value);
+                    }
+                    request
                 };
                 let result = match next {
                     Some(Request::Command(args)) => {
@@ -539,7 +672,7 @@ fn run(
                         if loading {
                             ear.playing = false;
                             ear.sync(&client, &updates);
-                            night.sync(&client, &ear);
+                            chain.sync(&client, &ear);
                         }
                         Some(client.command(&args))
                     }
@@ -553,8 +686,11 @@ fn run(
                         {
                             ear.passthrough = !codecs.is_empty();
                             ear.sync(&client, &updates);
-                            night.sync(&client, &ear);
                             ear.explain(&updates);
+                        }
+                        if let PropertyValue::String(value) = &value {
+                            chain.output_set(&name, value, Instant::now());
+                            chain.sync(&client, &ear);
                         }
                         Some(client.set(&name, &mut value))
                     }
@@ -562,18 +698,18 @@ fn run(
                         batch.extend(values);
                         continue;
                     }
-                    Some(Request::Night(wanted)) => {
-                        night.wanted = wanted;
-                        night.sync(&client, &ear);
+                    Some(Request::Processing { night, boost }) => {
+                        (chain.night, chain.boost) = (night, boost);
+                        chain.sync(&client, &ear);
                         continue;
                     }
                     Some(Request::Listen(wanted)) => {
                         ear.wanted = wanted;
                         // Filters run in the order added: the party hears the film as it is,
-                        // so night mode is taken off and put back after the listener.
-                        night.lift(&client);
+                        // so the chain is taken off and put back after the listener.
+                        chain.lift(&client);
                         ear.sync(&client, &updates);
-                        night.sync(&client, &ear);
+                        chain.sync(&client, &ear);
                         ear.explain(&updates);
                         continue;
                     }
@@ -604,23 +740,29 @@ fn run(
                 .filter(|_| received.reply)
                 .and_then(|index| subtitles.get(index as usize).copied());
             let sound_reply = received.reply && received.tag == SOUND_REPLY;
-            let night_reply = received.reply && received.tag == NIGHT_REPLY;
-            if received.reply && subtitle_reply.is_none() && !sound_reply && !night_reply {
+            let chain_reply = received.reply && received.tag == CHAIN_REPLY;
+            if received.reply && subtitle_reply.is_none() && !sound_reply && !chain_reply {
                 pending = false;
+            }
+            let now = Instant::now();
+            chain.heard(properties.source_channels, properties.output_channels, now);
+            if chain.settle(now) {
+                chain.sync(&client, &ear);
             }
             for event in received.events {
                 if event == PlayerEvent::PlaybackRestart {
                     ear.playing = true;
                     ear.sync(&client, &updates);
-                    night.sync(&client, &ear);
+                    chain.sync(&client, &ear);
                 }
                 if let (PlayerEvent::Error(_), Some(source)) = (&event, subtitle_reply) {
                     let _ = updates.send(PlayerEvent::SubtitleFailed { source });
                     continue;
                 }
                 let _ = updates.send(match event {
-                    PlayerEvent::Error(_) if night_reply => {
-                        night.refused = true;
+                    PlayerEvent::Error(_) if chain_reply => {
+                        chain.refused = true;
+                        chain.lift(&client);
                         continue;
                     }
                     PlayerEvent::Error(_) if sound_reply => {
@@ -659,8 +801,8 @@ pub const EXTRA_OPTIONS: &[&str] = &[
     "correct-downscaling",
     "cscale",
     "deband",
+    "deinterlace",
     "demuxer-max-bytes",
-    "dither",
     "dscale",
     "gpu-shader-cache-dir",
     "hdr-compute-peak",
@@ -684,6 +826,8 @@ pub const PROPERTIES: &[&str] = &[
     "audio-device",
     "audio-spdif",
     "cache-pause-wait",
+    "deinterlace",
+    "icc-profile-auto",
     "mute",
     "speed",
     "sub-visibility",
@@ -691,6 +835,7 @@ pub const PROPERTIES: &[&str] = &[
     "target-colorspace-hint-mode",
     "target-prim",
     "target-trc",
+    "video-sync",
 ];
 
 /// Most of a line FFmpeg reads to tell what a file is.

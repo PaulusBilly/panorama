@@ -190,6 +190,7 @@ fn track_labels_and_cache_measurements() {
         forced: false,
         external: false,
         source: None,
+        dolby_vision_profile: None,
         hearing_impaired: false,
         selected: id == 1,
     };
@@ -372,6 +373,7 @@ fn decoder_tracks_the_displayed_source_and_runtime_fallback() {
             forced: false,
             external: false,
             source: None,
+            dolby_vision_profile: None,
             hearing_impaired: false,
             selected: true,
         },

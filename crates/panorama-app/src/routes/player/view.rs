@@ -210,7 +210,7 @@ impl Render for Player {
                 )
             })
             .when(!preparing, |root| {
-                let notice = self.heavy_notice(theme, keyboard, window, cx);
+                let notice = self.source_notice(theme, keyboard, window, cx);
                 let root = root
                     .when_some(cue, |root, cue| root.child(cue))
                     .child(self.overlays(theme, reduced, keyboard, cx))

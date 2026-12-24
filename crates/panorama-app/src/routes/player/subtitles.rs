@@ -4,41 +4,13 @@ use crate::playback::{
     subtitle_prefs::SubtitlePreferences,
     subtitle_timing::{Change, Timing, Why},
 };
-use panorama_core::{addons::SubtitleSource, subtitle_sync};
-use std::{borrow::Cow, collections::HashMap};
+use panorama_core::{addons::SubtitleSource, party::TrackKey};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
-/// The languages the panel offers (`SubtitleLanguageId`).
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum Lang {
-    /// English.
-    En,
-    /// Indonesian.
-    Id,
-}
-
-impl Lang {
-    /// The stored code.
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::En => "en",
-            Self::Id => "id",
-        }
-    }
-    pub fn parse(code: &str) -> Option<Self> {
-        match code {
-            "en" => Some(Self::En),
-            "id" => Some(Self::Id),
-            _ => None,
-        }
-    }
-    /// `subtitleLanguageName`.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::En => "English",
-            Self::Id => "Indonesian",
-        }
-    }
-}
+pub use super::language::{Lang, language_id};
 
 /// The language column's choices.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -75,32 +47,9 @@ impl Tab {
     ];
 }
 
-fn has_word(text: &str, word: &str) -> bool {
-    text.match_indices(word).any(|(start, _)| {
-        let before = text[..start].chars().next_back();
-        let after = text[start + word.len()..].chars().next();
-        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
-    })
-}
-
-/// Normalized language identity of a subtitle track.
-pub fn language_id(language: Option<&str>, label: Option<&str>) -> Option<Lang> {
-    let code = language.and_then(subtitle_sync::language);
-    if let Some(lang) = code.as_deref().and_then(Lang::parse) {
-        return Some(lang);
-    }
-    let text = format!("{} {}", language.unwrap_or(""), label.unwrap_or("")).to_lowercase();
-    if has_word(&text, "indonesian") || has_word(&text, "bahasa") {
-        Some(Lang::Id)
-    } else if has_word(&text, "english") {
-        Some(Lang::En)
-    } else {
-        None
-    }
-}
-
-fn track_lang(track: &Track) -> Option<Lang> {
-    language_id(track.lang.as_deref(), Some(&track.label))
+/// A track that names no language is still listed, under [`Lang::UNKNOWN`].
+fn track_lang(track: &Track) -> Lang {
+    language_id(track.lang.as_deref(), Some(&track.label)).unwrap_or(Lang::UNKNOWN)
 }
 
 /// Where a subtitle track comes from, remembered across films.
@@ -141,24 +90,50 @@ impl Source {
     }
 }
 
-/// The addon files worth adding, the auto-pick first: only languages the panel offers (each
-/// file is a download mpv makes before any later command), the remembered language first and,
-/// within it, the remembered addon.
-pub fn order_files(
-    files: Vec<SubtitleSource>,
-    lang: Option<Lang>,
-    source: Option<&Source>,
-) -> Vec<SubtitleSource> {
-    let mut files: Vec<_> = files
-        .into_iter()
-        .filter(|file| language_id(Some(&file.lang), None).is_some())
-        .collect();
-    files.sort_by_key(|file| {
-        let same_lang = lang.is_some() && language_id(Some(&file.lang), None) == lang;
-        let same_source = matches!(source, Some(Source::Addon(name)) if *name == file.addon);
-        (!same_lang, !same_source)
-    });
-    files
+/// Most files loaded for one language at a time, as an addon can offer dozens. Choosing the
+/// language again loads as many more.
+const PER_LANGUAGE: usize = 8;
+
+/// What the addons offer. Every language is listed, but only the files of those somebody may
+/// watch are loaded: an addon can offer hundreds, and mpv holds a connection for each.
+#[derive(Clone, Debug, Default)]
+struct Offers {
+    waiting: Vec<(Lang, SubtitleSource)>,
+    langs: Vec<Lang>,
+    /// Files sent to be loaded so far.
+    sent: HashMap<Lang, usize>,
+    /// How many may be, for a language chosen in the panel.
+    allowed: HashMap<Lang, usize>,
+}
+
+/// The language a file's track will be listed under: mpv titles it after the addon.
+fn file_lang(file: &SubtitleSource) -> Lang {
+    language_id(Some(&file.lang), Some(&file.addon)).unwrap_or(Lang::UNKNOWN)
+}
+
+impl Offers {
+    fn list(&mut self, files: Vec<SubtitleSource>) -> Vec<(Lang, SubtitleSource)> {
+        let files: Vec<_> = (files.into_iter())
+            .map(|file| (file_lang(&file), file))
+            .collect();
+        for (lang, _) in &files {
+            if !self.langs.contains(lang) {
+                self.langs.push(*lang);
+            }
+        }
+        files
+    }
+
+    /// Whether `lang` has not had its share yet.
+    fn has_room(&self, lang: Lang) -> bool {
+        let sent = self.sent.get(&lang).copied().unwrap_or(0);
+        sent < self.allowed.get(&lang).copied().unwrap_or(PER_LANGUAGE)
+    }
+
+    fn allow_more(&mut self, lang: Lang) {
+        let sent = self.sent.get(&lang).copied().unwrap_or(0);
+        self.allowed.insert(lang, sent + PER_LANGUAGE);
+    }
 }
 
 /// A row of the Track column.
@@ -185,6 +160,8 @@ pub struct View {
     pub tracks: Vec<TrackRow>,
     /// The selected track's id.
     pub selected: Option<i64>,
+    /// The active language was chosen and its first file is on its way.
+    pub loading: bool,
 }
 
 impl View {
@@ -193,13 +170,17 @@ impl View {
         if prefs.preferred_only
             && let Some(primary) = prefs.language
         {
+            let present = self.languages.iter().filter_map(|choice| match *choice {
+                Choice::Off => None,
+                Choice::Lang(lang) => Some(lang),
+            });
+            let mut kept = primary.matching(present.clone());
+            if let Some(secondary) = prefs.secondary_language {
+                kept.extend(secondary.matching(present));
+            }
             self.languages.retain(|choice| match *choice {
                 Choice::Off => true,
-                Choice::Lang(lang) => {
-                    lang == primary
-                        || Some(lang) == prefs.secondary_language
-                        || *choice == self.active
-                }
+                Choice::Lang(lang) => kept.contains(&lang) || *choice == self.active,
             });
         }
         self
@@ -359,6 +340,11 @@ pub struct State {
     /// show it off, and asking again would only queue the same command.
     requested: Option<i64>,
     remembered: HashMap<Lang, i64>,
+    offers: Offers,
+    /// A language chosen before any of its files was loaded. The first to arrive plays.
+    awaiting: Option<Lang>,
+    /// The languages listed first, as of the panel's opening.
+    pinned: Vec<Lang>,
     /// The narrow layout's tab.
     pub tab: Tab,
 }
@@ -378,17 +364,12 @@ impl State {
         if started && !self.restored {
             return None;
         }
-        let lang = if tracks
-            .iter()
-            .any(|track| track_lang(track) == Some(primary))
-        {
-            primary
-        } else {
-            secondary?
+        let closest = |lang: Lang| {
+            let present = lang.matching(tracks.iter().map(track_lang));
+            present.first().copied()
         };
-        let mut candidates = tracks
-            .iter()
-            .filter(|track| track_lang(track) == Some(lang));
+        let lang = closest(primary).or_else(|| closest(secondary?))?;
+        let mut candidates = tracks.iter().filter(|track| track_lang(track) == lang);
         let preferred = candidates
             .clone()
             .find(|track| source.is_some_and(|source| Source::of(track) == *source));
@@ -406,11 +387,99 @@ impl State {
         Some(target.id)
     }
 
-    /// Forget the choice and the remembered tracks (a new source).
+    /// List the addons' files, to be loaded as they are wanted.
+    pub fn offer(&mut self, files: Vec<SubtitleSource>) {
+        let files = self.offers.list(files);
+        self.offers.waiting.extend(files);
+    }
+
+    /// List files that match the very video ahead of the rest. One offered before moves there.
+    pub fn offer_first(&mut self, files: Vec<SubtitleSource>) {
+        let mut seen = HashSet::new();
+        let files = self.offers.list(files);
+        let waiting = std::mem::take(&mut self.offers.waiting);
+        self.offers.waiting = files
+            .into_iter()
+            .chain(waiting)
+            .filter(|(_, file)| seen.insert(file.url.clone()))
+            .collect();
+    }
+
+    /// Forget what the addons offered (another video).
+    pub fn withdraw(&mut self) {
+        self.offers = Offers::default();
+    }
+
+    /// The languages to load files of, the likeliest to be shown first: the one chosen here,
+    /// the `host`'s, then the preferred ones. Without a preferred language subtitles are off.
+    fn wanted(&self, prefs: &SubtitlePreferences, host: Option<&TrackKey>) -> Vec<Lang> {
+        let chosen = match self.choice {
+            Some(Choice::Lang(lang)) if !self.restored => Some(lang),
+            _ => None,
+        };
+        let host = host.map(|key| {
+            language_id(key.language.as_deref(), key.title.as_deref()).unwrap_or(Lang::UNKNOWN)
+        });
+        let preferred = [prefs.language, prefs.language.and(prefs.secondary_language)];
+        let offered = |lang: Lang| lang.matching(self.offers.langs.iter().copied());
+        (chosen.into_iter().chain(host))
+            .chain(preferred.into_iter().flatten().flat_map(offered))
+            .collect()
+    }
+
+    /// The place of the file to load next: within a language the very file the host shows, then
+    /// those of the remembered addon. The host's file loads even past the language's share.
+    fn next_at(&self, prefs: &SubtitlePreferences, host: Option<&TrackKey>) -> Option<usize> {
+        let wanted = self.wanted(prefs, host);
+        let shown = host.and_then(|key| key.source);
+        (self.offers.waiting.iter().enumerate())
+            .filter_map(|(at, (lang, file))| {
+                let rank = wanted.iter().position(|wanted| wanted == lang)?;
+                let hosts = shown.is_some()
+                    && shown == Some(panorama_mpv::subtitle_source(file.url.as_str()));
+                let remembered =
+                    matches!(&prefs.source, Some(Source::Addon(name)) if *name == file.addon);
+                (hosts || self.offers.has_room(*lang)).then_some((rank, !hosts, !remembered, at))
+            })
+            .min()
+            .map(|(.., at)| at)
+    }
+
+    /// Whether a file somebody may watch has yet to be loaded.
+    pub fn has_due(&self, prefs: &SubtitlePreferences, host: Option<&TrackKey>) -> bool {
+        self.next_at(prefs, host).is_some()
+    }
+
+    /// The next file to load.
+    pub fn take_due(
+        &mut self,
+        prefs: &SubtitlePreferences,
+        host: Option<&TrackKey>,
+    ) -> Option<SubtitleSource> {
+        let (lang, file) = self.offers.waiting.remove(self.next_at(prefs, host)?);
+        *self.offers.sent.entry(lang).or_default() += 1;
+        Some(file)
+    }
+
+    /// The track to select once the language chosen without any has one.
+    pub fn arrived(&mut self, tracks: &[Track]) -> Option<i64> {
+        let lang = self.awaiting?;
+        let track = tracks.iter().find(|track| track_lang(track) == lang)?;
+        self.awaiting = None;
+        Some(track.id)
+    }
+
+    /// Nothing is on its way any more, so the language chosen has no subtitles.
+    pub fn stop_awaiting(&mut self) {
+        self.awaiting = None;
+    }
+
+    /// Forget the choice and the remembered tracks (a new source). What the addons offer stays.
     pub fn reset(&mut self) {
         self.choice = None;
         self.restored = false;
         self.requested = None;
+        self.awaiting = None;
         self.remembered.clear();
     }
 
@@ -424,29 +493,56 @@ impl State {
         }
     }
 
+    /// List the preferred languages and the one that plays first. Done as the panel opens and
+    /// not on each pick, so that rows stay put under the pointer and the keyboard.
+    pub fn pin(&mut self, prefs: &SubtitlePreferences, tracks: &[Track]) {
+        let playing = match self.view(tracks).active {
+            Choice::Lang(lang) => Some(lang),
+            Choice::Off => None,
+        };
+        self.pinned = [prefs.language, prefs.secondary_language, playing]
+            .into_iter()
+            .flatten()
+            .collect();
+    }
+
     fn selected(tracks: &[Track]) -> Option<&Track> {
         tracks.iter().find(|track| track.selected)
     }
 
     /// The columns for these tracks.
     pub fn view(&self, tracks: &[Track]) -> View {
-        let mut languages = vec![Choice::Off];
-        for lang in [Lang::En, Lang::Id] {
-            if tracks.iter().any(|track| track_lang(track) == Some(lang)) {
-                languages.push(Choice::Lang(lang));
+        let mut present: Vec<Lang> = vec![];
+        let offered = self.offers.langs.iter().copied();
+        for lang in tracks.iter().map(track_lang).chain(offered) {
+            if !present.contains(&lang) {
+                present.push(lang);
             }
         }
+        present.sort_by_cached_key(|lang| {
+            let pin = self.pinned.iter().position(|pinned| pinned == lang);
+            let usual = match *lang {
+                Lang::EN => 0,
+                Lang::ID => 1,
+                Lang::UNKNOWN => 3,
+                _ => 2,
+            };
+            (pin.unwrap_or(self.pinned.len()), usual, lang.name())
+        });
+        let languages = std::iter::once(Choice::Off)
+            .chain(present.into_iter().map(Choice::Lang))
+            .collect();
         let selected = Self::selected(tracks);
         let active = self
             .choice
-            .or_else(|| selected.and_then(track_lang).map(Choice::Lang))
+            .or_else(|| selected.map(|track| Choice::Lang(track_lang(track))))
             .unwrap_or(Choice::Off);
         let mut rows = vec![];
         if let Choice::Lang(lang) = active {
             let of_language: Vec<(usize, &Track)> = tracks
                 .iter()
                 .enumerate()
-                .filter(|(_, track)| track_lang(track) == Some(lang))
+                .filter(|(_, track)| track_lang(track) == lang)
                 .collect();
             // An addon's file is named after the addon (its mpv title); a built-in track by
             // its position in the video.
@@ -467,7 +563,7 @@ impl State {
                     id: track.id,
                     label,
                     description: Some(track.label.clone())
-                        .filter(|text| !track.external && !text.is_empty() && text != lang.name()),
+                        .filter(|text| !track.external && !text.is_empty() && *text != lang.name()),
                     selected: track.selected,
                 });
             }
@@ -477,29 +573,34 @@ impl State {
             active,
             tracks: rows,
             selected: selected.map(|track| track.id),
+            loading: (self.awaiting).is_some_and(|lang| active == Choice::Lang(lang)),
         }
     }
 
     /// Pick a language. `Some(command)` is the selection to send: `Some(None)` turns subtitles
-    /// off, `Some(Some(id))` selects a track; `None` leaves the selection alone.
+    /// off, `Some(Some(id))` selects a track; `None` leaves the selection alone, which goes on
+    /// showing until the language's first file has [`arrived`](Self::arrived).
     pub fn choose(&mut self, language: Choice, tracks: &[Track]) -> Option<Option<i64>> {
         let selected = Self::selected(tracks);
-        let selected_language = selected.and_then(track_lang);
+        let selected_language = selected.map(track_lang);
         if let (Some(track), Some(lang)) = (selected, selected_language) {
             self.remembered.insert(lang, track.id);
         }
         self.choice = Some(language);
         self.restored = false;
+        self.awaiting = None;
         let Choice::Lang(lang) = language else {
             return Some(None);
         };
+        self.offers.allow_more(lang);
         if Some(lang) == selected_language {
             return None;
         }
         let candidates: Vec<&Track> = tracks
             .iter()
-            .filter(|track| track_lang(track) == Some(lang))
+            .filter(|track| track_lang(track) == lang)
             .collect();
+        self.awaiting = candidates.is_empty().then_some(lang);
         let remembered = self.remembered.get(&lang).copied();
         candidates
             .iter()
@@ -511,6 +612,7 @@ impl State {
     /// Pick a track of the active language.
     pub fn choose_track(&mut self, id: i64, tracks: &[Track]) {
         self.restored = false;
+        self.awaiting = None;
         let language = self.view(tracks).active;
         if let Choice::Lang(lang) = language {
             self.remembered.insert(lang, id);

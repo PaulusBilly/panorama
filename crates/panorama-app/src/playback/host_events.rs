@@ -319,6 +319,8 @@ impl Runner {
             ),
             ..self.backend.taste()
         };
+        taste.legacy_renderer |=
+            (self.setup).is_some_and(|setup| setup.renderer == crate::performance::Renderer::Gpu);
         // A party friend's only choices are copies of the host's file, whatever they prefer,
         // but never a torrent they asked to avoid.
         if self.party.is_some() {

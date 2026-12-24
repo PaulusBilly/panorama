@@ -321,6 +321,7 @@ fn track(id: i64, kind: TrackKind, title: &str, lang: &str, codec: &str, selecte
         forced: false,
         external: false,
         source: None,
+        dolby_vision_profile: None,
         hearing_impaired: false,
         selected,
     }

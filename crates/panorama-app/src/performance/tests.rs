@@ -156,24 +156,25 @@ fn slow_drawing_lightens_rendering_and_slow_decoding_only_the_source() {
 #[test]
 fn the_renderer_and_the_decoder_follow_their_own_settings() {
     let current = Current::new(Choice::Compatibility, true);
-    let setup = |output| current.setup(output);
-    assert_eq!(
-        setup(Video::Auto),
-        (
-            Setup {
-                renderer: Renderer::Gpu,
-                hardware: true
-            },
-            true
-        )
-    );
-    // Only GPU Next can send the HDR the user asked for.
-    assert_eq!(setup(Video::Hdr).0.renderer, Renderer::GpuNext);
+    // Every profile draws with GPU Next, which alone draws every kind of Dolby Vision.
+    for output in Video::ALL {
+        assert_eq!(
+            current.setup(output),
+            (
+                Setup {
+                    renderer: Renderer::GpuNext,
+                    hardware: true
+                },
+                Detail::Fast
+            )
+        );
+    }
+    assert!(!current.taste(Video::Auto).legacy_renderer);
     current.choose(Choice::High, false);
-    let (high, light) = current.setup(Video::Auto);
+    let (high, detail) = current.setup(Video::Auto);
     assert_eq!(
-        (high.renderer, high.hardware, light),
-        (Renderer::GpuNext, false, false)
+        (high.renderer, high.hardware, detail),
+        (Renderer::GpuNext, false, Detail::Fine)
     );
     current.renderer_failed(Renderer::GpuNext);
     let (replaced, _) = current.setup(Video::Auto);
@@ -181,6 +182,10 @@ fn the_renderer_and_the_decoder_follow_their_own_settings() {
         (replaced.renderer, replaced.hardware),
         (Renderer::Gpu, false)
     );
+    assert!(current.taste(Video::Auto).legacy_renderer);
+    // The stand-in failed as well, and GPU Next drew after all.
+    current.renderer_failed(Renderer::Gpu);
+    assert_eq!(current.setup(Video::Auto).0.renderer, Renderer::GpuNext);
 }
 
 #[test]
@@ -254,34 +259,46 @@ fn this_computer_reports_its_processor_and_memory() {
 }
 
 #[test]
-fn automatic_draws_light_on_an_integrated_gpu_and_fine_only_on_high() {
-    let integrated = || {
-        let mut device = capable();
-        device.gpu.as_mut().unwrap().dedicated = Some(128 << 20);
-        device
+fn drawing_follows_the_graphics_card_and_dropped_frames() {
+    let with = |dedicated, cores| {
+        automatic(Device {
+            cores: Some(cores),
+            gpu: Some(Gpu {
+                dedicated: Some(dedicated),
+                ..Default::default()
+            }),
+            ..capable()
+        })
     };
-    let current = automatic(integrated());
-    // Buffers still follow the computer; only the drawing is light.
-    assert_eq!(current.decision().profile, Profile::High);
-    assert!(current.setup(Video::Auto).1);
-    assert!(!current.fine());
-    // The renderer follows the profile alone.
-    assert_eq!(current.setup(Video::Auto).0.renderer, Renderer::GpuNext);
+    let detail = |current: &Current| current.setup(Video::Auto).1;
+    let slow = Traits::parse("Film 2160p HEVC");
 
-    let discrete = automatic(Device {
-        gpu: Some(Gpu {
-            dedicated: Some(8 * GB),
-            ..Default::default()
-        }),
-        ..capable()
-    });
-    assert!(!discrete.setup(Video::Auto).1);
-    assert!(discrete.fine() && discrete.sharp());
-
+    let integrated = with(128 << 20, 8);
+    // Buffers still follow the computer; only the drawing is lighter.
+    assert_eq!(integrated.decision().profile, Profile::High);
+    assert_eq!(detail(&integrated), Detail::Integrated);
+    integrated.strained(Stage::Drawing, slow);
+    assert_eq!(integrated.decision().profile, Profile::Balanced);
+    assert_eq!(detail(&integrated), Detail::Fast);
     // A chosen profile is kept as chosen.
-    current.choose(Choice::High, true);
-    assert!(!current.setup(Video::Auto).1);
-    assert!(current.fine() && !current.sharp());
-    current.choose(Choice::Balanced, true);
-    assert!(!current.fine());
+    integrated.choose(Choice::High, true);
+    assert_eq!(detail(&integrated), Detail::Fine);
+    integrated.choose(Choice::Balanced, true);
+    assert_eq!(detail(&integrated), Detail::Standard);
+
+    let discrete = with(8 * GB, 8);
+    assert_eq!(detail(&discrete), Detail::Sharp);
+    discrete.strained(Stage::Drawing, slow);
+    assert_eq!(detail(&discrete), Detail::Standard);
+
+    let balanced = with(8 * GB, 4);
+    assert_eq!(balanced.decision().profile, Profile::Balanced);
+    assert_eq!(detail(&balanced), Detail::Measured);
+    assert_eq!(balanced.setup(Video::Hdr).1, Detail::Standard);
+
+    // A Mac doesn't report memory of the GPU's own.
+    let mac = automatic(capable());
+    assert_eq!(detail(&mac), Detail::Fine);
+    mac.choose(Choice::Balanced, true);
+    assert_eq!(detail(&mac), Detail::Standard);
 }

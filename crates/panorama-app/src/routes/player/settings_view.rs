@@ -82,12 +82,8 @@ impl Player {
         window: &Window,
         cx: &mut gpui::Context<Self>,
     ) -> AnyElement {
-        let devices = output::select_devices(&self.model.devices);
-        let available = devices
-            .iter()
-            .find(|device| device.name == self.ui.output.device)
-            .is_some_and(output::Device::passthrough_available);
-        let passthrough = self.ui.output.passthrough() && available;
+        let available = self.ui.output.passthrough_available();
+        let passthrough = self.ui.output.passthrough();
         let label_of = |id: SelectId| {
             let (items, current) = select_items(id, &self.ui.output, &self.model.devices);
             items
@@ -136,7 +132,9 @@ impl Player {
                     theme,
                     keyboard,
                     window,
-                    |player, cx| player.toggle_night(cx),
+                    |player, cx| {
+                        player.change_output(|next| next.sound.night = !next.sound.night, cx)
+                    },
                     cx,
                 ))
                 .child(helper_line("Quiet dialogue louder, loud scenes softer."))
@@ -149,11 +147,13 @@ impl Player {
                     theme,
                     keyboard,
                     window,
-                    |player, cx| player.toggle_boost(cx),
+                    |player, cx| {
+                        player.change_output(|next| next.sound.boost = !next.sound.boost, cx)
+                    },
                     cx,
                 ))
                 .child(helper_line(
-                    "Full volume plays at 150%. Loud scenes may distort.",
+                    "Everything plays louder. Peaks are held back so they don’t distort.",
                 ))
             })
             .when(available, |body| {
@@ -170,6 +170,32 @@ impl Player {
                     cx,
                 ))
                 .child(helper_line("Use the receiver to adjust volume."))
+            })
+            .when(passthrough, |body| {
+                body.child(
+                    note("My receiver supports…", theme, 0.72)
+                        .px(INSET)
+                        .pt(space::SM),
+                )
+                .children(output::RECEIVER_CODECS.into_iter().enumerate().map(
+                    |(index, (codec, name))| {
+                        self.checkbox(
+                            ("settings-receiver", index),
+                            slot::RECEIVER + index,
+                            name,
+                            self.ui.output.receiver_takes(codec),
+                            false,
+                            theme,
+                            keyboard,
+                            window,
+                            move |player, cx| player.toggle_codec(codec, cx),
+                            cx,
+                        )
+                    },
+                ))
+                .child(helper_line(
+                    "Panorama decodes the rest. Turn off any that play silent.",
+                ))
             })
             .when_some(self.ui.notice, |body, notice| {
                 body.child(
@@ -195,7 +221,64 @@ impl Player {
                 } else {
                     "Turn on HDR in Windows display settings."
                 }))
-            });
+            })
+            .when(
+                cfg!(windows) && self.ui.output.video != output::Video::Hdr,
+                |body| {
+                    body.child(self.checkbox(
+                        "settings-monitor-profile",
+                        slot::MONITOR_PROFILE,
+                        "Use monitor color profile",
+                        self.ui.output.icc_profile_auto,
+                        !self.ui.loaded,
+                        theme,
+                        keyboard,
+                        window,
+                        |player, cx| {
+                            player.change_output(
+                                |next| next.icc_profile_auto = !next.icc_profile_auto,
+                                cx,
+                            )
+                        },
+                        cx,
+                    ))
+                    .child(helper_line(
+                        "For wide-gamut screens that look oversaturated. Not used in HDR.",
+                    ))
+                },
+            )
+            .child(self.checkbox(
+                "settings-display-sync",
+                slot::DISPLAY_SYNC,
+                "Match display refresh rate",
+                self.ui.output.display_resample,
+                !self.ui.loaded,
+                theme,
+                keyboard,
+                window,
+                |player, cx| {
+                    player.change_output(|next| next.display_resample = !next.display_resample, cx)
+                },
+                cx,
+            ))
+            .child(helper_line(
+                "Evens out motion. Off during watch parties and receiver passthrough.",
+            ))
+            .child(self.checkbox(
+                "settings-deinterlace",
+                slot::DEINTERLACE,
+                "Deinterlace",
+                self.ui.output.deinterlace,
+                !self.ui.loaded,
+                theme,
+                keyboard,
+                window,
+                |player, cx| player.change_output(|next| next.deinterlace = !next.deinterlace, cx),
+                cx,
+            ))
+            .child(helper_line(
+                "Removes comb lines from TV and DVD recordings.",
+            ));
         for (name, value) in [
             ("Decoder", self.model.decoder_label()),
             (

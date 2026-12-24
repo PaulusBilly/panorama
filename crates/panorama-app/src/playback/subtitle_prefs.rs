@@ -204,9 +204,9 @@ impl Field {
         }
     }
 
-    /// Delay and Vertical Position stay editable under an authored or bitmap track.
+    /// Only Delay stays editable under an authored or bitmap track, which keeps its own places.
     pub fn works_when_limited(self) -> bool {
-        matches!(self, Self::Delay | Self::VerticalPosition)
+        matches!(self, Self::Delay)
     }
 
     /// Clamp, round and snap a value to this field's grid.
@@ -402,7 +402,7 @@ impl SubtitlePreferences {
             "outlineColor": hex(self.outline_color),
             "backgroundColor": hex(self.box_color),
             "styleAss": self.style_ass,
-            "secondaryLanguage": self.secondary_language.map(|lang| lang.code()),
+            "secondaryLanguage": self.secondary_language.as_ref().map(|lang| lang.code()),
             "preferredOnly": self.preferred_only,
             "textOpacity": self.text_opacity,
             "fontSizePx": self.font_size,
@@ -414,7 +414,7 @@ impl SubtitlePreferences {
             "borderRadius": self.box_rounding,
             "outline": self.outline,
             "verticalPosition": self.vertical_position,
-            "language": self.language.map(|lang| lang.code()),
+            "language": self.language.as_ref().map(|lang| lang.code()),
             "source": self.source.as_ref().map(|source| source.key()),
         });
         serde_json::to_vec(&value).unwrap_or_default()

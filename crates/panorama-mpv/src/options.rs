@@ -18,22 +18,59 @@ pub(crate) const OPTIONS: &[(&str, &str, bool)] = &[
     ("audio-client-name", "Panorama", false),
     // A computer without a working audio device still shows the picture, as Stremio does.
     ("audio-fallback-to-null", "yes", false),
-    // Dither to the screen's own depth, not a fixed 8 bits; `FAST_RENDER_OPTIONS` turns it off.
+    // Dither to the swapchain's depth, or 8 bits where it doesn't say, as for SDR on macOS.
+    // On in every tier: it costs next to nothing, and without it a 10-bit sky bands.
     ("dither-depth", "auto", false),
-    // Volume boost reaches 150%; mpv's own ceiling is 130.
-    ("volume-max", "150", false),
+    // Broadcast and DVD sources comb without it. Only frames marked interlaced are touched.
+    ("deinterlace", "auto", false),
     // Panorama answers the media keys and the system's media overlay itself, through the watch
     // party; mpv's own would pause it behind the party's back. Older libmpv lacks both.
     ("media-controls", "no", true),
     ("input-media-keys", "no", true),
 ];
 
-/// Night mode: quiet dialogue comes up and loud scenes come down, so one low volume does for
-/// a whole film. A compressor with gentle settings, then a limiter so the makeup gain can't
-/// clip; both add no more than a few milliseconds of delay.
-pub(crate) const NIGHT_FILTER: &str = "@panorama-night:lavfi=[acompressor=threshold=0.05:ratio=4:attack=20:release=250:makeup=3,alimiter=limit=0.9:level=0]";
-/// The label `NIGHT_FILTER` goes by, to remove it.
-pub(crate) const NIGHT_LABEL: &str = "@panorama-night";
+/// The label the audio chain goes by, to replace or remove it.
+pub(crate) const AUDIO_LABEL: &str = "@panorama-audio";
+/// The film folded into the layout named after it, as mpv would do after every filter, where
+/// nothing could catch the peaks. Five channels in two can add up to 2.4 times full scale; this
+/// turns them down until they reach 1.4 at most, and the limiter takes the rest.
+const FOLD: &str = "aresample=rematrix_maxval=1.414,aformat=sample_fmts=fltp:channel_layouts=";
+/// Night mode: quiet dialogue comes up and loud scenes come down, so one low volume does for a
+/// whole film.
+const NIGHT: &str = "acompressor=threshold=0.05:ratio=4:attack=20:release=250:makeup=3";
+/// Volume boost, twice the amplitude. A gain here rather than mpv's own volume, which comes
+/// after the limiter and would clip.
+const BOOST: &str = "volume=6dB";
+/// Always last, so nothing before it can clip. Adds no more than a few milliseconds of delay.
+const LIMIT: &str = "alimiter=limit=0.95:level=0";
+
+/// FFmpeg's name for the usual layout of this many channels.
+fn layout(channels: i64) -> Option<&'static str> {
+    Some(match channels {
+        1 => "mono",
+        2 => "stereo",
+        3 => "2.1",
+        4 => "quad",
+        5 => "5.0",
+        6 => "5.1",
+        7 => "6.1",
+        8 => "7.1",
+        _ => return None,
+    })
+}
+
+/// Everything Panorama does to the sound as one `af` entry, in order; `None` leaves it alone.
+/// `fold` is how many channels the film is folded into, if any.
+pub(crate) fn audio_filter(fold: Option<i64>, night: bool, boost: bool) -> Option<String> {
+    let fold = fold
+        .and_then(layout)
+        .map(|layout| format!("{FOLD}{layout}"));
+    let stages: Vec<_> = (fold.into_iter())
+        .chain(night.then(|| NIGHT.to_owned()))
+        .chain(boost.then(|| BOOST.to_owned()))
+        .collect();
+    (!stages.is_empty()).then(|| format!("{AUDIO_LABEL}:lavfi=[{},{LIMIT}]", stages.join(",")))
+}
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) const PLATFORM_OPTIONS: &[(&str, &str, bool)] = &[
@@ -74,27 +111,29 @@ pub(crate) const PLATFORM_OPTIONS: &[(&str, &str, bool)] = &[
     ("hdr-compute-peak", "no", false),
 ];
 
-/// Applied over `OPTIONS` when the window's screen has little HDR headroom, like a MacBook
-/// Air's (2x). Handing PQ to such a screen lets macOS show diffuse white well below SDR
-/// white, so HDR films look darker than their SDR release; Stremio and Nuvio come out
-/// brighter. Here libplacebo maps HDR to plain SDR instead: 120 nits, near where SDR grades
-/// sit, becomes white, and `mobius` keeps tones linear below 60% of white and rolls the
-/// rest off. On an HDR10 test ramp on an M2 MacBook Air this lifts 100 nits from 150 to
-/// 225 and 203 nits from 185 to 244, while 400 and 1000 nits stay apart (251, 253).
+/// Applied over `OPTIONS` while the window's screen has little HDR headroom, like a MacBook
+/// Air's (2x). Handing PQ to such a screen lets macOS show diffuse white well below SDR white,
+/// so HDR films look darker than their SDR release. Here libplacebo maps HDR to plain SDR
+/// instead. `bt.2390` rolls highlights off smoothly, keeping 203 to 1000 nits apart, and
+/// treating SDR white as 150 nits lifts the mid-tones to where an SDR grade has them.
 #[cfg(target_os = "macos")]
 pub(crate) const LOW_HEADROOM_OPTIONS: &[(&str, &str)] = &[
     ("target-colorspace-hint", "no"),
-    ("tone-mapping", "mobius"),
-    ("tone-mapping-param", "0.6"),
-    ("hdr-reference-white", "120"),
+    ("tone-mapping", "bt.2390"),
+    ("hdr-reference-white", "150"),
 ];
 
-/// The lightest way to draw a frame: mpv's own `fast` profile, spelled out because `profile`
-/// itself could rewrite options callers must not reach.
+/// What `LOW_HEADROOM_OPTIONS` replaces besides the hint, for a window that moves to a screen
+/// with headroom: mpv's own defaults.
+#[cfg(target_os = "macos")]
+pub(crate) const HEADROOM_OPTIONS: &[(&str, &str)] =
+    &[("tone-mapping", "auto"), ("hdr-reference-white", "auto")];
+
+/// The lightest way to draw a frame: mpv's own `fast` profile, though still dithered. Spelled
+/// out because `profile` itself could rewrite options callers must not reach.
 pub const FAST_RENDER_OPTIONS: &[(&str, &str)] = &[
     ("scale", "bilinear"),
     ("dscale", "bilinear"),
-    ("dither", "no"),
     ("correct-downscaling", "no"),
     ("linear-downscaling", "no"),
     ("sigmoid-upscaling", "no"),
@@ -102,14 +141,21 @@ pub const FAST_RENDER_OPTIONS: &[(&str, &str)] = &[
     ("allow-delayed-peak-detect", "yes"),
 ];
 
-/// Finer drawing for a computer with power to spare. Debanding smooths the steps in dark
-/// gradients that compressed streams carry. Upscaling stays mpv's own `lanczos`, which is
-/// sharper than the `spline36` of its old `gpu-hq` profile.
-pub const FINE_RENDER_OPTIONS: &[(&str, &str)] = &[
-    ("cscale", "spline36"),
-    ("dscale", "mitchell"),
-    ("deband", "yes"),
+/// For an integrated GPU: sharp scaling in both directions, without the extra passes that a GPU
+/// sharing the computer's memory pays most for.
+pub const INTEGRATED_RENDER_OPTIONS: &[(&str, &str)] = &[
+    ("scale", "spline36"),
+    ("dscale", "hermite"),
+    ("correct-downscaling", "yes"),
+    ("linear-downscaling", "no"),
+    ("sigmoid-upscaling", "no"),
+    ("hdr-compute-peak", "no"),
 ];
+
+/// Finer drawing for a computer with power to spare. Debanding smooths the steps in dark
+/// gradients that compressed streams carry. Scaling stays mpv's own `lanczos` and `hermite`,
+/// which are sharper than the filters of its old `gpu-hq` profile.
+pub const FINE_RENDER_OPTIONS: &[(&str, &str)] = &[("deband", "yes")];
 
 /// Upscaling from mpv's `high-quality` profile, over `FINE_RENDER_OPTIONS`: the sharpest, and
 /// several times the work, so for a GPU with memory of its own.
@@ -120,3 +166,58 @@ pub const SHARP_SCALE: (&str, &str) = ("scale", "ewa_lanczossharp");
 /// minutes. mpv's 60 second `network-timeout` would end the file there. 0 leaves FFmpeg's
 /// own default, which has no timeout; the proxy has timeouts of its own against the source.
 pub const LOOPBACK_HTTP_OPTIONS: &[(&str, &str)] = &[("network-timeout", "0")];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_audio_chain_folds_first_and_limits_last() {
+        assert_eq!(audio_filter(None, false, false), None);
+        let position = |filter: &str, stage: &str| filter.find(stage).unwrap();
+        let all = audio_filter(Some(2), true, true).unwrap();
+        assert!(all.starts_with("@panorama-audio:lavfi=["));
+        let order = [FOLD, NIGHT, BOOST, LIMIT].map(|stage| position(&all, stage));
+        assert!(order.is_sorted(), "{all}");
+        for (fold, night, boost) in [
+            (Some(6), false, false),
+            (None, true, false),
+            (None, false, true),
+        ] {
+            let filter = audio_filter(fold, night, boost).unwrap();
+            assert!(filter.ends_with(&format!("{LIMIT}]")), "{filter}");
+            assert_eq!(
+                filter.contains(&format!("{FOLD}5.1,")),
+                fold.is_some(),
+                "{filter}"
+            );
+            assert_eq!(filter.contains(NIGHT), night);
+            assert_eq!(filter.contains(BOOST), boost);
+        }
+    }
+
+    #[test]
+    fn every_tier_dithers_and_mpv_never_amplifies() {
+        for options in [
+            FAST_RENDER_OPTIONS,
+            INTEGRATED_RENDER_OPTIONS,
+            FINE_RENDER_OPTIONS,
+        ] {
+            assert!(!options.iter().any(|(name, _)| name.starts_with("dither")));
+        }
+        assert!(OPTIONS.contains(&("dither-depth", "auto", false)));
+        assert!(!OPTIONS.iter().any(|(name, ..)| *name == "volume-max"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn every_low_headroom_option_has_a_way_back() {
+        for (name, _) in LOW_HEADROOM_OPTIONS {
+            assert!(
+                *name == "target-colorspace-hint"
+                    || HEADROOM_OPTIONS.iter().any(|(other, _)| other == name),
+                "{name}"
+            );
+        }
+    }
+}

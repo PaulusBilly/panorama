@@ -107,6 +107,22 @@ impl Renderer {
     }
 }
 
+/// How much work goes into drawing a frame, lightest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Detail {
+    /// The least there is, for Compatibility and a computer that dropped frames.
+    Fast,
+    /// Sharp scaling a GPU without memory of its own keeps up with.
+    Integrated,
+    Standard,
+    /// And each HDR frame's brightness is measured, for films whose metadata leaves it out.
+    Measured,
+    /// And debanding.
+    Fine,
+    /// And the costliest upscaling.
+    Sharp,
+}
+
 /// What the system says about the computer. `None` is "not reported", never "no".
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Device {
@@ -404,6 +420,9 @@ pub struct Taste {
     pub seconds: Option<f64>,
     /// Mbps the connection was recently measured to sustain, with some to spare.
     pub budget: Option<f64>,
+    /// The older renderer stands in for one that failed. It can't draw Dolby Vision that has no
+    /// HDR10 underneath.
+    pub legacy_renderer: bool,
     /// What the user asked for.
     pub sources: crate::playback::source_prefs::SourcePrefs,
 }
@@ -496,17 +515,28 @@ impl Live {
         decide(self.choice, &self.device, self.gauge.level, self.slow_draws)
     }
 
-    /// Automatic draws light on an integrated GPU, as Stremio and Nuvio do, while buffers
-    /// and artwork still follow the rest of the computer. Only Windows reports it.
-    fn light(&self) -> bool {
-        self.decision().profile == Profile::Compatibility
-            || (self.choice == Choice::Automatic
-                && self
-                    .device
-                    .gpu
-                    .as_ref()
-                    .and_then(|gpu| gpu.dedicated)
-                    .is_some_and(|bytes| bytes < GIB))
+    /// What drawing costs follows the graphics card, while buffers and artwork still follow the
+    /// rest of the computer. Only Windows reports memory of the card's own.
+    fn detail(&self, output: Video) -> Detail {
+        let dedicated = (self.device.gpu.as_ref()).and_then(|gpu| gpu.dedicated);
+        let discrete = dedicated.is_some_and(|bytes| bytes >= GIB);
+        match self.decision().profile {
+            Profile::Compatibility => Detail::Fast,
+            _ if self.choice == Choice::Automatic && dedicated.is_some() && !discrete => {
+                if self.slow_draws > 0 {
+                    Detail::Fast
+                } else {
+                    Detail::Integrated
+                }
+            }
+            Profile::High if discrete => Detail::Sharp,
+            Profile::High => Detail::Fine,
+            // Sent to the screen as HDR, a film keeps its own brightness.
+            Profile::Balanced if discrete && self.slow_draws == 0 && output != Video::Hdr => {
+                Detail::Measured
+            }
+            Profile::Balanced => Detail::Standard,
+        }
     }
 }
 
@@ -583,43 +613,20 @@ impl Current {
         }
     }
 
-    /// How the next player draws, and whether it skips costly scaling and dithering. Only GPU
-    /// Next sends HDR to the screen, so it stays when the user asked for HDR output. A renderer
-    /// that failed is not tried first again.
-    pub fn setup(&self, output: Video) -> (Setup, bool) {
+    /// How the next player draws, and how much work it puts into it. GPU Next draws in every
+    /// profile: the older renderer turns some Dolby Vision purple and green, so it only stands
+    /// in for a GPU Next that failed.
+    pub fn setup(&self, output: Video) -> (Setup, Detail) {
         let live = self.live();
-        let light = live.light();
-        let renderer = if live.decision().profile == Profile::Compatibility && output != Video::Hdr
-        {
-            Renderer::Gpu
-        } else {
-            Renderer::GpuNext
-        };
         let setup = Setup {
-            renderer: if live.failed == Some(renderer) {
-                renderer.other()
+            renderer: if live.failed == Some(Renderer::GpuNext) {
+                Renderer::Gpu
             } else {
-                renderer
+                Renderer::GpuNext
             },
             hardware: live.hardware,
         };
-        (setup, light)
-    }
-
-    /// Whether the next player draws with finer scaling and debanding: High performance on a
-    /// GPU that need not draw light.
-    pub fn fine(&self) -> bool {
-        let live = self.live();
-        live.decision().profile == Profile::High && !live.light()
-    }
-
-    /// Whether it also upscales with the costliest filter: only on a GPU that reports memory
-    /// of its own, since High performance can be chosen anywhere.
-    pub fn sharp(&self) -> bool {
-        self.fine()
-            && (self.live().device.gpu.as_ref())
-                .and_then(|gpu| gpu.dedicated)
-                .is_some_and(|bytes| bytes >= GIB)
+        (setup, live.detail(output))
     }
 
     /// What to recommend, given the output the user chose.
@@ -628,6 +635,7 @@ impl Current {
         Taste {
             seconds: None,
             budget: None,
+            legacy_renderer: live.failed == Some(Renderer::GpuNext),
             sources: Default::default(),
             profile: live.decision().profile,
             decoders: if live.hardware {

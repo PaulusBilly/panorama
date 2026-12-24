@@ -150,21 +150,47 @@ fn latin(c: char) -> bool {
     c.is_ascii_alphabetic() || matches!(u32::from(c), 0xc0..=0x24f | 0x1e00..=0x1eff)
 }
 
-/// Plain cue text: misencoded UTF-8 repaired, ASS override blocks removed, line breaks normalised, control characters
-/// dropped, capped at [`MAX_CUE_CHARS`]. `None` when nothing visible remains.
+/// The alignment an override block asks for (`{\\an8}`), as on a numeric keypad.
+fn alignment(block: &str) -> Option<char> {
+    let tags = || block.split('\\').map(str::trim);
+    // Coordinates of the film's own picture: the alignment is only their anchor.
+    if tags().any(|tag| tag.starts_with("pos(")) {
+        return None;
+    }
+    tags().find_map(|tag| {
+        let mut digits = tag.strip_prefix("an")?.chars();
+        let digit = digits.next().filter(|digit| matches!(digit, '1'..='9'))?;
+        digits.next().is_none().then_some(digit)
+    })
+}
+
+/// Plain cue text: misencoded UTF-8 repaired, line breaks normalised, control characters dropped,
+/// capped at [`MAX_CUE_CHARS`]. ASS override blocks go, but for the position a line asks for,
+/// which is kept as `{\\an8}` in front of it for [`placed`]. `None` when nothing visible remains.
 pub fn sanitize_cue(text: &str) -> Option<String> {
     let repaired = undo_double_encoding(text);
     let text = repaired.as_deref().unwrap_or(text);
     let mut out = String::new();
     let mut chars = text.chars().peekable();
     let mut count = 0;
+    // Where this line starts in `out`, and whether its position is there already.
+    let (mut line, mut positioned) = (0, false);
     while let Some(c) = chars.next() {
         if c == '{' && chars.peek() == Some(&'\\') {
             // An override block runs to the next closing brace; an unterminated one is dropped.
+            let mut block = String::new();
+            let mut closed = false;
             for next in chars.by_ref() {
                 if next == '}' {
+                    closed = true;
                     break;
                 }
+                block.push(next);
+            }
+            // The first counts, as in libass.
+            if let Some(digit) = alignment(&block).filter(|_| closed && !positioned) {
+                out.insert_str(line, &format!("{{\\an{digit}}}"));
+                positioned = true;
             }
             continue;
         }
@@ -184,9 +210,59 @@ pub fn sanitize_cue(text: &str) -> Option<String> {
         }
         out.push(c);
         count += 1;
+        if c == '\n' {
+            (line, positioned) = (out.len(), false);
+        }
     }
     let out = out.trim_matches(|c: char| c.is_whitespace()).to_owned();
-    (!out.is_empty()).then_some(out)
+    (!placed(&out).is_empty()).then_some(out)
+}
+
+/// Where a cue's lines go on the picture.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Place {
+    /// Left, centre or right.
+    pub across: Side,
+    /// Top, middle or bottom.
+    pub down: Side,
+}
+
+/// The near edge (left or top), the middle, or the far edge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Side {
+    Start,
+    Middle,
+    End,
+}
+
+/// A [`sanitize_cue`] text by where its lines go: a sign translated at the top and what is said
+/// at the bottom can show at once.
+pub fn placed(cue: &str) -> Vec<(Place, String)> {
+    let mut parts: Vec<(Place, String)> = vec![];
+    for line in cue.split('\n') {
+        let tagged = line.strip_prefix("{\\an").and_then(|rest| {
+            let (digit, text) = rest.split_once('}')?;
+            let digit = digit.parse::<u8>().ok()?;
+            (1..=9).contains(&digit).then_some((digit, text))
+        });
+        let (digit, text) = tagged.unwrap_or((2, line));
+        let place = Place {
+            across: [Side::Start, Side::Middle, Side::End][usize::from((digit - 1) % 3)],
+            down: [Side::End, Side::Middle, Side::Start][usize::from((digit - 1) / 3)],
+        };
+        match parts.iter_mut().find(|(at, _)| *at == place) {
+            Some((_, lines)) => {
+                lines.push('\n');
+                lines.push_str(text);
+            }
+            None => parts.push((place, text.to_owned())),
+        }
+    }
+    for (_, text) in &mut parts {
+        *text = text.trim().to_owned();
+    }
+    parts.retain(|(_, text)| !text.is_empty());
+    parts
 }
 
 /// The preferences as the DOM renderer styles them (`subtitleAppearanceCss`), in plain numbers.
@@ -242,6 +318,12 @@ pub fn bottom_inset(height: f32, box_height: f32, vertical_position: f32) -> f32
     inset.min((height - box_height - 16.0).max(16.0)).max(16.0)
 }
 
+/// Distance of a cue at the top from the video's top. The viewer's own position is for the
+/// lines at the bottom.
+pub fn top_inset(height: f32) -> f32 {
+    (height * 0.05).max(16.0)
+}
+
 /// What the host applies to mpv for the subtitle preferences and the selected track's renderer.
 #[derive(Clone, Debug)]
 pub struct SubtitleSetup {
@@ -258,7 +340,7 @@ impl SubtitleSetup {
     pub fn new(prefs: &SubtitlePreferences, renderer: Renderer) -> Self {
         Self {
             mpv_visible: matches!(renderer, Renderer::Mpv(_)),
-            style: mpv_style(prefs),
+            style: mpv_style(prefs, renderer),
             delay_moved: false,
         }
     }
@@ -275,7 +357,16 @@ fn argb(color: [u8; 3], alpha: f64) -> String {
 }
 
 /// The mpv subset of the preferences. `sub-pos` counts from the top, so the bottom inset flips.
-pub fn mpv_style(prefs: &SubtitlePreferences) -> SubtitleStyle {
+/// What mpv draws keeps its own size and place: both properties would move and scale image and
+/// ASS tracks too, off the signs they were made to cover.
+pub fn mpv_style(prefs: &SubtitlePreferences, renderer: Renderer) -> SubtitleStyle {
+    let (scale, position) = match renderer {
+        Renderer::Mpv(_) => (1.0, 100.0),
+        Renderer::Gpui => (
+            (prefs.font_size / REFERENCE_FONT_PX).max(0.1),
+            (100.0 - prefs.vertical_position).clamp(0.0, 100.0),
+        ),
+    };
     SubtitleStyle {
         font: if prefs.font_weight == FontWeight::Medium {
             "Aspekta 500"
@@ -283,8 +374,8 @@ pub fn mpv_style(prefs: &SubtitlePreferences) -> SubtitleStyle {
             "Aspekta 400"
         }
         .into(),
-        scale: (prefs.font_size / REFERENCE_FONT_PX).max(0.1),
-        position: (100.0 - prefs.vertical_position).clamp(0.0, 100.0),
+        scale,
+        position,
         delay: prefs.delay,
         color: argb(prefs.text_color, prefs.text_opacity / 100.0),
         background_color: argb(prefs.box_color, prefs.box_opacity / 100.0),
@@ -334,7 +425,7 @@ mod tests {
     #[test]
     fn override_tags_are_stripped_and_text_stays_plain() {
         assert_eq!(
-            sanitize_cue("{\\an8}Hello {\\i1}there{\\i0}").as_deref(),
+            sanitize_cue("{\\b1}Hello {\\i1}there{\\i0}").as_deref(),
             Some("Hello there")
         );
         assert_eq!(sanitize_cue("{\\pos(1,2)\\b1}").as_deref(), None);
@@ -347,6 +438,58 @@ mod tests {
         assert_eq!(sanitize_cue("nul\0l\u{7}ed").as_deref(), Some("nulled"));
         assert_eq!(sanitize_cue("  \n ").as_deref(), None);
         assert_eq!(sanitize_cue("<b>kept</b>").as_deref(), Some("<b>kept</b>"));
+    }
+
+    #[test]
+    fn the_position_a_line_asks_for_is_kept() {
+        for (from, to) in [
+            ("{\\an8}Hello {\\i1}there{\\i0}", Some("{\\an8}Hello there")),
+            ("{\\i1\\an7}Up", Some("{\\an7}Up")),
+            ("Up {\\an9}here{\\an1}", Some("{\\an9}Up here")),
+            ("{\\an8}SIGN\nSpoken", Some("{\\an8}SIGN\nSpoken")),
+            ("One\n{\\an8}two", Some("One\n{\\an8}two")),
+            ("{\\an0}No {\\an12}such", Some("No such")),
+            ("{\\an8\\pos(1,2)}Placed", Some("Placed")),
+            ("{\\an8", None),
+            ("{\\an8} ", None),
+        ] {
+            assert_eq!(sanitize_cue(from).as_deref(), to, "{from}");
+        }
+        let long = format!("{{\\an8}}{}", "x".repeat(600));
+        let cue = sanitize_cue(&long).expect("cue");
+        assert_eq!(placed(&cue)[0].1.len(), MAX_CUE_CHARS);
+    }
+
+    #[test]
+    fn lines_are_grouped_by_where_they_go() {
+        use Side::{End, Middle, Start};
+        let at = |across, down| Place { across, down };
+        let parts = |cue: &str| placed(&sanitize_cue(cue).expect("cue"));
+        assert_eq!(
+            parts("{\\an8}EXIT\nWho is\n{\\an8}ONLY\nthere?"),
+            [
+                (at(Middle, Start), "EXIT\nONLY".to_owned()),
+                (at(Middle, End), "Who is\nthere?".to_owned()),
+            ]
+        );
+        for (digit, place) in [
+            (1, at(Start, End)),
+            (2, at(Middle, End)),
+            (3, at(End, End)),
+            (4, at(Start, Middle)),
+            (5, at(Middle, Middle)),
+            (6, at(End, Middle)),
+            (7, at(Start, Start)),
+            (8, at(Middle, Start)),
+            (9, at(End, Start)),
+        ] {
+            assert_eq!(
+                parts(&format!("{{\\an{digit}}}Here")),
+                [(place, "Here".to_owned())]
+            );
+        }
+        assert_eq!(top_inset(800.0), 40.0);
+        assert_eq!(top_inset(100.0), 16.0);
     }
 
     #[test]
@@ -518,7 +661,7 @@ mod tests {
         prefs.vertical_position = 20.0;
         prefs.delay = -1.5;
         prefs.text_opacity = 50.0;
-        let style = mpv_style(&prefs);
+        let style = mpv_style(&prefs, Renderer::Gpui);
         assert_eq!(style.scale, 2.0);
         assert_eq!(style.position, 80.0);
         assert_eq!(style.delay, -1.5);
@@ -526,9 +669,15 @@ mod tests {
         assert_eq!(style.background_color, "#00000000");
         assert!(style.bold);
         assert_eq!(
-            mpv_style(&SubtitlePreferences::default()).background_color,
+            mpv_style(&SubtitlePreferences::default(), Renderer::Gpui).background_color,
             "#AD000000"
         );
+        // Image and styled tracks stay where and as large as they were made.
+        for limitation in [Limitation::Bitmap, Limitation::Authored] {
+            let style = SubtitleSetup::new(&prefs, Renderer::Mpv(limitation)).style;
+            assert_eq!((style.scale, style.position), (1.0, 100.0));
+            assert_eq!(style.delay, -1.5);
+        }
         assert!(!SubtitleSetup::new(&prefs, Renderer::Gpui).mpv_visible);
         assert!(SubtitleSetup::new(&prefs, Renderer::Mpv(Limitation::Bitmap)).mpv_visible);
     }

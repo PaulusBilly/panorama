@@ -569,9 +569,23 @@ impl Controls<'_, '_> {
                     .child(crate::routes::player::styled_cue("See you soon.", &look)),
             )
     }
+    /// A choice of subtitle language, `none` first; `taken` is chosen elsewhere.
+    fn languages(
+        &mut self,
+        title: &'static str,
+        none: &'static str,
+        chosen: Option<Lang>,
+        taken: Option<Lang>,
+        pick: fn(Option<Lang>) -> Sub,
+    ) -> Div {
+        let name = |lang: Option<Lang>| lang.map_or(none.into(), |lang| lang.name());
+        let choices = std::iter::once(None)
+            .chain(Lang::common().filter(|lang| Some(*lang) != taken).map(Some))
+            .map(|lang| (name(lang).into_owned(), Action::Subtitle(pick(lang))));
+        self.picker(title, "", &name(chosen), choices)
+    }
     pub(super) fn subtitles(&mut self, p: &SubtitlePreferences) -> Div {
         let v = self.view;
-        let langs = [None, Some(Lang::En), Some(Lang::Id)];
         let mut page = div().child(section("Appearance"));
         for (field, ids) in [
             (Field::FontSize, ["size-down", "size-up"]),
@@ -640,37 +654,15 @@ impl Controls<'_, '_> {
                 ),
             ))
             .child(section("Languages"))
-            .child(row(
-                v,
-                "Default subtitles",
-                "",
-                self.options(langs.map(|l| {
-                    (
-                        l.map_or("off", Lang::code),
-                        l.map_or("Off", Lang::name),
-                        p.language == l,
-                        Action::Subtitle(Sub::Primary(l)),
-                    )
-                })),
-            ));
+            .child(self.languages("Default subtitles", "Off", p.language, None, Sub::Primary));
         if p.language.is_some() {
             page = page
-                .child(row(
-                    v,
+                .child(self.languages(
                     "Fallback language",
-                    "",
-                    self.options(langs.into_iter().filter(|l| *l != p.language).map(|l| {
-                        (
-                            match l {
-                                None => "no-sub",
-                                Some(Lang::En) => "sub-en",
-                                Some(Lang::Id) => "sub-id",
-                            },
-                            l.map_or("None", Lang::name),
-                            p.secondary_language == l,
-                            Action::Subtitle(Sub::Secondary(l)),
-                        )
-                    })),
+                    "None",
+                    p.secondary_language,
+                    p.language,
+                    Sub::Secondary,
                 ))
                 .child(row(
                     v,

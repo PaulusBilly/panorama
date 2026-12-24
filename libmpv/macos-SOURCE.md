@@ -5,7 +5,7 @@ Panorama plays video through `libmpv.2.dylib` and the libraries next to it in
 License, version 3 or later; its licence is in `LICENSE` in this folder.
 
 - `libmpv.2.dylib` is built by `scripts/build-macos-libmpv.py` from mpv 0.41.0 and
-  FFmpeg 8.0 (FFmpeg without `--enable-gpl`), plus libass, libplacebo, glslang,
+  FFmpeg 8.0.4 (FFmpeg without `--enable-gpl`), plus libass, libplacebo, glslang,
   FreeType, HarfBuzz, FriBidi, uchardet and dav1d, all linked in statically. mpv is built
   with its GPL features, so the library is distributed under the **GNU GPL,
   version 2 or later**.

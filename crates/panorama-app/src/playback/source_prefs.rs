@@ -107,13 +107,20 @@ impl SourcePrefs {
     }
 
     /// Where a source stands, higher first. A source that can't start yet never leads one that
-    /// can, unless every addon's own order was asked for. `score` settles the rest.
-    pub(super) fn rank(&self, source: &StreamSource, direct: bool, score: i32) -> Rank {
+    /// can, unless every addon's own order was asked for. Even then one whose colours come out
+    /// wrong here (`off_colour`) waits behind the others. `score` settles the rest.
+    pub(super) fn rank(
+        &self,
+        source: &StreamSource,
+        direct: bool,
+        off_colour: bool,
+        score: i32,
+    ) -> Rank {
         let starts = starts(source, direct);
         let height = || Traits::of(source).height;
         match self.order {
             Order::Recommended => (0, Reverse(0), score),
-            Order::Addon => (0, Reverse(0), 0),
+            Order::Addon => (0, Reverse(u32::from(off_colour)), 0),
             Order::FullHd => (starts, Reverse(u32::from(height() != Some(1080))), score),
             Order::UltraHd => (starts, Reverse(u32::from(height() != Some(2160))), score),
             Order::Smallest => {
@@ -126,12 +133,18 @@ impl SourcePrefs {
 
 /// Where a source stands among its own addon's, in the order that addon keeps. Even as the
 /// addon lists them, what can't start yet waits behind what can, and dead torrents come last.
-pub(super) fn own_rank(order: Order, source: &StreamSource, direct: bool, score: i32) -> Rank {
+pub(super) fn own_rank(
+    order: Order,
+    source: &StreamSource,
+    direct: bool,
+    off_colour: bool,
+    score: i32,
+) -> Rank {
     let prefs = SourcePrefs {
         order,
         ..Default::default()
     };
-    let (tier, by, score) = prefs.rank(source, direct, score);
+    let (tier, by, score) = prefs.rank(source, direct, off_colour, score);
     match order {
         Order::Addon => (starts(source, direct), by, score),
         _ => (tier, by, score),
@@ -399,6 +412,37 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(automatic(&heavy, &taste), Some(SourceRef::default()));
+    }
+
+    #[test]
+    fn an_addons_own_order_never_lifts_wrong_colours_over_another_addons_picture() {
+        let groups = [
+            aiostreams(vec![
+                link("[TB⚡]", "Film 2160p DV"),
+                link("[TB⏳]", "Film 1080p"),
+            ]),
+            StreamGroup {
+                addon: serde_json::from_value("org.other".into()).unwrap(),
+                name: "Other".into(),
+                embedded: false,
+                state: StreamState::Ready(vec![link("[TB⚡]", "Film 1080p")]),
+            },
+        ];
+        let ranked = |order| {
+            let taste = Taste {
+                sources: SourcePrefs {
+                    order,
+                    ..Default::default()
+                },
+                legacy_renderer: true,
+                ..Default::default()
+            };
+            (recommended(&groups, &taste).iter())
+                .map(|at| (at.group, at.stream))
+                .collect::<Vec<_>>()
+        };
+        // As listed, the link still to be fetched keeps its lead; the DV-only file stays last.
+        assert_eq!(ranked(Order::Addon), [(0, 1), (1, 0), (0, 0)]);
     }
 
     #[test]

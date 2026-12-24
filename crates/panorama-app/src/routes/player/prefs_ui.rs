@@ -5,7 +5,7 @@ use super::{
     subtitles,
 };
 use crate::playback::{
-    output::{self, Channels, Device, PlaybackSettings, Video},
+    output::{self, Channels, Device, PlaybackSettings, Situation, Video},
     prefs::DiscordView,
     subtitle_prefs::SubtitlePreferences,
     subtitle_render::Renderer,
@@ -145,6 +145,8 @@ pub struct PrefsUi {
     pub ephemeral: bool,
     /// Stored preferences have been read.
     pub loaded: bool,
+    /// What the output settings mpv was last given were worked out for.
+    pub situation: Situation,
     /// What mpv was last told for the subtitles.
     pub applied: Option<(SubtitlePreferences, Renderer)>,
     /// Debounced writes: subtitle preferences, then playback settings.
@@ -170,6 +172,7 @@ impl PrefsUi {
             color_drag: None,
             ephemeral: false,
             loaded: false,
+            situation: Situation::default(),
             applied: None,
             saves: [None, None],
             dirty: [false; 2],

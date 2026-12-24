@@ -36,6 +36,9 @@ pub struct Traits {
     pub codec: Option<Codec>,
     pub ten_bit: Option<bool>,
     pub range: Option<DynamicRange>,
+    /// Dolby Vision with no word of HDR10 underneath, so only a renderer that reads it can show
+    /// its colours.
+    pub dv_only: bool,
     pub height: Option<u16>,
 }
 
@@ -107,6 +110,13 @@ impl Traits {
         } else {
             has(&["SDR"]).then_some(DynamicRange::Sdr)
         };
+        // Profiles 7 and 8 have HDR10 underneath, whether or not the label says so. A remux is a
+        // disc's own video, and discs only come in Profile 7.
+        let layered = has(&["HDR", "HDR10", "HDR10PLUS", "HDR10P", "HLG"])
+            || has(&["P7", "P8", "P81", "DVP7", "DVP8", "DVP81"])
+            || has(&["REMUX", "BDREMUX"])
+            || pair("PROFILE", "7")
+            || pair("PROFILE", "8");
         let hdr = range.is_some_and(|range| range != DynamicRange::Sdr);
         let ten_bit = if hdr || has(&["10BIT", "HI10P", "HI10"]) || pair("10", "BIT") {
             Some(true)
@@ -117,6 +127,7 @@ impl Traits {
             codec,
             ten_bit,
             range,
+            dv_only: range == Some(DynamicRange::DolbyVision) && !layered,
             height: height(&words),
         }
     }
@@ -205,6 +216,7 @@ mod tests {
                 codec: Some(Codec::Hevc),
                 ten_bit: Some(true),
                 range: Some(DynamicRange::DolbyVision),
+                dv_only: false,
                 height: Some(2160)
             }
         );
@@ -254,6 +266,26 @@ mod tests {
         ] {
             let range = Traits::parse(label).range;
             assert_eq!(range.and_then(DynamicRange::badge), badge, "{label}");
+        }
+    }
+
+    #[test]
+    fn dolby_vision_stands_alone_unless_a_label_names_what_is_under_it() {
+        for (label, alone) in [
+            ("Film 2160p WEB-DL DV H.265", true),
+            ("Film 2160p Dolby Vision", true),
+            ("Film 2160p DV P5", true),
+            ("Film 2160p DV HDR10", false),
+            ("Film 2160p DV HDR10+", false),
+            ("Film 2160p DoVi HLG", false),
+            ("Film 2160p DV P8.1", false),
+            ("Film 2160p Dolby Vision Profile 7", false),
+            ("Film.2160p.UHD.BluRay.REMUX.DV.HEVC.TrueHD", false),
+            ("Film 2160p BDRemux DoVi", false),
+            ("Film 2160p HDR10", false),
+            ("Film 2160p", false),
+        ] {
+            assert_eq!(Traits::parse(label).dv_only, alone, "{label}");
         }
     }
 

@@ -42,7 +42,9 @@ fn close_is_nonblocking_delivers_shutdown_once_and_disconnects() {
 #[test]
 fn scalars_and_convenience_arguments_are_validated() {
     let (player, _, completed) = fake();
-    assert_eq!(player.set_volume(f64::NAN), Err(MpvError::InvalidArgument));
+    for volume in [f64::NAN, -1.0, 100.1, 150.0] {
+        assert_eq!(player.set_volume(volume), Err(MpvError::InvalidArgument));
+    }
     assert_eq!(
         player.seek(-1.0, SeekMode::Absolute),
         Err(MpvError::InvalidArgument)
@@ -122,6 +124,8 @@ fn set_property_accepts_only_listed_names() {
 #[test]
 fn speed_is_accepted_as_a_float() {
     let (player, incoming, _completed) = fake();
+    player.set_volume(100.0).unwrap();
+    assert!(matches!(incoming.try_recv(), Ok(Request::Property(name, _)) if name == "volume"));
     player.set_property("speed", 1.05_f64).unwrap();
     assert!(matches!(incoming.try_recv(), Ok(Request::Property(name, _)) if name == "speed"));
 }
@@ -279,4 +283,287 @@ fn a_subtitle_added_by_url_has_the_source_that_url_names() {
     let url = "https://subs.invalid/a.srt?token=secret";
     let source = player.add_subtitle(url, "Addon", "eng").unwrap();
     assert_eq!(source, crate::subtitle_source(url));
+}
+
+#[test]
+fn a_film_is_folded_only_where_the_output_takes_fewer_channels() {
+    let start = Instant::now();
+    let later = start + SETTLE;
+    let mut chain = Chain::default();
+    chain.heard(Some(6), Some(6), start);
+    assert!(!chain.settle(start), "the output is still opening");
+    assert!(chain.settle(later) && chain.fold.is_none());
+    assert!(!chain.settle(later), "nothing changed since");
+
+    chain.heard(Some(6), Some(2), start);
+    assert!(chain.settle(later) && chain.fold == Some(2));
+    // Folded, the output reports two whatever it could take. Another device is asked again.
+    chain.output_set("audio-device", "hdmi", start);
+    assert_eq!(chain.fold, None);
+    chain.heard(Some(6), Some(6), start);
+    assert!(chain.settle(later) && chain.fold.is_none());
+    chain.output_set("audio-device", "hdmi", later);
+    assert!(!chain.settle(later + SETTLE), "the same device again");
+
+    // Stereo asked for needs no answer from the output.
+    chain.output_set("audio-channels", "stereo", start);
+    assert_eq!(chain.fold, Some(2));
+    // A stereo film has nothing to fold.
+    chain.heard(Some(2), Some(2), start);
+    assert!(chain.settle(later) && chain.fold.is_none());
+}
+
+#[test]
+fn a_film_is_folded_into_as_many_channels_as_the_output_takes() {
+    let start = Instant::now();
+    let later = start + SETTLE;
+    for (source, output, fold) in [
+        (8, 6, Some(6)),
+        (8, 2, Some(2)),
+        (6, 1, Some(1)),
+        (2, 1, Some(1)),
+        (8, 8, None),
+        (6, 8, None),
+        (1, 2, None),
+        (6, 0, None),
+    ] {
+        let mut chain = Chain::default();
+        chain.heard(Some(source), Some(output), start);
+        assert!(chain.settle(later));
+        assert_eq!(chain.fold, fold, "{source} into {output}");
+        // The output now reports what it is given, which is no news.
+        chain.heard(Some(source), fold.or(Some(output)), later);
+        chain.settle(later + SETTLE);
+        assert_eq!(chain.fold, fold, "{source} into {output}, still");
+    }
+
+    // 5.1 asked for folds 7.1 at once, and further where the device has only two.
+    let mut chain = Chain::default();
+    chain.heard(Some(8), Some(8), start);
+    chain.settle(later);
+    chain.output_set("audio-channels", "5.1", start);
+    assert_eq!(chain.fold, Some(6));
+    chain.heard(Some(8), Some(2), start);
+    assert!(chain.settle(later));
+    assert_eq!(chain.fold, Some(2));
+    chain.output_set("audio-channels", "auto-safe", start);
+    assert_eq!(chain.fold, None, "asked again");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn moving_between_screens_swaps_the_hdr_options_once() {
+    let mut screen = Screen {
+        low: false,
+        hint: "auto".into(),
+    };
+    let text = |changes: Vec<(String, PropertyValue)>| -> Vec<(String, String)> {
+        (changes.into_iter())
+            .map(|(name, value)| match value {
+                PropertyValue::String(value) => (name, value),
+                _ => panic!("{name} is not text"),
+            })
+            .collect()
+    };
+    assert!(screen.moved(false).is_empty());
+    let low = text(screen.moved(true));
+    assert!(low.contains(&("target-colorspace-hint".into(), "no".into())));
+    assert!(low.contains(&("tone-mapping".into(), "bt.2390".into())));
+    assert!(screen.moved(true).is_empty());
+    // What was asked for meanwhile is what the brighter screen gets.
+    screen.asked(
+        "target-colorspace-hint",
+        &PropertyValue::String("yes".into()),
+    );
+    let high = text(screen.moved(false));
+    assert!(high.contains(&("target-colorspace-hint".into(), "yes".into())));
+    assert!(high.contains(&("tone-mapping".into(), "auto".into())));
+    assert!(high.contains(&("hdr-reference-white".into(), "auto".into())));
+}
+
+/// Half a second with the same loud tone in every channel, the worst there is to fold: 5.1 for
+/// six channels, 7.1 for eight.
+#[cfg(any(windows, target_os = "macos"))]
+fn loud_surround(path: &Path, channels: u16, seconds: f64) {
+    let rate = 48_000_u32;
+    let samples: Vec<u8> = (0..(f64::from(rate) * seconds) as u32)
+        .flat_map(|index| {
+            let tone = (f64::from(index) / f64::from(rate) * 440.0 * std::f64::consts::TAU).sin();
+            vec![((tone * 0.9 * 32767.0) as i16).to_le_bytes(); channels.into()]
+        })
+        .flatten()
+        .collect();
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + samples.len() as u32).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16_u32.to_le_bytes());
+    wav.extend(1_u16.to_le_bytes());
+    wav.extend(channels.to_le_bytes());
+    wav.extend(rate.to_le_bytes());
+    wav.extend((rate * u32::from(channels) * 2).to_le_bytes());
+    wav.extend((channels * 2).to_le_bytes());
+    wav.extend(16_u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend((samples.len() as u32).to_le_bytes());
+    wav.extend(samples);
+    std::fs::write(path, wav).unwrap();
+}
+
+/// The highest sample the real mpv writes to an output of this layout, through `filter`.
+#[cfg(any(windows, target_os = "macos"))]
+fn peak(api: &Arc<Api>, film: &Path, layout: &str, filter: Option<String>) -> f32 {
+    let out = film.with_extension("out");
+    let mut extra: Vec<(String, String)> = [
+        ("vo", "null"),
+        ("ao", "pcm"),
+        ("ao-pcm-waveheader", "no"),
+        ("ao-pcm-file", out.to_str().unwrap()),
+        ("audio-format", "float"),
+        ("audio-channels", layout),
+        ("keep-open", "no"),
+    ]
+    .map(|(name, value)| (name.into(), value.into()))
+    .into();
+    extra.extend(filter.map(|filter| ("af".into(), filter)));
+    let client = api.create(None).unwrap();
+    client
+        .initialize(&PlayerOptions { wid: None, extra })
+        .unwrap();
+    client
+        .command(&["loadfile".into(), film.to_str().unwrap().into()])
+        .unwrap();
+    let mut properties = Properties::default();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let ended = |event: &PlayerEvent| matches!(event, PlayerEvent::EndFile { .. });
+    while !client.receive(&mut properties).events.iter().any(ended) {
+        assert!(Instant::now() < deadline, "the film never ended");
+    }
+    drop(client);
+    let samples = std::fs::read(&out).unwrap();
+    assert!(samples.len() > 48_000, "only {} bytes", samples.len());
+    samples
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|sample| f32::from_le_bytes(*sample).abs())
+        .fold(0.0, f32::max)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn folded_and_boosted_surround_never_clips() {
+    let Some(directory) = std::env::var_os("PANORAMA_LIBMPV_DIR") else {
+        eprintln!("SKIPPED libmpv integration test: PANORAMA_LIBMPV_DIR is unset");
+        return;
+    };
+    let api = Api::load(Some(Path::new(&directory))).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let film = scratch.path().join("surround.wav");
+    loud_surround(&film, 6, 0.5);
+    let raw = peak(&api, &film, "stereo", None);
+    assert!(raw > 1.5, "mpv's own fold peaks at {raw}");
+    for (night, boost) in [(false, false), (true, false), (false, true), (true, true)] {
+        let peak = peak(&api, &film, "stereo", audio_filter(Some(2), night, boost));
+        assert!(
+            (0.5..=0.96).contains(&peak),
+            "night={night} boost={boost} peaks at {peak}"
+        );
+    }
+    for (source, layout, fold) in [(8, "5.1", 6), (8, "stereo", 2), (6, "mono", 1)] {
+        loud_surround(&film, source, 0.5);
+        let peak = peak(&api, &film, layout, audio_filter(Some(fold), true, true));
+        assert!(
+            (0.5..=0.96).contains(&peak),
+            "{source} channels into {layout} peak at {peak}"
+        );
+    }
+}
+
+/// The same through the worker, with the boost asked for before the film opens. The sink is a
+/// pipe read at ten times playing speed: paced like a device, yet far enough along well inside
+/// [`SETTLE`] that a fold waiting for it is heard. What plays before the chain goes on is mpv's
+/// own fold; from there on nothing may be louder than the limiter lets through.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_boost_asked_for_before_surround_starts_never_clips() {
+    use std::io::Read;
+    // One second of stereo floats.
+    const SECOND: usize = 48_000 * 2 * 4;
+    let Some(directory) = std::env::var_os("PANORAMA_LIBMPV_DIR") else {
+        eprintln!("SKIPPED libmpv integration test: PANORAMA_LIBMPV_DIR is unset");
+        return;
+    };
+    let api = Api::load(Some(Path::new(&directory))).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let film = scratch.path().join("surround.wav");
+    let out = film.with_extension("out");
+    loud_surround(&film, 6, 8.0);
+    let raw = peak(&api, &film, "stereo", None);
+    std::fs::remove_file(&out).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&out).status();
+    assert!(made.unwrap().success());
+    let reader = {
+        let out = out.clone();
+        thread::spawn(move || {
+            let mut pipe = std::fs::File::open(out).unwrap();
+            let (mut samples, mut chunk) = (Vec::new(), vec![0; SECOND / 10]);
+            while pipe.read_exact(&mut chunk).is_ok() {
+                samples.extend_from_slice(&chunk);
+                thread::sleep(Duration::from_millis(10));
+            }
+            samples
+        })
+    };
+    let extra = [
+        ("vo", "null"),
+        ("ao", "pcm"),
+        ("ao-pcm-waveheader", "no"),
+        ("ao-pcm-file", out.to_str().unwrap()),
+        ("audio-format", "float"),
+        ("audio-channels", "stereo"),
+        ("keep-open", "no"),
+    ]
+    .map(|(name, value)| (name.into(), value.into()))
+    .into();
+    let (commands, incoming) = mpsc::channel();
+    let (updates, events) = mpsc::channel();
+    let stopping = Arc::new(AtomicBool::new(false));
+    let worker = {
+        let stopping = stopping.clone();
+        let options = PlayerOptions { wid: None, extra };
+        thread::spawn(move || {
+            let wake = Arc::new(Wake::default());
+            drop(run(api, options, incoming, updates, stopping, wake));
+        })
+    };
+    let wait = |wanted: fn(&PlayerEvent) -> bool| {
+        while !wanted(&events.recv_timeout(Duration::from_secs(15)).unwrap()) {}
+    };
+    commands
+        .send(Request::Processing {
+            night: false,
+            boost: true,
+        })
+        .unwrap();
+    let film = film.to_str().unwrap().to_owned();
+    commands
+        .send(Request::Command(vec!["loadfile".into(), film]))
+        .unwrap();
+    wait(|event| matches!(event, PlayerEvent::EndFile { .. }));
+    stopping.store(true, Ordering::Release);
+    worker.join().unwrap();
+    let samples = reader.join().unwrap();
+    let peaks: Vec<f32> = (samples.chunks(SECOND / 10))
+        .map(|window| {
+            (window.as_chunks::<4>().0.iter())
+                .map(|sample| f32::from_le_bytes(*sample).abs())
+                .fold(0.0, f32::max)
+        })
+        .skip_while(|peak| (peak - raw).abs() < 0.05)
+        .collect();
+    assert!(peaks.len() > 20, "the chain never took hold: {peaks:?}");
+    assert!(
+        peaks.iter().all(|peak| *peak <= 0.96),
+        "clips once the chain is on: {peaks:?}"
+    );
 }

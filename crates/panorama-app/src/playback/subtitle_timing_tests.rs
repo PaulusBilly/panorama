@@ -69,6 +69,7 @@ fn track(id: i64, source: Option<u64>, selected: bool) -> Track {
         forced: false,
         external: source.is_some(),
         source,
+        dolby_vision_profile: None,
         hearing_impaired: false,
         selected,
     }

@@ -462,6 +462,33 @@ fn software_playback_reports_the_active_decoder() {
 }
 
 #[test]
+fn every_render_tier_is_accepted() {
+    let (_media, video, _) = media();
+    for tier in [
+        panorama_mpv::INTEGRATED_RENDER_OPTIONS,
+        panorama_mpv::FINE_RENDER_OPTIONS,
+    ] {
+        let Some((player, events)) = player(tier) else {
+            return;
+        };
+        for (name, value) in [
+            ("video-sync", "display-resample"),
+            ("icc-profile-auto", "no"),
+            ("deinterlace", "no"),
+            ("target-colorspace-hint-mode", "source"),
+        ] {
+            player.set_property(name, value).unwrap();
+        }
+        player.load(video.to_str().unwrap()).unwrap();
+        wait(
+            &events,
+            |event| matches!(event, PlayerEvent::TimePos(Some(time)) if *time > 0.2),
+        );
+        close(player);
+    }
+}
+
+#[test]
 fn light_rendering_and_a_smaller_buffer_are_accepted_and_playback_is_measured() {
     let (_media, video, _) = media();
     let mut extra = panorama_mpv::FAST_RENDER_OPTIONS.to_vec();
@@ -722,6 +749,32 @@ fn a_subtitle_from_memory_loads_shows_and_comes_off_again() {
     wait(
         &events,
         |event| matches!(event, PlayerEvent::TrackList(tracks) if tracks.iter().all(|track| track.source != Some(source))),
+    );
+    // One that asks for the top of the picture says so, over one that doesn't.
+    let signs = srt([
+        (0.0, r"{\an8}<i>On the sign</i>"),
+        (0.0, "Spoken"),
+        (1.0, r"{\an8}<i>On the sign</i>"),
+        (1.0, "Spoken"),
+        (2.0, r"{\an8}<i>On the sign</i>"),
+        (2.0, "Spoken"),
+        (3.0, r"{\an8}<i>On the sign</i>"),
+        (3.0, "Spoken"),
+    ]);
+    let source = player.add_subtitle_text(&signs, "Addon", "eng").unwrap();
+    let mut id = None;
+    wait(&events, |event| {
+        if let PlayerEvent::TrackList(tracks) = event {
+            id = (tracks.iter())
+                .find(|track| track.source == Some(source))
+                .map(|track| track.id);
+        }
+        id.is_some()
+    });
+    player.set_subtitle_track(id).unwrap();
+    wait(
+        &events,
+        |event| matches!(event, PlayerEvent::SubText(Some(text)) if text == "{\\an8}On the sign\nSpoken"),
     );
     close(player);
 }

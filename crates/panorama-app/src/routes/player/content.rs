@@ -195,12 +195,12 @@ pub fn subtitles(view: &subtitles::View, locked: bool) -> Content {
         .iter()
         .map(|choice| {
             let label = match choice {
-                subtitles::Choice::Off => "Off",
-                subtitles::Choice::Lang(lang) => lang.name(),
+                subtitles::Choice::Off => "Off".into(),
+                subtitles::Choice::Lang(lang) => lang.name().into_owned(),
             };
             row(
                 RowKey::Language(*choice),
-                label.into(),
+                label,
                 None,
                 *choice == view.active,
             )
@@ -230,6 +230,7 @@ pub fn subtitles(view: &subtitles::View, locked: bool) -> Content {
     let track_note = match (view.active, tracks.is_empty()) {
         _ if locked => locked_note.clone(),
         (subtitles::Choice::Off, _) => note("Subtitles are off."),
+        (_, true) if view.loading => note("Loading subtitles\u{2026}"),
         (_, true) => note("No subtitles"),
         _ => None,
     };

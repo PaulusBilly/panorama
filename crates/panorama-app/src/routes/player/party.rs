@@ -15,7 +15,7 @@ use panorama_core::{
     addons::StreamState,
     party::{
         Compatibility, MemberState, PartyMedia, PartyRelease, ReleaseMetadata, SoundBatch,
-        SoundFrame, SourceHealth, TrackChoice,
+        SoundFrame, SourceHealth, TrackChoice, TrackKey,
     },
 };
 use std::time::Duration;
@@ -209,6 +209,14 @@ impl Player {
             self.follow_subtitle(id, cx);
         }
         self.party.followed = Some(followed);
+        // The host may show a language nobody here asked for.
+        self.send_subtitles(cx);
+    }
+
+    /// Member: the subtitle the host shows, when sync follows it.
+    pub(super) fn host_subtitle(&self, cx: &Context<Self>) -> Option<TrackKey> {
+        let (choice, sync) = self.host_tracks(cx)?;
+        choice.subtitle.filter(|_| sync.subtitles)
     }
 
     /// Member: the host's announced tracks and this install's sync setting.
@@ -268,7 +276,7 @@ impl Player {
             return state;
         }
         let since = *self.party.subtitles_since.get_or_insert_with(Instant::now);
-        if !self.subtitles_loading() || since.elapsed() >= SUBTITLE_WAIT {
+        if !self.subtitles_loading(cx) || since.elapsed() >= SUBTITLE_WAIT {
             crate::party::trace(|| format!("subtitles ready after {:?}", since.elapsed()));
             self.party.subtitles_ready = true;
             self.party.subtitles_wake = None;
