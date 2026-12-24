@@ -12,6 +12,7 @@ pub mod net;
 pub mod party;
 pub mod store;
 pub mod stremio;
+pub mod subtitle_sync;
 pub mod tmdb;
 pub mod torrent;
 pub mod trailer;
