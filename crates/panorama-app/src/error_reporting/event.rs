@@ -119,7 +119,7 @@ impl Failure {
             feature: Feature::Playback,
             stage: "first picture",
             cause: "decode",
-            transport: Some("range proxy (standard)"),
+            transport: Some("range proxy"),
             renderer: Some("GPU Next"),
             decoder: Some("Software (CPU)"),
             test_clip: false,
@@ -324,7 +324,7 @@ impl Timing {
             ],
             took: ms(618),
             shown: Some(true),
-            transport: Some("range proxy (standard)"),
+            transport: Some("range proxy"),
             renderer: Some("GPU Next"),
             decoder: None,
         }

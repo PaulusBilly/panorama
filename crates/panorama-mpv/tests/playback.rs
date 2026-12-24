@@ -7,7 +7,7 @@ use std::{
     net::TcpListener,
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc,
         mpsc::{self, Receiver},
     },
     thread,
@@ -461,185 +461,6 @@ fn software_playback_reports_the_active_decoder() {
     assert_eq!(decoder.as_deref(), Some("no"));
 }
 
-/// How the test server misbehaves.
-#[derive(Clone, Copy)]
-struct Fault {
-    /// Serve byte ranges.
-    ranged: bool,
-    /// Close the connection this many bytes into the first successful response.
-    cut: Option<usize>,
-    /// Answer this many requests with 503 before serving any.
-    refuse: usize,
-}
-
-/// Serves `body` over HTTP/1.1 keep-alive from loopback until the test ends, misbehaving
-/// as `fault` says. Returns the URL and the start offset of every request.
-fn serve(body: Vec<u8>, fault: Fault) -> (String, Arc<Mutex<Vec<u64>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/clip.y4m", listener.local_addr().unwrap());
-    let starts = Arc::new(Mutex::new(Vec::new()));
-    let body = Arc::new(body);
-    let log = starts.clone();
-    thread::spawn(move || {
-        for connection in listener.incoming().flatten() {
-            let (body, log) = (body.clone(), log.clone());
-            thread::spawn(move || {
-                let mut reader = BufReader::new(connection.try_clone().unwrap());
-                let mut connection = connection;
-                loop {
-                    let mut start = 0;
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
-                        return;
-                    }
-                    loop {
-                        line.clear();
-                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
-                            return;
-                        }
-                        if line == "\r\n" {
-                            break;
-                        }
-                        let lower = line.to_ascii_lowercase();
-                        if let Some(range) = lower.strip_prefix("range: bytes=") {
-                            start = range.split('-').next().unwrap().trim().parse().unwrap();
-                        }
-                    }
-                    let start = if fault.ranged {
-                        start.min(body.len())
-                    } else {
-                        0
-                    };
-                    let request = {
-                        let mut log = log.lock().unwrap();
-                        log.push(start as u64);
-                        log.len()
-                    };
-                    if request <= fault.refuse {
-                        let refused =
-                            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n";
-                        if connection.write_all(refused.as_bytes()).is_err() {
-                            return;
-                        }
-                        continue;
-                    }
-                    let head = if fault.ranged {
-                        format!(
-                            "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\n\
-                             Content-Range: bytes {start}-{}/{}\r\nContent-Length: {}\r\n\r\n",
-                            body.len() - 1,
-                            body.len(),
-                            body.len() - start
-                        )
-                    } else {
-                        format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len())
-                    };
-                    let end = match fault.cut {
-                        Some(cut) if request == fault.refuse + 1 => (start + cut).min(body.len()),
-                        _ => body.len(),
-                    };
-                    if connection.write_all(head.as_bytes()).is_err()
-                        || connection.write_all(&body[start..end]).is_err()
-                        || end < body.len()
-                    {
-                        return;
-                    }
-                }
-            });
-        }
-    });
-    (url, starts)
-}
-
-/// Plays `url` with the direct options until the file ends; returns the furthest time.
-fn play_direct(url: &str) -> f64 {
-    let Some((player, events)) = player(panorama_mpv::DIRECT_HTTP_OPTIONS) else {
-        return 0.0;
-    };
-    player.load(url).unwrap();
-    let mut played = 0.0_f64;
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        match events
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .unwrap()
-        {
-            PlayerEvent::TimePos(Some(time)) => played = played.max(time),
-            PlayerEvent::EndFile { .. } => break,
-            _ => {}
-        }
-    }
-    close(player);
-    played
-}
-
-fn clip() -> Vec<u8> {
-    let (_media, video, _) = media();
-    std::fs::read(video).unwrap()
-}
-
-#[test]
-fn direct_playback_resumes_a_dropped_transfer_from_its_offset() {
-    if std::env::var_os("PANORAMA_LIBMPV_DIR").is_none() {
-        return eprintln!("SKIPPED libmpv integration test: PANORAMA_LIBMPV_DIR is unset");
-    }
-    let fault = Fault {
-        ranged: true,
-        cut: Some(200_000),
-        refuse: 0,
-    };
-    let (url, starts) = serve(clip(), fault);
-    let played = play_direct(&url);
-    let starts = starts.lock().unwrap().clone();
-    assert!(played > 4.5, "playback stopped at {played}s");
-    assert!(
-        starts.iter().skip(1).any(|start| *start >= 200_000),
-        "no request resumed after the cut: {starts:?}"
-    );
-}
-
-#[test]
-fn direct_playback_retries_a_refused_open_a_bounded_number_of_times() {
-    if std::env::var_os("PANORAMA_LIBMPV_DIR").is_none() {
-        return eprintln!("SKIPPED libmpv integration test: PANORAMA_LIBMPV_DIR is unset");
-    }
-    let once = Fault {
-        ranged: true,
-        cut: None,
-        refuse: 1,
-    };
-    let (url, starts) = serve(clip(), once);
-    let played = play_direct(&url);
-    assert!(played > 4.5, "a single 503 ended playback at {played}s");
-    assert_eq!(starts.lock().unwrap()[..2], [0, 0]);
-
-    let always = Fault {
-        refuse: usize::MAX,
-        ..once
-    };
-    let (url, starts) = serve(clip(), always);
-    let started = Instant::now();
-    assert_eq!(play_direct(&url), 0.0);
-    assert_eq!(starts.lock().unwrap().len(), 4, "retries were not capped");
-    assert!(started.elapsed() < Duration::from_secs(10));
-}
-
-#[test]
-fn direct_playback_never_restarts_a_source_without_ranges() {
-    if std::env::var_os("PANORAMA_LIBMPV_DIR").is_none() {
-        return eprintln!("SKIPPED libmpv integration test: PANORAMA_LIBMPV_DIR is unset");
-    }
-    let fault = Fault {
-        ranged: false,
-        cut: Some(200_000),
-        refuse: 0,
-    };
-    let (url, starts) = serve(clip(), fault);
-    let played = play_direct(&url);
-    assert!(played < 4.5, "played past the cut to {played}s");
-    assert_eq!(*starts.lock().unwrap(), [0], "the source was fetched again");
-}
-
 #[test]
 fn light_rendering_and_a_smaller_buffer_are_accepted_and_playback_is_measured() {
     let (_media, video, _) = media();
@@ -750,17 +571,56 @@ fn a_renderer_that_cannot_start_drops_the_video_track() {
     }
 }
 
+/// Serves byte ranges of `body` over HTTP/1.1 keep-alive from loopback until the test ends.
+fn serve(body: Vec<u8>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/clip.y4m", listener.local_addr().unwrap());
+    let body = Arc::new(body);
+    thread::spawn(move || {
+        for mut connection in listener.incoming().flatten() {
+            let body = body.clone();
+            thread::spawn(move || {
+                let mut reader = BufReader::new(connection.try_clone().unwrap());
+                loop {
+                    let mut start = 0;
+                    let mut line = String::new();
+                    while line != "\r\n" {
+                        line.clear();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let lower = line.to_ascii_lowercase();
+                        if let Some(range) = lower.strip_prefix("range: bytes=") {
+                            start = range.split('-').next().unwrap().trim().parse().unwrap();
+                        }
+                    }
+                    let start = body.len().min(start);
+                    let head = format!(
+                        "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\n\
+                         Content-Range: bytes {start}-{}/{}\r\nContent-Length: {}\r\n\r\n",
+                        body.len() - 1,
+                        body.len(),
+                        body.len() - start
+                    );
+                    if connection.write_all(head.as_bytes()).is_err()
+                        || connection.write_all(&body[start..]).is_err()
+                    {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    url
+}
+
 #[test]
 fn a_clip_whose_frames_nobody_takes_pauses_until_they_are_taken_again() {
     let Some(directory) = std::env::var_os("PANORAMA_LIBMPV_DIR") else {
         return eprintln!("SKIPPED libmpv integration test: PANORAMA_LIBMPV_DIR is unset");
     };
-    let fault = Fault {
-        ranged: true,
-        cut: None,
-        refuse: 0,
-    };
-    let (url, _) = serve(clip(), fault);
+    let (_media, video, _) = media();
+    let url = serve(std::fs::read(video).unwrap());
     let library = Mpv::load_library(Some(&PathBuf::from(directory))).unwrap();
     let clip = library.clip(&url, 160, 90, None, true).unwrap();
     let watch = |frames: usize| {

@@ -7,6 +7,8 @@ on:
     branches: [main]
     paths-ignore: ["*.md"]
   workflow_dispatch:
+  # release.yml publishes only once this passes.
+  workflow_call:
 
 permissions:
   contents: read
@@ -43,36 +45,75 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked
       - run: pwsh scripts/stage-windows-libmpv.ps1
-      - name: Exercise direct HTTP against the pinned Windows runtime
-        id: direct
-        run: cargo test -p panorama-mpv --locked --test playback direct_playback_ -- --test-threads=1 --nocapture
+        id: stage
+      - name: Play against the pinned Windows runtime
+        run: cargo test -p panorama-mpv --locked --test playback light_rendering_and_a_smaller_buffer_are_accepted_and_playback_is_measured -- --test-threads=1 --nocapture
+        env:
+          PANORAMA_LIBMPV_DIR: ${{ github.workspace }}/.cache/panorama/windows-libmpv/current
+      - name: Play over loopback HTTP against the pinned Windows runtime
+        if: "!cancelled() && steps.stage.outcome == 'success'"
+        run: cargo test -p panorama-mpv --locked --test playback a_clip_whose_frames_nobody_takes_pauses_until_they_are_taken_again -- --test-threads=1 --nocapture
         env:
           PANORAMA_LIBMPV_DIR: ${{ github.workspace }}/.cache/panorama/windows-libmpv/current
       - name: Match audio with two real players
-        if: "!cancelled() && steps.direct.outcome != 'skipped'"
+        if: "!cancelled() && steps.stage.outcome == 'success'"
         run: cargo test -p panorama-app --locked --lib two_real_files_are_matched_by_what_their_players_heard -- --nocapture
         env:
           PANORAMA_LIBMPV_DIR: ${{ github.workspace }}/.cache/panorama/windows-libmpv/current
       - name: Load a corrected subtitle from memory
-        if: "!cancelled() && steps.direct.outcome != 'skipped'"
+        if: "!cancelled() && steps.stage.outcome == 'success'"
         run: cargo test -p panorama-mpv --locked --test playback a_subtitle_from_memory_loads_shows_and_comes_off_again -- --nocapture
         env:
           PANORAMA_LIBMPV_DIR: ${{ github.workspace }}/.cache/panorama/windows-libmpv/current
       - name: Correct a subtitle's timing in a real player
-        if: "!cancelled() && steps.direct.outcome != 'skipped'"
+        if: "!cancelled() && steps.stage.outcome == 'success'"
         run: cargo test -p panorama-app --locked --lib real_mpv_shows_the_corrected_lines_and_then_the_original_again -- --nocapture
         env:
           PANORAMA_LIBMPV_DIR: ${{ github.workspace }}/.cache/panorama/windows-libmpv/current
       - name: Identify the faulting native module on a player crash
-        if: failure() && steps.direct.outcome != 'skipped'
+        if: failure()
         shell: pwsh
         run: |
           Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000; StartTime=(Get-Date).AddHours(-1)} -ErrorAction SilentlyContinue |
             Where-Object { $_.Message -match '(playback|panorama_app)-[a-f0-9]+\.exe' } |
             Select-Object -First 4 -ExpandProperty Message
 
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Ensure Metal toolchain is installed
+        run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+  invites:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: services/invites
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: services/invites/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  # A tag builds and publishes its own release in release.yml, so that call skips this one.
   release:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/')
     runs-on: windows-latest
     timeout-minutes: 60
     steps:

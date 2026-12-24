@@ -1,19 +1,15 @@
-//! Compares the three ways an HTTP source reaches libmpv: through the loopback range
-//! proxy with its default chunked transfer (`proxy`), through the proxy with the adaptive
-//! transfer (`adaptive`, `PANORAMA_HTTP_TRANSPORT=adaptive`), and fetched by libmpv
-//! itself (`direct`, `PANORAMA_HTTP_TRANSPORT=direct`).
+//! Plays an HTTP source through the loopback range proxy into libmpv, and measures startup,
+//! seeks, stalls and recovery.
 //!
 //! The parent generates one raw Y4M clip, serves it from a loopback HTTP/1.1 range server
 //! with a per-connection rate limit, and runs every trial in a fresh child process, so
-//! each one starts cold. The order of the paths rotates from one round to the next. A
-//! child opens the source the way the app does (the direct probe plus
-//! `DIRECT_HTTP_OPTIONS`, or a new `MediaProxy` session with the app's default options
-//! for that transfer, fed buffering samples once a second), then plays it in a
-//! null-output libmpv with the app's `cache-secs` and the given `cache-pause-wait`: from
-//! the start, a forward seek, a backward seek, and on to a finishing point. Once per trial
-//! the server cuts a response off part-way through the file. Each trial must take the
-//! expected path and transfer, reach every point after the cut and re-request the cut-off
-//! bytes, or the run fails.
+//! each one starts cold. A child opens the source the way the app does (a new `MediaProxy`
+//! session with the app's default options, fed buffering samples once a second), then plays
+//! it in a null-output libmpv with the app's `cache-secs` and the given `cache-pause-wait`:
+//! from the start, a forward seek, a backward seek, and on to a finishing point. Once per
+//! trial the server cuts a response off part-way through the file. Each trial must go
+//! through the proxy, reach every point after the cut and re-request the cut-off bytes, or
+//! the run fails.
 //!
 //! macOS only. Run from the repository root:
 //!
@@ -22,11 +18,11 @@
 //!     --example http_transport_bench -- --trials 5 --mbps 64
 //! ```
 //!
-//! Options: `--trials N` (per path), `--seconds S` (clip length, at least 30), `--mbps R`
+//! Options: `--trials N`, `--seconds S` (clip length, at least 30), `--mbps R`
 //! (per-connection limit, 0 for none), `--fault drop|close|none` (`close` sends
 //! `Connection: close` before cutting), `--pause-wait S` (mpv's `cache-pause-wait`: the app
 //! waits 1.5 before a picture and after a seek), `--buffer-mib N` (mpv's forward buffer: the app
-//! allows 64 in Balanced for a film the proxy keeps on disk), `--paths direct,proxy,adaptive`.
+//! allows 64 in Balanced for a film the proxy keeps on disk).
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
@@ -43,10 +39,10 @@ fn main() {
 mod bench {
     use futures::{StreamExt, future::BoxFuture};
     use panorama_core::media::{
-        MediaError, direct,
+        MediaError,
         fetch::{FetchRequest, FetchResponse, MediaFetch, MediaSource},
         policy::BufferingSample,
-        proxy::{CHUNK_BYTES, HttpTransfer, MediaProxy, ProxyOptions},
+        proxy::{CHUNK_BYTES, MediaProxy, ProxyOptions},
     };
     use panorama_mpv::{Mpv, PlayerEvent, PlayerOptions, SeekMode};
     use serde_json::{Value, json};
@@ -86,7 +82,6 @@ mod bench {
         fault: Fault,
         pause_wait: f64,
         buffer_mib: u32,
-        paths: Vec<String>,
     }
 
     pub fn main() {
@@ -94,14 +89,13 @@ mod bench {
         if args.first().map(String::as_str) == Some("--child") {
             return child(&args[1..]);
         }
-        const FLAGS: [&str; 7] = [
+        const FLAGS: [&str; 6] = [
             "--trials",
             "--seconds",
             "--mbps",
             "--fault",
             "--pause-wait",
             "--buffer-mib",
-            "--paths",
         ];
         for pair in args.chunks(2) {
             assert!(
@@ -127,23 +121,12 @@ mod bench {
             },
             pause_wait: value("--pause-wait").map_or(1.5, |v| v.parse().expect("--pause-wait")),
             buffer_mib: value("--buffer-mib").map_or(64, |v| v.parse().expect("--buffer-mib")),
-            paths: value("--paths")
-                .unwrap_or_else(|| "direct,proxy,adaptive".into())
-                .split(',')
-                .map(str::to_owned)
-                .collect(),
         };
         assert!(config.seconds >= 30, "--seconds must be at least 30");
         assert!(
             (1.0..=10.0).contains(&config.pause_wait),
             "--pause-wait must be 1 to 10 seconds, as the app allows"
         );
-        for path in &config.paths {
-            assert!(
-                ["direct", "proxy", "adaptive"].contains(&path.as_str()),
-                "unknown path {path}"
-            );
-        }
         assert!(
             std::env::var_os("PANORAMA_LIBMPV_DIR").is_some(),
             "set PANORAMA_LIBMPV_DIR to the staged libmpv"
@@ -155,7 +138,7 @@ mod bench {
         let server = Server::start(media.clone(), size, config.mbps, config.fault);
         let bitrate = size as f64 * 8.0 / config.seconds as f64 / 1e6;
         println!(
-            "clip: {WIDTH}x{HEIGHT} Y4M, {}s, {:.0} MB, {bitrate:.1} Mbps; per-connection limit: {}; fault: {}; cache-pause-wait: {} s; buffer: {} MiB; trials per path: {}",
+            "clip: {WIDTH}x{HEIGHT} Y4M, {}s, {:.0} MB, {bitrate:.1} Mbps; per-connection limit: {}; fault: {}; cache-pause-wait: {} s; buffer: {} MiB; trials: {}",
             config.seconds,
             size as f64 / 1e6,
             if config.mbps > 0.0 {
@@ -172,100 +155,69 @@ mod bench {
             config.buffer_mib,
             config.trials,
         );
-        let mut rows: Vec<(String, Value)> = Vec::new();
-        let mut failures: Vec<String> = Vec::new();
-        // Interleave the paths so drift over the run affects all alike, and rotate which
-        // goes first so none always runs straight after the clip was generated.
+        let mut rows: Vec<Value> = Vec::new();
+        let mut failures = 0;
         for trial in 0..config.trials {
-            let count = config.paths.len();
-            for path in config.paths.iter().cycle().skip(trial % count).take(count) {
-                server.reset();
-                let cache = work.join(format!("cache-{path}-{trial}"));
-                let output = Command::new(std::env::current_exe().unwrap())
-                    .args(["--child", path, &server.port.to_string()])
-                    .arg(&cache)
-                    .args([config.seconds.to_string(), config.pause_wait.to_string()])
-                    .arg(config.buffer_mib.to_string())
-                    .output()
-                    .unwrap();
-                let _ = std::fs::remove_dir_all(&cache);
-                let result = String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .find_map(|line| line.strip_prefix("RESULT "))
-                    .and_then(|line| serde_json::from_str::<Value>(line).ok());
-                let Some(mut result) = result.filter(|_| output.status.success()) else {
-                    eprintln!(
-                        "{path} trial {trial} failed:\n{}",
-                        String::from_utf8_lossy(&output.stderr)
-                    );
-                    failures.push(path.clone());
-                    continue;
-                };
-                let log = server.take();
-                result["requests"] = json!(log.requests.len());
-                result["served_mb"] = json!(log.bytes as f64 / 1e6);
-                result["recovery_ms"] = json!(log.recovery_ms());
-                result["resumed_at_cut"] = json!(log.resumed_at_cut());
-                result["longest_request_mb"] = json!(
-                    log.requests
-                        .iter()
-                        .map(|r| (r.end - r.start + 1) as f64 / 1e6)
-                        .fold(0.0, f64::max)
+            server.reset();
+            let cache = work.join(format!("cache-{trial}"));
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--child", &server.port.to_string()])
+                .arg(&cache)
+                .args([config.seconds.to_string(), config.pause_wait.to_string()])
+                .arg(config.buffer_mib.to_string())
+                .output()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(&cache);
+            let result = String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .find_map(|line| line.strip_prefix("RESULT "))
+                .and_then(|line| serde_json::from_str::<Value>(line).ok());
+            let Some(mut result) = result.filter(|_| output.status.success()) else {
+                eprintln!(
+                    "trial {trial} failed:\n{}",
+                    String::from_utf8_lossy(&output.stderr)
                 );
-                println!("{path} trial {trial}: {result}");
-                if let Err(problem) = check(path, &result, &log, server.port, config.fault) {
-                    eprintln!("{path} trial {trial}: {problem}");
-                    failures.push(path.clone());
-                    continue;
-                }
-                rows.push((path.clone(), result));
+                failures += 1;
+                continue;
+            };
+            let log = server.take();
+            result["requests"] = json!(log.requests.len());
+            result["served_mb"] = json!(log.bytes as f64 / 1e6);
+            result["recovery_ms"] = json!(log.recovery_ms());
+            result["resumed_at_cut"] = json!(log.resumed_at_cut());
+            println!("trial {trial}: {result}");
+            if let Err(problem) = check(&result, &log, server.port, config.fault) {
+                eprintln!("trial {trial}: {problem}");
+                failures += 1;
+                continue;
             }
+            rows.push(result);
         }
-        summarize(&config.paths, &rows, &failures);
+        summarize(&rows, failures);
         let _ = std::fs::remove_dir_all(&work);
-        if !failures.is_empty() {
+        if failures > 0 {
             std::process::exit(1);
         }
     }
 
-    /// The trial took the path it was meant to and made real progress.
-    fn check(path: &str, result: &Value, log: &Log, port: u16, fault: Fault) -> Result<(), String> {
+    /// The trial went through the proxy and made real progress.
+    fn check(result: &Value, log: &Log, port: u16, fault: Fault) -> Result<(), String> {
         let from_mpv = log.requests.iter().filter(|r| r.mpv).count();
-        // Direct playback makes one qualification probe of its own before libmpv starts.
-        let probed = path == "direct" && log.requests.first().is_some_and(|r| !r.mpv);
         let loaded_server = result["loaded_port"].as_u64() == Some(u64::from(port));
-        // A chunked request never spans more than one chunk; an adaptive one usually does.
+        // A request never spans more than one chunk.
         let longest = log
             .requests
             .iter()
             .map(|r| r.end - r.start + 1)
             .max()
             .unwrap_or(0);
-        match path {
-            "direct" if !loaded_server || !probed || from_mpv + 1 != log.requests.len() => {
-                return Err(format!(
-                    "not direct: mpv loaded the server={loaded_server}, {from_mpv}/{} requests from libmpv",
-                    log.requests.len()
-                ));
-            }
-            "proxy" | "adaptive" if loaded_server || from_mpv != 0 || log.requests.is_empty() => {
-                return Err(format!(
-                    "not proxied: mpv loaded the server={loaded_server}, {from_mpv} requests from libmpv"
-                ));
-            }
-            "proxy" if result["transfer"] != json!("chunked") || longest > CHUNK_BYTES => {
-                return Err(format!(
-                    "not chunked: transfer {}, longest request {longest} bytes",
-                    result["transfer"]
-                ));
-            }
-            "adaptive" if result["transfer"] != json!("adaptive") || longest <= CHUNK_BYTES => {
-                return Err(format!(
-                    "not adaptive: transfer {}, longest request {longest} bytes",
-                    result["transfer"]
-                ));
-            }
-            _ => {}
+        if loaded_server || from_mpv != 0 || log.requests.is_empty() {
+            return Err(format!(
+                "not proxied: mpv loaded the server={loaded_server}, {from_mpv} requests from libmpv"
+            ));
+        }
+        if longest > CHUNK_BYTES {
+            return Err(format!("longest request was {longest} bytes"));
         }
         if fault != Fault::None && log.cut.is_none() {
             return Err("the interruption never happened".into());
@@ -273,17 +225,13 @@ mod bench {
         if fault != Fault::None && log.recovery_ms().is_none() {
             return Err("the interrupted range was never requested again".into());
         }
-        // The adaptive transfer resumes from the first byte it is missing.
-        if fault != Fault::None && path == "adaptive" && log.resumed_at_cut() != Some(true) {
-            return Err("the adaptive transfer did not resume at the cut".into());
-        }
         if result["completed"] != json!(true) {
             return Err(format!("playback did not finish: {result}"));
         }
         Ok(())
     }
 
-    fn summarize(paths: &[String], rows: &[(String, Value)], failures: &[String]) {
+    fn summarize(rows: &[Value], failures: usize) {
         let metrics = [
             ("startup_ms", "startup ms"),
             ("playback_restart_ms", "mpv restart ms"),
@@ -294,52 +242,26 @@ mod bench {
             ("recovery_ms", "cut→resume ms"),
             ("requests", "requests"),
             ("served_mb", "served MB"),
-            ("longest_request_mb", "longest req MB"),
             ("cpu_s", "CPU s"),
             ("max_rss_mb", "max RSS MB"),
         ];
-        println!("\nmedian [min–max] per path, n = completed trials");
-        print!("{:<16}", "metric");
-        for path in paths {
-            let n = rows.iter().filter(|(p, _)| p == path).count();
-            print!("{:>26}", format!("{path} (n={n})"));
-        }
-        println!();
+        println!("\nmedian [min–max], n = {} completed trials", rows.len());
         for (key, label) in metrics {
-            print!("{label:<16}");
-            for path in paths {
-                let mut values: Vec<f64> = rows
-                    .iter()
-                    .filter(|(p, _)| p == path)
-                    .filter_map(|(_, row)| row[key].as_f64())
-                    .collect();
-                values.sort_by(f64::total_cmp);
-                let cell = match values.as_slice() {
-                    [] => "–".into(),
-                    [only] => format!("{only:.1}"),
-                    all => format!(
-                        "{:.1} [{:.1}–{:.1}]",
-                        all[all.len() / 2],
-                        all[0],
-                        all[all.len() - 1]
-                    ),
-                };
-                print!("{cell:>26}");
-            }
-            println!();
+            let mut values: Vec<f64> = rows.iter().filter_map(|row| row[key].as_f64()).collect();
+            values.sort_by(f64::total_cmp);
+            let cell = match values.as_slice() {
+                [] => "–".into(),
+                [only] => format!("{only:.1}"),
+                all => format!(
+                    "{:.1} [{:.1}–{:.1}]",
+                    all[all.len() / 2],
+                    all[0],
+                    all[all.len() - 1]
+                ),
+            };
+            println!("{label:<16}{cell:>26}");
         }
-        let completed = |path: &str| {
-            rows.iter()
-                .filter(|(p, row)| p == path && row["completed"] == json!(true))
-                .count()
-        };
-        for path in paths {
-            println!(
-                "{path}: {} trials passed, {} failed",
-                completed(path),
-                failures.iter().filter(|p| *p == path).count()
-            );
-        }
+        println!("{} trials passed, {failures} failed", rows.len());
     }
 
     /// Writes a clip whose frames differ, so no layer can compress or deduplicate it.
@@ -634,17 +556,14 @@ mod bench {
         Finishing,
     }
 
-    /// One cold trial:
-    /// `--child <direct|proxy|adaptive> <port> <cache dir> <clip seconds> <pause wait>
-    /// <buffer MiB>`.
+    /// One cold trial: `--child <port> <cache dir> <clip seconds> <pause wait> <buffer MiB>`.
     fn child(args: &[String]) {
-        let (path, port, cache, seconds, pause_wait, buffer_mib) = (
-            args[0].as_str(),
-            args[1].parse::<u16>().unwrap(),
-            PathBuf::from(&args[2]),
+        let (port, cache, seconds, pause_wait, buffer_mib) = (
+            args[0].parse::<u16>().unwrap(),
+            PathBuf::from(&args[1]),
+            args[2].parse::<f64>().unwrap(),
             args[3].parse::<f64>().unwrap(),
-            args[4].parse::<f64>().unwrap(),
-            args[5].parse::<u32>().unwrap(),
+            args[4].parse::<u32>().unwrap(),
         );
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -660,56 +579,29 @@ mod bench {
         let source = MediaSource::new(&format!("http://localhost:{port}/clip.y4m")).unwrap();
         let fetch = LoopbackFetch::new(port);
         let began = Instant::now();
-        let mut proxy = None;
-        let (url, session) = match path {
-            "direct" => {
-                let direct = runtime
-                    .block_on(direct::probe(&fetch, source))
-                    .expect("the clip qualifies for direct playback");
-                (direct.source.as_str().to_owned(), None)
-            }
-            "proxy" | "adaptive" => {
-                // The app's default proxy options for this transfer (`Settings::proxy_options`).
-                let mut options = ProxyOptions::default().with_transfer(if path == "adaptive" {
-                    HttpTransfer::Adaptive
-                } else {
-                    HttpTransfer::Chunked
-                });
-                options.cache.directory = cache;
-                let started = runtime
-                    .block_on(MediaProxy::with_fetch(options, Arc::new(fetch), None))
-                    .unwrap();
-                let proxy = proxy.insert(started);
-                let session = runtime.block_on(proxy.create_session(source)).unwrap();
-                (session.url.clone(), Some(session))
-            }
-            other => panic!("unknown path {other}"),
-        };
+        // The app's default proxy options (`Settings::proxy_options`).
+        let mut options = ProxyOptions::default();
+        options.cache.directory = cache;
+        let mut proxy = runtime
+            .block_on(MediaProxy::with_fetch(options, Arc::new(fetch), None))
+            .unwrap();
+        let session = runtime.block_on(proxy.create_session(source)).unwrap();
         // As `Device::mpv` sets them, with the default 60 s cache.
-        let mut extra = vec![
+        let extra = vec![
             ("vo".to_owned(), "null".to_owned()),
             ("ao".to_owned(), "null".to_owned()),
             ("cache-secs".to_owned(), "60".to_owned()),
             ("cache-pause-wait".to_owned(), pause_wait.to_string()),
             ("demuxer-max-bytes".to_owned(), format!("{buffer_mib}MiB")),
         ];
-        if path == "direct" {
-            extra.extend(
-                panorama_mpv::DIRECT_HTTP_OPTIONS
-                    .iter()
-                    .map(|&(name, value)| (name.to_owned(), value.to_owned())),
-            );
-        }
         let mut player = library.create(PlayerOptions { wid: None, extra }).unwrap();
         let events = player.events().unwrap();
-        player.load(&url).unwrap();
+        player.load(&session.url).unwrap();
 
         let forward = (seconds * 0.7).floor();
         let mut phase = Phase::Starting;
         let mut result = json!({
-            "path": path,
-            "transfer": session.as_ref().map(|session| session.stats().transfer.label()),
-            "loaded_port": url::Url::parse(&url).unwrap().port(),
+            "loaded_port": url::Url::parse(&session.url).unwrap().port(),
             "completed": false,
         });
         let mut seek_started = began;
@@ -778,9 +670,7 @@ mod bench {
                 }
                 PlayerEvent::DemuxerCacheState(cache) => {
                     // The app feeds the proxy once a second from the same measurements.
-                    if let Some(session) = &session
-                        && last_sample.is_none_or(|at| at.elapsed() >= Duration::from_secs(1))
-                    {
+                    if last_sample.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
                         last_sample = Some(Instant::now());
                         let stats = session.stats();
                         session.set_read_ahead(BufferingSample {
@@ -814,12 +704,8 @@ mod bench {
         result["stall_ms"] = json!(stall_ms);
         let done = player.close();
         let _ = done.recv_timeout(Duration::from_secs(5));
-        if let Some(session) = session {
-            runtime.block_on(session.close());
-        }
-        if let Some(mut proxy) = proxy {
-            runtime.block_on(proxy.close());
-        }
+        runtime.block_on(session.close());
+        runtime.block_on(proxy.close());
         let (cpu, rss) = usage();
         result["cpu_s"] = json!(cpu);
         result["max_rss_mb"] = json!(rss as f64 / 1e6);

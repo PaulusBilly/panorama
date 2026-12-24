@@ -21,7 +21,7 @@ cargo test --workspace --locked
 git diff --check
 ```
 
-Set `PANORAMA_LIBMPV_DIR` to the staged runtime to include the mpv integration tests. Add a focused regression test for any reproducible logic bug. GitHub Actions runs these checks on Windows x64 and stages libmpv; macOS checks run locally.
+Set `PANORAMA_LIBMPV_DIR` to the staged runtime to include the mpv integration tests. Add a focused regression test for any reproducible logic bug. GitHub Actions runs these checks on Windows x64 (with staged libmpv) and macOS (without libmpv, so real-player macOS tests still run locally).
 
 ## Packaging
 

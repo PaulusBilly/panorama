@@ -240,22 +240,7 @@ impl Attempt {
                 None => UNKNOWN.into(),
                 Some(Transport::File) => "Local file".into(),
                 Some(Transport::Torrent) => "Torrent".into(),
-                Some(Transport::Direct) => "Direct, fetched by libmpv".into(),
-                Some(Transport::Proxy { transfer, reason }) => format!(
-                    "Local proxy, {}{}",
-                    match transfer {
-                        HttpTransfer::Chunked => "Standard",
-                        HttpTransfer::Adaptive => "Efficiency",
-                    },
-                    match reason {
-                        "cleartext" => " (not HTTPS)",
-                        "not_ranged" => " (no byte ranges)",
-                        "manifest" => " (playlist)",
-                        "probe_failed" => " (direct check failed)",
-                        "other_origin" => " (other server)",
-                        _ => "",
-                    }
-                ),
+                Some(Transport::Proxy) => "Local proxy".into(),
             },
         ));
         let streamed = !matches!(self.transport, Some(Transport::File));
@@ -299,8 +284,8 @@ impl Attempt {
                 (
                     "Retries",
                     match (self.transport, retries.count) {
-                        (Some(Transport::Proxy { .. }), 0) => "0".into(),
-                        (Some(Transport::Proxy { .. }), count) => format!(
+                        (Some(Transport::Proxy), 0) => "0".into(),
+                        (Some(Transport::Proxy), count) => format!(
                             "{count}, {} after silence, last status {}",
                             retries.stalled,
                             retries

@@ -75,9 +75,6 @@ pub(crate) struct Received {
     /// The userdata the replied request was queued with; 0 unless it was tagged.
     pub tag: u64,
     pub shutdown: bool,
-    pub file_loaded: bool,
-    pub started_entry: Option<i64>,
-    pub command_entry: Option<i64>,
 }
 
 impl Client {
@@ -87,9 +84,6 @@ impl Client {
             reply: false,
             tag: 0,
             shutdown: false,
-            file_loaded: false,
-            started_entry: None,
-            command_entry: None,
         };
         // SAFETY: Only the dedicated event thread waits on this live handle. Event
         // and nested payloads remain valid until its next wait and are copied here.
@@ -100,20 +94,6 @@ impl Client {
             result.reply = matches!(event.id, 4 | 5);
             result.tag = event.userdata;
             result.shutdown = event.id == 1;
-            result.file_loaded = event.id == 8; // MPV_EVENT_FILE_LOADED
-            // mpv_event_start_file contains the playlist ID. FILE_LOADED itself
-            // carries no data and belongs to the last START_FILE.
-            if event.id == 6 {
-                result.started_entry = event.data.cast::<i64>().as_ref().copied();
-            }
-            // mpv_event_command contains a single mpv_node. loadfile returns
-            // the newly assigned playlist ID before starting the new entry.
-            if event.id == 5
-                && event.error >= 0
-                && let Some(node) = event.data.cast::<nodes::RawNode>().as_ref()
-            {
-                result.command_entry = nodes::copy(node, 0).get("playlist_entry_id").integer();
-            }
             if event.error < 0 {
                 result
                     .events

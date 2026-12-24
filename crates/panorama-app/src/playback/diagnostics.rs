@@ -69,8 +69,7 @@ impl Diagnostics {
         ));
     }
 
-    /// The path an HTTP source took to the player: `direct`, or
-    /// `proxy reason=<label> transfer=<chunked|adaptive>`.
+    /// The path an HTTP source took to the player.
     pub(super) fn transport(&self, path: &str) {
         let _ = self.0.try_send(format!("transport={path}"));
     }

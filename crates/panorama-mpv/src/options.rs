@@ -115,25 +115,6 @@ pub const FINE_RENDER_OPTIONS: &[(&str, &str)] = &[
 /// several times the work, so for a GPU with memory of its own.
 pub const SHARP_SCALE: (&str, &str) = ("scale", "ewa_lanczossharp");
 
-/// Options for a player that fetches a remote HTTP(S) source itself instead of reading
-/// the loopback proxy. mpv already resumes a dropped transfer from its byte offset; these
-/// also retry an open or seek refused with a 5xx or a network error, and cap every retry
-/// series at three, backing off 0, 1 and 3 seconds, before the file fails. A source
-/// without byte ranges is never reconnected, since that would restart it from byte zero.
-/// Certificates are verified (mpv's default is not to), the environment's HTTP proxy is
-/// ignored as the loopback proxy's client ignores it, and a silent connection is dropped
-/// after 10 seconds rather than the 60 the proxy path allows.
-pub const DIRECT_HTTP_OPTIONS: &[(&str, &str)] = &[
-    ("tls-verify", "yes"),
-    ("network-timeout", "10"),
-    (
-        "stream-lavf-o",
-        "reconnect=1,reconnect_streamed=0,reconnect_on_network_error=1,\
-         reconnect_on_http_error=5xx,reconnect_max_retries=3,reconnect_delay_max=3,\
-         http_proxy=",
-    ),
-];
-
 /// Options for a player reading the loopback proxy. While the source is down the proxy
 /// keeps a read open and silent, asking again until it answers, and that can take many
 /// minutes. mpv's 60 second `network-timeout` would end the file there. 0 leaves FFmpeg's

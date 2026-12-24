@@ -7,7 +7,7 @@ use tokio::sync::{Notify, watch};
 #[tokio::test(start_paused = true)]
 async fn old_chunk_drop_preserves_replacement_reservation_and_cache_stats() {
     let fixture = Fixture::new();
-    let (_dir, mut proxy, handle) = drive(setup(&fixture, false)).await;
+    let (_dir, mut proxy, handle) = drive(setup(&fixture)).await;
     let cache = handle.session.cache.clone();
     let key = handle.session.key(7);
     let chunk = |lease| Chunk {

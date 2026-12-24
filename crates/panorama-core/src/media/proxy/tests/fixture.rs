@@ -267,23 +267,12 @@ impl MediaFetch for Fixture {
     }
 }
 
-pub async fn setup(
-    fixture: &Fixture,
-    adaptive: bool,
-) -> (tempfile::TempDir, MediaProxy, SessionHandle) {
-    set_up(
-        fixture,
-        ProxyOptions {
-            adaptive,
-            ..ProxyOptions::default()
-        },
-    )
-    .await
+pub async fn setup(fixture: &Fixture) -> (tempfile::TempDir, MediaProxy, SessionHandle) {
+    set_up(fixture, ProxyOptions::default()).await
 }
 /// [`setup`], as a party's file is played.
 pub async fn setup_from_peers(fixture: &Fixture) -> (tempfile::TempDir, MediaProxy, SessionHandle) {
     let mut options = ProxyOptions {
-        adaptive: true,
         from_peers: true,
         stall_timeout: Duration::from_secs(40),
         ..ProxyOptions::default()
@@ -326,7 +315,7 @@ pub async fn drive<T>(future: impl std::future::Future<Output = T>) -> T {
     }
 }
 
-/// Polls `future` as simulated time passes in small steps, so a download paced by the
+/// Polls `future` as simulated time passes in small steps, so a download timed by the
 /// fixture moves; panics after `limit`.
 pub async fn finish<T>(
     future: impl std::future::Future<Output = T>,

@@ -144,7 +144,7 @@ async fn refresh_budget_and_backoff_are_per_session_and_rolling() {
 #[tokio::test(start_paused = true)]
 async fn rejects_wrong_host_methods_query_tokens_and_explicitly_closed_sessions() {
     let fixture = Fixture::new();
-    let (_dir, mut proxy, handle) = drive(setup(&fixture, false)).await;
+    let (_dir, mut proxy, handle) = drive(setup(&fixture)).await;
     let client = reqwest::Client::new();
     for request in [
         client.get(&handle.url).header("host", "attacker.invalid"),
@@ -173,7 +173,7 @@ async fn rejects_wrong_host_methods_query_tokens_and_explicitly_closed_sessions(
 #[tokio::test(start_paused = true)]
 async fn client_that_stops_reading_mid_body_cannot_make_close_hang() {
     let fixture = Fixture::new();
-    let (dir, mut proxy, handle) = drive(setup(&fixture, false)).await;
+    let (dir, mut proxy, handle) = drive(setup(&fixture)).await;
     let response = drive(reqwest::get(&handle.url)).await.unwrap();
     let started = tokio::time::Instant::now();
     drive(proxy.close()).await;
@@ -187,7 +187,7 @@ async fn client_that_stops_reading_mid_body_cannot_make_close_hang() {
 async fn dropping_proxy_cancels_listener_connections_and_pending_transfers() {
     let fixture = Fixture::new();
     lock(&fixture.0.faults).pending_all = true;
-    let (dir, proxy, handle) = drive(setup(&fixture, false)).await;
+    let (dir, proxy, handle) = drive(setup(&fixture)).await;
     let response = drive(reqwest::get(&handle.url)).await.unwrap();
     drop(proxy);
     until(|| fixture.0.open.load(Ordering::SeqCst) == 0).await;
@@ -198,7 +198,7 @@ async fn dropping_proxy_cancels_listener_connections_and_pending_transfers() {
 #[tokio::test(start_paused = true)]
 async fn warm_up_expires_and_reservations_do_not_survive_close() {
     let fixture = Fixture::new();
-    let (dir, mut proxy, _) = drive(setup(&fixture, false)).await;
+    let (dir, mut proxy, _) = drive(setup(&fixture)).await;
     assert!(drive(proxy.warm(Fixture::source())).await.unwrap().ready);
     tokio::time::advance(Duration::from_secs(600)).await;
     drive(async {
@@ -230,7 +230,7 @@ fn source_session_errors_and_cache_names_redact_secret_urls() {
 #[tokio::test(start_paused = true)]
 async fn http_date_retry_deadlines_follow_virtual_time_without_real_sleep() {
     let fixture = Fixture::new();
-    let (_dir, mut proxy, handle) = drive(setup(&fixture, false)).await;
+    let (_dir, mut proxy, handle) = drive(setup(&fixture)).await;
     let now = handle.session.unix_epoch_ms;
     let date = httpdate::fmt_http_date(std::time::UNIX_EPOCH + Duration::from_millis(now + 60_000));
     handle.session.throttle(Some(&date));
@@ -247,7 +247,7 @@ async fn http_date_retry_deadlines_follow_virtual_time_without_real_sleep() {
 async fn a_seek_gets_its_own_connection_without_resetting_the_one_in_flight() {
     let fixture = Fixture::new();
     lock(&fixture.0.faults).pending_all = true;
-    let (_dir, mut proxy, handle) = drive(setup(&fixture, true)).await;
+    let (_dir, mut proxy, handle) = drive(setup(&fixture)).await;
     drive(handle.session.prepare()).await.unwrap();
     let mut opening = handle.session.add_reader(0).unwrap();
     assert_eq!(
@@ -310,7 +310,7 @@ async fn memory_only_single_chunk_budget_releases_consumed_uncacheable_chunks() 
 #[tokio::test(start_paused = true)]
 async fn session_debug_and_disk_names_never_contain_source_urls() {
     let fixture = Fixture::new();
-    let (dir, mut proxy, handle) = drive(setup(&fixture, false)).await;
+    let (dir, mut proxy, handle) = drive(setup(&fixture)).await;
     assert!(!format!("{handle:?} {:?}", handle.session).contains("fixture.invalid"));
     drive(read(&handle, 0, CHUNK_BYTES - 1)).await.unwrap();
     until(|| proxy.cache_stats().disk_bytes > 4096).await;

@@ -637,7 +637,6 @@ checksum = "31b698c5f9a010f6573133b09e0de5408834d0c82f8d7475a89fc1867a71cd90"
 dependencies = [
  "axum-core",
  "bytes",
- "form_urlencoded",
  "futures-util",
  "http",
  "http-body",
@@ -651,9 +650,6 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "serde_core",
- "serde_json",
- "serde_path_to_error",
- "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tower",
@@ -2660,62 +2656,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c31b6d751ae2c7f11320402d34e41349dd1016f8d5d45e48c4312bc8625af50c"
 dependencies = [
  "byteorder",
-]
-
-[[package]]
-name = "gate1-video"
-version = "0.0.0"
-dependencies = [
- "gpui-pre",
- "gpui-pre-platform",
- "libloading",
- "png 0.18.1",
- "raw-window-handle",
- "windows 0.62.2",
-]
-
-[[package]]
-name = "gate3-core"
-version = "0.0.0"
-dependencies = [
- "chrono",
- "futures",
- "http",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "stremio-core",
- "tiny_http",
- "tokio",
- "url",
-]
-
-[[package]]
-name = "gate6-torrent"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "axum",
- "bytes",
- "futures",
- "libloading",
- "librqbit",
- "tokio",
-]
-
-[[package]]
-name = "gates-ui"
-version = "0.0.0"
-dependencies = [
- "gpui-pre",
- "gpui-pre-platform",
- "image",
- "png 0.18.1",
- "raw-window-handle",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "windows 0.62.2",
 ]
 
 [[package]]
@@ -7671,7 +7611,6 @@ checksum = "eddd3ca559203180a307f12d114c268abf583f59b03cb906fd0b3ff8646c1147"
 dependencies = [
  "base64 0.22.1",
  "bytes",
- "futures-channel",
  "futures-core",
  "futures-util",
  "http",
@@ -9449,7 +9388,6 @@ dependencies = [
  "bytes",
  "libc",
  "mio",
- "parking_lot",
  "pin-project-lite",
  "signal-hook-registry",
  "socket2",
@@ -9656,7 +9594,6 @@ dependencies = [
  "tokio",
  "tower-layer",
  "tower-service",
- "tracing",
 ]
 
 [[package]]

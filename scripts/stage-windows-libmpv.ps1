@@ -15,6 +15,8 @@ function Assert-SafePath([string]$value, [string]$label) {
 if ($manifest.schemaVersion -ne 1 -or $manifest.architecture -ne 'x64') { throw 'Unsupported libmpv manifest' }
 $url = [Uri]$manifest.source.url
 if ($url.Scheme -ne 'https' -or $url.AbsolutePath -match '(^|[/-])latest([/-]|$)') { throw 'The libmpv source URL must be immutable HTTPS' }
+# The v2 to v4 builds crash at start on older processors.
+if ($url.AbsoluteUri -match 'x86_64-v[234]') { throw "libmpv must be the baseline x86_64 build: $url" }
 $hash = $manifest.source.sha256.ToLowerInvariant()
 if ($hash -notmatch '^[a-f0-9]{64}$') { throw 'Invalid libmpv SHA-256' }
 $required = @($manifest.files.headers) + @($manifest.files.runtime) + @($manifest.files.rejectedLinkInputs)

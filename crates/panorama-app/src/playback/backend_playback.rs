@@ -17,8 +17,7 @@ use panorama_core::{
 };
 use std::{cell::RefCell, collections::HashMap};
 
-/// Seconds left to play at which the film needs the network to itself. Efficiency playback
-/// holds 10 to 12, so this is below what it lets the buffer fall to.
+/// Seconds left to play at which the film needs the network to itself.
 const LOW_BUFFER: f64 = 6.0;
 /// Reports this soon after a seek may still describe the old position.
 const SEEK_SETTLE: Duration = Duration::from_secs(1);
@@ -26,10 +25,6 @@ const SEEK_SETTLE: Duration = Duration::from_secs(1);
 pub(super) enum Transport {
     File,
     Http(SessionHandle),
-    /// libmpv fetches the source itself; see `media::direct`.
-    Direct {
-        size: u64,
-    },
     Torrent(TorrentStream),
 }
 
@@ -137,7 +132,6 @@ impl Transport {
             Self::File => Some(local::own_subtitles(url.into()).boxed()),
             Self::Http(session) => Some(session.own_subtitles().boxed()),
             Self::Torrent(stream) => Some(stream.own_subtitles().boxed()),
-            Self::Direct { .. } => None,
         }
     }
 
@@ -147,7 +141,6 @@ impl Transport {
             Self::File => Some(local::identity(url.into()).boxed()),
             Self::Http(session) => Some(session.identity().boxed()),
             Self::Torrent(stream) => Some(std::future::ready(Some(stream.identity())).boxed()),
-            Self::Direct { .. } => None,
         }
     }
 }
@@ -534,10 +527,7 @@ impl Playback for NativePlayback {
             if let Some(network) = &self.network {
                 network.report(need);
             }
-            return match &self.transport {
-                Transport::Direct { size } => Some(direct_health(cache, *size, duration)),
-                _ => None,
-            };
+            return None;
         };
         let download_mbps = stats.download_mbps.or(cache
             .input_bytes_per_second
@@ -591,7 +581,7 @@ impl Playback for NativePlayback {
         match &self.transport {
             Transport::Http(session) => session.stats().error.map(media_error),
             Transport::Torrent(stream) => stream.stats().error.map(torrent_error),
-            Transport::File | Transport::Direct { .. } => None,
+            Transport::File => None,
         }
     }
 
@@ -617,8 +607,6 @@ impl Playback for NativePlayback {
             // The proxy can only read ahead in a file whose size it knows.
             Transport::Http(session) => session.stats().size_bytes.is_some(),
             Transport::File | Transport::Torrent(_) => true,
-            // mpv alone reads this one.
-            Transport::Direct { .. } => false,
         }
     }
 
@@ -640,7 +628,7 @@ impl Playback for NativePlayback {
                 Transport::Torrent(stream) => {
                     let _ = stream.close().await;
                 }
-                Transport::File | Transport::Direct { .. } => {}
+                Transport::File => {}
             }
             self.cancel.cancel();
         })
@@ -711,27 +699,9 @@ fn network_need(cache: &CacheState, held: f64, duration: Option<f64>) -> Need {
     }
 }
 
-/// Link health from mpv's own measurements, as there is no proxy to ask. Whether mpv is
-/// still filling its cache is left to the health model to infer from the buffer.
-fn direct_health(cache: &CacheState, size: u64, duration: Option<f64>) -> LinkHealth {
-    LinkHealth {
-        source_mbps: duration
-            .filter(|duration| *duration > 0.0)
-            .map(|duration| size as f64 * 8.0 / duration / 1_000_000.0),
-        download_mbps: cache
-            .input_bytes_per_second
-            .map(|rate| rate * 8.0 / 1_000_000.0),
-        transfer_demanded: None,
-        held_seconds: 0.0,
-        wait_for: None,
-    }
-}
-
-/// How mpv reads an HTTP source: the provider's own server, or the loopback proxy that
-/// waits out an outage with the read held open.
+/// How mpv reads the loopback proxy, which waits out an outage with the read held open.
 fn http_options(transport: &Transport) -> &'static [(&'static str, &'static str)] {
     match transport {
-        Transport::Direct { .. } => panorama_mpv::DIRECT_HTTP_OPTIONS,
         Transport::Http(_) => panorama_mpv::LOOPBACK_HTTP_OPTIONS,
         Transport::File | Transport::Torrent(_) => &[],
     }
@@ -983,14 +953,6 @@ mod tests {
     }
 
     #[test]
-    fn direct_options_are_all_accepted_by_the_mpv_host() {
-        for (name, value) in panorama_mpv::DIRECT_HTTP_OPTIONS {
-            assert!(panorama_mpv::EXTRA_OPTIONS.contains(name), "{name}");
-            assert!(!value.contains('\0'));
-        }
-    }
-
-    #[test]
     fn the_loopback_proxy_is_read_without_a_network_timeout() {
         assert_eq!(
             panorama_mpv::LOOPBACK_HTTP_OPTIONS,
@@ -1001,23 +963,6 @@ mod tests {
             assert!(!value.contains('\0'));
         }
         assert!(http_options(&Transport::File).is_empty());
-        assert_eq!(
-            http_options(&Transport::Direct { size: 1 }),
-            panorama_mpv::DIRECT_HTTP_OPTIONS
-        );
-    }
-
-    #[test]
-    fn direct_health_uses_mpv_measurements() {
-        let cache = CacheState {
-            input_bytes_per_second: Some(2_500_000.0),
-            ..CacheState::default()
-        };
-        let link = direct_health(&cache, 1_000_000_000, Some(800.0));
-        assert_eq!(link.source_mbps, Some(10.0));
-        assert_eq!(link.download_mbps, Some(20.0));
-        assert_eq!(link.transfer_demanded, None);
-        assert_eq!(direct_health(&cache, 1, Some(0.0)).source_mbps, None);
     }
 
     #[test]

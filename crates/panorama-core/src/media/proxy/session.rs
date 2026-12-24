@@ -1,11 +1,6 @@
 //! Session state and probing.
 
-use super::{
-    CHUNK_BYTES, FIRST, HttpTransfer, MediaProxyStats, PRIORITY, ProxyOptions,
-    adaptive::Adaptive,
-    pace::{self, Band, Pace},
-    side,
-};
+use super::{CHUNK_BYTES, FIRST, MediaProxyStats, PRIORITY, ProxyOptions, side};
 use super::{EventSink, MediaProxyEvent};
 use crate::media::policy::MAX_PARALLEL;
 use crate::media::{
@@ -47,8 +42,8 @@ pub(super) struct Chunk {
     pub cache: MediaCache,
     pub lease: Mutex<Option<u64>>,
     pub running: std::sync::atomic::AtomicBool,
-    /// A request is open for this chunk. Stopping it then resets that connection, so a
-    /// chunked transfer lets it finish and return the connection for reuse instead.
+    /// A request is open for this chunk. Stopping it then resets that connection, so it is
+    /// left to finish and return the connection for reuse instead.
     pub connected: std::sync::atomic::AtomicBool,
 }
 impl Drop for Chunk {
@@ -116,8 +111,6 @@ pub(super) struct State {
     pub idle_generation: u64,
     pub idle_armed: bool,
     pub schedule_armed: bool,
-    pub adaptive: Adaptive,
-    pub pace: Pace,
     /// The connection budget, at most `MAX_PARALLEL`.
     pub connections: usize,
 }
@@ -213,14 +206,7 @@ pub(super) struct Session {
     pub stall_timeout: Duration,
     pub base_cooldown: Duration,
     pub max_cooldown: Duration,
-    pub adaptive: bool,
     pub from_peers: bool,
-    pub transfer: HttpTransfer,
-    /// Wakes readers held while the adaptive transfer is idle or at capacity.
-    pub wake: Notify,
-    /// When downloads may slow down, if at all; `lifted` wakes the ones waiting.
-    pub pace: Option<Band>,
-    pub lifted: Notify,
     /// Playback needs the whole connection, as of the last player sample.
     pub strained: watch::Sender<bool>,
     pub observer: Arc<Mutex<Option<EventSink>>>,
@@ -280,9 +266,9 @@ impl Session {
                 readers: Default::default(),
                 next_reader: 0,
                 ever_served: false,
-                // Measured buffering opens on one connection, before the player's first
-                // sample: the opening is where one viewer used to look like a burst.
-                demand: if options.adaptive { opening } else { 3 },
+                // Opens on one connection, before the player's first sample: the opening is
+                // where one viewer used to look like a burst.
+                demand: opening,
                 background: false,
                 short: true,
                 stall_cap: MAX_PARALLEL,
@@ -306,8 +292,6 @@ impl Session {
                 idle_generation: 0,
                 idle_armed: false,
                 schedule_armed: false,
-                adaptive: Adaptive::default(),
-                pace: Pace::default(),
                 connections: options.connections.clamp(1, MAX_PARALLEL),
             }),
             stop_signal,
@@ -318,15 +302,7 @@ impl Session {
             stall_timeout: options.stall_timeout,
             base_cooldown,
             max_cooldown: options.stall_timeout.mul_f64(3.75),
-            adaptive: options.adaptive,
             from_peers: options.from_peers,
-            transfer: options.transfer,
-            wake: Notify::new(),
-            pace: options.paced.then_some(match options.transfer {
-                HttpTransfer::Chunked => pace::CHUNKED,
-                HttpTransfer::Adaptive => pace::ADAPTIVE,
-            }),
-            lifted: Notify::new(),
             strained: watch::channel(false).0,
             observer,
             created_at: now,
@@ -408,11 +384,8 @@ impl Session {
             target_ahead_seconds: state.target,
             cache: self.cache.stats(),
             held_bytes: state.held,
-            on_disk: self.transfer == HttpTransfer::Chunked
-                && state.size.is_some()
-                && self.cache.on_disk(),
+            on_disk: state.size.is_some() && self.cache.on_disk(),
             error: state.error.clone(),
-            transfer: self.transfer,
             reconnecting: state.troubled > 0,
         }
     }
@@ -451,19 +424,16 @@ impl Session {
             .source_mbps
             .map(|rate| rate * 125_000.0)
             .filter(|rate| rate.is_finite() && *rate > 0.0);
-        if self.transfer == HttpTransfer::Chunked {
-            state.held = self.held_ahead(&state);
-            // What the proxy holds plays next, so it is as good as buffered.
-            if let (Some(seconds), Some(rate)) = (&mut sample.buffered_seconds, media_rate) {
-                *seconds += state.held as f64 / rate;
-            }
+        state.held = self.held_ahead(&state);
+        // What the proxy holds plays next, so it is as good as buffered.
+        if let (Some(seconds), Some(rate)) = (&mut sample.buffered_seconds, media_rate) {
+            *seconds += state.held as f64 / rate;
         }
         let was_short = state.short;
         state.short = sample.buffering
             || (sample.buffered_seconds).is_none_or(|seconds| seconds < SHORT_SECONDS);
         let runs_short = state.short && !was_short;
-        self.pace_sample(&mut state, &sample);
-        let strained = side::strained(&state, &sample, self.transfer == HttpTransfer::Chunked);
+        let strained = side::strained(&state, &sample);
         self.strained
             .send_if_modified(|was| std::mem::replace(was, strained) != strained);
         let previous = state.parallel();
@@ -474,58 +444,25 @@ impl Session {
             state.stall_cap += 1;
             state.last_stall = Instant::now();
         }
-        if self.transfer == HttpTransfer::Adaptive {
-            state.adaptive.sample = Some((Instant::now(), sample));
-            drop(state);
-            self.schedule();
-            return;
-        }
-        if self.adaptive {
-            sample.download_mbps = state.rate();
-            sample.transfer_demanded = state.active > 0
-                && !state.readers.is_empty()
-                && !state.background
-                && state.stall_cap == MAX_PARALLEL;
-            sample.throttled = Instant::now() < state.paused_until;
-            let decision = state.policy.update(&sample);
-            state.demand = decision.parallel;
-            state.target = decision.target_ahead_seconds;
-            let chunks =
-                |rate: f64, seconds: f64| (rate * seconds / CHUNK_BYTES as f64).ceil() as u64;
-            let window = match (media_rate, decision.comfortable) {
-                (Some(rate), true) => chunks(rate, DEEP_SECONDS),
-                // Enough to become comfortable at any bitrate: what the player holds itself
-                // is a few seconds of the heaviest films.
-                (Some(rate), false) => chunks(rate, f64::from(state.target)),
-                (None, true) => LEAST_CHUNKS,
-                (None, false) => 30,
-            };
-            state.window = window;
-        } else {
-            state.demand = if sample.paused
-                && !sample.buffering
-                && sample
-                    .buffered_seconds
-                    .is_some_and(|seconds| seconds >= 20.0)
-            {
-                1
-            } else if sample.buffering
-                || sample
-                    .buffered_seconds
-                    .is_some_and(|seconds| seconds < 10.0)
-            {
-                MAX_PARALLEL
-            } else if sample.buffered_seconds.is_none_or(|seconds| seconds < 20.0) {
-                3
-            } else if sample
-                .buffered_seconds
-                .is_some_and(|seconds| seconds < 60.0)
-            {
-                2
-            } else {
-                1
-            };
-        }
+        sample.download_mbps = state.rate();
+        sample.transfer_demanded = state.active > 0
+            && !state.readers.is_empty()
+            && !state.background
+            && state.stall_cap == MAX_PARALLEL;
+        sample.throttled = Instant::now() < state.paused_until;
+        let decision = state.policy.update(&sample);
+        state.demand = decision.parallel;
+        state.target = decision.target_ahead_seconds;
+        let chunks = |rate: f64, seconds: f64| (rate * seconds / CHUNK_BYTES as f64).ceil() as u64;
+        let window = match (media_rate, decision.comfortable) {
+            (Some(rate), true) => chunks(rate, DEEP_SECONDS),
+            // Enough to become comfortable at any bitrate: what the player holds itself
+            // is a few seconds of the heaviest films.
+            (Some(rate), false) => chunks(rate, f64::from(state.target)),
+            (None, true) => LEAST_CHUNKS,
+            (None, false) => 30,
+        };
+        state.window = window;
         let increased = state.parallel() > previous;
         drop(state);
         if increased {
@@ -585,7 +522,6 @@ impl Session {
         }
         state.stall_cap = state.parallel().saturating_sub(1).max(1);
         state.last_stall = now;
-        state.adaptive.unsteady_at = Some(now);
         let wait = server_wait.max(state.cooldown);
         if let Some(until) = Instant::now().checked_add(wait) {
             state.paused_until = state.paused_until.max(until);

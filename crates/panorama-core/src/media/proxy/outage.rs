@@ -129,7 +129,7 @@ impl Session {
         self: &Arc<Self>,
         attempt: u32,
         generation: u64,
-        dropped: Option<tokio::sync::watch::Receiver<bool>>,
+        dropped: tokio::sync::watch::Receiver<bool>,
     ) -> Result<(), MediaError> {
         self.refresh_link(generation);
         let cooling = lock(&self.state)
@@ -138,15 +138,9 @@ impl Session {
         let pause = (Duration::from_secs(4) * 2_u32.pow(attempt.saturating_sub(6).min(3)))
             .min(MAX_PAUSE)
             .saturating_sub(cooling);
-        let dropped = async move {
-            match dropped {
-                Some(signal) => cancelled(signal).await,
-                None => std::future::pending().await,
-            }
-        };
         tokio::select! {
             _ = cancelled(self.stop_signal.subscribe()) => Err(MediaError::Closed),
-            _ = dropped => Err(MediaError::Closed),
+            _ = cancelled(dropped) => Err(MediaError::Closed),
             _ = tokio::time::sleep(pause) => Ok(()),
         }
     }

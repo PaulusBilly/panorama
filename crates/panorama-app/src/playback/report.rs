@@ -18,7 +18,7 @@ use crate::{
 };
 use panorama_core::{
     addons::FailureKind,
-    media::proxy::{HttpTransfer, MediaProxyEvent, ProbeResult},
+    media::proxy::{MediaProxyEvent, ProbeResult},
     party::transport::PathKind,
 };
 use panorama_mpv::{DroppedFrames, PlayerEvent};
@@ -82,13 +82,8 @@ impl Stage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Transport {
     File,
-    /// libmpv fetched the source itself.
-    Direct,
-    /// Through the local range proxy, and why not directly.
-    Proxy {
-        transfer: HttpTransfer,
-        reason: &'static str,
-    },
+    /// Through the local range proxy.
+    Proxy,
     Torrent,
 }
 
@@ -234,12 +229,8 @@ impl Attempt {
     fn transport_name(&self) -> Option<&'static str> {
         Some(match self.transport? {
             Transport::File => "local file",
-            Transport::Direct => "direct",
             Transport::Torrent => "torrent",
-            Transport::Proxy { transfer, .. } => match transfer {
-                HttpTransfer::Chunked => "range proxy (standard)",
-                HttpTransfer::Adaptive => "range proxy (efficiency)",
-            },
+            Transport::Proxy => "range proxy",
         })
     }
 
@@ -568,13 +559,7 @@ impl Recorder {
     }
 
     pub fn transport(&self, transport: Transport) {
-        self.with(|attempt| {
-            // Choosing the direct path means the source has just answered.
-            if transport == Transport::Direct {
-                attempt.at(Stage::Answered, Instant::now());
-            }
-            attempt.transport = Some(transport);
-        });
+        self.with(|attempt| attempt.transport = Some(transport));
     }
 
     pub fn started(&self, setup: Setup, light: bool, buffer_limit: u64) {

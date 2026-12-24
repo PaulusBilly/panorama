@@ -4,12 +4,14 @@ Phase 5: which requests go first, what happens while a film plays, and whether s
 
 Measured on 13 December 2026 on an 8 GB Mac, with other software running.
 
+**Since removed, on 24 December 2026:** Efficiency (the adaptive transfer), direct playback through FFmpeg, and HTTP read pacing. The proxy has one transfer, called Standard below. The tables keep the other columns as measured; the code is in the history before that date.
+
 ## Results
 
 | Question | Answer | Shipped |
 |---|---|---|
 | Hold back artwork and guesses while a film starts? | Startup about halves at 50 Mbps. Artwork takes 1 to 1.8 s longer. | On |
-| Slow the HTTP proxy's reads once the buffer is healthy? | No dependable effect on the game. Less buffer in hand when the link drops. | Off, `PANORAMA_PACE_MEDIA=1` |
+| Slow the HTTP proxy's reads once the buffer is healthy? | No dependable effect on the game. Less buffer in hand when the link drops. | No, removed |
 | One HTTP connection instead of up to four? | Mixed: better while opening, worse in steady play. | Yes since 13 December 2026, for provider limits: see below |
 | Limit torrents once the buffer is healthy? | Game p95 falls from 139 to 47 ms, with the limit lifted on a seek. | On, `PANORAMA_PACE_TORRENTS=0` turns it off |
 | Use Tower? | No. Its layers end at the response headers and have no priorities. | No |
@@ -41,10 +43,9 @@ Every request carries a class, and waits for a permit it holds until the body is
 
 ### The film's own download
 
-- `media/proxy/pace.rs` limits reads to 1.5 times the film's bitrate from 30 s buffered (Standard) or 10 s (Efficiency). A seek, low buffer, retry, or 2.5 s without a report lifts it at once. Off by default.
-- With 30 s buffered, Standard goes on to fetch 180 s ahead onto the disk, on one connection. The film's bitrate, a third of the cache's disk budget and 1 GiB of free disk limit it. With the disk full it reads a third of the 32 MiB memory cache ahead instead. A host that goes silent is asked again every 30 s at the longest, so the film rides out what is held minus up to 30 s.
-- What the proxy holds counts as buffered: for adding connections, for pacing and for how much of the network playback claims.
-- Standard adds a second connection when the buffer loses 3 s over 8 s or more, even if the download matches the film's average bitrate. Above 20 to 30 s that connection has 10 s to raise the download by a tenth, or it goes for a minute. It tries a third only while two deliver less than that average.
+- With 30 s buffered, the proxy goes on to fetch 180 s ahead onto the disk, on one connection. The film's bitrate, a third of the cache's disk budget and 1 GiB of free disk limit it. With the disk full it reads a third of the 32 MiB memory cache ahead instead. A host that goes silent is asked again every 30 s at the longest, so the film rides out what is held minus up to 30 s.
+- What the proxy holds counts as buffered: for adding connections and for how much of the network playback claims.
+- The proxy adds a second connection when the buffer loses 3 s over 8 s or more, even if the download matches the film's average bitrate. Above 20 to 30 s that connection has 10 s to raise the download by a tenth, or it goes for a minute. It tries a third only while two deliver less than that average.
 - Only a hidden window reads less far ahead. A window behind another app does not.
 - Torrents use librqbit's own limit at the same 1.5 times, from 30 s buffered until it drops under 20 s. A seek lifts it. The minimum positive quota is one 16 KiB peer request, so a low bitrate cannot prevent the limiter from accepting a request.
 
@@ -139,9 +140,8 @@ One librqbit seeder at 25 Mbps, with 12 s of game traffic, three rounds:
 
 This works where the proxy's does not because librqbit waits before asking peers for data. The test sets the limit itself and has no player; the rule that decides when is covered by unit tests. How real peers treat a client that slows down was not tested.
 
-## Direct playback and parties
+## Parties
 
-- FFmpeg opens its own connection, so nothing here can slow direct playback. The scheduler only clears other requests out of its way.
 - Party traffic is QUIC and never waits here. It is not protected from a full link either: its latency follows the game's, about 44 ms idle and 95 to 127 ms p95 under load.
 
 ## Tower
@@ -180,9 +180,9 @@ From the repository root, with nothing else building:
 export PANORAMA_LIBMPV_DIR=$PWD/target/libmpv
 run() { cargo run -j2 --release -p panorama-app --example network_load_bench -- "$@"; }
 run --trials 3 --out load50.jsonl
-run --trials 3 --mbps 25 --variants chunked:uncapped:off,chunked:uncapped:on,chunked:paced:on,adaptive:uncapped:off,adaptive:uncapped:on,adaptive:paced:on --out load25.jsonl
-run --trials 3 --scenario dip --variants chunked:uncapped:on,chunked:paced:on,adaptive:uncapped:on,adaptive:paced:on --out dip50.jsonl
+run --trials 3 --mbps 25 --variants uncapped:off,uncapped:on --out load25.jsonl
+run --trials 3 --scenario dip --variants uncapped:on --out dip50.jsonl
 cargo test -j2 -p panorama-core --lib torrent::tests::pacing -- --ignored --nocapture
 ```
 
-The first takes about 45 minutes. Raw trials and full tables are in `spikes/network-bench/results/`.
+Raw trials and full tables of the original runs, with their longer variant names, are in `spikes/network-bench/results/`.

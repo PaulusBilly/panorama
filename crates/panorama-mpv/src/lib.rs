@@ -23,10 +23,7 @@ pub use events::subtitle_source;
 pub use ffi::clip::{Clip, ClipFrame, ClipState, MAX_CLIP_HEIGHT, MAX_CLIP_WIDTH};
 #[cfg(target_os = "macos")]
 pub use macos::{VideoSurface, displays_hdr};
-pub use options::{
-    DIRECT_HTTP_OPTIONS, FAST_RENDER_OPTIONS, FINE_RENDER_OPTIONS, LOOPBACK_HTTP_OPTIONS,
-    SHARP_SCALE,
-};
+pub use options::{FAST_RENDER_OPTIONS, FINE_RENDER_OPTIONS, LOOPBACK_HTTP_OPTIONS, SHARP_SCALE};
 pub use player::{EXTRA_OPTIONS, Mpv, MpvLibrary, PROPERTIES, Player, opens_as_subtitle};
 pub use subtitle::SubtitleStyle;
 pub use types::*;

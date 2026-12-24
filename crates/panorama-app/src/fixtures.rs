@@ -563,9 +563,7 @@ pub fn playback_report(reports: &crate::playback::report::Reports) {
             report::{Answer, Kind, Lookup, Party, Stage, Transport},
         },
     };
-    use panorama_core::{
-        addons::FailureKind, media::proxy::HttpTransfer, party::transport::PathKind,
-    };
+    use panorama_core::{addons::FailureKind, party::transport::PathKind};
     use std::time::{Duration, Instant};
     let ms = |ms| Some(Duration::from_millis(ms));
     reports.lookup(Some(Lookup {
@@ -589,10 +587,7 @@ pub fn playback_report(reports: &crate::playback::report::Reports) {
     failed.transport(Transport::Torrent);
     failed.failed(PlaybackError::NoPeers);
     let playing = reports.begin(Kind::Film, true);
-    playing.transport(Transport::Proxy {
-        transfer: HttpTransfer::Chunked,
-        reason: "selected",
-    });
+    playing.transport(Transport::Proxy);
     let setup = Setup {
         renderer: Renderer::GpuNext,
         hardware: true,

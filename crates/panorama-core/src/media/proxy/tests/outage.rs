@@ -66,7 +66,7 @@ struct World {
     events: Arc<Mutex<Vec<MediaProxyEvent>>>,
 }
 
-async fn world(adaptive: bool, failures: usize) -> World {
+async fn world(failures: usize) -> World {
     let dir = tempfile::tempdir().unwrap();
     let fixture = Fixture::sized(16 * 1_048_576);
     lock(&fixture.0.faults).part_time = Duration::from_millis(5);
@@ -78,10 +78,6 @@ async fn world(adaptive: bool, failures: usize) -> World {
     let mut options = ProxyOptions::default();
     options.cache.directory = dir.path().to_owned();
     options.cache.reserve_free_bytes = 0;
-    options.adaptive = adaptive;
-    if adaptive {
-        options = options.with_transfer(HttpTransfer::Adaptive);
-    }
     let fetch = Flaky {
         fixture: fixture.clone(),
         net: net.clone(),
@@ -136,8 +132,9 @@ fn seen(world: &World, wanted: fn(&MediaProxyEvent) -> bool) -> usize {
         .count()
 }
 
-async fn survives_a_long_outage(adaptive: bool) {
-    let mut world = world(adaptive, 0).await;
+#[tokio::test(start_paused = true)]
+async fn a_session_that_has_played_waits_out_an_outage_and_resumes_when_the_host_returns() {
+    let mut world = world(0).await;
     let end = world.fixture.0.bytes.len() as u64 - 1;
     drive(world.handle.session.prepare()).await.unwrap();
     drive(until(|| {
@@ -177,19 +174,9 @@ async fn survives_a_long_outage(adaptive: bool) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_session_that_has_played_waits_out_an_outage_and_resumes_when_the_host_returns() {
-    survives_a_long_outage(false).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_adaptive_transfer_waits_out_an_outage_too() {
-    survives_a_long_outage(true).await;
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_fresh_link_is_asked_for_through_the_outage_and_carries_the_film_on() {
     // The old link never comes back; the refresh is refused three times, a minute apart.
-    let mut world = world(false, 3).await;
+    let mut world = world(3).await;
     let end = world.fixture.0.bytes.len() as u64 - 1;
     drive(world.handle.session.prepare()).await.unwrap();
     drive(until(|| {
@@ -213,7 +200,7 @@ async fn a_fresh_link_is_asked_for_through_the_outage_and_carries_the_film_on() 
 
 #[tokio::test(start_paused = true)]
 async fn closing_the_session_ends_a_wait_and_the_pending_read() {
-    let mut world = world(false, 0).await;
+    let mut world = world(0).await;
     let end = world.fixture.0.bytes.len() as u64 - 1;
     drive(world.handle.session.prepare()).await.unwrap();
     drive(until(|| {
@@ -320,7 +307,7 @@ async fn only_a_session_that_has_played_outlasts_transient_failures() {
         InvalidDestination,
     ];
     let fixture = Fixture::new();
-    let (_dir, mut proxy, handle) = drive(setup(&fixture, false)).await;
+    let (_dir, mut proxy, handle) = drive(setup(&fixture)).await;
     let session = &handle.session;
     for error in transient.iter().chain(&terminal) {
         assert!(!session.outlasts(error), "{error:?} before any media");

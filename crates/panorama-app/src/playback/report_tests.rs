@@ -76,10 +76,7 @@ fn track(kind: TrackKind, codec: &str) -> Track {
 fn nothing_from_outside_reaches_the_report() {
     let reports = Reports::default();
     let record = reports.begin(Kind::Film, false);
-    record.transport(Transport::Proxy {
-        transfer: HttpTransfer::Chunked,
-        reason: "selected",
-    });
+    record.transport(Transport::Proxy);
     record.proxy(&MediaProxyEvent::Probe {
         result: ProbeResult::Failed,
         status: Some(403),
@@ -155,10 +152,7 @@ fn what_was_not_measured_never_reads_as_zero() {
         value(&report, "Play 1", "Dropped frames"),
         "not reported late · not reported skipped"
     );
-    record.transport(Transport::Proxy {
-        transfer: HttpTransfer::Adaptive,
-        reason: "not_ranged",
-    });
+    record.transport(Transport::Proxy);
     let mut model = model();
     play(
         &record,
@@ -174,10 +168,7 @@ fn what_was_not_measured_never_reads_as_zero() {
         value(&report, "Play 1", "Dropped frames"),
         "0 late · not reported skipped"
     );
-    assert_eq!(
-        value(&report, "Play 1", "Transport"),
-        "Local proxy, Efficiency (no byte ranges)"
-    );
+    assert_eq!(value(&report, "Play 1", "Transport"), "Local proxy");
 }
 
 #[test]
