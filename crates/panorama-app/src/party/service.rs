@@ -96,9 +96,11 @@ pub(super) enum Input {
     Addons(Hidden<Vec<url::Url>>),
     /// Member: whether the window is behind another one.
     Background(bool),
-    /// Member: whether the playing source is the host's release.
+    /// Member: whether the playing source is the host's release, and whether it is surely of the
+    /// same film or episode.
     Release {
         matched: bool,
+        same_title: bool,
     },
     /// Member: how far this copy runs from the host's.
     Offset(TimelineOffset),
@@ -141,6 +143,8 @@ pub(super) enum Input {
         path: Hidden<PathBuf>,
         limit: Option<u64>,
     },
+    /// Host: the most to send from now on, in bytes a second.
+    ShareLimit(Option<u64>),
     /// Host: stop streaming this file, if it is still the one shared.
     Unshare(SharedInfo),
     /// Host: whether this person may stream the shared file.
@@ -435,6 +439,41 @@ struct Peer {
     _slot: OwnedSemaphorePermit,
 }
 
+/// The host's files, each streamed for as long as it is held here.
+#[derive(Default)]
+struct Files {
+    /// The one friends stream.
+    on: Option<HostMedia>,
+    /// One that got ready since. Until the party moves on to it, friends keep the other.
+    next: Option<HostMedia>,
+}
+
+impl Files {
+    fn ready(&mut self, media: HostMedia) -> SharedInfo {
+        let info = media.info();
+        self.next = Some(media);
+        info
+    }
+
+    /// The party watches `shared` from now on. Returns the file if it was only ready until now.
+    fn watch(&mut self, shared: Option<SharedInfo>) -> Option<&HostMedia> {
+        let media = (self.next).take_if(|media| Some(media.info()) == shared)?;
+        Some(self.on.insert(media))
+    }
+
+    fn let_go(&mut self, info: SharedInfo) {
+        for file in [&mut self.on, &mut self.next] {
+            file.take_if(|media| media.info() == info);
+        }
+    }
+
+    fn set_limit(&self, limit: Option<u64>) {
+        for media in self.on.iter().chain(&self.next) {
+            media.set_limit(limit);
+        }
+    }
+}
+
 struct Host {
     session: HostSession,
     codes: Codes,
@@ -450,8 +489,7 @@ struct Host {
     local: Option<(MemberState, f64, i64)>,
     /// A start stamped ahead, until the host's own player makes it.
     start: Option<PlaybackState>,
-    /// The host's file, streamed to friends for as long as this lives.
-    sharing: Option<HostMedia>,
+    files: Files,
     /// The shared file the party was told to watch.
     watched: Option<SharedInfo>,
     /// Whom the host lets stream, whichever file it shares.
@@ -516,7 +554,7 @@ impl Host {
             origin: Instant::now(),
             local: None,
             start: None,
-            sharing: None,
+            files: Files::default(),
             watched: None,
             permissions: Permissions::default(),
             share_ask: 0,
@@ -590,6 +628,7 @@ impl Host {
                     }
                 }
                 _ = tick.tick() => {
+                    host.measure_paths();
                     host.handle(HostInput::Tick);
                     host.refresh_rows();
                     host.report();
@@ -598,7 +637,7 @@ impl Host {
             }
             host.events.view(&host.view);
         }
-        host.sharing = None;
+        host.files = Files::default();
         host.handle(HostInput::End);
         host.view.link = Link::Ended(EndReason::Left);
         host.events.view(&host.view);
@@ -649,15 +688,21 @@ impl Host {
                     )
                 });
                 self.watched = media.shared;
+                if let Some(file) = self.files.watch(media.shared) {
+                    for (conn, peer) in &self.peers {
+                        if let Some(member_id) = peer.member {
+                            file.joined(*conn, member_id, peer.remote.clone());
+                        }
+                    }
+                }
                 self.handle(HostInput::SetMedia { media, at, link });
             }
             Input::Share { ask, path, limit } => self.share(ask, path.0, limit),
-            Input::Unshare(info) => {
-                self.sharing.take_if(|media| media.info() == info);
-            }
+            Input::ShareLimit(limit) => self.files.set_limit(limit),
+            Input::Unshare(info) => self.files.let_go(info),
             Input::AllowStream { member_id, allowed } => {
                 trace(|| format!("host streams to member_id={member_id} {allowed}"));
-                if let Some(media) = &self.sharing {
+                if let Some(media) = &self.files.on {
                     media.allow(member_id, allowed);
                 }
                 self.refresh_rows();
@@ -751,16 +796,7 @@ impl Host {
         if ask != self.share_ask {
             return;
         }
-        let shared = started.map(|media| {
-            for (conn, peer) in &self.peers {
-                if let Some(member_id) = peer.member {
-                    media.joined(*conn, member_id, peer.remote.clone());
-                }
-            }
-            let info = media.info();
-            self.sharing = Some(media);
-            info
-        });
+        let shared = started.map(|media| self.files.ready(media));
         trace(|| format!("host shares a file ok={}", shared.is_ok()));
         self.events.send(Event::Shared(ask, shared));
     }
@@ -791,7 +827,7 @@ impl Host {
                     {
                         trace(|| format!("host welcomed member_id={member_id}"));
                         peer.member = Some(member_id);
-                        if let Some(media) = &self.sharing {
+                        if let Some(media) = &self.files.on {
                             media.joined(conn, member_id, peer.remote.clone());
                         }
                     }
@@ -809,7 +845,7 @@ impl Host {
                 }
                 HostOutput::Knocks(knocks) => self.view.knocks = knocks,
                 HostOutput::Media { conn, msg } => {
-                    if let Some(media) = &self.sharing {
+                    if let Some(media) = &self.files.on {
                         media.message(conn, &msg);
                     }
                 }
@@ -903,6 +939,23 @@ impl Host {
             .party(report::Party::new(true, guests.map(|row| row.path)));
     }
 
+    /// Tells the session how far each friend is, so a start reaches all of them in time.
+    fn measure_paths(&mut self) {
+        let paths = self.peers.iter().filter(|(_, peer)| peer.member.is_some());
+        let trips = paths
+            .filter_map(|(conn, peer)| {
+                let rtt_ms = i64::try_from(peer.path.get()?.rtt.as_millis()).ok()?;
+                Some(HostInput::RoundTrip {
+                    conn: *conn,
+                    rtt_ms,
+                })
+            })
+            .collect::<Vec<_>>();
+        for trip in trips {
+            self.handle(trip);
+        }
+    }
+
     /// What each row shows beside the roster itself: the connection's path and the health.
     fn refresh_rows(&mut self) {
         let now = self.now();
@@ -915,7 +968,8 @@ impl Host {
             })
             .collect::<BTreeMap<_, _>>();
         let viewers = self
-            .sharing
+            .files
+            .on
             .as_ref()
             .filter(|media| self.watched == Some(media.info()))
             .map(HostMedia::viewers)
@@ -936,7 +990,7 @@ impl Host {
     }
 
     fn drop_peer(&mut self, conn: ConnId) {
-        if let Some(media) = &self.sharing {
+        if let Some(media) = &self.files.on {
             media.left(conn);
         }
         if let Some(peer) = self.peers.remove(&conn) {
@@ -1122,6 +1176,7 @@ async fn run_member(
         origin: Instant::now(),
         done: false,
         receiving: None,
+        agreed: None,
         wanted: None,
         taken,
         reach: None,
@@ -1191,6 +1246,8 @@ struct Member {
     done: bool,
     /// The host's file, once this person agreed to stream it.
     receiving: Option<Arc<Receiving>>,
+    /// The file agreed to before the host let this person in. Set up once they are.
+    agreed: Option<(SharedInfo, Uploads)>,
     /// The file agreed to and still being set up.
     wanted: Option<SharedInfo>,
     taken: UnboundedSender<(SharedInfo, Result<Receiving, MediaSetupError>)>,
@@ -1202,6 +1259,7 @@ struct Member {
 impl Member {
     fn take(&mut self, info: SharedInfo, uploads: Uploads) {
         let Some(me) = self.view.me else {
+            self.agreed = Some((info, uploads));
             return;
         };
         self.receiving = None;
@@ -1229,6 +1287,7 @@ impl Member {
         self.receiving
             .take_if(|receiving| Some(receiving.info) != playing);
         self.wanted.take_if(|wanted| Some(*wanted) != playing);
+        self.agreed.take_if(|(agreed, _)| Some(*agreed) != playing);
     }
 
     /// Tells the interface when the file became reachable, unreachable or refused.
@@ -1281,11 +1340,15 @@ impl Member {
                     duration,
                 });
             }
-            Input::Release { matched } => {
-                trace(|| format!("member release matched={matched}"));
+            Input::Release {
+                matched,
+                same_title,
+            } => {
+                trace(|| format!("member release matched={matched} same_title={same_title}"));
                 // Another file opened; the host measures it again.
                 self.view.different_length = false;
                 self.handle(MemberInput::Release { matched });
+                self.handle(MemberInput::SameTitle(same_title));
             }
             Input::Offset(offset) => {
                 trace(|| format!("member offset ms={}", offset.millis()));
@@ -1318,6 +1381,7 @@ impl Member {
             Input::Resume(receiving) => self.receiving = Some(receiving),
             Input::Media { .. }
             | Input::Share { .. }
+            | Input::ShareLimit(_)
             | Input::Unshare(_)
             | Input::AllowStream { .. }
             | Input::Lendable { .. }
@@ -1358,7 +1422,10 @@ impl Member {
                     self.view.link = Link::Live;
                     self.view.me = Some(member_id);
                     if let Some(receiving) = &self.receiving {
-                        receiving.media.rejoined(member_id);
+                        receiving.retry(member_id);
+                    }
+                    if let Some((info, uploads)) = self.agreed.take() {
+                        self.take(info, uploads);
                     }
                 }
                 MemberOutput::Load(media) => {
@@ -1460,5 +1527,129 @@ async fn wake(origin: Instant, at: Option<i64>) {
             tokio::time::sleep_until((origin + after).into()).await;
         }
         None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::StreamExt;
+    use panorama_core::party::PartyRelease;
+
+    fn info(generation: u64) -> SharedInfo {
+        let info = serde_json::json!({ "generation": generation, "size": 5_000_000 });
+        serde_json::from_value(info).unwrap()
+    }
+
+    const UPLOADS: Uploads = Uploads {
+        helps: false,
+        limit: None,
+    };
+
+    fn plays(shared: SharedInfo, revision: u64) -> MemberInput {
+        MemberInput::Down(Down::Load {
+            media: PartyMedia {
+                film_id: "file".into(),
+                kind: Default::default(),
+                video_id: "file".into(),
+                title: "File".into(),
+                release: PartyRelease {
+                    cached: None,
+                    addon: "file".into(),
+                    torrent: None,
+                    label: "File".into(),
+                    binge_group: None,
+                    file_name: None,
+                    file_size: None,
+                },
+                shared: Some(shared),
+            },
+            revision,
+            offer: None,
+        })
+    }
+
+    /// A friend whose party connection has yet to be let in.
+    fn joining() -> (Member, gpui_mpsc::UnboundedReceiver<Event>, impl Sized) {
+        let (sender, events) = gpui_mpsc::unbounded();
+        let (out, lines) = Queue::new();
+        let (taken, files) = unbounded_channel();
+        let secret = PartySecret::generate().unwrap();
+        let mut member = Member {
+            session: MemberSession::new("Sam".into(), secret),
+            ticket: None,
+            view: PartyView::new(Role::Member, Link::Connecting),
+            events: Events::new(sender, Reports::default()),
+            out,
+            origin: Instant::now(),
+            done: false,
+            receiving: None,
+            agreed: None,
+            wanted: None,
+            taken,
+            reach: None,
+        };
+        member.handle(MemberInput::Start);
+        (member, events, (lines, files))
+    }
+
+    /// A shared file, which any file here does for.
+    async fn file() -> HostMedia {
+        let file = SharedFile::open(&std::env::current_exe().unwrap()).unwrap();
+        let (downs, _) = unbounded_channel();
+        HostMedia::start(file, MediaNetwork::Loopback, Permissions::default(), downs)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_file_that_opens_too_late_leaves_the_one_friends_stream() {
+        let mut files = Files::default();
+        let on = |files: &Files| files.on.as_ref().map(HostMedia::info);
+        let first = files.ready(file().await);
+        assert_eq!(on(&files), None, "nobody was told of it");
+        assert!(files.watch(Some(first)).is_some());
+
+        // The film started meanwhile, whether the file got ready before or after that.
+        let late = files.ready(file().await);
+        assert_eq!(on(&files), Some(first));
+        assert!(files.watch(Some(first)).is_none(), "friends joined before");
+        files.let_go(late);
+        assert_eq!(on(&files), Some(first));
+        assert!(files.next.is_none());
+
+        // One the party does move on to takes over.
+        let next = files.ready(file().await);
+        assert!(files.watch(Some(next)).is_some());
+        assert_eq!(on(&files), Some(next));
+        files.let_go(next);
+        assert_eq!(on(&files), None);
+    }
+
+    #[tokio::test]
+    async fn a_yes_said_while_reconnecting_counts_once_the_host_lets_them_in() {
+        let (mut member, _events, _open) = joining();
+        member.input(Input::Take {
+            info: info(1),
+            uploads: UPLOADS,
+        });
+        assert_eq!(member.wanted, None, "nobody to tell yet");
+        member.handle(MemberInput::Down(Down::Welcome { member_id: 4 }));
+        assert_eq!(member.wanted, Some(info(1)));
+        member.handle(plays(info(1), 1));
+        assert_eq!(member.wanted, Some(info(1)));
+    }
+
+    #[tokio::test]
+    async fn a_yes_to_a_file_the_host_moved_on_from_is_forgotten() {
+        let (mut member, mut events, _open) = joining();
+        member.input(Input::Take {
+            info: info(1),
+            uploads: UPLOADS,
+        });
+        member.handle(MemberInput::Down(Down::Welcome { member_id: 4 }));
+        member.handle(plays(info(2), 1));
+        assert_eq!((member.agreed, member.wanted), (None, None));
+        assert!(matches!(events.next().await, Some(Event::Load(_))));
     }
 }

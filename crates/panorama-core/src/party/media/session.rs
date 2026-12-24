@@ -1,7 +1,9 @@
 //! The two ends of sharing a file, for whoever runs the party's connections: feed them what the
 //! party's people say about media, and send what they answer.
 use std::{
+    collections::{HashMap, VecDeque},
     fmt,
+    ops::Range,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU32, Ordering},
@@ -28,8 +30,10 @@ use crate::{media::lock, party::ConnId};
 
 /// How often new connections and addresses are told to the others.
 const NEWS: Duration = Duration::from_millis(500);
-/// Digest requests answered at once. More wait for the guest to ask again.
+/// Guests the file is read for at once, for digests nobody asked for before.
 const DIGEST_TASKS: usize = 4;
+/// Requests for those one guest may have waiting. It asks again for what is left out.
+const DIGESTS_WAITING: usize = 4;
 
 /// This machine could not open a media connection at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,12 +51,81 @@ impl std::error::Error for MediaSetupError {}
 pub struct HostMedia {
     node: Arc<Node>,
     book: Arc<Book>,
-    digesting: Arc<Semaphore>,
+    digesting: Arc<Digesting>,
 }
 
 struct Book {
     directory: Mutex<Directory>,
     out: UnboundedSender<(ConnId, MediaDown)>,
+}
+
+/// Reads the file for digests, one request after another for each guest, so one who asks for many
+/// holds up only themselves.
+struct Digesting {
+    turns: Semaphore,
+    /// The first chunk of each batch a connection asked for, the one being read in front.
+    asked: Mutex<HashMap<ConnId, VecDeque<u64>>>,
+}
+
+impl Digesting {
+    /// Notes what `conn` asked for. Returns whether nobody is reading for it yet.
+    fn ask(&self, conn: ConnId, first: u64) -> bool {
+        let mut asked = lock(&self.asked);
+        let batches = asked.entry(conn).or_default();
+        let idle = batches.is_empty();
+        if batches.len() < DIGESTS_WAITING && !batches.contains(&first) {
+            batches.push_back(first);
+        }
+        idle
+    }
+
+    /// The batch `conn` waits for, after the one that is `done`.
+    fn next(&self, conn: ConnId, done: bool) -> Option<u64> {
+        let mut asked = lock(&self.asked);
+        let batches = asked.get_mut(&conn)?;
+        if done {
+            batches.pop_front();
+        }
+        let next = batches.front().copied();
+        if next.is_none() {
+            asked.remove(&conn);
+        }
+        next
+    }
+
+    /// Answers all `conn` asked for, until it no longer streams the file.
+    async fn answer(&self, conn: ConnId, node: &Arc<Node>, book: &Book) {
+        let generation = node.generation;
+        let mut next = self.next(conn, false);
+        while let Some(first) = next {
+            let Ok(_turn) = self.turns.acquire().await else {
+                return;
+            };
+            if !lock(&book.directory).streams(conn, generation) {
+                lock(&self.asked).remove(&conn);
+                return;
+            }
+            let mut digests = Vec::new();
+            for index in batch(node, first) {
+                let Some(chunk) = node.digests(index).await else {
+                    break;
+                };
+                digests.extend(chunk);
+            }
+            let answer = MediaDown::Digests {
+                generation,
+                first,
+                digests,
+            };
+            let _ = book.out.send((conn, answer));
+            next = self.next(conn, true);
+        }
+    }
+}
+
+/// The chunks a request for digests from `first` on is about.
+fn batch(node: &Node, first: u64) -> Range<u64> {
+    first..(first + DIGESTS).min(chunks(node.size))
 }
 
 impl Book {
@@ -89,7 +162,7 @@ impl HostMedia {
         let generation = Generation::new().ok_or(MediaSetupError)?;
         let directory = Mutex::new(Directory::new(generation, links.route(), permissions));
         let size = file.size();
-        let node = Node::start(generation, size, Origin::File(file), Access::host(), links);
+        let node = Node::start(generation, size, Origin::file(file), Access::host(), links);
         let book = Arc::new(Book { directory, out });
         let news = tokio::spawn({
             let (node, book) = (Arc::downgrade(&node), book.clone());
@@ -112,7 +185,10 @@ impl HostMedia {
         Ok(Self {
             node,
             book,
-            digesting: Arc::new(Semaphore::new(DIGEST_TASKS)),
+            digesting: Arc::new(Digesting {
+                turns: Semaphore::new(DIGEST_TASKS),
+                asked: Mutex::default(),
+            }),
         })
     }
 
@@ -167,33 +243,30 @@ impl HostMedia {
                 let _ = self.book.out.send((conn, lease));
             }
             MediaUp::Digests { generation, first } if streams(generation) => {
-                let Ok(permit) = self.digesting.clone().try_acquire_owned() else {
-                    return;
-                };
-                let (node, book) = (self.node.clone(), self.book.clone());
-                tokio::spawn(async move {
-                    let _permit = permit;
-                    let mut digests = Vec::new();
-                    for index in first..(first + DIGESTS).min(chunks(node.size)) {
-                        let Some(digest) = node.digest(index).await else {
-                            break;
-                        };
-                        digests.push(digest);
-                    }
-                    let _ = book.out.send((
-                        conn,
-                        MediaDown::Digests {
-                            generation,
-                            first,
-                            digests,
-                        },
-                    ));
-                });
+                // Only reading the file is work, so a batch known already never waits for it.
+                if let Some(digests) = self.node.known(batch(&self.node, first)) {
+                    let answer = MediaDown::Digests {
+                        generation,
+                        first,
+                        digests,
+                    };
+                    let _ = self.book.out.send((conn, answer));
+                } else if self.digesting.ask(conn, first) {
+                    let (node, book) = (self.node.clone(), self.book.clone());
+                    let digesting = self.digesting.clone();
+                    tokio::spawn(async move { digesting.answer(conn, &node, &book).await });
+                }
             }
             MediaUp::Renew { .. } | MediaUp::Digests { .. } => {}
             MediaUp::Accept { .. } | MediaUp::Leave { .. } => {
                 self.book
                     .update(&self.node, |directory| directory.message(conn, msg));
+                // Asked anew, perhaps because the last dials got nowhere.
+                if matches!(msg, MediaUp::Accept { .. })
+                    && let Some(member_id) = lock(&self.book.directory).viewer(conn)
+                {
+                    self.node.links.redial(member_id);
+                }
             }
         }
     }
@@ -303,6 +376,14 @@ impl GuestMedia {
         Ok(Self { node, shared })
     }
 
+    /// Gets what a player opens the film with now, so it is here when one does. It ends with this
+    /// guest's part in the file, and rests while the host has not granted it.
+    pub fn preload(&self) {
+        let node = self.node.clone();
+        let preload = self.node.runtime.spawn(async move { node.preload().await });
+        self.node.own(preload.abort_handle());
+    }
+
     /// The file for this guest's player.
     pub fn fetch(&self) -> PartyFetch {
         PartyFetch::new(self.node.clone())
@@ -353,9 +434,11 @@ impl GuestMedia {
         self.node.access.revoke();
     }
 
-    /// Back in the party, perhaps under another member id: asks the host again.
+    /// Back in the party, perhaps under another member id: asks the host again, and dials
+    /// everyone it names without waiting out earlier failures.
     pub fn rejoined(&self, me: u32) {
         self.node.set_me(me);
+        self.node.links.redial_everyone();
         self.shared.joined.store(true, Ordering::Relaxed);
         self.shared.accept(&self.node);
     }
@@ -396,12 +479,30 @@ fn close_later(node: &Arc<Node>) {
 }
 
 #[cfg(test)]
+impl HostMedia {
+    /// Takes every place for reading the file for digests.
+    pub(super) fn digesting(&self) -> tokio::sync::SemaphorePermit<'_> {
+        let permits = self.digesting.turns.try_acquire_many(DIGEST_TASKS as u32);
+        permits.expect("nothing else is reading")
+    }
+
+    /// How many guests the file is being read for.
+    pub(super) fn digesting_for(&self) -> usize {
+        DIGEST_TASKS - self.digesting.turns.available_permits()
+    }
+
+    pub(super) fn node(&self) -> Arc<Node> {
+        self.node.clone()
+    }
+}
+
+#[cfg(test)]
 impl GuestMedia {
     pub(super) async fn chunk(&self, index: u64) -> Result<bytes::Bytes, crate::media::MediaError> {
         self.node.chunk(index).await
     }
 
-    /// Holds these bytes as if they were the chunk.
+    /// See [`Node::poison`].
     pub(super) fn poison(&self, index: u64, bytes: bytes::Bytes) {
         self.node.poison(index, bytes);
     }

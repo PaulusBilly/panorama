@@ -476,26 +476,31 @@ impl Player {
         // for must not be squeezed out by switches.
         let code = view.room_code().filter(|_| host);
         let above = door_rows + view.roster.len();
+        // The host's own file has no offset to set and nothing to match.
+        let shared = (self.state.read(cx).party.as_ref()).is_some_and(Party::takes_file);
         let controls = if host {
             self.host_control_row(code.is_some(), streams(&view).count(), window)
         } else {
-            self.guest_control_row(window)
+            self.guest_control_row(shared, window)
         };
         self.reveal_focused(controls.map(|row| above + row), keyboard);
         if !host {
             let sync = view.sync;
+            people = people.pb(space::SM);
+            if !shared {
+                people = people
+                    .child(section("Playback offset"))
+                    .child(self.offset_controls(
+                        // Once sound finds another cut, its own warning says more.
+                        view.different_length && view.sound != SoundMatch::DifferentCut,
+                        theme,
+                        keyboard,
+                        window,
+                        cx,
+                    ))
+                    .child(self.sound_controls(&view, theme, keyboard, window, cx));
+            }
             people = people
-                .pb(space::SM)
-                .child(section("Playback offset"))
-                .child(self.offset_controls(
-                    // Once sound finds another cut, its own warning says more.
-                    view.different_length && view.sound != SoundMatch::DifferentCut,
-                    theme,
-                    keyboard,
-                    window,
-                    cx,
-                ))
-                .child(self.sound_controls(&view, theme, keyboard, window, cx))
                 .child(section("Follow the host"))
                 .child(self.checkbox(
                     "party-follow-subtitles",
@@ -763,23 +768,11 @@ impl Player {
     }
 
     /// Which row below the people holds the guest's focused control.
-    fn guest_control_row(&self, window: &Window) -> Option<usize> {
-        let at = |slot: usize| self.focus.pool[slot].is_focused(window);
-        if (0..OFFSET_STEPS.len()).any(|step| at(slot::PARTY_OFFSET + step)) {
-            Some(1)
-        } else if at(slot::PARTY_SOUND) || at(slot::PARTY_SOUND_AGAIN) {
-            Some(2)
-        } else if at(slot::PARTY_FOLLOW_SUBTITLES) {
-            Some(4)
-        } else if at(slot::PARTY_FOLLOW_AUDIO) {
-            Some(5)
-        } else if at(slot::PARTY_NO_WAIT) {
-            Some(8)
-        } else if at(slot::PARTY_PASS_ON) {
-            Some(11)
-        } else {
-            None
-        }
+    fn guest_control_row(&self, shared: bool, window: &Window) -> Option<usize> {
+        GUEST_CONTROLS.iter().find_map(|slot| {
+            let focused = self.focus.pool[*slot].is_focused(window);
+            focused.then(|| guest_row(*slot, shared)).flatten()
+        })
     }
 
     /// Which row below the people holds the host's focused control. A room code adds its own
@@ -1585,9 +1578,51 @@ pub(super) fn preview(kind: &str) -> PartyView {
     view
 }
 
+/// Everything a guest can reach below the people.
+const GUEST_CONTROLS: [usize; OFFSET_STEPS.len() + 6] = [
+    slot::PARTY_OFFSET,
+    slot::PARTY_OFFSET + 1,
+    slot::PARTY_OFFSET + 2,
+    slot::PARTY_OFFSET + 3,
+    slot::PARTY_OFFSET + 4,
+    slot::PARTY_SOUND,
+    slot::PARTY_SOUND_AGAIN,
+    slot::PARTY_FOLLOW_SUBTITLES,
+    slot::PARTY_FOLLOW_AUDIO,
+    slot::PARTY_NO_WAIT,
+    slot::PARTY_PASS_ON,
+];
+
+/// The row below the people that holds a guest's control. With the host's own file, `shared`,
+/// the offset's heading, its steps and the sound switch are not there.
+fn guest_row(slot: usize, shared: bool) -> Option<usize> {
+    let row: usize = match slot {
+        slot::PARTY_SOUND | slot::PARTY_SOUND_AGAIN => 2,
+        slot::PARTY_FOLLOW_SUBTITLES => 4,
+        slot::PARTY_FOLLOW_AUDIO => 5,
+        slot::PARTY_NO_WAIT => 8,
+        slot::PARTY_PASS_ON => 11,
+        _ => 1,
+    };
+    row.checked_sub(if shared { 3 } else { 0 })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hosts_own_file_leaves_no_gap_where_the_offset_was() {
+        let rows = |shared| GUEST_CONTROLS.map(|slot| guest_row(slot, shared));
+        assert_eq!(
+            rows(false).map(Option::unwrap),
+            [1, 1, 1, 1, 1, 2, 2, 4, 5, 8, 11]
+        );
+        let shared = rows(true);
+        assert_eq!(shared[..7], [None; 7]);
+        // A heading, two switches and a line; a heading, a switch and a line; a heading.
+        assert_eq!(shared[7..], [Some(1), Some(2), Some(5), Some(8)]);
+    }
 
     fn notice(kind: NoticeKind, at: Option<f64>) -> Notice {
         Notice {

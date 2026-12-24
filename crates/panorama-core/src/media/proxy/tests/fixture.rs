@@ -28,6 +28,10 @@ pub struct Data {
     pub bytes: Bytes,
     pub faults: Mutex<Faults>,
     pub ranges: Mutex<Vec<String>>,
+    /// Those asked for because a player waits for them.
+    pub waited_for: Mutex<Vec<String>>,
+    /// Chunks a player came to wait for after they were asked for.
+    pub hurried: Mutex<Vec<u64>>,
     pub opening: AtomicUsize,
     pub resolver_hits: AtomicUsize,
     pub held: AtomicUsize,
@@ -55,6 +59,8 @@ impl Fixture {
                 ..Default::default()
             }),
             ranges: Default::default(),
+            waited_for: Default::default(),
+            hurried: Default::default(),
             opening: AtomicUsize::new(0),
             resolver_hits: AtomicUsize::new(0),
             held: AtomicUsize::new(0),
@@ -82,6 +88,9 @@ impl Drop for Open {
     }
 }
 impl MediaFetch for Fixture {
+    fn hurry(&self, index: u64) {
+        lock(&self.0.hurried).push(index);
+    }
     fn fetch(
         &self,
         source: MediaSource,
@@ -93,6 +102,9 @@ impl MediaFetch for Fixture {
                 .unwrap_or("")
                 .to_owned();
             lock(&fixture.0.ranges).push(raw.clone());
+            if waited_for(&request.headers) {
+                lock(&fixture.0.waited_for).push(raw.clone());
+            }
             let mut final_source = source.clone();
             let (start, end) = raw
                 .strip_prefix("bytes=")
@@ -258,11 +270,35 @@ pub async fn setup(
     fixture: &Fixture,
     adaptive: bool,
 ) -> (tempfile::TempDir, MediaProxy, SessionHandle) {
+    set_up(
+        fixture,
+        ProxyOptions {
+            adaptive,
+            ..ProxyOptions::default()
+        },
+    )
+    .await
+}
+/// [`setup`], as a party's file is played.
+pub async fn setup_from_peers(fixture: &Fixture) -> (tempfile::TempDir, MediaProxy, SessionHandle) {
+    set_up(
+        fixture,
+        ProxyOptions {
+            adaptive: true,
+            from_peers: true,
+            stall_timeout: Duration::from_secs(40),
+            ..ProxyOptions::default()
+        },
+    )
+    .await
+}
+async fn set_up(
+    fixture: &Fixture,
+    mut options: ProxyOptions,
+) -> (tempfile::TempDir, MediaProxy, SessionHandle) {
     let dir = tempfile::tempdir().unwrap();
-    let mut options = ProxyOptions::default();
     options.cache.directory = dir.path().to_owned();
     options.cache.reserve_free_bytes = 0;
-    options.adaptive = adaptive;
     let mut proxy = MediaProxy::with_fetch(options, Arc::new(fixture.clone()), None)
         .await
         .unwrap();

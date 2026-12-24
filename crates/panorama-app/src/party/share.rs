@@ -177,6 +177,7 @@ impl Way {
     }
 
     fn look_again(&self, now: Instant) {
+        self.found.store(false, Ordering::Relaxed);
         *self.started.lock().unwrap_or_else(PoisonError::into_inner) = now;
     }
 
@@ -195,6 +196,7 @@ impl Receiving {
     ) -> Result<Self, MediaSetupError> {
         let (up, ups) = tokio::sync::mpsc::unbounded_channel();
         let media = GuestMedia::start(info, me, uploads, MediaNetwork::Direct, up).await?;
+        media.preload();
         Ok(Self {
             way: Way::new(Instant::now()),
             info,
@@ -203,13 +205,14 @@ impl Receiving {
         })
     }
 
-    /// Whether the host's computer was out of reach from the start. Trying goes on, and once it
-    /// was reached a drop is only a wait.
+    /// Whether the host's computer has been out of reach since the last try began. Trying goes on,
+    /// and once it was reached a drop is only a wait.
     pub fn no_way(&self) -> bool {
         self.way.none(self.media.reachable(), Instant::now())
     }
 
-    /// This person wants to try again as `me`. Asks the host again too, who may have stopped them.
+    /// Tries again as `me`: back in the party, or because this person asked. Asks the host again
+    /// too, who may have stopped them.
     pub fn retry(&self, me: u32) {
         self.way.look_again(Instant::now());
         self.media.rejoined(me);
@@ -248,6 +251,10 @@ mod tests {
         let dropped = Way::new(start);
         assert!(!dropped.none(true, start));
         assert!(!dropped.none(false, start + NO_WAY * 2));
+        // Back in the party from another network, the way there was says nothing.
+        dropped.look_again(start + NO_WAY * 2);
+        assert!(!dropped.none(false, start + NO_WAY * 5 / 2));
+        assert!(dropped.none(false, start + NO_WAY * 3));
     }
 
     fn media(selection: &PlaybackSelection) -> PartyMedia {

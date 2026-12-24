@@ -1,6 +1,6 @@
 //! Direct connections to the people the host named, kept open for as long as it names them.
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::Entry},
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex, Weak},
     time::Duration,
@@ -14,14 +14,14 @@ use iroh::{
 };
 use noq_proto::congestion::Bbr3Config;
 use tokio::{
-    task::{AbortHandle, JoinSet},
+    task::{self, AbortHandle, JoinSet},
     time::{Instant, timeout},
 };
 
 use super::{
     access::Access,
     node::Node,
-    wire::{MAX_ADDRS, Route, usable},
+    wire::{Card, MAX_ADDRS, Route, usable},
 };
 use crate::media::lock;
 
@@ -46,8 +46,14 @@ const RETRY: [Duration; 5] = [
 /// A machine learns its public address a moment late, and a laptop changes networks.
 const MOVES: u32 = 5;
 /// How long the spare of two connections stays open for what it still carries.
-const SPARE: Duration = Duration::from_secs(10);
+const SPARE: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(500);
+/// How soon one person can have their dials start over again, however often they ask.
+const REDIAL: Duration = Duration::from_secs(10);
+/// Addresses somebody may add once connected, for finding a straighter path. The fewest the
+/// library takes: it ignores [`MAX_ADDRS`].
+const PATHS: u8 = 8;
+const _: () = assert!(PATHS as usize >= MAX_ADDRS);
 
 const REVOKED: u32 = 1;
 const SPARED: u32 = 2;
@@ -63,8 +69,9 @@ pub enum MediaNetwork {
 
 /// An endpoint for what goes straight from one machine to the other. It asks the relays the party
 /// already uses which address the internet sees it at, since friends behind home routers can't
-/// reach each other without it. Nobody is told its relay, it looks nobody up, and [`straight`]
-/// refuses a connection that would go through one.
+/// reach each other without it. It tells nobody its relay, looks nobody up, and [`straight`]
+/// refuses a connection that would go through one. A changed client can still learn a relay
+/// address by itself and knock there; the film never goes that way.
 pub(super) async fn bind(network: MediaNetwork) -> Option<Endpoint> {
     // The default takes every lost packet for a full line, and a long way loses some anyway.
     bind_paced(network, Arc::new(Bbr3Config::default())).await
@@ -80,6 +87,7 @@ pub(super) async fn bind_paced(
         .max_concurrent_bidi_streams(STREAMS.into())
         .max_concurrent_uni_streams(0u32.into())
         .max_idle_timeout(IDLE.try_into().ok())
+        .max_remote_nat_traversal_addresses(PATHS)
         .build();
     let builder = Endpoint::builder(presets::Minimal)
         .clear_address_lookup()
@@ -149,6 +157,17 @@ pub(super) struct Links {
     live: Mutex<HashMap<EndpointId, Live>>,
     /// The connection each person's current one replaced, one at most.
     spare: Mutex<HashMap<EndpointId, Live>>,
+    redial: Mutex<Redial>,
+}
+
+/// Whose dials start over the next time around.
+#[derive(Default)]
+struct Redial {
+    everyone: bool,
+    /// By member id.
+    some: HashSet<u32>,
+    /// When each last had it, for [`REDIAL`].
+    had: HashMap<u32, Instant>,
 }
 
 struct Live {
@@ -164,10 +183,11 @@ impl Live {
     }
 }
 
-/// When to dial someone again.
+/// When to dial someone again. Kept by member id: a guest makes up its own media keys, and a new
+/// one must not count as someone new.
 struct Dialling {
-    /// Where they were dialled. A new list is tried soon, in place of the old one.
-    addrs: Vec<SocketAddr>,
+    /// Where they were dialled. A new route is tried soon, in place of the old one.
+    route: Route,
     failures: usize,
     moves: u32,
     after: Instant,
@@ -181,7 +201,23 @@ impl Links {
             network,
             live: Mutex::new(HashMap::new()),
             spare: Mutex::new(HashMap::new()),
+            redial: Mutex::default(),
         }
+    }
+
+    /// Dials `member_id` again soon however often that failed, at most once every [`REDIAL`].
+    pub fn redial(&self, member_id: u32) {
+        let mut redial = lock(&self.redial);
+        redial.had.retain(|_, at| at.elapsed() < REDIAL);
+        if let Entry::Vacant(had) = redial.had.entry(member_id) {
+            had.insert(Instant::now());
+            redial.some.insert(member_id);
+        }
+    }
+
+    /// Dials everyone again soon, or as soon as the host names anyone.
+    pub fn redial_everyone(&self) {
+        lock(&self.redial).everyone = true;
     }
 
     pub fn endpoint(&self) -> &Endpoint {
@@ -276,8 +312,8 @@ pub(super) async fn run(node: Weak<Node>) {
         return;
     };
     let mut handshakes = JoinSet::new();
-    let mut dials: JoinSet<(EndpointId, Option<Connection>)> = JoinSet::new();
-    let mut book: HashMap<EndpointId, Dialling> = HashMap::new();
+    let mut dials: JoinSet<Option<Connection>> = JoinSet::new();
+    let mut book = Book::default();
     let mut poll = tokio::time::interval(POLL);
     loop {
         tokio::select! {
@@ -300,20 +336,12 @@ pub(super) async fn run(node: Weak<Node>) {
                 }
                 continue;
             }
-            Some(dialled) = dials.join_next() => {
+            Some(dialled) = dials.join_next_with_id() => {
                 let Some(node) = node.upgrade() else { return };
-                let Ok((peer, conn)) = dialled else { continue };
-                let entry = book.entry(peer).or_insert_with(Dialling::new);
-                entry.running = None;
-                match conn {
-                    Some(conn) => {
-                        entry.failures = 0;
-                        open(&node, conn, true);
-                    }
-                    None => {
-                        entry.after = Instant::now() + RETRY[entry.failures.min(RETRY.len() - 1)];
-                        entry.failures += 1;
-                    }
+                let Ok((dial, conn)) = dialled else { continue };
+                book.dialled(dial, conn.is_some());
+                if let Some(conn) = conn {
+                    open(&node, conn, true);
                 }
                 continue;
             }
@@ -327,28 +355,14 @@ pub(super) async fn run(node: Weak<Node>) {
         let Some(node) = node.upgrade() else { return };
         node.links.prune(&node.access);
         let peers = node.access.peers();
-        // One still being dialled is remembered, so whoever comes and goes isn't dialled twice.
-        book.retain(|id, entry| {
-            entry.running.is_some() || peers.iter().any(|peer| peer.route.id == *id)
-        });
         let connected = node.links.connected();
+        book.follow(&peers, &connected);
+        book.redial(&mut lock(&node.links.redial));
         for peer in peers {
             let id = peer.route.id;
-            let entry = book.entry(id).or_insert_with(Dialling::new);
-            if entry.addrs != peer.route.addrs {
-                entry.addrs.clone_from(&peer.route.addrs);
-                if entry.moves < MOVES {
-                    entry.moves += 1;
-                    entry.failures = 0;
-                    if let Some(dial) = entry.running.take() {
-                        dial.abort();
-                        entry.after = Instant::now() + RETRY[0];
-                    }
-                }
-            }
-            if connected.contains(&id) {
-                entry.moves = 0;
-            }
+            let Some(entry) = book.0.get_mut(&peer.member_id) else {
+                continue;
+            };
             if entry.running.is_some() || connected.contains(&id) || Instant::now() < entry.after {
                 continue;
             }
@@ -363,21 +377,113 @@ pub(super) async fn run(node: Weak<Node>) {
             let endpoint = endpoint.clone();
             entry.running = Some(dials.spawn(async move {
                 let conn = timeout(CONNECT, endpoint.connect(addr, ALPN)).await;
-                (id, conn.ok().and_then(Result::ok))
+                conn.ok().and_then(Result::ok)
             }));
         }
     }
 }
 
+/// Everyone being dialled or waiting for it, by member id.
+#[derive(Default)]
+struct Book(HashMap<u32, Dialling>);
+
+impl Book {
+    /// Matches the book to the people the host names now.
+    fn follow(&mut self, peers: &[Card], connected: &HashSet<EndpointId>) {
+        let named = |member_id: u32| peers.iter().any(|peer| peer.member_id == member_id);
+        for peer in peers {
+            let (member_id, route) = (peer.member_id, &peer.route);
+            // Back in the party under another id before the last dial ended.
+            let before = (self.0.iter())
+                .find(|(old, entry)| entry.route.id == route.id && !named(**old))
+                .map(|(old, _)| *old);
+            if !self.0.contains_key(&member_id)
+                && let Some(entry) = before.and_then(|old| self.0.remove(&old))
+            {
+                self.0.insert(member_id, entry);
+            }
+            let entry = (self.0.entry(member_id)).or_insert_with(|| Dialling::new(route.clone()));
+            if entry.route != *route {
+                entry.moved(route);
+            }
+            if connected.contains(&route.id) {
+                entry.reached();
+            }
+        }
+        // One still being dialled is remembered, so whoever comes and goes isn't dialled twice.
+        self.0
+            .retain(|member_id, entry| entry.running.is_some() || named(*member_id));
+    }
+
+    fn redial(&mut self, redial: &mut Redial) {
+        let everyone = redial.everyone && !self.0.is_empty();
+        redial.everyone &= !everyone;
+        for (member_id, entry) in &mut self.0 {
+            if everyone || redial.some.contains(member_id) {
+                entry.again();
+            }
+        }
+        redial.some.clear();
+    }
+
+    fn dialled(&mut self, dial: task::Id, through: bool) {
+        let entry = self.0.values_mut().find(|entry| {
+            let running = entry.running.as_ref();
+            running.is_some_and(|running| running.id() == dial)
+        });
+        if let Some(entry) = entry {
+            entry.running = None;
+            if through {
+                entry.reached();
+            } else {
+                entry.failed();
+            }
+        }
+    }
+}
+
 impl Dialling {
-    fn new() -> Self {
+    fn new(route: Route) -> Self {
         Self {
-            addrs: Vec::new(),
+            route,
             failures: 0,
             moves: 0,
             after: Instant::now(),
             running: None,
         }
+    }
+
+    /// They can be reached elsewhere, or under another key, from now on.
+    fn moved(&mut self, route: &Route) {
+        let other = self.route.id != route.id;
+        self.route.clone_from(route);
+        let soon = self.moves < MOVES;
+        if soon {
+            self.moves += 1;
+            self.failures = 0;
+        }
+        if (soon || other)
+            && let Some(dial) = self.running.take()
+        {
+            dial.abort();
+            self.failed();
+        }
+    }
+
+    fn failed(&mut self) {
+        self.after = Instant::now() + RETRY[self.failures.min(RETRY.len() - 1)];
+        self.failures += 1;
+    }
+
+    /// Connected, whichever side dialled. If that ends, they are dialled again at once.
+    fn reached(&mut self) {
+        self.moves = 0;
+        self.again();
+    }
+
+    fn again(&mut self) {
+        self.failures = 0;
+        self.after = Instant::now();
     }
 }
 
@@ -450,6 +556,96 @@ mod tests {
             assert_eq!(told.len(), MAX_ADDRS);
             assert!(told.contains(&one), "{told:?}");
         }
+    }
+
+    fn card(member_id: u32) -> Card {
+        Card {
+            member_id,
+            route: Route {
+                id: iroh::SecretKey::generate().public(),
+                addrs: vec!["192.168.1.4:9000".parse().unwrap()],
+            },
+            helps: false,
+        }
+    }
+
+    fn wait(book: &Book, member_id: u32) -> Duration {
+        book.0[&member_id].after - Instant::now()
+    }
+
+    /// Fails to reach `member_id` as often as it takes to be left alone for longest.
+    fn give_up_on(book: &mut Book, member_id: u32) {
+        for _ in 0..RETRY.len() {
+            book.0.get_mut(&member_id).unwrap().failed();
+        }
+        assert_eq!(wait(book, member_id), RETRY[RETRY.len() - 1]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_key_every_time_does_not_make_someone_new_to_dial() {
+        let mut book = Book::default();
+        let nobody = HashSet::new();
+        for _ in 0..=MOVES {
+            book.follow(&[card(4)], &nobody);
+        }
+        give_up_on(&mut book, 4);
+        for _ in 0..20 {
+            book.follow(&[card(4)], &nobody);
+        }
+        assert_eq!(book.0.len(), 1);
+        assert_eq!(wait(&book, 4), RETRY[RETRY.len() - 1]);
+        book.0.get_mut(&4).unwrap().failed();
+        assert_eq!(wait(&book, 4), RETRY[RETRY.len() - 1]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn asking_again_or_coming_in_starts_the_dials_over() {
+        let mut book = Book::default();
+        let peers = [card(4), card(5)];
+        let nobody = HashSet::new();
+        book.follow(&peers, &nobody);
+        for member_id in [4, 5] {
+            give_up_on(&mut book, member_id);
+        }
+        let mut redial = Redial::default();
+        redial.some.insert(4);
+        book.redial(&mut redial);
+        assert_eq!(wait(&book, 4), Duration::ZERO);
+        assert_eq!(wait(&book, 5), RETRY[RETRY.len() - 1]);
+
+        // They got through to us, so a dial after that is the first again.
+        book.follow(&peers, &HashSet::from([peers[1].route.id]));
+        book.0.get_mut(&5).unwrap().failed();
+        assert_eq!(wait(&book, 5), RETRY[0]);
+
+        // Back in the party, before the host has named anyone.
+        let mut redial = Redial {
+            everyone: true,
+            ..Redial::default()
+        };
+        book.follow(&[], &nobody);
+        book.redial(&mut redial);
+        book.follow(&peers, &nobody);
+        give_up_on(&mut book, 4);
+        book.redial(&mut redial);
+        assert_eq!(wait(&book, 4), Duration::ZERO);
+        assert!(!redial.everyone);
+    }
+
+    #[tokio::test]
+    async fn one_person_asking_all_the_time_is_dialled_anew_only_now_and_then() {
+        let endpoint = bind(MediaNetwork::Loopback).await.unwrap();
+        let links = Links::new(endpoint, MediaNetwork::Loopback);
+        let asked = || std::mem::take(&mut lock(&links.redial).some);
+        links.redial(4);
+        assert_eq!(asked(), HashSet::from([4]));
+        links.redial(4);
+        links.redial(5);
+        assert_eq!(asked(), HashSet::from([5]));
+        tokio::time::pause();
+        tokio::time::advance(REDIAL).await;
+        links.redial(4);
+        assert_eq!(asked(), HashSet::from([4]));
     }
 
     /// Two media endpoints on the real internet settings, one told the other's relay: the

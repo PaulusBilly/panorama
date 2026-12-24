@@ -8,7 +8,7 @@
 
 use super::{
     CHUNK_BYTES, MediaProxyEvent,
-    download::{Active, backs_off},
+    download::Active,
     outage::Troubled,
     scheduler::ReadGuard,
     session::{Chunk, ChunkState, Session, State, cancelled},
@@ -653,7 +653,7 @@ impl Session {
                 return Err(failure);
             }
             self.lift_for_trouble();
-            let throttled = backs_off(&error, progressed);
+            let throttled = self.backs_off(&error, progressed);
             if progressed {
                 trouble_since = None;
             }

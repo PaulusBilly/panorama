@@ -665,9 +665,17 @@ impl AppShell {
             self.leave_party_route(window, cx);
         }
         let blocked = self.state.read(cx).party_blocked();
+        let at_file = matches!(
+            self.history.current(),
+            Route::Player { id } if crate::party::share::is_shared(id)
+        );
+        // Closed at once, or what is already loaded would play on.
+        if at_file && blocked == Some(Blocked::Stopped) {
+            self.leave_party_route(window, cx);
+        }
         if self.args.party_accept && blocked == Some(Blocked::Offer) {
             self.state.update(cx, |state, cx| state.party_take_file(cx));
-        } else if matches!(blocked, Some(Blocked::Offer | Blocked::Stopped))
+        } else if self.state.read(cx).party_needs_lobby(at_file)
             && self.lobby.is_none()
             && !self.covers_lobby()
         {

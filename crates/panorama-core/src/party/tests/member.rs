@@ -800,6 +800,39 @@ fn a_start_stamped_ahead_waits_paused_until_it_comes() {
     assert!(player_commands(&member.handle(1_351, MemberInput::Tick)).is_empty());
 }
 
+/// The clock stopped with the machine while it slept for a minute, so the host's time is a minute
+/// out here.
+#[test]
+fn a_start_too_far_off_to_be_true_is_not_waited_for() {
+    let mut member = joined();
+    member.handle(100, state(1, false, 100.0, 0));
+    member.handle(200, player(MemberState::Paused, 100.0));
+    let out = member.handle(4_000, state(2, true, 100.0, 64_200));
+    assert!(out.contains(&MemberOutput::SetPaused(false)), "{out:?}");
+    assert!(!member.resumes_by_itself());
+    let ping = |out: &[MemberOutput]| {
+        out.iter()
+            .any(|o| matches!(o, MemberOutput::Send(Up::Ping { .. })))
+    };
+    assert!(ping(&out), "the clock is asked about at once");
+    // Nothing is corrected by a clock known to be wrong.
+    let out = member.handle(4_250, player(MemberState::Playing, 100.2));
+    assert_eq!(player_commands(&out), []);
+    assert!(!ping(&out), "once is enough");
+
+    member.handle(
+        4_300,
+        MemberInput::Down(Down::Pong {
+            id: 9,
+            sent_ms: 4_000,
+            host_ms: 64_150,
+        }),
+    );
+    member.handle(4_500, player(MemberState::Playing, 100.4));
+    let drift = member.drift().unwrap();
+    assert!(drift.abs() < 0.3, "{drift}");
+}
+
 #[test]
 fn a_player_that_stopped_past_the_spot_starts_that_much_later() {
     let mut member = joined();

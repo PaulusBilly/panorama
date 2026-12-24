@@ -152,6 +152,14 @@ impl BufferingPolicy {
         Self::default()
     }
 
+    /// The same, from `parallel` connections on.
+    pub(super) fn starting_with(parallel: usize) -> Self {
+        Self {
+            parallel: parallel.clamp(1, MAX_PARALLEL),
+            ..Self::default()
+        }
+    }
+
     /// The proxy supplies a rolling five-second rate. Compare complete windows
     /// before and after a probe so that startup and the old rate don't bias it.
     pub fn update(&mut self, sample: &BufferingSample) -> BufferingDecision {

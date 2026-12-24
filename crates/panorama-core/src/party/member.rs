@@ -38,6 +38,9 @@ const MAX_LEAD: f64 = 15.0;
 /// A player that still plays against a paused party, or the other way round, this long after
 /// it was last told is told again: a file still opening can lose what it was told.
 const TELL_AGAIN_MS: i64 = 3_000;
+/// The host tells everyone of a start a fifth of a second ahead. One further off than this means
+/// the host's clock is wrong here, and holding the player for it would leave this member behind.
+const START_WITHIN_MS: i64 = 1_500;
 
 // ponytail: one input lives per message and goes at once; boxing `Down` buys nothing.
 #[allow(clippy::large_enum_variant)]
@@ -61,6 +64,10 @@ pub enum MemberInput {
     Release {
         matched: bool,
     },
+    /// Whether this copy is surely of what the host plays: a film, the same file, or an episode
+    /// both copies name. Otherwise a theme two episodes share could pass for a match. Media the
+    /// host loads next starts out unsure.
+    SameTitle(bool),
     /// Why this member can't play, or `None` once it can.
     Problem(Option<Problem>),
     /// The member's own controls, seeks in this copy's time. They ask the host; the player
@@ -286,6 +293,11 @@ enum Entry {
     Code(RoomCode),
 }
 
+/// Whether a start the host has announced is further off than it ever announces one.
+fn too_soon(playback: PlaybackState, host_now: i64) -> bool {
+    playback.playing && playback.anchor_host_ms.saturating_sub(host_now) > START_WITHIN_MS
+}
+
 impl MemberSession {
     /// `secret` comes from the invite.
     pub fn new(name: String, secret: PartySecret) -> Self {
@@ -420,6 +432,7 @@ impl MemberSession {
             }
             MemberInput::Background(background) => self.background = background,
             MemberInput::Release { matched } => self.release_matched = matched,
+            MemberInput::SameTitle(same) => self.aligner.trust(same),
             MemberInput::Problem(problem) => self.problem = problem,
             MemberInput::Offset(offset) => {
                 if self.offset != offset {
@@ -545,7 +558,11 @@ impl MemberSession {
             }
             Down::Pong {
                 sent_ms, host_ms, ..
-            } => self.clock.record(sent_ms, host_ms, now),
+            } => {
+                if self.clock.record(sent_ms, host_ms, now) {
+                    self.pings.window_from = now;
+                }
+            }
             Down::Load {
                 media,
                 revision,
@@ -574,7 +591,7 @@ impl MemberSession {
                 self.speed = 1.0;
                 self.forget_seek();
                 self.forget_offset();
-                self.aligner.forget();
+                self.aligner = Aligner::default();
                 self.detour = false;
                 self.await_file();
                 self.opener.offer(media);
@@ -799,6 +816,14 @@ impl MemberSession {
             return;
         }
         let host_now = match self.clock.host_now(now) {
+            // Starts at once, and catches up once the next pong has put the clock right.
+            Some(host_now) if too_soon(playback, host_now) => {
+                if !followed {
+                    self.pings.window_from = now;
+                    self.pings.last_ms = None;
+                }
+                playback.anchor_host_ms
+            }
             Some(host_now) => host_now,
             None if playback.playing => return,
             None => playback.anchor_host_ms,
@@ -915,6 +940,9 @@ impl MemberSession {
             return;
         };
         let host_now = self.clock.host_now(now);
+        if host_now.is_some_and(|host_now| too_soon(playback, host_now)) {
+            return;
+        }
         let correction = match host_now {
             Some(host_now) if playback.playing && player.state == MemberState::Playing => {
                 let expected = self.on_copy(self.offset.to_local(playback.expected_at(host_now)));
