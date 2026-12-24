@@ -30,6 +30,8 @@ const CONNECT: Duration = Duration::from_secs(10);
 const IDLE: Duration = Duration::from_secs(12);
 /// Handshakes at once, beyond the few people there are, before strangers are turned away.
 const HANDSHAKES: usize = 16;
+/// Friends dialled at once, so a list that keeps changing can't pile dials up.
+const DIALS: usize = 16;
 const RETRY: [Duration; 5] = [
     Duration::from_millis(500),
     Duration::from_secs(1),
@@ -271,7 +273,8 @@ pub(super) async fn run(node: Weak<Node>) {
         let Some(node) = node.upgrade() else { return };
         node.links.prune(&node.access);
         let peers = node.access.peers();
-        book.retain(|id, _| peers.iter().any(|peer| peer.route.id == *id));
+        // One still being dialled is remembered, so whoever comes and goes isn't dialled twice.
+        book.retain(|id, entry| entry.running || peers.iter().any(|peer| peer.route.id == *id));
         let connected = node.links.connected();
         for peer in peers {
             let id = peer.route.id;
@@ -284,7 +287,7 @@ pub(super) async fn run(node: Weak<Node>) {
                 .dialable(node.links.network)
                 .fold(EndpointAddr::new(id), EndpointAddr::with_ip_addr);
             // They may still reach us.
-            if addr.is_empty() || id == endpoint.id() {
+            if addr.is_empty() || id == endpoint.id() || dials.len() >= DIALS {
                 continue;
             }
             entry.running = true;

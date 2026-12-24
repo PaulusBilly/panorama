@@ -8,6 +8,7 @@ use http::{HeaderMap, HeaderValue, Method, header};
 use super::{
     CHUNK,
     node::{CHUNK_LIMIT, Node},
+    wire::SharedInfo,
 };
 use crate::media::{
     MediaError,
@@ -27,17 +28,18 @@ impl PartyFetch {
         Self(node)
     }
 
-    /// What to open in the proxy. `.invalid` never resolves, so handed to anything else by
-    /// mistake it goes nowhere.
+    /// What to open in the proxy.
     pub fn source(&self) -> MediaSource {
-        MediaSource::new(&format!("https://{}.party.invalid/file", self.0.generation))
-            .expect("a fixed address")
+        let (generation, size) = (self.0.generation, self.0.size);
+        SharedInfo { generation, size }.source()
     }
 
     /// The player's proxy for this file, with `options` fitted to it. A chunk only shows once it
     /// is whole and checked, so the proxy has to wait longer for the first byte than it does for
-    /// a server, or slow friends would start every chunk over and over.
-    pub async fn proxy(&self, options: ProxyOptions) -> Result<MediaProxy, MediaError> {
+    /// a server, or slow friends would start every chunk over and over. Nothing of the file is
+    /// written to this machine's disk.
+    pub async fn proxy(&self, mut options: ProxyOptions) -> Result<MediaProxy, MediaError> {
+        options.cache.max_disk_bytes = 0;
         let options = ProxyOptions {
             stall_timeout: options
                 .stall_timeout

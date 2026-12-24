@@ -173,6 +173,10 @@ impl AppShell {
     }
 
     pub fn back_to_film(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        // A file shared in a party has no page of its own.
+        if crate::party::share::is_shared(&id) {
+            return self.close_party_preload(window, cx);
+        }
         let state = self.state.read(cx);
         let kind = (state.playback.as_ref().map(|playing| &playing.film))
             .or(state.launch.as_ref().map(|launch| &launch.film))

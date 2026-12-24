@@ -54,11 +54,17 @@ pub enum Ask {
     LeaveToHost(Box<PlaybackSelection>),
     /// The host is closing the film everyone is watching.
     StopFilm,
-    /// The host is ending the party with friends in it.
-    EndParty,
+    /// The host is ending the party with friends in it. `shares` when they stream the film from
+    /// this computer, so theirs ends too.
+    EndParty {
+        shares: bool,
+    },
     Quit {
         restart: bool,
+        shares: bool,
     },
+    /// The host is about to pick a video file of their own to stream to friends.
+    ShareFile,
     /// A delayed invite can outlive the party that was open when it arrived.
     JoinOther {
         invite: String,
@@ -113,17 +119,33 @@ impl Ask {
                 stay: "Keep watching",
                 destructive: true,
             },
-            Self::Quit { restart } => Wording {
+            Self::Quit { restart, shares } => Wording {
                 title: if *restart { "End the party and restart?" } else { "End the party and quit?" }.into(),
-                body: "Your friends can keep watching on their own. The invite link will stop working.".into(),
+                body: if *shares {
+                    "The video stops for your friends, who stream it from this computer. The invite link will stop working."
+                } else {
+                    "Your friends can keep watching on their own. The invite link will stop working."
+                }.into(),
                 confirm: if *restart { "End and restart" } else { "End and quit" },
                 stay: "Keep the party",
                 destructive: true,
             },
-            Self::EndParty => Wording {
-                title: "End the party?".into(),
-                body: "Everyone is disconnected and the invite link stops working. Friends can keep watching on their own."
+            Self::ShareFile => Wording {
+                title: "Share a video file?".into(),
+                body: "Friends stream it straight from this computer, over your upload. You and the friends who watch can see each other’s internet address. Only share videos you have the right to share."
                     .into(),
+                confirm: "Choose file",
+                stay: "Cancel",
+                destructive: false,
+            },
+            Self::EndParty { shares } => Wording {
+                title: "End the party?".into(),
+                body: if *shares {
+                    "Everyone is disconnected and the video stops for your friends, who stream it from this computer. The invite link stops working."
+                } else {
+                    "Everyone is disconnected and the invite link stops working. Friends can keep watching on their own."
+                }
+                .into(),
                 confirm: "End party",
                 stay: "Keep the party",
                 destructive: true,
@@ -224,9 +246,9 @@ impl PartyPrompt {
                 .active_party()
                 .and_then(|party| party.media())
                 .is_none(),
-            Some(Ask::EndParty | Ask::LeaveToHost(_) | Ask::LeaveToPlay(_)) => {
-                state.active_party().is_none()
-            }
+            Some(
+                Ask::EndParty { .. } | Ask::ShareFile | Ask::LeaveToHost(_) | Ask::LeaveToPlay(_),
+            ) => state.active_party().is_none(),
             _ => false,
         }
     }
@@ -428,6 +450,34 @@ impl AppShell {
         })
     }
 
+    fn shares_file(&self, cx: &gpui::App) -> bool {
+        let party = self.state.read(cx).party.as_ref();
+        party.is_some_and(crate::party::Party::is_sharing)
+    }
+
+    /// Has the host pick the video file to stream to friends.
+    fn choose_party_file(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Share".into()),
+        });
+        cx.spawn(async move |shell, cx| {
+            let Ok(Ok(Some(mut paths))) = paths.await else {
+                return;
+            };
+            let _ = shell.update(cx, |shell, cx| {
+                if let Some(path) = paths.pop() {
+                    shell
+                        .state
+                        .update(cx, |state, cx| state.share_party_file(path, cx));
+                }
+            });
+        })
+        .detach();
+    }
+
     /// The host is leaving the player: `true` when that needs a yes first.
     pub(crate) fn ask_before_closing_film(
         &mut self,
@@ -462,7 +512,8 @@ impl AppShell {
             .active_party()
             .is_some_and(|party| party.view.is_host())
         {
-            self.ask_party(Ask::Quit { restart }, window, cx);
+            let shares = self.shares_file(cx);
+            self.ask_party(Ask::Quit { restart, shares }, window, cx);
         } else {
             self.finish_quit(restart, cx);
         }
@@ -471,7 +522,8 @@ impl AppShell {
     /// Leaves the party, asking first when that ends it for friends.
     pub(crate) fn leave_or_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.host_with_friends(cx) {
-            self.ask_party(Ask::EndParty, window, cx);
+            let shares = self.shares_file(cx);
+            self.ask_party(Ask::EndParty { shares }, window, cx);
         } else {
             self.state.update(cx, |state, cx| state.leave_party(cx));
         }
@@ -521,9 +573,10 @@ impl AppShell {
                 }
                 self.leave_party_route(window, cx);
             }
-            Some(Ask::Quit { restart }) => self.finish_quit(restart, cx),
+            Some(Ask::Quit { restart, .. }) => self.finish_quit(restart, cx),
+            Some(Ask::ShareFile) => self.choose_party_file(cx),
             Some(Ask::PlayMagnet(magnet)) => self.play_magnet(&magnet, window, cx),
-            Some(Ask::EndParty) => self.state.update(cx, |state, cx| state.leave_party(cx)),
+            Some(Ask::EndParty { .. }) => self.state.update(cx, |state, cx| state.leave_party(cx)),
             Some(Ask::JoinOther { invite, .. }) => {
                 if let Err(error) = self.join_party_now(&invite, None, window, cx) {
                     crate::debug::log(format!("party join refused: {error}"));
@@ -628,10 +681,16 @@ mod tests {
 
     #[test]
     fn only_questions_that_end_something_for_others_look_destructive() {
-        for restart in [true, false] {
-            assert!(Ask::Quit { restart }.wording().destructive);
+        for shares in [true, false] {
+            for restart in [true, false] {
+                assert!(Ask::Quit { restart, shares }.wording().destructive);
+            }
+            let end = Ask::EndParty { shares }.wording();
+            assert!(end.destructive);
+            // Friends streaming from this computer are never told they can keep watching.
+            assert_eq!(end.body.contains("keep watching"), !shares);
         }
-        assert!(Ask::EndParty.wording().destructive);
+        assert!(!Ask::ShareFile.wording().destructive);
         assert!(Ask::StopFilm.wording().destructive);
         let film = crate::fixtures::films().remove(0);
         let leave = Ask::LeaveToPlay(Play::Launch {

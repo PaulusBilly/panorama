@@ -19,7 +19,7 @@ mod source;
 mod store;
 mod wire;
 
-pub use directory::Viewer;
+pub use directory::{Permissions, Viewer};
 pub use file::{FileError, SharedFile};
 pub use links::MediaNetwork;
 pub use node::{Transfers, Uploads};

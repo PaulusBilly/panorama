@@ -139,6 +139,9 @@ impl Player {
             .is_none_or(|(told, at)| told != health || now.duration_since(at) >= HEALTH_EVERY)
         {
             state.party_health(health);
+            if let Some(ahead) = self.model.cache_seconds {
+                state.party_loaded(ahead);
+            }
             self.party.told_health = Some((health, now));
         }
     }
@@ -305,14 +308,17 @@ impl Player {
         let Some((release, groups)) = release else {
             return;
         };
-        let link = self.state.read(cx).host_link(groups, source);
+        let state = self.state.read(cx);
+        let link = state.host_link(groups, source);
+        let party = state.party.as_ref();
+        let shared = party.and_then(|party| party.shares(&selection.film.id));
         let media = PartyMedia {
             film_id: selection.film.id.clone(),
             kind: selection.film.kind,
             video_id: selection.video_id.clone(),
             title: self.model.title.chars().take(200).collect(),
             release,
-            shared: None,
+            shared,
         };
         if announced == Some(&media) {
             return;

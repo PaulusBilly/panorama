@@ -188,6 +188,36 @@ impl Controls<'_, '_> {
             .child(note)
             .child(section("Watch party"))
             .child(self.torbox(torbox))
+            .child(self.sharing(s))
+    }
+
+    /// Streaming a video file of one's own to a party, straight between computers.
+    fn sharing(&mut self, s: &Settings) -> Div {
+        let view = self.view;
+        let switch = self.switch(
+            "share-files",
+            "Share video files",
+            s.share_files,
+            Action::ShareFiles,
+        );
+        let speed = |mbps| match mbps {
+            0 => "No limit".to_string(),
+            mbps => format!("{mbps} Mbps"),
+        };
+        div()
+            .child(row(
+                view,
+                "Share video files",
+                "Experimental. Adds a button to your watch party that streams a video from this \
+                 computer to friends. They need no account.",
+                switch,
+            ))
+            .child(self.picker(
+                "Upload limit",
+                "The most Panorama sends friends of a shared video, yours or one you pass on.",
+                &speed(s.share_mbps),
+                [10, 20, 50, 100, 0].map(|mbps| (speed(mbps), Action::ShareLimit(mbps))),
+            ))
     }
 
     /// Which source Play starts with, and which ones it leaves out.

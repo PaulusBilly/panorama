@@ -14,7 +14,7 @@ use crate::{
 use gpui::{Context, Entity, FocusHandle, ScrollHandle, Subscription, WeakEntity, Window};
 use panorama_core::{
     addons::{FilmDetails, StreamState},
-    party::{ConnId, Gate, MemberState, PartyMedia, PartyRelease},
+    party::{ConnId, Gate, MemberState, PartyMedia, PartyRelease, media::SharedInfo},
 };
 use std::{sync::Arc, time::Instant};
 
@@ -154,6 +154,12 @@ pub struct PartyLobby {
     door_for: Vec<ConnId>,
     change: FocusHandle,
     pick_film: FocusHandle,
+    share: FocusHandle,
+    pass_on: FocusHandle,
+    /// Host: a switch for each friend offered the shared file, by member id.
+    streams: Vec<(u32, FocusHandle)>,
+    /// Settings let this person share a video file of their own.
+    may_share: bool,
     sources: Vec<(FocusHandle, usize)>,
     selected_slot: usize,
     subtitles: FocusHandle,
@@ -186,6 +192,8 @@ impl PartyLobby {
             lobby.follow_party(window, cx);
             cx.notify();
         });
+        let services = state.read(cx).services.as_ref();
+        let may_share = services.is_some_and(|services| services.settings().share_files);
         let images = state.read(cx).images.clone();
         let images = cx.observe(&images, |_, _, cx| cx.notify());
         let mut presence = Tween::fixed(0.0);
@@ -209,6 +217,10 @@ impl PartyLobby {
                 .collect(),
             change: cx.focus_handle(),
             pick_film: cx.focus_handle(),
+            share: cx.focus_handle(),
+            pass_on: cx.focus_handle(),
+            streams: Vec::new(),
+            may_share,
             sources: Vec::new(),
             selected_slot: 0,
             subtitles: cx.focus_handle(),
@@ -278,7 +290,9 @@ impl PartyLobby {
         let Side::Host(selection) = &self.side else {
             return;
         };
-        let Some(media) = media_of(selection) else {
+        let party = self.state.read(cx).party.as_ref();
+        let shared = party.and_then(|party| party.shares(&selection.film.id));
+        let Some(media) = media_of(selection, shared) else {
             return;
         };
         let at = selection.start.seconds();
@@ -301,7 +315,7 @@ impl PartyLobby {
             return;
         };
         let live = (self.state.read(cx).party.as_ref()).is_some_and(|party| !party.is_preview());
-        if !live || media_of(selection).is_none() {
+        if !live || selection.selected().is_none() {
             return;
         }
         let selection = (**selection).clone();
@@ -387,8 +401,17 @@ impl PartyLobby {
                         .upgrade()
                         .is_some_and(|shell| shell.read(cx).playing_film(&media.film_id))
                 });
+        let start = matches!(self.side, Side::Host(_))
+            && self.exit.is_none()
+            && self.readiness(cx).can_start()
+            && self
+                .shell
+                .upgrade()
+                .is_some_and(|shell| shell.read(cx).starts_party());
         if self.state.read(cx).party.is_none() {
             self.leave_quietly(window, cx);
+        } else if start {
+            self.act(Command::StartWatching, window, cx);
         } else if started {
             self.act(Command::HostStarted, window, cx);
         }
@@ -525,6 +548,15 @@ impl PartyLobby {
                 self.state
                     .update(cx, |state, cx| state.retry_party_film(cx));
             }
+            crate::party::Blocked::NoDirect
+            | crate::party::Blocked::Stopped
+            | crate::party::Blocked::FileFailed => {
+                self.state
+                    .update(cx, |state, cx| state.retry_party_film(cx));
+            }
+            crate::party::Blocked::Offer => {
+                self.state.update(cx, |state, cx| state.party_take_file(cx));
+            }
             crate::party::Blocked::ChooseSource => self.act(Command::ChooseCopy, window, cx),
             crate::party::Blocked::NoAddons => {}
         }
@@ -575,10 +607,14 @@ impl PartyLobby {
                 if self.party(cx).and_then(PartyView::room_code).is_some() {
                     order.push(self.new_code.clone());
                 }
-                if matches!(self.side, Side::Host(_)) {
+                if matches!(self.side, Side::Host(_)) && !self.shares(cx) {
                     order.push(self.change.clone());
                 }
                 order.push(self.pick_film.clone());
+                if self.may_share && !self.opening_file(cx) {
+                    order.push(self.share.clone());
+                }
+                order.extend(self.streams.iter().map(|(_, handle)| handle.clone()));
                 order.push(self.leave.clone());
                 if matches!(self.side, Side::Host(_))
                     && self.readiness(cx).friends > 0
@@ -595,6 +631,9 @@ impl PartyLobby {
                 }
                 order.push(self.subtitles.clone());
                 order.push(self.audio.clone());
+                if self.passes_on(cx).is_some() {
+                    order.push(self.pass_on.clone());
+                }
                 order.push(self.leave.clone());
                 let state = self.state.read(cx);
                 if state
@@ -675,6 +714,37 @@ impl PartyLobby {
         }
         self.door_for = knocks;
     }
+
+    /// Each friend keeps their own switch, whoever else comes or goes.
+    pub(super) fn sync_streams(&mut self, cx: &mut Context<Self>) {
+        let friends: Vec<u32> = self
+            .party(cx)
+            .map(|view| view.roster.iter().filter(|row| row.stream.is_some()))
+            .map(|rows| rows.map(|row| row.member.member_id).collect())
+            .unwrap_or_default();
+        self.streams.retain(|(id, _)| friends.contains(id));
+        for id in friends {
+            if !self.streams.iter().any(|(known, _)| *known == id) {
+                self.streams.push((id, cx.focus_handle()));
+            }
+        }
+    }
+
+    /// Host: the lobby is on a video file streamed from this computer.
+    pub(super) fn shares(&self, cx: &gpui::App) -> bool {
+        let party = self.state.read(cx).party.as_ref();
+        matches!(&self.side, Side::Host(_)) && party.is_some_and(crate::party::Party::is_sharing)
+    }
+
+    pub(super) fn opening_file(&self, cx: &gpui::App) -> bool {
+        let party = self.state.read(cx).party.as_ref();
+        party.is_some_and(crate::party::Party::opening_file)
+    }
+
+    /// Member: whether they pass the host's file on, while the host shares one.
+    pub(super) fn passes_on(&self, cx: &gpui::App) -> Option<bool> {
+        self.state.read(cx).party.as_ref()?.passes_on()
+    }
 }
 
 /// The host's invite, as the party hands it out.
@@ -683,7 +753,7 @@ fn invite(view: Option<&PartyView>) -> Option<String> {
 }
 
 /// What the party watches when the host plays `selection`.
-fn media_of(selection: &PlaybackSelection) -> Option<PartyMedia> {
+fn media_of(selection: &PlaybackSelection, shared: Option<SharedInfo>) -> Option<PartyMedia> {
     let group = selection.groups.get(selection.source.group)?;
     let StreamState::Ready(streams) = &group.state else {
         return None;
@@ -694,7 +764,7 @@ fn media_of(selection: &PlaybackSelection) -> Option<PartyMedia> {
         video_id: selection.video_id.clone(),
         title: selection.film.name.chars().take(200).collect(),
         release: PartyRelease::of(group, streams.get(selection.source.stream)?),
-        shared: None,
+        shared,
     })
 }
 
@@ -716,6 +786,7 @@ pub fn preview(host: bool) -> PartyView {
         },
         path: None,
         health: None,
+        stream: None,
     };
     let mut view = crate::party::worst_case(PartyView {
         role: if host {

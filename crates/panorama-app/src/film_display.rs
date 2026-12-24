@@ -88,6 +88,7 @@ pub fn trouble_text(problem: Problem, addon: Option<&str>) -> String {
         (Problem::SignedOut, _) => "Sign in to watch.".to_owned(),
         (Problem::NoAddons, _) => "None of your addons stream films.".to_owned(),
         (Problem::FilmNotFound, _) => "Couldn't find this film in your addons.".to_owned(),
+        (Problem::NoDirect, _) => "Couldn't connect straight to the host's computer.".to_owned(),
     }
 }
 

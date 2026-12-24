@@ -261,6 +261,9 @@ impl AppShell {
         shell.state.update(cx, |state, cx| {
             if args.party_host {
                 state.start_party(args.party_name.clone(), cx);
+                if let Some(path) = args.party_share.clone() {
+                    state.share_party_file(path, cx);
+                }
             }
             if let Some((kind, id)) = args.party_play.clone() {
                 state.play_by_id(kind, id.clone(), id, Default::default());
@@ -283,8 +286,12 @@ impl AppShell {
             use crate::party_prompt::{Ask, Play};
             let ask = match kind {
                 "stop" => Ask::StopFilm,
-                "end" => Ask::EndParty,
-                "quit" => Ask::Quit { restart: false },
+                "end" => Ask::EndParty { shares: false },
+                "quit" => Ask::Quit {
+                    restart: false,
+                    shares: false,
+                },
+                "share" => Ask::ShareFile,
                 "switch" => Ask::JoinOther {
                     invite: String::new(),
                     hosting: Some(true),
@@ -429,6 +436,11 @@ impl AppShell {
         cx.activate(true);
         window.activate_window();
         Ok(())
+    }
+
+    /// `--party-start`: a debug host starts by itself.
+    pub(crate) fn starts_party(&self) -> bool {
+        self.args.party_start
     }
 
     /// `--scroll` asked a capture to show more of the page.
@@ -641,6 +653,37 @@ impl AppShell {
         window.activate_window();
     }
 
+    /// Opens the host's lobby on a file ready to share, shows a friend what only they can
+    /// answer about one, and closes a player whose file is out of reach for good.
+    fn follow_shared_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::party::Blocked;
+        if let Some(selection) = self.state.update(cx, |state, _| state.take_shared_pick()) {
+            let side = crate::party_lobby::Side::Host(selection);
+            self.open_party_lobby(side, None, window, cx);
+        }
+        if self.state.update(cx, |state, _| state.take_left_behind()) {
+            self.leave_party_route(window, cx);
+        }
+        let blocked = self.state.read(cx).party_blocked();
+        if self.args.party_accept && blocked == Some(Blocked::Offer) {
+            self.state.update(cx, |state, cx| state.party_take_file(cx));
+        } else if matches!(blocked, Some(Blocked::Offer | Blocked::Stopped))
+            && self.lobby.is_none()
+            && !self.covers_lobby()
+        {
+            self.open_party_lobby_as_member(window, cx);
+        }
+        if let Route::Player { id } = self.history.current()
+            && self.state.read(cx).lost_shared_file(id)
+        {
+            self.leave_party_route(window, cx);
+            // Says why it ended; there is nothing to go on watching here.
+            if self.state.read(cx).party.is_some() && self.lobby.is_none() {
+                self.open_party_lobby_as_member(window, cx);
+            }
+        }
+    }
+
     /// Opens what the party (or `--party-play`) asks for once its details are in, and hands a
     /// debug run the host's invite.
     fn follow_party(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -685,6 +728,7 @@ impl AppShell {
                 self.open_party_lobby_as_member(window, cx);
             }
         }
+        self.follow_shared_file(window, cx);
         let Some((film, video_id, pick)) =
             self.state.update(cx, |state, cx| state.take_ready_play(cx))
         else {

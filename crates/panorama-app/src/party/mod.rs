@@ -6,6 +6,7 @@ pub mod follow;
 pub mod handoff;
 pub mod person;
 mod service;
+pub mod share;
 mod state;
 
 use crate::playback::{
@@ -19,6 +20,7 @@ use panorama_core::{
         code::RoomCode,
         invites::ServiceError,
         is_hidden_char,
+        media::Viewer,
         transport::{PathKind, TransportError},
     },
     store::{Key, Store},
@@ -195,6 +197,8 @@ pub struct RosterRow {
     pub path: Option<PathKind>,
     /// Host: how this person's source keeps up, when they lately said.
     pub health: Option<HeardHealth>,
+    /// Host: whether this person streams the host's own file, while it plays one.
+    pub stream: Option<Viewer>,
 }
 
 /// How someone's source kept up at the moment they said so.
@@ -509,7 +513,7 @@ pub(crate) fn ended_text(reason: EndReason, host: bool) -> &'static str {
     }
 }
 
-/// The same, in a lobby, where there is no film to keep watching.
+/// The same, in a lobby or over a film that ends with the party, with nothing to keep watching.
 pub(crate) fn lobby_ended_text(reason: EndReason, host: bool) -> &'static str {
     match reason {
         EndReason::Left if host => "You ended the party.",
