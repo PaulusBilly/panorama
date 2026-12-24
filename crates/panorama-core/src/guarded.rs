@@ -42,10 +42,17 @@ const CONNECT_THROUGH_PROXY: Duration = Duration::from_secs(10);
 const PROXY_FIRST: Duration = Duration::from_secs(5 * 60);
 const MAX_ORIGINS: usize = 256;
 
+struct Proxied {
+    proxy: SystemProxy,
+    /// Shorter direct connect budget for proxy-eligible HTTPS hosts, leaving room for fallback.
+    direct_before_proxy: Client,
+    client: Client,
+}
+
 pub(crate) struct GuardedClient {
     direct: Client,
     dns: SafeDns,
-    proxied: Option<(SystemProxy, Client)>,
+    proxied: Option<Proxied>,
     proxy_first: ProxyFirst,
 }
 
@@ -97,24 +104,31 @@ impl GuardedClient {
         proxy: Option<SystemProxy>,
         builder: impl Fn() -> ClientBuilder,
     ) -> reqwest::Result<Self> {
-        let connect = if proxy.is_some() {
-            CONNECT_BEFORE_PROXY
-        } else {
-            CONNECT
-        };
         let builder = || builder().redirect(reqwest::redirect::Policy::none());
         let direct = builder()
             .no_proxy()
             .dns_resolver(Arc::new(dns.clone()))
-            .connect_timeout(connect)
+            .connect_timeout(CONNECT)
             .build()?;
         let proxied = match proxy {
             Some(proxy) => {
-                let builder = builder()
-                    .dns_resolver(Arc::new(ProxyDns(proxy.hosts())))
-                    .connect_timeout(CONNECT_THROUGH_PROXY);
-                let client = proxy.configure(builder).build()?;
-                Some((proxy, client))
+                let direct_before_proxy = builder()
+                    .no_proxy()
+                    .dns_resolver(Arc::new(dns.clone()))
+                    .connect_timeout(CONNECT_BEFORE_PROXY)
+                    .build()?;
+                let client = proxy
+                    .configure(
+                        builder()
+                            .dns_resolver(Arc::new(ProxyDns(proxy.hosts())))
+                            .connect_timeout(CONNECT_THROUGH_PROXY),
+                    )
+                    .build()?;
+                Some(Proxied {
+                    proxy,
+                    direct_before_proxy,
+                    client,
+                })
             }
             None => None,
         };
@@ -137,17 +151,22 @@ impl GuardedClient {
             return Err(GuardedError::Forbidden(ForbiddenDestination));
         }
         let mut asked_proxy = false;
-        if let Some(client) = self.proxy_for(url)
+        if let Some(proxied) = self.proxy_for(url)
             && let Some(attempt) = self.proxy_first.attempt(url.origin())
         {
-            let result = request(client).send().await;
+            let result = request(&proxied.client).send().await;
             attempt.end(result.is_ok());
             if let Ok(response) = result {
                 return Ok(response);
             }
             asked_proxy = true;
         }
-        let error = match request(&self.direct).send().await {
+        // Only destinations that can fall back to the proxy share the shorter direct deadline.
+        let direct = match self.proxy_for(url).filter(|_| !asked_proxy) {
+            Some(proxied) => &proxied.direct_before_proxy,
+            None => &self.direct,
+        };
+        let error = match request(direct).send().await {
             Ok(response) => return Ok(response),
             Err(error) => error,
         };
@@ -160,22 +179,22 @@ impl GuardedClient {
             self.dns.connect_failed(host);
         }
         // Asked again, since the lookup just made may have placed the host here.
-        let Some(client) = self.proxy_for(url).filter(|_| !asked_proxy) else {
+        let Some(proxied) = self.proxy_for(url).filter(|_| !asked_proxy) else {
             return Err(error.into());
         };
         let unreachable = error.is_connect() || error.is_timeout();
-        let response = request(client).send().await.map_err(|_| error)?;
+        let response = request(&proxied.client).send().await.map_err(|_| error)?;
         if unreachable {
             self.proxy_first.add(url.origin());
         }
         Ok(response)
     }
 
-    /// The proxy's client, if there is one for `url` and it may be asked.
-    fn proxy_for(&self, url: &Url) -> Option<&Client> {
-        let (proxy, client) = self.proxied.as_ref()?;
+    /// The proxy's clients, if there is one for `url` and it may be asked.
+    fn proxy_for(&self, url: &Url) -> Option<&Proxied> {
+        let proxied = self.proxied.as_ref()?;
         let suspect = url.host_str().is_some_and(|host| self.dns.suspects(host));
-        (proxy.applies(url) && !suspect).then_some(client)
+        (proxied.proxy.applies(url) && !suspect).then_some(proxied)
     }
 }
 
@@ -295,12 +314,27 @@ impl SystemProxy {
         proxy_may_visit(url) && self.intercept(url.as_str()).is_some()
     }
 
-    /// The proxy's own host, for HTTPS: the only scheme it is ever asked for.
+    /// The proxy's own host, for HTTPS: the only scheme it is ever asked for. Probing several
+    /// unrelated targets avoids `NO_PROXY` rules such as `.invalid` disabling the proxy globally.
     fn hosts(&self) -> Vec<String> {
-        self.intercept("https://proxy-check.invalid/")
-            .and_then(|proxy| proxy.host().map(str::to_owned))
-            .into_iter()
-            .collect()
+        const PROBES: [&str; 3] = [
+            "https://proxy-check.invalid/",
+            "https://proxy-check.example/",
+            "https://proxy-check.test/",
+        ];
+        let mut found: Vec<String> = Vec::new();
+        for probe in PROBES {
+            if let Some(host) = self
+                .intercept(probe)
+                .and_then(|proxy| proxy.host().map(str::to_owned))
+                && !found
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(&host))
+            {
+                found.push(host);
+            }
+        }
+        found
     }
 }
 

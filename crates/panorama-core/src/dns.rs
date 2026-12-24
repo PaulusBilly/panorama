@@ -218,12 +218,19 @@ impl Cache {
 }
 
 /// Hosts for which any resolver gave a forbidden address, even beside a usable one, and until
-/// when that is remembered.
+/// when that is remembered. If the bounded set fills with unexpired hosts, every host is treated
+/// as suspect until those entries expire so an exclusion is never dropped early.
+#[derive(Default)]
+struct SuspectsState {
+    hosts: HashMap<String, Instant>,
+    overflow_until: Option<Instant>,
+}
+
 #[derive(Clone, Default)]
-struct Suspects(Arc<Mutex<HashMap<String, Instant>>>);
+struct Suspects(Arc<Mutex<SuspectsState>>);
 
 impl Suspects {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Instant>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, SuspectsState> {
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -231,24 +238,28 @@ impl Suspects {
 
     fn add(&self, host: &str) {
         let now = Instant::now();
-        let mut hosts = self.lock();
-        hosts.retain(|_, until| *until > now);
-        if hosts.len() >= MAX_HOSTS
-            && !hosts.contains_key(host)
-            && let Some(oldest) = hosts
-                .iter()
-                .min_by_key(|(_, until)| **until)
-                .map(|(host, _)| host.clone())
-        {
-            hosts.remove(&oldest);
+        let until = now + LONGEST;
+        let mut state = self.lock();
+        state.hosts.retain(|_, until| *until > now);
+        if state.overflow_until.is_some_and(|until| until <= now) {
+            state.overflow_until = None;
         }
-        hosts.insert(host.to_owned(), now + LONGEST);
+        if state.hosts.contains_key(host) || state.hosts.len() < MAX_HOSTS {
+            state.hosts.insert(host.to_owned(), until);
+        } else {
+            state.overflow_until = Some(
+                state
+                    .overflow_until
+                    .map_or(until, |current| current.max(until)),
+            );
+        }
     }
 
     fn has(&self, host: &str) -> bool {
-        self.lock()
-            .get(host)
-            .is_some_and(|until| Instant::now() < *until)
+        let now = Instant::now();
+        let state = self.lock();
+        state.overflow_until.is_some_and(|until| now < until)
+            || state.hosts.get(host).is_some_and(|until| now < *until)
     }
 }
 

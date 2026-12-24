@@ -71,15 +71,26 @@ try {
         $linkKey = 'HKCU:\Software\Classes\panorama'
         $linkCommand = "$linkKey\shell\open\command"
         $hadLinks = Test-Path -LiteralPath $linkKey
-        $previous = if (Test-Path -LiteralPath $linkCommand) { (Get-Item -LiteralPath $linkCommand).GetValue('') }
+        $hadCommand = Test-Path -LiteralPath $linkCommand
+        $previous = if ($hadCommand) { (Get-Item -LiteralPath $linkCommand).GetValue('') } else { $null }
         $p = Start-Process -FilePath $exePath -ArgumentList '--data-dir', "`"$dataDir`"", '--size', '1280x800' -WorkingDirectory $extract -PassThru
         try {
             Start-Sleep -Seconds 10
             Assert (-not $p.HasExited) "panorama.exe exited within 10 s of launch with $(if ($p.HasExited) { $p.ExitCode })"
         } finally {
             if (-not $p.HasExited) { $p.Kill($true); $p.WaitForExit(10000) | Out-Null }
-            if ($previous) { Set-Item -LiteralPath $linkCommand -Value $previous }
-            elseif (-not $hadLinks -and (Test-Path -LiteralPath $linkKey)) { Remove-Item -LiteralPath $linkKey -Recurse }
+            if ($null -ne $previous) {
+                Set-Item -LiteralPath $linkCommand -Value $previous
+            } elseif (-not $hadLinks) {
+                if (Test-Path -LiteralPath $linkKey) { Remove-Item -LiteralPath $linkKey -Recurse }
+            } elseif (-not $hadCommand) {
+                if (Test-Path -LiteralPath $linkCommand) { Remove-Item -LiteralPath $linkCommand -Recurse }
+            } elseif (Test-Path -LiteralPath $linkCommand) {
+                $cmdKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Classes\panorama\shell\open\command', $true)
+                if ($cmdKey) {
+                    try { $cmdKey.DeleteValue('', $false) } finally { $cmdKey.Dispose() }
+                }
+            }
         }
         Write-Host 'OK: launch smoke (still running after 10 s)'
     } else {

@@ -73,7 +73,7 @@ async fn a_host_slow_to_say_it_is_this_computer_gets_nothing_from_a_plain_servic
         }
     });
     let late = || {
-        let delay = CONNECT_BEFORE_PROXY + Duration::from_secs(2);
+        let delay = CONNECT + Duration::from_secs(2);
         let dns = SafeDns::answering_after(delay, &["127.0.0.1"]);
         GuardedClient::build(dns, Some(proxy.system()), Client::builder).unwrap()
     };
@@ -243,6 +243,35 @@ fn a_proxy_of_a_kind_reqwest_was_not_built_for_is_not_tried() {
     let proxy = SystemProxy::at("socks5://127.0.0.1:1080", "");
     assert!(!proxy.applies(&"https://media.example/".parse().unwrap()));
     assert!(proxy.hosts().is_empty());
+}
+
+#[test]
+fn no_proxy_on_invalid_does_not_disable_the_proxy() {
+    let proxy = SystemProxy::at("http://127.0.0.1:8080", ".invalid");
+    assert_eq!(proxy.hosts(), ["127.0.0.1"]);
+    assert!(proxy.applies(&"https://media.example/film".parse().unwrap()));
+    let disabled = SystemProxy::at("http://127.0.0.1:8080", "*");
+    assert!(disabled.hosts().is_empty());
+}
+
+#[tokio::test]
+async fn a_host_kept_off_the_proxy_still_gets_the_full_direct_connect_budget() {
+    let origin = Origin::start(|_| body("direct")).await;
+    let proxy = Proxy::start(origin.address).await;
+    // Delayed past CONNECT_BEFORE_PROXY (4 s) yet inside CONNECT (7 s).
+    let slow = SafeDns::answering_after(CONNECT_BEFORE_PROXY + Duration::from_millis(500), &[]);
+    let client = client(slow, proxy.system_except("media.example"), &origin);
+    let started = std::time::Instant::now();
+    let error = get(&client, "https://media.example/film")
+        .await
+        .unwrap_err();
+    assert!(!error.is_timeout(), "should wait past 4 s, got {error:?}");
+    assert!(
+        started.elapsed() >= CONNECT_BEFORE_PROXY + Duration::from_millis(400),
+        "returned too early: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(proxy.requests(), 0);
 }
 
 #[tokio::test]

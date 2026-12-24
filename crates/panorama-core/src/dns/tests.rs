@@ -1014,4 +1014,31 @@ mod safe {
         }
         assert_eq!(fixture.requests(), 0);
     }
+
+    #[test]
+    fn filling_the_suspect_tracker_fails_closed_until_it_expires() {
+        let suspects = Suspects::default();
+        suspects.add("first.example");
+        for index in 0..MAX_HOSTS {
+            suspects.add(&format!("fill-{index}.example"));
+        }
+        assert!(suspects.has("first.example"));
+        assert!(suspects.has("unseen.example"));
+        assert_eq!(suspects.lock().hosts.len(), MAX_HOSTS);
+
+        // Once the overflow window and expired hosts pass, normal lookups resume.
+        let past = Instant::now() - Duration::from_secs(1);
+        {
+            let mut state = suspects.lock();
+            state.overflow_until = Some(past);
+            for until in state.hosts.values_mut() {
+                *until = past;
+            }
+        }
+        assert!(!suspects.has("first.example"));
+        assert!(!suspects.has("unseen.example"));
+        suspects.add("fresh.example");
+        assert!(suspects.has("fresh.example"));
+        assert!(!suspects.has("unseen.example"));
+    }
 }
