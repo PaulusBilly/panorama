@@ -48,12 +48,11 @@ impl Fixture {
         Self::sized(9 * 1_048_576 + 123)
     }
     pub fn sized(length: usize) -> Self {
+        Self::of((0..length).map(|index| (index % 251) as u8).collect())
+    }
+    pub fn of(bytes: Vec<u8>) -> Self {
         Self(Arc::new(Data {
-            bytes: Bytes::from(
-                (0..length)
-                    .map(|index| (index % 251) as u8)
-                    .collect::<Vec<_>>(),
-            ),
+            bytes: Bytes::from(bytes),
             faults: Mutex::new(Faults {
                 ranged: true,
                 ..Default::default()

@@ -332,6 +332,20 @@ impl Session {
     pub fn key(&self, index: u64) -> String {
         format!("{}{index}", self.id)
     }
+    /// The bytes of `range`, if all of them were already downloaded.
+    pub async fn held(&self, range: std::ops::Range<u64>) -> Option<Bytes> {
+        let mut bytes = BytesMut::with_capacity(usize::try_from(range.end - range.start).ok()?);
+        let mut at = range.start;
+        while at < range.end {
+            let index = at / CHUNK_BYTES;
+            let chunk = self.cache.get(&self.key(index)).await?;
+            let start = index * CHUNK_BYTES;
+            let end = range.end.min(start + CHUNK_BYTES);
+            bytes.extend_from_slice(chunk.get((at - start) as usize..(end - start) as usize)?);
+            at = end;
+        }
+        Some(bytes.freeze())
+    }
     pub fn emit(&self, event: MediaProxyEvent) {
         let observer = lock(&self.observer).clone();
         if let Some(observer) = observer {

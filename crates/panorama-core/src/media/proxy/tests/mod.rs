@@ -8,6 +8,7 @@ mod integrity;
 mod outage;
 mod pace;
 mod regression;
+mod subtitles;
 mod upstream;
 use super::*;
 use bytes::Bytes;

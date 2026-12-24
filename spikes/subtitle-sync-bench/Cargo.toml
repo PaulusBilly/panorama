@@ -8,6 +8,15 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
 
+# What the included Panorama source and its tests need.
+[dependencies]
+bytes = "1"
+
+[dev-dependencies]
+futures = "0.3"
+proptest = "1"
+tempfile = "3"
+
 [lints.rust]
 unsafe_code = "deny"
 
