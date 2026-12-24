@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use super::{
     MAX_LINE, MAX_MEMBERS,
     code::RoomCode,
+    health::SourceHealth,
+    media::{MediaDown, MediaUp, SharedInfo},
     release::{MAX_FILE_NAME, PartyRelease},
     share::{self, SharedLink},
     sound::SoundPrint,
@@ -65,10 +67,20 @@ pub enum Up {
         revision: u64,
         proof: String,
     },
+    /// How this member's source keeps up with the media that loaded with `revision`. For the
+    /// host's eyes: no other member is told.
+    Health {
+        revision: u64,
+        health: SourceHealth,
+    },
     /// Whether this member matches its copy by sound. The host sends prints only to those
     /// who do.
     Listen {
         on: bool,
+    },
+    /// About streaming the file the host shares.
+    Media {
+        msg: MediaUp,
     },
 }
 
@@ -123,6 +135,10 @@ pub enum Down {
     Stop {
         revision: u64,
     },
+    /// About streaming the file the host shares.
+    Media {
+        msg: MediaDown,
+    },
     Bye {
         reason: ByeReason,
     },
@@ -159,10 +175,14 @@ pub enum Aside {
     Background,
     /// They are opening a copy of their own choosing.
     Choosing,
+    /// They asked the party not to wait for them during this film.
+    NoWait,
 }
 
 /// The party's timeline. At host time `T` the expected position is
 /// `anchor_position + (T - anchor_host_ms) / 1000` while playing, else `anchor_position`.
+/// A start is stamped a moment ahead so everyone unpauses together; until it comes the timeline
+/// holds at `anchor_position`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlaybackState {
@@ -172,9 +192,15 @@ pub struct PlaybackState {
 }
 
 impl PlaybackState {
+    /// Whether this timeline plays but has yet to start at `host_ms`.
+    pub fn starts_after(&self, host_ms: i64) -> bool {
+        self.playing && host_ms < self.anchor_host_ms
+    }
+
     pub fn expected_at(&self, host_ms: i64) -> f64 {
         if self.playing {
-            self.anchor_position + host_ms.saturating_sub(self.anchor_host_ms) as f64 / 1000.0
+            let since = host_ms.saturating_sub(self.anchor_host_ms).max(0);
+            self.anchor_position + since as f64 / 1000.0
         } else {
             self.anchor_position
         }
@@ -192,6 +218,9 @@ pub struct PartyMedia {
     pub video_id: String,
     pub title: String,
     pub release: PartyRelease,
+    /// The host's own file, which it streams to the party itself. No addon has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<SharedInfo>,
 }
 
 impl fmt::Debug for PartyMedia {
@@ -286,6 +315,8 @@ pub enum Problem {
     NoSources,
     /// A source was found but the player couldn't play it.
     WontPlay,
+    /// The host streams its own file, and no direct connection to it could be made.
+    NoDirect,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -396,6 +427,14 @@ impl Up {
                 check(share::is_proof(proof), "proof")?;
                 self
             }
+            Self::Health { ref health, .. } => {
+                check(health.fits(), "health")?;
+                self
+            }
+            Self::Media { ref msg } => {
+                check(msg.fits(), "media")?;
+                self
+            }
             Self::Request { .. } | Self::Listen { .. } => self,
         })
     }
@@ -432,6 +471,7 @@ impl Down {
                 check(notice.at.is_none_or(is_position), "position")?;
             }
             Self::Sound(print) => check(print.fits(), "sound")?,
+            Self::Media { msg } => check(msg.fits(), "media")?,
             Self::Welcome { .. }
             | Self::Knocked
             | Self::Pass { .. }
@@ -447,6 +487,7 @@ impl PartyMedia {
         check(valid_id(&self.film_id), "film_id")?;
         check(valid_id(&self.video_id), "video_id")?;
         check(self.title.chars().count() <= MAX_TITLE, "title")?;
+        check(self.shared.is_none_or(|shared| shared.fits()), "shared")?;
         let release = &self.release;
         check(is_manifest_id(&release.addon), "addon")?;
         check(

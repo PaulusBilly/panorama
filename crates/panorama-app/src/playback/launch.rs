@@ -338,6 +338,16 @@ impl AppState {
         let Some(services) = self.services.clone() else {
             return;
         };
+        // The host's own file has nothing to look up.
+        if let Some(selection) = self.shared_selection(&film.id) {
+            self.streams = Some((film.id, selection.groups.clone()));
+            self.playback = Some(selection);
+            self.launch = None;
+            self.prefetch.settle(None);
+            self.source_lookups.release();
+            cx.notify();
+            return;
+        }
         // What a party watches opens by the party's rules, whichever way it was asked for.
         let pick = self.guest_pick(&film.id, &video_id).unwrap_or(pick);
         let id = film.id.clone();

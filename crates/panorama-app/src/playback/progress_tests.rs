@@ -96,6 +96,7 @@ async fn core_progress(
         reports: Default::default(),
         error_reporting: Default::default(),
         prefs_writer: None,
+        shared: Default::default(),
         fixture_file: None,
         credits: None,
         mubi: None,

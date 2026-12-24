@@ -6,6 +6,7 @@ pub mod follow;
 pub mod handoff;
 pub mod person;
 mod service;
+pub mod share;
 mod state;
 
 use crate::playback::{
@@ -15,10 +16,11 @@ use crate::playback::{
 use panorama_core::{
     party::{
         Action, ByeReason, Gate, HostSettings, Knock, MemberState, MemberView, Notice, NoticeKind,
-        PartyMedia, SoundMatch,
+        PartyMedia, SoundMatch, SourceHealth,
         code::RoomCode,
         invites::ServiceError,
         is_hidden_char,
+        media::Viewer,
         transport::{PathKind, TransportError},
     },
     store::{Key, Store},
@@ -82,8 +84,12 @@ pub struct PartyView {
     pub sound_epoch: u64,
     /// Host: a member matches by sound, so this player should listen to itself.
     pub wants_sound: bool,
-    /// Host: the party is paused only until those it waits for are ready.
+    /// The player is paused only until those the party waits for are ready, or its start comes.
     pub resumes: bool,
+    /// Host: only friends hold the party, so it could play on without them.
+    pub can_play_on: bool,
+    /// Member: the party goes on without this person for the rest of the film.
+    pub no_wait: bool,
     /// Host: the room code friends can type instead of the full invite.
     pub code: Option<ShortCode>,
     /// Host: who used the room code and waits to be let in, first knock first.
@@ -189,6 +195,17 @@ pub struct RosterRow {
     /// How this person's connection runs: a member's to the host, or on a member's own
     /// screen, the host row shows its own connection to the host.
     pub path: Option<PathKind>,
+    /// Host: how this person's source keeps up, when they lately said.
+    pub health: Option<HeardHealth>,
+    /// Host: whether this person streams the host's own file, while it plays one.
+    pub stream: Option<Viewer>,
+}
+
+/// How someone's source kept up at the moment they said so.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeardHealth {
+    pub health: SourceHealth,
+    pub at: Instant,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -253,6 +270,8 @@ impl PartyView {
             sound_epoch: 0,
             wants_sound: false,
             resumes: false,
+            can_play_on: false,
+            no_wait: false,
             code: None,
             knocks: Vec::new(),
         }
@@ -494,7 +513,7 @@ pub(crate) fn ended_text(reason: EndReason, host: bool) -> &'static str {
     }
 }
 
-/// The same, in a lobby, where there is no film to keep watching.
+/// The same, in a lobby or over a film that ends with the party, with nothing to keep watching.
 pub(crate) fn lobby_ended_text(reason: EndReason, host: bool) -> &'static str {
     match reason {
         EndReason::Left if host => "You ended the party.",

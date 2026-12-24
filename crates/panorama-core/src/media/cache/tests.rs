@@ -31,6 +31,25 @@ async fn disk_cache(reserve_free_bytes: u64) -> (TempDir, MediaCache) {
     (dir, cache)
 }
 #[tokio::test]
+async fn no_disk_budget_keeps_everything_in_memory_and_writes_nothing() {
+    let dir = tempdir().unwrap();
+    let cache = MediaCache::open(MediaCacheOptions {
+        directory: dir.path().to_owned(),
+        max_memory_bytes: super::super::proxy::CHUNK_BYTES,
+        max_disk_bytes: 0,
+        reserve_free_bytes: 0,
+    })
+    .await
+    .unwrap();
+    for (key, byte) in [("a", 1), ("b", 2)] {
+        cache.put(key, Bytes::from(vec![byte; 8])).await.unwrap();
+    }
+    assert_eq!(cache.get("a").await, Some(Bytes::from(vec![1; 8])));
+    assert_eq!(cache.get("b").await, Some(Bytes::from(vec![2; 8])));
+    assert!(!cache.on_disk());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+#[tokio::test]
 async fn reserves_memory_before_admission_and_evicts_unpinned_completed_entries() {
     let (_dir, cache) = memory_cache().await;
     let lease = cache.reserve("inflight", 16).unwrap().unwrap();

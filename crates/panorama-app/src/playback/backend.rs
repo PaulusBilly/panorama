@@ -9,6 +9,7 @@ use super::{
     source::{self, HttpRoute, ResolvedSource},
     subtitle_timing::SharedHistory,
 };
+use crate::party::share::Local;
 use futures::future::BoxFuture;
 use panorama_core::{
     media::{
@@ -117,6 +118,8 @@ pub struct NativeBackend {
     stats: OnceCell<Option<super::diagnostics::Diagnostics>>,
     library: OnceCell<MpvLibrary>,
     proxy: Mutex<Option<MediaProxy>>,
+    /// Serves the file a watch party shares. It holds a friend's film in memory only.
+    shared: Mutex<Option<MediaProxy>>,
     torrent: Mutex<Option<Arc<TorrentEngine>>>,
     /// The subtitles corrected so far, for when the same film plays again.
     corrected: SharedHistory,
@@ -138,6 +141,7 @@ impl NativeBackend {
             stats: OnceCell::new(),
             library: OnceCell::new(),
             proxy: Mutex::new(None),
+            shared: Mutex::new(None),
             torrent: Mutex::new(None),
             corrected: Default::default(),
         }
@@ -317,6 +321,46 @@ impl NativeBackend {
                             .map_err(media_error)?;
                         (session.url.clone(), Transport::Http(session))
                     }
+                    ResolvedSource::Shared(source) => {
+                        // Held across the match: only the shared file asked for may open, and a
+                        // friend's proxy is made afresh so nothing of an earlier file is left.
+                        let mut slot = self.shared.lock().await;
+                        if let Some(mut old) = slot.take() {
+                            old.close().await;
+                        }
+                        let open = match services
+                            .shared_file()
+                            .as_ref()
+                            .filter(|local| local.source() == source)
+                            .ok_or(PlaybackError::SourceUnavailable)?
+                        {
+                            Local::File { path, .. } => Err(path.clone()),
+                            Local::Party(fetch) => Ok(fetch.clone()),
+                        };
+                        match open {
+                            Err(path) => {
+                                record.transport(Reported::File);
+                                (path.to_string_lossy().into_owned(), Transport::File)
+                            }
+                            Ok(fetch) => {
+                                let transfer = HttpTransfer::Chunked;
+                                record.transport(Reported::Proxy {
+                                    transfer,
+                                    reason: "party",
+                                });
+                                let options =
+                                    settings.proxy_options(&cache_dir).with_transfer(transfer);
+                                let proxy =
+                                    slot.insert(fetch.proxy(options).await.map_err(media_error)?);
+                                if cancel.is_cancelled() {
+                                    return Err(PlaybackError::SourceUnavailable);
+                                }
+                                let session =
+                                    proxy.create_session(source).await.map_err(media_error)?;
+                                (session.url.clone(), Transport::Http(session))
+                            }
+                        }
+                    }
                     ResolvedSource::Torrent(torrent) => {
                         record.transport(Reported::Torrent);
                         let source = match source::episode(&selection) {
@@ -463,6 +507,9 @@ impl Backend for NativeBackend {
     fn shutdown(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {
             if let Some(mut proxy) = self.proxy.lock().await.take() {
+                proxy.close().await;
+            }
+            if let Some(mut proxy) = self.shared.lock().await.take() {
                 proxy.close().await;
             }
             if let Some(engine) = self.torrent.lock().await.take() {

@@ -3,6 +3,7 @@
 use super::MediaProxyEvent;
 use super::{
     CHUNK_BYTES,
+    identity::{Added, OPENING_BYTES, Overlap, UNCOMPARED, needs_refresh},
     outage::Troubled,
     session::{Chunk, Session, cancelled},
 };
@@ -24,7 +25,7 @@ use tokio::time::Instant;
 /// fewer, rather than retry at once. A server that stalls, says it is busy, or won't take a
 /// connection at all may be limiting this client, and asking again at full width keeps it
 /// blocked: some hosts stop answering for a minute or more after a burst of connections.
-pub(super) fn backs_off(error: &MediaError, progressed: bool) -> bool {
+fn backs_off(error: &MediaError, progressed: bool) -> bool {
     match error {
         MediaError::Timeout | MediaError::Status(429 | 503) => true,
         MediaError::Transport => !progressed,
@@ -33,6 +34,11 @@ pub(super) fn backs_off(error: &MediaError, progressed: bool) -> bool {
 }
 
 impl Session {
+    /// Whether `error` should leave the source alone for a while.
+    pub(super) fn backs_off(&self, error: &MediaError, progressed: bool) -> bool {
+        !self.from_peers && backs_off(error, progressed)
+    }
+
     /// Whether the seventh failed try in a row ends the transfer, unless the session has
     /// played and waits out the outage instead (see `outlasts`). A server that is backing it
     /// off gets four of the longest waits from when the trouble began (two minutes with the
@@ -77,6 +83,8 @@ impl Session {
         let mut attempt = 0_u32;
         let mut trouble_since: Option<Instant> = None;
         let mut trouble = Troubled::new(self);
+        // The validator the held bytes came with.
+        let mut served: Option<String> = None;
         let (mut initial, mut held) = initial.unzip();
         loop {
             let active = loop {
@@ -110,10 +118,12 @@ impl Session {
                 }
                 capacity.await;
             };
+            // Whole, but its response never ended: ask for the last byte again, and compare
+            // the ones before it.
             if attempt > 0 && lock(&chunk.data).data.len() as u64 == length {
-                lock(&chunk.data).data.clear();
+                lock(&chunk.data).data.truncate(length as usize - 1);
+                served = None;
             }
-            let received = lock(&chunk.data).data.len() as u64;
             let (source, validator, total, generation) = {
                 let state = lock(&self.state);
                 (
@@ -123,18 +133,19 @@ impl Session {
                     state.generation,
                 )
             };
-            let expected_start = start + received;
+            let (received, mut overlap) = {
+                let data = lock(&chunk.data);
+                (
+                    data.data.len() as u64,
+                    Overlap::new(&data.data, served.as_deref(), validator.as_deref()),
+                )
+            };
+            let expected_start = start + received - overlap.bytes();
             let response = match initial.take() {
                 Some(response) => Ok(response),
                 None => {
-                    self.request(
-                        source,
-                        expected_start,
-                        end,
-                        validator.clone(),
-                        self.stall_timeout,
-                    )
-                    .await
+                    self.request(source, expected_start, end, self.stall_timeout)
+                        .await
                 }
             };
             let mut retry_after = None;
@@ -149,11 +160,10 @@ impl Session {
                     });
                 }
                 validate_media_range(&response.headers, expected_start, end, total)?;
-                if validator.is_some() && media_validator(&response.headers) != validator {
-                    return Err(MediaError::Representation("Media validator changed"));
-                }
-                if attempt > 0 && validator.is_none() {
-                    return Err(MediaError::Representation("Cannot resume unverified media"));
+                let found = media_validator(&response.headers);
+                self.check_validator(found.as_deref(), generation);
+                if received > 0 && overlap.bytes() == 0 && found != served {
+                    return Err(UNCOMPARED);
                 }
                 loop {
                     let next = tokio::time::timeout(self.stall_timeout, response.body.next())
@@ -162,16 +172,26 @@ impl Session {
                     let Some(part) = next else {
                         break;
                     };
-                    let part = part?;
+                    let mut part = part?;
                     let read = part.len();
-                    {
+                    self.received(read);
+                    overlap.compare(&mut part)?;
+                    if part.is_empty() {
+                        continue;
+                    }
+                    let added = {
                         let mut data = lock(&chunk.data);
                         if part.len() as u64 > length - data.data.len() as u64 {
                             return Err(MediaError::Representation("Overlong media range"));
                         }
+                        let before = data.data.len();
                         data.data.extend_from_slice(&part);
+                        Added::new(index, before, &data.data)
+                    };
+                    if let Some(added) = added {
+                        self.keep(added)?;
                     }
-                    self.received(read);
+                    served.clone_from(&found);
                     trouble.clear();
                     chunk.notify.notify_waiters();
                     self.paced(read).await;
@@ -190,15 +210,11 @@ impl Session {
             if self.stopped() || *chunk.stop.borrow() {
                 return Err(MediaError::Closed);
             }
-            let refresh = error.link_refused()
-                || matches!(
-                    error,
-                    MediaError::Representation(
-                        "Media representation changed"
-                            | "Media validator changed"
-                            | "Media range changed"
-                    )
-                );
+            if error == UNCOMPARED {
+                served = None;
+                continue;
+            }
+            let refresh = needs_refresh(&error);
             if matches!(error, MediaError::Representation(_)) && !refresh {
                 return Err(error);
             }
@@ -211,7 +227,7 @@ impl Session {
             }
             self.lift_for_trouble();
             let progressed = lock(&chunk.data).data.len() as u64 > received;
-            let throttled = backs_off(&error, progressed);
+            let throttled = self.backs_off(&error, progressed);
             if progressed {
                 trouble_since = None;
             }
@@ -316,33 +332,52 @@ impl Session {
         self.renew().await
     }
 
-    /// Replaces the source with a fresh link to the same media, which must match what the
-    /// session has served so far.
+    /// Replaces the source with a fresh link to the same media: a file of the same size that
+    /// opens with the same bytes. Its validator may differ.
     pub(super) async fn renew(&self) -> Result<(), MediaError> {
         let fresh = if let Some(resolver) = &self.resolver {
             tokio::select! { _ = cancelled(self.stop_signal.subscribe()) => return Err(MediaError::Closed), result = tokio::time::timeout(Duration::from_secs(90), resolver.resolve(self.original.clone())) => result.map_err(|_| MediaError::ResolverFailed)?.map_err(|_| MediaError::ResolverFailed)? }
         } else {
             self.original.clone()
         };
-        let response = self
-            .request(fresh, 0, 0, None, Duration::from_secs(90))
-            .await?;
-        if response.status != 206 {
-            return Err(MediaError::Status(response.status));
-        }
-        let (total, validator) = {
-            let state = lock(&self.state);
-            (state.size, state.validator.clone())
+        let total = lock(&self.state).size;
+        let last = total.map_or(0, |total| total.min(OPENING_BYTES).saturating_sub(1));
+        let mut retried = false;
+        let (response, opening) = loop {
+            let mut response = self
+                .request(fresh.clone(), 0, last, Duration::from_secs(90))
+                .await?;
+            if response.status != 206 {
+                return Err(MediaError::Status(response.status));
+            }
+            let range = validate_media_range(&response.headers, 0, last, None)?;
+            if Some(range.total) != total {
+                return Err(MediaError::Representation("Resolved media size changed"));
+            }
+            match self
+                .read_opening(&mut response.body, last as usize + 1)
+                .await
+            {
+                Ok(opening) => break (response, opening),
+                Err(MediaError::Transport | MediaError::Timeout) if !retried => retried = true,
+                Err(error) => return Err(error),
+            }
         };
-        let range = validate_media_range(&response.headers, 0, 0, None)?;
-        if Some(range.total) != total {
-            return Err(MediaError::Representation("Resolved media size changed"));
-        }
-        // TS refuses refresh without a validator, even when the size matches.
-        if validator.is_none() || media_validator(&response.headers) != validator {
+        let validator = media_validator(&response.headers);
+        let mut state = lock(&self.state);
+        let same = match (&state.fingerprint, &state.validator, &validator) {
+            (Some(known), ..) => *known == opening,
+            // The start of the file never arrived, but later chunks did, and only the
+            // validators can say whether the new link continues those.
+            (None, Some(known), Some(found)) if state.past_opening => known == found,
+            // Nothing else to compare. A resumed opening chunk compares the bytes it holds.
+            _ => true,
+        };
+        if !same {
             return Err(MediaError::Representation("Media identity changed"));
         }
-        let mut state = lock(&self.state);
+        state.fingerprint = Some(opening);
+        state.validator = validator;
         state.source = response.final_source;
         state.generation += 1;
         Ok(())

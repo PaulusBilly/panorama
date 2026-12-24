@@ -7,7 +7,7 @@
 //!
 //! The playback host and the party service write this from Tokio. Drawing a frame never does.
 use super::{
-    health::LinkHealth,
+    health::{LinkHealth, Retry},
     model::{HostEvent, PlaybackError, PlaybackModel},
     picture::{Setup, Trouble},
     runtime::RuntimeProblem,
@@ -133,6 +133,7 @@ struct Retries {
     count: u32,
     stalled: u32,
     last_status: Option<u16>,
+    last: Option<(Instant, Retry)>,
 }
 
 /// The last and lowest reading of something measured again and again.
@@ -482,6 +483,14 @@ impl Reports {
         state.lookup = lookup;
     }
 
+    /// The latest retry of the film now playing, when it came within `within`.
+    pub fn recent_retry(&self, within: Duration) -> Option<Retry> {
+        let state = self.state();
+        let playing = state.attempts.back().filter(|play| play.end.is_none())?;
+        let (at, retry) = playing.retries.last?;
+        (at.elapsed() <= within).then_some(retry)
+    }
+
     pub fn party(&self, party: Party) {
         if let Some(attempt) = self.state().attempts.back_mut()
             && attempt.kind == Kind::Film
@@ -606,6 +615,13 @@ impl Recorder {
                 attempt.retries.count = attempt.retries.count.saturating_add(1);
                 attempt.retries.stalled += u32::from(*stalled);
                 attempt.retries.last_status = *status;
+                attempt.retries.last = Some((
+                    Instant::now(),
+                    Retry {
+                        status: *status,
+                        stalled: *stalled,
+                    },
+                ));
             }
             MediaProxyEvent::Reconnecting
             | MediaProxyEvent::Reconnected { .. }

@@ -117,6 +117,8 @@ enum Action {
     CloseSample,
     PerformanceSamples,
     TorBox(TorBoxAction),
+    ShareFiles,
+    ShareLimit(u32),
     /// Opens the update dialog, checking first when no update is known.
     Updates,
 }
@@ -355,6 +357,7 @@ impl Page {
                 page.saving = false;
                 if let Ok(Ok(next)) = saved {
                     let sources = next.sources;
+                    let limited = page.settings.share_mbps != next.share_mbps;
                     page.settings = next;
                     // Film pages left open pick again by the new preferences.
                     let _ = page.shell.update(cx, |shell, cx| {
@@ -362,6 +365,9 @@ impl Page {
                             if state.source_prefs != sources {
                                 state.source_prefs = sources;
                                 cx.notify();
+                            }
+                            if limited {
+                                state.share_as_set();
                             }
                         })
                     });
@@ -482,6 +488,8 @@ impl Page {
             }
             Action::Device(d) => self.save(cx, |s| s.device = d),
             Action::Sources(sources) => self.save(cx, |s| s.sources = sources),
+            Action::ShareFiles => self.save(cx, |s| s.share_files = !s.share_files),
+            Action::ShareLimit(mbps) => self.save(cx, |s| s.share_mbps = mbps),
             Action::Profile(profile) => self.save(cx, |s| s.torrent_profile = profile),
             Action::TorrentCache(n) => self.save(cx, |s| s.torrent_cache_gib = n),
             Action::Controls(c) => {

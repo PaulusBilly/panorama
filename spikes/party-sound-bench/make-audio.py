@@ -146,9 +146,9 @@ for s in range(FILMS):
         save(name, audio, codec, extra)
         case(scenario, host, name, offset)
 
-    for length in (15, 22, 30, 45) if THEMES_ONLY else (22,):
+    for length in (15, 22, 30, 45, 90) if THEMES_ONLY else (22,):
         theme, ours, theirs = music(80_000 + s, length), film.copy(), other.copy()
-        for at, there in [(30, 41), (110, 121), (200, 211)]:
+        for at, there in [(30, 41), (110, 121), (200, 211)] if length < 90 else [(30, 41), (195, 206)]:
             for track, start in [(ours, at), (theirs, there)]:
                 track[start * RATE : start * RATE + len(theme)] = theme
         save(f"themed{length}-{s}", ours)

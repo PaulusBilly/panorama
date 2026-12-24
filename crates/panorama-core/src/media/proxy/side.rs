@@ -10,7 +10,7 @@ use super::{
 use crate::media::{
     MediaError, lock,
     policy::{BufferingSample, MAX_PARALLEL, TRANSFER_LOW_SECONDS},
-    range::{media_validator, validate_media_range},
+    range::validate_media_range,
 };
 use bytes::{Bytes, BytesMut};
 use futures::StreamExt;
@@ -149,9 +149,9 @@ impl Session {
     }
 
     async fn fetch_beside(&self, index: u64) -> Result<Bytes, MediaError> {
-        let (source, validator, total) = {
+        let (source, total) = {
             let state = lock(&self.state);
-            (state.source.clone(), state.validator.clone(), state.size)
+            (state.source.clone(), state.size)
         };
         let start = index * CHUNK_BYTES;
         let length = total
@@ -161,16 +161,11 @@ impl Session {
             .filter(|length| *length > 0)
             .ok_or(MediaError::Representation("Media range changed"))?;
         let end = start + length - 1;
-        let mut response = self
-            .request(source, start, end, validator.clone(), self.stall_timeout)
-            .await?;
+        let mut response = self.request(source, start, end, self.stall_timeout).await?;
         if response.status != 206 {
             return Err(MediaError::Status(response.status));
         }
         validate_media_range(&response.headers, start, end, total)?;
-        if validator.is_some() && media_validator(&response.headers) != validator {
-            return Err(MediaError::Representation("Media validator changed"));
-        }
         let mut bytes = BytesMut::with_capacity(length as usize);
         while let Some(part) = tokio::time::timeout(self.stall_timeout, response.body.next())
             .await

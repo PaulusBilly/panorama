@@ -44,6 +44,22 @@ fn stale_samples_are_dropped_after_gap() {
     assert_eq!(clock.offset_ms(), None);
 }
 
+/// A Mac's clock stops while it sleeps, so no gap shows, and the best samples are the old ones.
+#[test]
+fn a_clock_that_jumped_is_believed_at_once() {
+    let mut clock = ClockSync::new();
+    for sent in [0, 1_000, 2_000] {
+        assert!(!clock.record(sent, sent + 5_010, sent + 20));
+    }
+    assert!(!clock.record(3_000, 8_400, 3_600), "a slow trip is no jump");
+    assert_eq!(clock.offset_ms(), Some(5_000));
+    // Asleep for a minute.
+    assert!(clock.record(4_000, 69_100, 4_200));
+    assert_eq!(clock.offset_ms(), Some(65_000));
+    assert!(!clock.record(5_000, 70_010, 5_020));
+    assert_eq!(clock.offset_ms(), Some(65_000));
+}
+
 fn time() -> impl Strategy<Value = i64> {
     prop_oneof![
         2 => any::<i64>(),

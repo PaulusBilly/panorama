@@ -95,7 +95,7 @@ transfer; only the requests differ (`media/proxy/adaptive.rs`, `media::policy::p
 
 - One request fills a run of consecutive 2 MiB chunks, so a sequential stream costs one
   request per refill instead of one per chunk. Every request starts and ends on chunk
-  boundaries and is checked against the exact `Content-Range` and the original validator.
+  boundaries and is checked against the exact `Content-Range`.
 - After an open or a seek into data the proxy does not hold, a burst of about three
   seconds of media (at least six chunks) runs on one connection, as six-chunk requests.
   It used three until 13 December 2026: one opened faster on the 50 Mbps benchmark, and a
@@ -114,9 +114,9 @@ transfer; only the requests differ (`media/proxy/adaptive.rs`, `media::policy::p
 - On a seek, requests no reader will reach stop at once, and the transfer follows the
   newest reader. A reopen at most 8 MiB before where an earlier reader stopped (the player
   refilling its own cache) does not burst and waits up to 1.5 s for a player sample.
-- A dropped or stalled response resumes from its first missing byte with the same
-  `If-Range` validator: at once when the transfer was moving, otherwise after the chunked
-  transfer's backoff. Each chunk gets the chunked transfer's seven attempts. Refusals and
+- A dropped or stalled response resumes from its first missing byte, or up to 4 KiB before it
+  to compare bytes when the validator is missing or changed: at once when the transfer was
+  moving, otherwise after the chunked transfer's backoff. Each chunk gets the chunked transfer's seven attempts. Refusals and
   changed representations refresh the link as the chunked transfer does.
 
 ## Benchmark

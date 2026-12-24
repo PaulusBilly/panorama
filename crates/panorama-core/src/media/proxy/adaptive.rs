@@ -8,7 +8,8 @@
 
 use super::{
     CHUNK_BYTES, MediaProxyEvent,
-    download::{Active, backs_off},
+    download::Active,
+    identity::{Added, Overlap, UNCOMPARED, needs_refresh},
     outage::Troubled,
     scheduler::ReadGuard,
     session::{Chunk, ChunkState, Session, State, cancelled},
@@ -526,9 +527,10 @@ impl Session {
         }
     }
 
-    /// Streams one range into the run's chunks, resuming from the first missing byte
-    /// with the same validator after a failure. Every chunk gets the chunked transfer's
-    /// seven attempts, or longer while the server backs it off; progress resets the count.
+    /// Streams one range into the run's chunks, resuming from the first missing byte after a
+    /// failure, or a little before it when the bytes must be compared (see `Overlap`). Every
+    /// chunk gets the chunked transfer's seven attempts, or longer while the server backs it
+    /// off; progress resets the count.
     async fn fill_run(
         self: &Arc<Self>,
         run: &Run,
@@ -544,13 +546,14 @@ impl Session {
         let mut attempt = 0_u32;
         let mut trouble_since: Option<Instant> = None;
         let mut trouble = Troubled::new(self);
+        // The validator the current chunk's bytes came with.
+        let mut served: Option<String> = None;
         loop {
             self.cooldown().await?;
             let active = {
                 lock(&self.state).start_transfer();
                 Active(self.clone())
             };
-            let start = chunks[position].0 * CHUNK_BYTES + lock(&current.data).data.len() as u64;
             let (source, validator, total, generation) = {
                 let state = lock(&self.state);
                 (
@@ -560,9 +563,15 @@ impl Session {
                     state.generation,
                 )
             };
-            let response = self
-                .request(source, start, end, validator.clone(), self.stall_timeout)
-                .await;
+            let (received, mut overlap) = {
+                let data = lock(&current.data);
+                (
+                    data.data.len() as u64,
+                    Overlap::new(&data.data, served.as_deref(), validator.as_deref()),
+                )
+            };
+            let start = chunks[position].0 * CHUNK_BYTES + received - overlap.bytes();
+            let response = self.request(source, start, end, self.stall_timeout).await;
             let mut retry_after = None;
             let mut progressed = false;
             let result = async {
@@ -576,11 +585,10 @@ impl Session {
                     });
                 }
                 validate_media_range(&response.headers, start, end, total)?;
-                if validator.is_some() && media_validator(&response.headers) != validator {
-                    return Err(MediaError::Representation("Media validator changed"));
-                }
-                if start > chunks[0].0 * CHUNK_BYTES && validator.is_none() {
-                    return Err(MediaError::Representation("Cannot resume unverified media"));
+                let found = media_validator(&response.headers);
+                self.check_validator(found.as_deref(), generation);
+                if received > 0 && overlap.bytes() == 0 && found != served {
+                    return Err(UNCOMPARED);
                 }
                 loop {
                     let next = tokio::time::timeout(self.stall_timeout, response.body.next())
@@ -592,17 +600,30 @@ impl Session {
                     let mut part: Bytes = part?;
                     let read = part.len();
                     self.received(read);
+                    overlap.compare(&mut part)?;
+                    if part.is_empty() {
+                        continue;
+                    }
+                    served.clone_from(&found);
                     trouble.clear();
-                    progressed |= !part.is_empty();
+                    progressed = true;
                     while !part.is_empty() {
-                        let length = self.chunk_length(size, chunks[position].0);
-                        let full = {
+                        let index = chunks[position].0;
+                        let length = self.chunk_length(size, index);
+                        let (full, added) = {
                             let mut data = lock(&current.data);
-                            let take = ((length - data.data.len() as u64) as usize).min(part.len());
+                            let before = data.data.len();
+                            let take = ((length - before as u64) as usize).min(part.len());
                             data.data.extend_from_slice(&part[..take]);
                             part = part.slice(take..);
-                            data.data.len() as u64 == length
+                            (
+                                data.data.len() as u64 == length,
+                                Added::new(index, before, &data.data),
+                            )
                         };
+                        if let Some(added) = added {
+                            self.keep(added)?;
+                        }
                         current.notify.notify_waiters();
                         if !full {
                             continue;
@@ -633,15 +654,11 @@ impl Session {
             if self.stopped() || *run.stop.borrow() {
                 return Err(MediaError::Closed);
             }
-            let refresh = error.link_refused()
-                || matches!(
-                    error,
-                    MediaError::Representation(
-                        "Media representation changed"
-                            | "Media validator changed"
-                            | "Media range changed"
-                    )
-                );
+            if error == UNCOMPARED {
+                served = None;
+                continue;
+            }
+            let refresh = needs_refresh(&error);
             if matches!(error, MediaError::Representation(_)) && !refresh {
                 return Err(error);
             }
@@ -653,7 +670,7 @@ impl Session {
                 return Err(failure);
             }
             self.lift_for_trouble();
-            let throttled = backs_off(&error, progressed);
+            let throttled = self.backs_off(&error, progressed);
             if progressed {
                 trouble_since = None;
             }

@@ -4,6 +4,8 @@ use super::{
     clock::ClockSync,
     code::RoomCode,
     drift::{Correction, SEEK_COOLDOWN_MS, SEEK_LEAD, correct},
+    health::{CHANGED_EVERY_MS, REPEAT_EVERY_MS, SourceHealth},
+    media::MediaDown,
     offset::TimelineOffset,
     protocol::{
         Action, Aside, ByeReason, Down, Gate, MAX_POSITION, MemberState, MemberView, Notice,
@@ -36,6 +38,9 @@ const MAX_LEAD: f64 = 15.0;
 /// A player that still plays against a paused party, or the other way round, this long after
 /// it was last told is told again: a file still opening can lose what it was told.
 const TELL_AGAIN_MS: i64 = 3_000;
+/// The host tells everyone of a start a fifth of a second ahead. One further off than this means
+/// the host's clock is wrong here, and holding the player for it would leave this member behind.
+const START_WITHIN_MS: i64 = 1_500;
 
 // ponytail: one input lives per message and goes at once; boxing `Down` buys nothing.
 #[allow(clippy::large_enum_variant)]
@@ -59,6 +64,10 @@ pub enum MemberInput {
     Release {
         matched: bool,
     },
+    /// Whether this copy is surely of what the host plays: a film, the same file, or an episode
+    /// both copies name. Otherwise a theme two episodes share could pass for a match. Media the
+    /// host loads next starts out unsure.
+    SameTitle(bool),
     /// Why this member can't play, or `None` once it can.
     Problem(Option<Problem>),
     /// The member's own controls, seeks in this copy's time. They ask the host; the player
@@ -70,9 +79,14 @@ pub enum MemberInput {
     Listen(bool),
     /// What this member's player just heard itself play. It never leaves this machine.
     Heard(SoundBatch),
+    /// How this member's source keeps up, each time its player measures it.
+    Health(SourceHealth),
     /// This member is choosing or opening another copy on their own, so until that copy has
     /// caught up, its loading holds nobody.
     Detour,
+    /// Whether the party should go on without this member whenever it loads or stalls, for the
+    /// rest of the film.
+    NoWait(bool),
     /// The player opened a new file and lost whatever it was told before; the party's
     /// timeline applies again. Reports after this one are about the new file.
     Reopened,
@@ -113,6 +127,8 @@ pub enum MemberOutput {
     /// moves the player.
     Sound(SoundMatch),
     Notice(Notice),
+    /// About streaming the host's file.
+    Media(MediaDown),
     /// The host left the film: close it and wait in the lobby.
     Stop,
     /// The host ended the connection. The player keeps playing.
@@ -175,10 +191,15 @@ pub struct MemberSession {
     /// Held paused at the start of a copy the party has not reached yet.
     early: bool,
     detour: bool,
+    no_wait: bool,
     player: Option<Player>,
     release_matched: bool,
     problem: Option<Problem>,
     reported: Option<Reported>,
+    /// What the player last measured, and whether the host has yet to hear it.
+    health: Option<(SourceHealth, bool)>,
+    /// What the host was last told about this media, and when.
+    told_health: Option<(SourceHealth, i64)>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -272,6 +293,11 @@ enum Entry {
     Code(RoomCode),
 }
 
+/// Whether a start the host has announced is further off than it ever announces one.
+fn too_soon(playback: PlaybackState, host_now: i64) -> bool {
+    playback.playing && playback.anchor_host_ms.saturating_sub(host_now) > START_WITHIN_MS
+}
+
 impl MemberSession {
     /// `secret` comes from the invite.
     pub fn new(name: String, secret: PartySecret) -> Self {
@@ -323,10 +349,13 @@ impl MemberSession {
             prints_until_ms: 0,
             early: false,
             detour: false,
+            no_wait: false,
             player: None,
             release_matched: true,
             problem: None,
             reported: None,
+            health: None,
+            told_health: None,
             entry,
         }
     }
@@ -403,6 +432,7 @@ impl MemberSession {
             }
             MemberInput::Background(background) => self.background = background,
             MemberInput::Release { matched } => self.release_matched = matched,
+            MemberInput::SameTitle(same) => self.aligner.trust(same),
             MemberInput::Problem(problem) => self.problem = problem,
             MemberInput::Offset(offset) => {
                 if self.offset != offset {
@@ -428,7 +458,9 @@ impl MemberSession {
                     self.aligner.hear(&batch);
                 }
             }
+            MemberInput::Health(health) => self.health = Some((health, true)),
             MemberInput::Detour => self.detour = true,
+            MemberInput::NoWait(on) => self.no_wait = on,
             MemberInput::Reopened => {
                 self.aligner.forget();
                 self.applied = None;
@@ -443,6 +475,7 @@ impl MemberSession {
                 self.has_file = true;
                 // What the file before it last said is not news about this one.
                 self.player = None;
+                self.health = None;
             }
             MemberInput::Local(action) => {
                 if self.link == Link::Joined {
@@ -525,7 +558,11 @@ impl MemberSession {
             }
             Down::Pong {
                 sent_ms, host_ms, ..
-            } => self.clock.record(sent_ms, host_ms, now),
+            } => {
+                if self.clock.record(sent_ms, host_ms, now) {
+                    self.pings.window_from = now;
+                }
+            }
             Down::Load {
                 media,
                 revision,
@@ -536,10 +573,15 @@ impl MemberSession {
                     return;
                 }
                 self.revision = Some(revision);
+                // The same film from another source is still the film it was asked for.
+                self.no_wait &= self.media.as_ref().is_some_and(|held| {
+                    (&held.film_id, &held.video_id) == (&media.film_id, &media.video_id)
+                });
                 self.media = Some(media.clone());
                 self.offer = offer;
                 self.loaded = Some(revision);
                 self.claimed = None;
+                (self.health, self.told_health) = (None, None);
                 self.playback = None;
                 // The host forgot every member's state, so the next report goes out even if unchanged.
                 self.reported = None;
@@ -549,7 +591,7 @@ impl MemberSession {
                 self.speed = 1.0;
                 self.forget_seek();
                 self.forget_offset();
-                self.aligner.forget();
+                self.aligner = Aligner::default();
                 self.detour = false;
                 self.await_file();
                 self.opener.offer(media);
@@ -609,7 +651,9 @@ impl MemberSession {
                 }
                 self.revision = Some(revision);
                 self.media = None;
+                self.no_wait = false;
                 (self.offer, self.loaded, self.claimed) = (None, None, None);
+                (self.health, self.told_health) = (None, None);
                 self.opener = Opener::default();
                 self.playback = None;
                 self.applied = None;
@@ -636,6 +680,7 @@ impl MemberSession {
             }
             Down::Roster { members } => out.push(MemberOutput::Roster(members)),
             Down::Notice(notice) => out.push(MemberOutput::Notice(notice)),
+            Down::Media { msg } => out.push(MemberOutput::Media(msg)),
             Down::Bye { reason } => {
                 self.end(out);
                 out.push(MemberOutput::Ended(reason));
@@ -771,12 +816,21 @@ impl MemberSession {
             return;
         }
         let host_now = match self.clock.host_now(now) {
+            // Starts at once, and catches up once the next pong has put the clock right.
+            Some(host_now) if too_soon(playback, host_now) => {
+                if !followed {
+                    self.pings.window_from = now;
+                    self.pings.last_ms = None;
+                }
+                playback.anchor_host_ms
+            }
             Some(host_now) => host_now,
             None if playback.playing => return,
             None => playback.anchor_host_ms,
         };
         let wanted = self.offset.to_local(playback.expected_at(host_now));
-        let early = playback.playing && wanted < 0.0;
+        let starts_at = self.starts_at(playback);
+        let early = playback.playing && host_now < starts_at;
         if followed && !offset_due && early {
             return;
         }
@@ -796,7 +850,9 @@ impl MemberSession {
             });
         if (!continues && !refilling) || self.offset_due_ms.is_some() {
             let lead = if playback.playing && (offset_due || self.lead > 2.0 * SEEK_LEAD) {
-                self.lead
+                // A start still to come gives the seek that long to land.
+                let until_start = playback.anchor_host_ms.saturating_sub(host_now).max(0);
+                (self.lead - until_start as f64 / 1_000.0).max(0.0)
             } else {
                 0.0
             };
@@ -806,6 +862,47 @@ impl MemberSession {
         self.pause(now, !playback.playing || early, out);
         self.early = early;
         self.applied = Some(playback);
+    }
+
+    /// When, on the host's clock, a playing timeline reaches the spot this player waits at. That
+    /// is the start of a copy that begins later than the party, or where the player last paused:
+    /// a pause arrives late, so each player stops a little past the party's spot, and one let go
+    /// at the same moment would stay that far ahead.
+    fn starts_at(&self, playback: PlaybackState) -> i64 {
+        let anchor = self.offset.to_local(playback.anchor_position);
+        let paused_at = self
+            .player
+            .filter(|player| {
+                matches!(player.state, MemberState::Paused | MemberState::Ready)
+                    && self.landing.is_none()
+                    && self.offset_due_ms.is_none()
+                    && (player.position - anchor).abs() < JUMP
+            })
+            .map(|player| player.position);
+        let waits_at = paused_at.unwrap_or(anchor).max(0.0);
+        playback
+            .anchor_host_ms
+            .saturating_add(((waits_at - anchor) * 1_000.0) as i64)
+    }
+
+    /// When, on this member's clock, the player is due to be let go, for the caller to tick then
+    /// instead of up to a tick late. `None` when it waits for nothing timed.
+    pub fn wake_at(&self, now_ms: i64) -> Option<i64> {
+        let playback = self.applied.filter(|_| self.early)?;
+        let at = self
+            .starts_at(playback)
+            .saturating_sub(self.clock.offset_ms()?);
+        (at > now_ms).then_some(at)
+    }
+
+    /// Whether the player is held paused for a start still to come, so its pause is nobody's.
+    pub fn resumes_by_itself(&self) -> bool {
+        self.early
+    }
+
+    /// Whether the party goes on without this member, as [`MemberInput::NoWait`] last asked.
+    pub fn no_wait(&self) -> bool {
+        self.no_wait
     }
 
     fn tell_again(&mut self, now: i64, out: &mut Vec<MemberOutput>) {
@@ -843,6 +940,9 @@ impl MemberSession {
             return;
         };
         let host_now = self.clock.host_now(now);
+        if host_now.is_some_and(|host_now| too_soon(playback, host_now)) {
+            return;
+        }
         let correction = match host_now {
             Some(host_now) if playback.playing && player.state == MemberState::Playing => {
                 let expected = self.on_copy(self.offset.to_local(playback.expected_at(host_now)));
@@ -893,6 +993,9 @@ impl MemberSession {
             MemberState::Loading | MemberState::Buffering if started && self.detour => {
                 Some(Aside::Choosing)
             }
+            MemberState::Loading | MemberState::Buffering if started && self.no_wait => {
+                Some(Aside::NoWait)
+            }
             MemberState::Loading | MemberState::Buffering if started && self.background => {
                 Some(Aside::Background)
             }
@@ -929,6 +1032,33 @@ impl MemberSession {
                 problem: self.problem,
                 at_ms: now,
             });
+        }
+        self.tell_health(now, state, out);
+    }
+
+    /// Tells the host how this source keeps up. A player that stops measuring falls silent and
+    /// the host forgets it, except while it is stuck waiting, when nothing arrives to measure.
+    fn tell_health(&mut self, now: i64, state: MemberState, out: &mut Vec<MemberOutput>) {
+        let (Some(revision), Some((health, fresh))) = (self.loaded, self.health) else {
+            return;
+        };
+        let watching = !matches!(
+            state,
+            MemberState::Failed | MemberState::Away | MemberState::Joining
+        );
+        let due = self.told_health.is_none_or(|(told, at)| {
+            let every = if told == health {
+                REPEAT_EVERY_MS
+            } else {
+                CHANGED_EVERY_MS
+            };
+            now - at >= every
+        });
+        let holds = fresh || state == MemberState::Buffering;
+        if !self.opening && watching && holds && due {
+            self.health = Some((health, false));
+            self.told_health = Some((health, now));
+            out.push(MemberOutput::Send(Up::Health { revision, health }));
         }
     }
 

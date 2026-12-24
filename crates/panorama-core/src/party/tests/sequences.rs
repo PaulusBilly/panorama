@@ -51,6 +51,10 @@ enum Op {
     Tracks,
     /// Another subtitle on the host, which stalls everyone who reloads for it.
     SwitchTrack(u8, i64),
+    /// The host plays on without whoever holds the party.
+    PlayOn,
+    /// The friend asks not to be waited for, or to be waited for again.
+    NoWait(usize, bool),
 }
 
 /// What the app and mpv do with commands: opening and seeking take time, and the player
@@ -177,6 +181,8 @@ struct Sim {
     host: HostSession,
     host_player: Player,
     host_reports: Reports,
+    /// A start the host's own player has yet to make.
+    host_start: Option<PlaybackState>,
     friends: Vec<Friend>,
     media: u32,
     open: bool,
@@ -240,6 +246,7 @@ impl Sim {
             now: 1_000,
             host: HostSession::new("Alex".into(), secret(), settings(true)),
             host_player: Player::new(400, 300),
+            host_start: None,
             host_reports: Reports::default(),
             friends: friends
                 .iter()
@@ -296,7 +303,7 @@ impl Sim {
     }
 
     fn host(&mut self, input: HostInput) {
-        self.was_paused = !self.playback.playing && !self.host.resumes_by_itself();
+        self.was_paused = !self.playback.playing && !self.host.resumes_by_itself(self.now);
         let outputs = self.host.handle(self.now, input);
         self.in_order(&outputs);
         for output in outputs {
@@ -312,7 +319,9 @@ impl Sim {
                     if (self.host_player.position - expected).abs() > 0.5 {
                         self.host_player.seek(self.now, expected);
                     }
-                    self.host_player.paused = !playback.playing;
+                    let early = playback.starts_after(self.now);
+                    self.host_start = early.then_some(playback);
+                    self.host_player.paused = !playback.playing || early;
                     self.applied(playback);
                 }
                 HostOutput::Notice(notice) if notice.kind == NoticeKind::WaitingFor => {
@@ -611,7 +620,8 @@ impl Sim {
         self.media_at = self.now;
         self.holds.fill(0);
         for friend in &mut self.friends {
-            friend.apart = false;
+            // Asked for the film, so another source of it changes nothing.
+            friend.apart = friend.session.no_wait();
         }
         (self.tracks, self.switched_at, self.host_stalled_since) = (None, None, None);
         let was_open = std::mem::replace(&mut self.open, true);
@@ -671,7 +681,7 @@ impl Sim {
                 self.plays = false;
                 self.host(HostInput::Local(Action::Pause));
                 self.asked_for(Action::Pause, 0.0);
-                assert!(!self.host.resumes_by_itself());
+                assert!(!self.host.resumes_by_itself(self.now));
             }
             Op::Seek(to) => {
                 let from = self.playback.expected_at(self.now);
@@ -784,6 +794,24 @@ impl Sim {
                     }
                 }
             }
+            Op::PlayOn => {
+                self.asked = None;
+                let gate = self.host.gate();
+                let plays_on = self.host.can_play_on(self.now);
+                self.friends
+                    .iter_mut()
+                    .for_each(|friend| friend.apart = true);
+                self.host(HostInput::PlayOn);
+                if plays_on {
+                    assert!(self.playback.playing, "still waits after {gate:?}");
+                }
+            }
+            Op::NoWait(index, on) => {
+                let index = index % count;
+                self.asked = None;
+                self.friends[index].apart = true;
+                self.friend(index, MemberInput::NoWait(on));
+            }
             Op::Tracks => self.tracks(english_subtitles()),
             Op::SwitchTrack(variant, ms) => {
                 let mut tracks = english_subtitles();
@@ -815,6 +843,13 @@ impl Sim {
 
     fn step(&mut self) {
         let now = self.now;
+        if self
+            .host_start
+            .take_if(|start| !start.starts_after(now))
+            .is_some()
+        {
+            self.host_player.paused = false;
+        }
         if self.open {
             self.host_player.step(now);
             if let Some((state, position)) = self.host_reports.due(now, &self.host_player) {
@@ -883,7 +918,10 @@ impl Sim {
                     self.asked_for(action, from);
                 }
             }
-            if now % TICK == 0 && self.friends[index].conn.is_some() {
+            let friend = &self.friends[index];
+            let local = now + friend.clock;
+            let wakes = (friend.session.wake_at(local - STEP)).is_some_and(|at| at <= local);
+            if (wakes || now % TICK == 0) && friend.conn.is_some() {
                 self.friend(index, MemberInput::Tick);
             }
         }
@@ -998,7 +1036,9 @@ fn op() -> impl Strategy<Value = Op> {
         2 => who.clone().prop_map(Op::Switch),
         2 => (who.clone(), -5_000i32..5_000).prop_map(|(who, ms)| Op::Offset(who, ms)),
         1 => any::<bool>().prop_map(Op::WaitForEveryone),
-        2 => who.prop_map(Op::Late),
+        2 => who.clone().prop_map(Op::Late),
+        2 => Just(Op::PlayOn),
+        1 => (who, any::<bool>()).prop_map(|(who, on)| Op::NoWait(who, on)),
         1 => Just(Op::Tracks),
         1 => (0u8..3, 500i64..4_000).prop_map(|(variant, ms)| Op::SwitchTrack(variant, ms)),
     ]
@@ -1300,6 +1340,24 @@ mod found {
                 Stall(0, 8_000),
                 Switch(1),
                 Wait(10_000),
+            ],
+        );
+    }
+
+    /// Playing on without a stalled friend right after the host switches tracks must not turn
+    /// the host's brief track-reload stall into a new wait.
+    #[test]
+    fn playing_on_during_a_host_track_switch_does_not_hold_the_party() {
+        use Op::*;
+        play_out(
+            &[(0, 4_100, 4_100)],
+            vec![
+                Tracks,
+                Wait(4_700),
+                Switch(0),
+                Wait(9_900),
+                SwitchTrack(0, 500),
+                PlayOn,
             ],
         );
     }

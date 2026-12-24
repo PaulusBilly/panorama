@@ -111,6 +111,7 @@ fn matched(
                     file_name: None,
                     file_size: None,
                 },
+                shared: None,
             },
             at: start,
             link: None,
@@ -237,10 +238,10 @@ fn two_real_files_are_matched_by_what_their_players_heard() {
     }
     let scratch = Scratch::new();
     let (host, guest) = (scratch.0.join("host.wav"), scratch.0.join("guest.wav"));
-    film(&host, 1, 0.0, 48_000, 2, 0.9, 100);
+    film(&host, 1, 0.0, 48_000, 2, 0.9, 210);
     for offset in [1.3, -2.45] {
-        film(&guest, 1, offset, 44_100, 1, 0.3, 100);
-        let found = matched(&host, &guest, 5.0, 85.0).unwrap();
+        film(&guest, 1, offset, 44_100, 1, 0.3, 210);
+        let found = matched(&host, &guest, 5.0, 195.0).unwrap();
         eprintln!("offset {offset}: {found:?}");
         let Some((_, SoundMatch::Matched(read))) = found.last() else {
             panic!("{offset}: {found:?}");
@@ -249,6 +250,8 @@ fn two_real_files_are_matched_by_what_their_players_heard() {
             (read.seconds() - f64::from(offset)).abs() <= 0.04,
             "{offset}: {found:?}"
         );
+        let likely = SoundMatch::Likely(*read);
+        assert!(found.iter().any(|(_, sound)| *sound == likely), "{found:?}");
     }
     // Another film altogether.
     film(&guest, 2, 0.0, 44_100, 1, 0.3, 100);
@@ -257,7 +260,7 @@ fn two_real_files_are_matched_by_what_their_players_heard() {
     assert!(
         !found
             .iter()
-            .any(|(_, sound)| matches!(sound, SoundMatch::Matched(_))),
+            .any(|(_, sound)| matches!(sound, SoundMatch::Likely(_) | SoundMatch::Matched(_))),
         "{found:?}"
     );
 }

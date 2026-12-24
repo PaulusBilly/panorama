@@ -906,6 +906,7 @@ fn a_new_release_of_the_same_video_is_a_source_switch() {
             label: label.into(),
             ..hosts_release(None)
         },
+        shared: None,
     };
     let playing = media("tt1", "1080p");
     assert!(switched_source(Some(&playing), &media("tt1", "2160p")));

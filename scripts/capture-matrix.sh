@@ -69,6 +69,7 @@ settings-playback|--screenshot settings:playback
 settings-subtitles|--screenshot settings:subtitles
 settings-controls|--screenshot settings:controls
 settings-streaming|--screenshot settings:streaming
+settings-streaming-scrolled|--scroll end --screenshot settings:streaming
 settings-diagnostics|--screenshot settings:diagnostics
 components|--screenshot components
 components-lower|--scroll 1500 --screenshot components
@@ -80,6 +81,9 @@ settings-error-reporting|--error-reporting on --screenshot settings:diagnostics
 lobby-host|--open-party-lobby host --screenshot home
 lobby-host-alone|--open-party-lobby host --party-alone --screenshot home
 lobby-member|--open-party-lobby member --screenshot home
+lobby-sharing|--open-party-lobby host --party-preview sharing --screenshot home
+lobby-offer|--open-party-lobby member --party-preview offer --screenshot home
+lobby-share-prompt|--open-party-lobby host --open-party-prompt share --screenshot home
 lobby-sources|--open-party-lobby host --open-panel sources --screenshot home
 player-ready|--player-state ready --screenshot $PLAY
 player-loading|--player-state loading --screenshot $PLAY
@@ -99,7 +103,12 @@ player-panel-timing-unsure|--player-state timing-unsure --open-panel subtitles -
 player-panel-settings|--player-state ready --open-panel settings --screenshot $PLAY
 player-panel-party|--player-state ready --open-panel party --screenshot $PLAY
 player-party-host|--player-state ready --party-preview host --screenshot $PLAY
+player-party-host-details|--player-state ready --party-preview host-details --open-panel party --screenshot $PLAY
 player-party-member|--player-state ready --party-preview member --screenshot $PLAY
+player-party-member-panel|--player-state ready --party-preview member --open-panel party --screenshot $PLAY
+player-party-sound-likely|--player-state ready --party-preview member --party-sound likely --open-panel party --screenshot $PLAY
+player-party-sharing-panel|--player-state ready --party-preview sharing --open-panel party --screenshot $PLAY
+player-party-offer-panel|--player-state ready --party-preview offer --open-panel party --screenshot $PLAY
 player-party-choose|--player-state ready --party-preview choose --screenshot $PLAY
 player-party-ended|--player-state ready --party-preview ended --screenshot $PLAY
 player-party-reconnecting|--player-state ready --party-preview reconnecting --screenshot $PLAY

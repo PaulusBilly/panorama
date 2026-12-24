@@ -193,6 +193,10 @@ pub trait MediaFetch: Send + Sync {
         source: MediaSource,
         request: FetchRequest,
     ) -> BoxFuture<'static, Result<FetchResponse, MediaError>>;
+
+    /// A player has come to wait for proxy chunk `index`, asked for before it did. Servers have
+    /// no use for this.
+    fn hurry(&self, _index: u64) {}
 }
 
 /// Reqwest transport using rustls, no cookie jar and no automatic redirects.

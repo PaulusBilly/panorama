@@ -9,8 +9,6 @@ enum Fault {
     Overlong,
     Permanent503,
     PendingEnd,
-    NoValidatorDrop,
-    ChangedValidator,
 }
 struct Failing {
     fixture: Fixture,
@@ -33,8 +31,6 @@ impl MediaFetch for Failing {
         Box::pin(async move {
             let opening = crate::media::range::header(&request.headers, "range")
                 .is_some_and(|value| value.starts_with("bytes=0-"));
-            let resolving =
-                crate::media::range::header(&request.headers, "range") == Some("bytes=0-0");
             let mut response = fixture.fetch(source, request).await?;
             if matches!(fault, Fault::Permanent503) && !opening {
                 calls.fetch_add(1, Ordering::SeqCst);
@@ -48,20 +44,6 @@ impl MediaFetch for Failing {
             }
             if matches!(fault, Fault::PendingEnd) && first.swap(false, Ordering::SeqCst) {
                 response.body = Box::pin(response.body.chain(futures::stream::pending()));
-            }
-            if matches!(fault, Fault::NoValidatorDrop) {
-                response.headers.remove("etag");
-                if !opening && first.swap(false, Ordering::SeqCst) {
-                    response.body = Box::pin(futures::stream::iter([
-                        Ok(Bytes::from_static(b"prefix")),
-                        Err(MediaError::Transport),
-                    ]));
-                }
-            }
-            if matches!(fault, Fault::ChangedValidator) && (!opening || resolving) {
-                response
-                    .headers
-                    .insert("etag", "\"fixture-v2\"".parse().unwrap());
             }
             Ok(response)
         })
@@ -130,7 +112,7 @@ async fn overlong_range_fails_before_last_bytes_can_complete_playback() {
     drive(proxy.close()).await;
 }
 #[tokio::test(start_paused = true)]
-async fn complete_prefix_without_eof_waits_for_validation_and_refetches_whole_chunk() {
+async fn complete_prefix_without_eof_holds_its_last_bytes_until_the_end_is_compared_again() {
     let (_dir, mut proxy, handle, _) = drive(failing(Fault::PendingEnd)).await;
     drive(handle.session.prepare()).await.unwrap();
     let mut reader = handle.session.add_reader(0).unwrap();
@@ -144,31 +126,21 @@ async fn complete_prefix_without_eof_waits_for_validation_and_refetches_whole_ch
             65536
         );
     }
-    {
+    let mut rest = {
         let last = reader.read(CHUNK_BYTES - 1);
         tokio::pin!(last);
         assert!(futures::poll!(&mut last).is_pending());
         tokio::time::advance(Duration::from_secs(8)).await;
-        assert_eq!(drive(last).await.unwrap().unwrap().len(), 65536);
+        drive(last).await.unwrap().unwrap().to_vec()
+    };
+    // The byte asked for again may come on its own.
+    while let Some(part) = drive(reader.read(CHUNK_BYTES - 1)).await.unwrap() {
+        rest.extend_from_slice(&part);
     }
+    let end = CHUNK_BYTES as usize;
+    assert_eq!(rest, Fixture::new().0.bytes[end - 65536..end]);
     assert!(lock(&handle.session.state).error.is_none());
     drop(reader);
-    drive(proxy.close()).await;
-}
-#[tokio::test(start_paused = true)]
-async fn cannot_resume_unverified_media_without_strong_validator() {
-    let (_dir, mut proxy, handle, _) = drive(failing(Fault::NoValidatorDrop)).await;
-    assert_eq!(
-        drive(read(&handle, 0, 2 * CHUNK_BYTES - 1)).await,
-        Err(MediaError::Representation("Cannot resume unverified media"))
-    );
-    drive(proxy.close()).await;
-}
-#[tokio::test(start_paused = true)]
-async fn changed_validator_refreshes_then_rejects_unmatched_identity() {
-    let (_dir, mut proxy, handle, _) = drive(failing(Fault::ChangedValidator)).await;
-    assert!(drive(read(&handle, 0, 2 * CHUNK_BYTES - 1)).await.is_err());
-    assert!(handle.stats().representation_changed);
     drive(proxy.close()).await;
 }
 #[test]

@@ -129,7 +129,7 @@ fn the_party_plays_the_hosts_selected_release() {
         subtitles: Vec::new(),
         late_subtitles: None,
     };
-    let media = media_of(&selection).expect("a ready source");
+    let media = media_of(&selection, None).expect("a ready source");
     assert_eq!(media.film_id, "tmdb:100");
     let StreamState::Ready(streams) = &selection.groups[0].state else {
         panic!("fixture streams");
@@ -146,7 +146,7 @@ fn the_party_plays_the_hosts_selected_release() {
         ..selection
     };
     assert!(
-        media_of(&empty).is_none(),
+        media_of(&empty, None).is_none(),
         "an addon with no sources plays nothing"
     );
 }

@@ -3,6 +3,7 @@
 mod adaptive;
 mod download;
 mod events;
+mod identity;
 mod outage;
 mod pace;
 mod probe;
@@ -59,6 +60,16 @@ impl HttpTransfer {
     }
 }
 
+/// Marks a request to friends that a player waits for (RFC 9218).
+const PRIORITY: http::HeaderName = http::HeaderName::from_static("priority");
+const FIRST: http::HeaderValue = http::HeaderValue::from_static("u=0");
+
+/// Whether a player has nothing left to show without what the request with `headers` asks for, so
+/// it should come before anything only loaded ahead.
+pub(crate) fn waited_for(headers: &http::HeaderMap) -> bool {
+    headers.get(PRIORITY) == Some(&FIRST)
+}
+
 /// Memory budget of the cache. Completed chunks are read back from the disk, so this holds
 /// little more than the transfers under way.
 pub const MEMORY_BYTES: u64 = 32 * 1_048_576;
@@ -82,6 +93,12 @@ pub struct ProxyOptions {
     pub paced: bool,
     /// Most requests to one source at once, one to four, beside the one that opens it.
     pub connections: usize,
+    /// The source is friends in a party, not a server. A friend who fails says nothing about the
+    /// others, so nothing is left alone for a while, and a seek stops what it leaves behind: a
+    /// home's upload is worth more than a connection to reuse. It opens on two requests, so the
+    /// next chunk is already asked for when one ends, and each says whether a player waits for
+    /// it, see [`waited_for`].
+    pub from_peers: bool,
 }
 impl ProxyOptions {
     /// Selects the upstream request pattern.
@@ -105,6 +122,7 @@ impl Default for ProxyOptions {
             transfer: HttpTransfer::Chunked,
             paced: std::env::var("PANORAMA_PACE_MEDIA").as_deref() == Ok("1"),
             connections: MAX_PARALLEL,
+            from_peers: false,
         }
     }
 }
