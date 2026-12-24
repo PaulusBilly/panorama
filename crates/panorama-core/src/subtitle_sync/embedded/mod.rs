@@ -6,7 +6,7 @@ mod mp4;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use super::{Cue, CueKind, CueTrack, Micros, Span};
+use super::{Cue, CueKind, CueTrack, Micros, Span, align};
 use bytes::Bytes;
 use std::{collections::BTreeMap, future::Future, ops::Range};
 
@@ -55,18 +55,36 @@ impl EmbeddedTrack {
     }
 }
 
-/// The film's own subtitle to time another by: a full one, in the same language if there is one,
-/// and rather without the sounds written out, which nobody says. `true` when the language is the
-/// same. Between languages lines split differently, so a match there only counts as a hint.
-pub fn reference(
+/// Most of the film's own subtitles worth comparing another with.
+const REFERENCES: usize = 3;
+/// How much of the fullest track's lines another must have. Less is signs, or one language of
+/// several, even when nothing in the file says so.
+const FULL_ENOUGH: f64 = 1.0 / 3.0;
+
+/// The film's own subtitles to time another by, the best first: full ones, those in the same
+/// language before others, and rather without the sounds written out, which nobody says. `true`
+/// when the language is the same. Between languages lines split differently, so a match there
+/// only counts as a hint.
+pub fn references(
     tracks: &[EmbeddedTrack],
     same_language: impl Fn(&str) -> bool,
-) -> Option<(&EmbeddedTrack, bool)> {
-    tracks
+) -> Vec<(&EmbeddedTrack, bool)> {
+    let full: Vec<_> = tracks
         .iter()
-        .filter(|track| track.covers_dialogue())
+        .filter(|track| track.covers_dialogue() && !align::sparse(&track.cues.line_starts()))
+        .collect();
+    let lines = |track: &EmbeddedTrack| track.cues.cues().len();
+    let most = full.iter().map(|track| lines(track)).max().unwrap_or(0);
+    let mut ranked: Vec<_> = full
+        .into_iter()
+        .filter(|track| lines(track) as f64 >= most as f64 * FULL_ENOUGH)
         .map(|track| (track, track.language.as_deref().is_some_and(&same_language)))
-        .max_by_key(|(track, same)| (*same, !track.hearing_impaired, track.cues.cues().len()))
+        .collect();
+    ranked.sort_by_key(|(track, same)| {
+        std::cmp::Reverse((*same, !track.hearing_impaired, lines(track)))
+    });
+    ranked.truncate(REFERENCES);
+    ranked
 }
 
 #[derive(Debug)]
@@ -215,16 +233,70 @@ fn cue_track(mut spans: Vec<Span>) -> Option<CueTrack> {
     CueTrack::new(spans.into_iter().map(cue).collect()).ok()
 }
 
+fn words(name: &str) -> Vec<String> {
+    name.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn has_any(words: &[String], wanted: &[&str]) -> bool {
+    words.iter().any(|word| wanted.contains(&word.as_str()))
+}
+
 /// Whether a track's name says it leaves most of the dialogue out.
 fn names_a_part(name: &str) -> bool {
-    let name = name.to_lowercase();
-    ["sign", "song", "forced", "karaoke", "lyrics"]
-        .iter()
-        .any(|word| name.contains(word))
+    const FORCED: &[&str] = &[
+        "forced",
+        "forzado",
+        "forzados",
+        "forzada",
+        "forzadas",
+        "forcé",
+        "forcés",
+        "forcée",
+        "forcées",
+        "forzati",
+        "erzwungen",
+        "erzwungene",
+    ];
+    const SONGS: &[&str] = &["sign", "signs", "song", "songs", "karaoke", "lyrics"];
+    const WHOLE: &[&str] = &[
+        "dialogue",
+        "dialogues",
+        "dialog",
+        "dialogs",
+        "full",
+        "complete",
+    ];
+    let words = words(name);
+    let forced = words.iter().enumerate().any(|(at, word)| {
+        FORCED.contains(&word.as_str())
+            && !(at > 0 && matches!(words[at - 1].as_str(), "non" | "not"))
+    });
+    let foreign = has_any(&words, &["foreign"]) && has_any(&words, &["part", "parts", "only"]);
+    forced || foreign || (has_any(&words, SONGS) && !has_any(&words, WHOLE))
 }
 
 fn names_a_commentary(name: &str) -> bool {
-    name.to_lowercase().contains("comment")
+    words(name).iter().any(|word| {
+        ["comment", "comentari", "kommentar"]
+            .iter()
+            .any(|start| word.starts_with(start))
+    })
+}
+
+/// Whether a track's name says it writes out sounds for those who can't hear them.
+fn names_sounds(name: &str) -> bool {
+    let words = words(name);
+    has_any(&words, &["sdh", "cc", "hoh", "deaf"])
+        || words
+            .windows(2)
+            .any(|two| two[0] == "hearing" && matches!(two[1].as_str(), "impaired" | "impairment"))
+        || words
+            .windows(3)
+            .any(|three| three[0] == "hard" && three[1] == "of" && three[2] == "hearing")
 }
 
 /// `units` of a clock that ticks `per_second` times a second.

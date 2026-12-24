@@ -288,21 +288,36 @@ impl MediaFetch for HttpMediaFetch {
 }
 
 /// Downloads a small file whole, such as a subtitle: at most `limit` bytes, in at most
-/// `patience` from start to end.
+/// `patience` from start to end. Nothing here unpacks a compressed one, so a server that sends
+/// it so anyway is refused.
 pub async fn small_file(
     fetch: &dyn MediaFetch,
     source: MediaSource,
     limit: usize,
     patience: Duration,
 ) -> Result<Vec<u8>, MediaError> {
+    let identity = HeaderValue::from_static("identity");
     let request = FetchRequest {
         method: Method::GET,
-        headers: HeaderMap::new(),
+        headers: HeaderMap::from_iter([(http::header::ACCEPT_ENCODING, identity)]),
     };
     let download = async {
         let mut response = fetch.fetch(source, request).await?;
         if response.status != 200 {
             return Err(MediaError::Status(response.status));
+        }
+        let packed = response
+            .headers
+            .get_all(http::header::CONTENT_ENCODING)
+            .iter()
+            .any(|encoding| {
+                !encoding
+                    .as_bytes()
+                    .trim_ascii()
+                    .eq_ignore_ascii_case(b"identity")
+            });
+        if packed {
+            return Err(MediaError::Representation("File is compressed"));
         }
         let mut bytes = Vec::new();
         while let Some(part) = response.body.next().await {

@@ -2,7 +2,7 @@
 //! it shows, because each one can be jumped to.
 use super::{
     EmbeddedTrack, Film, Micros, Span, Stop, Unreadable, big_endian, cue_track, micros,
-    names_a_commentary, names_a_part,
+    names_a_commentary, names_a_part, names_sounds,
 };
 use std::{collections::BTreeMap, ops::Range};
 
@@ -16,6 +16,9 @@ const SEEK_POSITION: u32 = 0x53AC;
 const INFO: u32 = 0x1549_A966;
 const TIMESTAMP_SCALE: u32 = 0x2A_D7B1;
 const CLUSTER: u32 = 0x1F43_B675;
+const TIMESTAMP: u32 = 0xE7;
+const SIMPLE_BLOCK: u32 = 0xA3;
+const BLOCK_GROUP: u32 = 0xA0;
 
 const TRACKS: u32 = 0x1654_AE6B;
 const TRACK_ENTRY: u32 = 0xAE;
@@ -43,6 +46,8 @@ const SEEK_HEADS: usize = 4;
 /// Entries looked at in one table of contents, which has one for each part of the file.
 const SEEKS: usize = 64;
 const SEEK_HEAD_BYTES: u64 = 64 * 1024;
+/// Elements in a cluster before its first picture: its time, and up to a few others.
+const CLUSTER_HEAD: usize = 8;
 const NANOS: u64 = 1_000_000_000;
 
 /// An element in the file: what it is, and where its content lies. The content's length is
@@ -59,6 +64,8 @@ struct Parts {
     info: Option<Range<u64>>,
     tracks: Option<Range<u64>>,
     cues: Option<Range<u64>>,
+    /// Where the content of the first cluster starts.
+    cluster: Option<u64>,
 }
 
 impl Parts {
@@ -90,12 +97,19 @@ pub(super) fn tracks(film: &Film) -> Result<Vec<EmbeddedTrack>, Stop> {
     };
     let scale = scale.unwrap_or(1_000_000);
     let time = |ticks: u64| {
-        let nanos = i128::from(ticks) * i128::from(scale);
-        micros(nanos, NANOS).ok_or(Unreadable::Malformed)
+        i128::from(ticks)
+            .checked_mul(i128::from(scale))
+            .and_then(|nanos| micros(nanos, NANOS))
+            .ok_or(Unreadable::Malformed)
     };
 
     let cues = film.read(parts.cues.ok_or(Unreadable::NoIndex)?)?;
-    // Players count from the first picture, which the index always lists.
+    // Players count from the time of the first cluster, which may come before any picture.
+    let opens = match parts.cluster {
+        Some(cluster) => cluster_time(film, cluster)?.map(time).transpose()?,
+        None => None,
+    };
+    // Without one, from the first picture the index lists.
     let mut film_starts: Option<Micros> = None;
     for point in Children(&cues).of(CUE_POINT) {
         let point = Children(point?);
@@ -113,7 +127,7 @@ pub(super) fn tracks(film: &Film) -> Result<Vec<EmbeddedTrack>, Stop> {
         }
     }
 
-    let start = film_starts.unwrap_or_default();
+    let start = opens.or(film_starts).unwrap_or_default();
     let from_start = |at: Micros| Micros(at.0.saturating_sub(start.0).max(0));
     let tracks = subtitles.into_values().filter_map(|(entry, spans)| {
         let spans = spans.into_iter().map(|span| Span {
@@ -147,6 +161,7 @@ fn parts(film: &Film) -> Result<Parts, Stop> {
         }
         let found = element(film, at)?;
         if found.id == CLUSTER {
+            parts.cluster = Some(found.start);
             break;
         }
         let Some(ends) = found.end else {
@@ -199,6 +214,31 @@ fn parts(film: &Film) -> Result<Parts, Stop> {
         }
     }
     Ok(parts)
+}
+
+/// The time of the cluster whose content starts at `at`, or `None` if it doesn't say in front of
+/// its first picture.
+fn cluster_time(film: &Film, mut at: u64) -> Result<Option<u64>, Stop> {
+    for _ in 0..CLUSTER_HEAD {
+        let found = match element(film, at) {
+            Ok(found) => found,
+            Err(Stop::Refuse(_)) => return Ok(None),
+            Err(need) => return Err(need),
+        };
+        let Some(end) = found.end else {
+            return Ok(None);
+        };
+        match found.id {
+            TIMESTAMP if end - found.start <= 8 => {
+                return film
+                    .read(found.start..end)
+                    .map(|time| Some(big_endian(&time)));
+            }
+            TIMESTAMP | SIMPLE_BLOCK | BLOCK_GROUP | CLUSTER | CUES => return Ok(None),
+            _ => at = end,
+        }
+    }
+    Ok(None)
 }
 
 /// The element at `at`.
@@ -333,7 +373,7 @@ impl Entry {
             number: self.number,
             language: Some(self.language).filter(|language| language != "und"),
             forced: self.forced,
-            hearing_impaired: self.hearing_impaired,
+            hearing_impaired: self.hearing_impaired || names_sounds(&self.name),
             commentary: self.commentary || names_a_commentary(&self.name),
             partial: names_a_part(&self.name),
             cues: cue_track(spans)?,

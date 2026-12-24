@@ -482,15 +482,9 @@ impl Player {
         if let HostEvent::File(file) = &event {
             self.match_subtitles(file.clone(), cx);
         }
-        let timing = match &event {
-            HostEvent::Timing(id, timing) => Some((*id, *timing)),
-            _ => None,
-        };
+        let timing = matches!(&event, HostEvent::Timing(..));
         let sound = party::sound_of(&event);
         self.model.apply(event);
-        if let Some((id, timing)) = timing {
-            self.timing_changed(id, timing, cx);
-        }
         self.sync_reconnect(cx);
         if decoder_changed && let Some(label) = self.model.decoder_label() {
             self.state
@@ -507,12 +501,16 @@ impl Player {
             self.audio_delay_ms = 0;
             self.health = Health::default();
             self.ui.subs.reset();
-            self.delay_aside = Default::default();
+            // Corrections go with the source.
+            self.ui.prefs.delay = self.delay_aside.put_back(self.ui.prefs.delay);
             self.party.followed = None;
             // mpv drops the old file's external tracks.
             self.subtitles_expected = 0;
         }
-        if tracks || source_changed {
+        if tracks || timing {
+            self.settle_delay();
+        }
+        if tracks || timing || source_changed {
             self.sync_subtitles(cx);
         }
         if tracks {

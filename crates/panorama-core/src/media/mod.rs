@@ -3,11 +3,13 @@
 pub mod cache;
 pub mod direct;
 pub mod fetch;
+pub mod local;
 pub mod policy;
 pub mod proxy;
 pub mod range;
 pub mod retry;
 
+use sha2::{Digest, Sha256};
 use std::fmt;
 
 /// What an addon's server says by redirecting a play to a short clip of its own, such as
@@ -97,6 +99,16 @@ impl fmt::Display for MediaError {
 }
 
 impl std::error::Error for MediaError {}
+
+/// One fingerprint of all these parts, in this order. Where one ends and the next starts counts.
+pub fn fingerprint(parts: &[&[u8]]) -> crate::subtitle_sync::Fingerprint {
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part);
+    }
+    hash.finalize().into()
+}
 
 pub(crate) fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex

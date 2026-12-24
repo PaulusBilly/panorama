@@ -12,7 +12,9 @@ mod document;
 pub mod embedded;
 mod evidence;
 mod fit;
+mod language;
 mod map;
+mod memory;
 mod profile;
 mod speech;
 #[cfg(test)]
@@ -21,7 +23,9 @@ mod tests;
 pub use align::{Confidence, Evidence, Reason, Verdict, align, align_speech};
 pub use cues::{Cue, CueKind, CueTrack, Span};
 pub use document::Document;
+pub use language::language;
 pub use map::{MapError, Micros, Rate, Segment, TimingMap};
+pub use memory::{ALGO_VERSION, Fingerprint, RepairKey, Repairs};
 pub use speech::{ActivityError, SpeechActivity};
 
 /// Largest subtitle file read. A long film's is about 200 KB.
@@ -42,9 +46,9 @@ pub enum Refusal {
     TimestampMap,
     /// WebVTT text with times inside a cue.
     TimesInText,
-    /// Not in an encoding that keeps ASCII as it is, such as UTF-16.
+    /// Not in an encoding that keeps ASCII as it is, such as UTF-16 that doesn't say so.
     Encoding,
-    /// A timing line that can't be read, or a cue that ends before it starts.
+    /// The first of too many timing lines that can't be read.
     Malformed {
         line: usize,
     },
@@ -54,6 +58,6 @@ pub enum Refusal {
     NoCues,
     TooLarge,
     TooManyCues,
-    /// A time below zero or past [`MAX_TIME`].
+    /// Too many times below zero or past [`MAX_TIME`].
     TimeRange,
 }

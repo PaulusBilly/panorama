@@ -373,50 +373,116 @@ fn timing_is_offered_only_for_an_addons_text_when_the_film_has_its_own() {
         external: true,
         ..track(9, Some("ind"), "OpenSubtitles", "subrip", false)
     });
-    assert_eq!(timing_line(&tracks, None), None, "nothing shows");
+    assert_eq!(timing_line(&tracks, None, true, 0.0), None, "nothing shows");
     select(&mut tracks, Some(3));
-    assert_eq!(timing_line(&tracks, None), None, "the film's own");
+    assert_eq!(
+        timing_line(&tracks, None, true, 0.0),
+        None,
+        "the film's own"
+    );
     select(&mut tracks, Some(9));
     let button = |timing| {
-        timing_line(&tracks, timing)
+        timing_line(&tracks, timing, true, 0.0)
             .unwrap()
             .1
             .map(|(_, does)| does)
     };
     assert_eq!(button(None), Some(TimingAction::Match));
     assert_eq!(button(Some(Timing::Checking)), Some(TimingAction::Undo));
-    assert_eq!(button(Some(Timing::Fixed)), Some(TimingAction::Undo));
+    let moved = Timing::Fixed(Change::Cuts(1));
+    assert_eq!(button(Some(moved)), Some(TimingAction::Undo));
     assert_eq!(button(Some(Timing::Right)), None);
     assert_eq!(
         button(Some(Timing::Unfixed(Why::Unread))),
         Some(TimingAction::Match)
     );
-    assert_eq!(button(Some(Timing::Unfixed(Why::Unsure))), None);
+    for why in [Why::TooLittle, Why::Unsure, Why::Format, Why::NoReference] {
+        assert_eq!(button(Some(Timing::Unfixed(why))), None, "{why:?}");
+    }
+    let source = |comparable| timing_line(&tracks, None, comparable, 0.0);
+    assert_eq!(source(false), None, "can't be read from this source");
+    let delayed = timing_line(&tracks, Some(Timing::Right), true, -1.5).unwrap();
+    assert_eq!(
+        delayed.1.map(|(_, does)| does),
+        Some(TimingAction::ResetDelay),
+        "right as it came, so the delay puts it off"
+    );
 
     let last = tracks.last_mut().unwrap();
     last.codec = Some("ass".into());
-    assert_eq!(timing_line(&tracks, None), None, "can't be retimed");
+    assert_eq!(
+        timing_line(&tracks, None, true, 0.0),
+        None,
+        "can't be retimed"
+    );
     let mut pictures = vec![tracks[4].clone(), tracks[5].clone()];
     pictures[1].codec = Some("subrip".into());
-    assert_eq!(timing_line(&pictures, None), None, "only pictures to go by");
+    assert_eq!(
+        timing_line(&pictures, None, true, 0.0),
+        None,
+        "only pictures to go by"
+    );
 }
 
 #[test]
-fn a_delay_set_by_hand_steps_aside_for_a_correction_and_returns_with_undo() {
-    let fixed = Some(Timing::Fixed);
-    let mut aside = DelayAside::default();
-    assert_eq!(aside.follow(9, true, Some(Timing::Checking), -2.0), -2.0);
-    assert_eq!(aside.follow(9, true, fixed, -2.0), 0.0);
-    assert_eq!(aside.follow(8, true, fixed, 0.0), 0.0, "another track");
-    assert_eq!(aside.follow(8, true, None, 0.0), 0.0);
-    assert_eq!(aside.follow(9, true, None, 0.0), -2.0);
-    assert_eq!(aside.follow(9, true, None, 0.0), 0.0, "only once");
-
-    aside.follow(9, true, fixed, -2.0);
-    assert_eq!(aside.follow(9, true, None, 0.5), 0.5, "set since");
+fn a_correction_says_what_it_did_and_a_refusal_why() {
+    let mut tracks = tracks();
+    tracks.push(Track {
+        external: true,
+        ..track(9, Some("ind"), "OpenSubtitles", "subrip", false)
+    });
+    select(&mut tracks, Some(9));
+    let says = |timing| timing_line(&tracks, Some(timing), true, 0.0).unwrap().0;
+    let moved = |millis, speed| says(Timing::Fixed(Change::Moved { millis, speed }));
+    assert_eq!(moved(-2_400, false), "Moved 2.4 s earlier");
+    assert_eq!(moved(1_849, false), "Moved 1.8 s later");
+    assert_eq!(moved(-61_960, false), "Moved 62.0 s earlier");
     assert_eq!(
-        aside.follow(9, false, fixed, 1.0),
-        1.0,
-        "not the one showing"
+        moved(-2_400, true),
+        "Moved 2.4 s earlier \u{b7} speed adjusted"
     );
+    assert_eq!(moved(20, true), "Speed adjusted");
+    assert_eq!(
+        says(Timing::Fixed(Change::Cuts(1))),
+        "Adjusted across 1 cut"
+    );
+    assert_eq!(
+        says(Timing::Fixed(Change::Cuts(2))),
+        "Adjusted across 2 cuts"
+    );
+    assert_eq!(
+        says(Timing::Unfixed(Why::TooLittle)),
+        "Too little dialogue to match reliably."
+    );
+    assert_eq!(
+        says(Timing::Unfixed(Why::Unsure)),
+        "No clear match. Try another track."
+    );
+}
+
+#[test]
+fn a_delay_set_by_hand_steps_aside_only_while_a_corrected_track_shows() {
+    let mut aside = DelayAside::default();
+    assert_eq!(aside.follow(false, -2.0), -2.0, "still being compared");
+    assert_eq!(aside.follow(true, -2.0), 0.0, "corrected");
+    assert_eq!(aside.follow(true, 0.0), 0.0, "another corrected one");
+    assert_eq!(aside.follow(false, 0.0), -2.0, "undone");
+    assert_eq!(aside.follow(false, 0.0), 0.0, "only once");
+
+    // The viewer moved on before the correction landed, then came back to it.
+    assert_eq!(aside.follow(false, -2.0), -2.0, "another track shows");
+    assert_eq!(
+        aside.follow(true, -2.0),
+        0.0,
+        "never on top of the correction"
+    );
+    assert_eq!(aside.follow(false, 0.0), -2.0, "off to the other one again");
+
+    aside.follow(true, -2.0);
+    assert_eq!(aside.follow(true, 0.5), 0.5, "set on the corrected track");
+    assert_eq!(aside.follow(false, 0.5), 0.5, "and the latest word");
+
+    aside.follow(true, -2.0);
+    assert_eq!(aside.put_back(0.0), -2.0, "another source");
+    assert_eq!(aside.put_back(-2.0), -2.0);
 }

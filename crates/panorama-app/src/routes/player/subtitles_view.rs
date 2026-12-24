@@ -136,14 +136,29 @@ impl Player {
         &self,
         theme: Theme,
         keyboard: bool,
+        window: &Window,
         cx: &mut gpui::Context<Self>,
     ) -> Option<Div> {
-        if self.follows_host_subtitles(cx) {
-            return None;
+        let line = self.shown_subtitle().and_then(|id| {
+            let line = timing_line(
+                &self.model.subtitles,
+                self.model.timings.get(&id).copied(),
+                self.model.can_compare_subtitles,
+                self.ui.prefs.delay,
+            );
+            line.map(|(text, button)| (id, gpui::SharedString::from(text), button))
+        });
+        // A check can end with nothing left to press: the keys go back to the panel.
+        let focus = &self.focus.pool[slot::TIMING];
+        if focus.is_focused(window) && line.as_ref().is_none_or(|(.., button)| button.is_none()) {
+            let (focus, panel) = (focus.clone(), self.focus.panel.clone());
+            window.defer(cx, move |window, cx| {
+                if focus.is_focused(window) {
+                    window.focus(&panel, cx);
+                }
+            });
         }
-        let id = self.shown_subtitle()?;
-        let timing = self.model.timings.get(&id).copied();
-        let (text, button) = timing_line(&self.model.subtitles, timing)?;
+        let (id, text, button) = line?;
         let button = button.map(|(label, action)| {
             Button::glass("subtitle-timing", label)
                 .compact()
@@ -152,6 +167,7 @@ impl Player {
                 .on_click(cx.listener(move |player, _, _, cx| match action {
                     TimingAction::Match => player.match_timing(id, cx),
                     TimingAction::Undo => player.undo_timing(id, cx),
+                    TimingAction::ResetDelay => player.reset_delay(cx),
                 }))
         });
         Some(
@@ -164,7 +180,7 @@ impl Player {
                 .border_color(theme.ink.opacity(0.13))
                 .py(space::MD)
                 .child(
-                    detail(text, theme)
+                    detail(text.clone(), theme)
                         .id("subtitle-timing-status")
                         .role(gpui::Role::Status)
                         .aria_label(text)
@@ -284,7 +300,7 @@ impl Player {
             ],
         };
         let timing = (tab == Tab::Variants)
-            .then(|| self.timing_row(theme, keyboard, cx))
+            .then(|| self.timing_row(theme, keyboard, window, cx))
             .flatten();
         // How far the page still has to travel, in tabs: it slides in from that side and fades.
         let away = at - tab.index() as f32;

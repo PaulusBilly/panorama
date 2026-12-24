@@ -76,8 +76,139 @@ fn a_stray_character_after_a_time_stays_and_rules_nothing_out() {
         retimed(text, &shift(1_000)),
         "1\n00:00:44,000 --> 00:00:46,000.\nHi\n\n2\n00:00:47,000 --> 00:00:48,000, X1:10\nHo\n"
     );
-    let longer = "1\n00:00:43,000 --> 00:00:45,0001\nHi\n";
-    assert_eq!(refused(longer), Refusal::Malformed { line: 2 });
+}
+
+#[test]
+fn decimals_count_whole_milliseconds_as_players_read_them() {
+    let text = "1\n00:00:43,5 --> 00:00:45,0001\nHi\n\n2\n0:0:46.1500 --> 00:00:48,000\nHo\n";
+    assert_eq!(times(text.as_bytes()), [(43_005, 45_001), (47_500, 48_000)]);
+    assert_eq!(
+        retimed(text, &shift(1_000)),
+        "1\n00:00:44,005 --> 00:00:46,001\nHi\n\n2\n0:00:48.500 --> 00:00:49,000\nHo\n"
+    );
+}
+
+#[test]
+fn times_past_59_or_with_spaces_inside_move_with_the_rest() {
+    let text = "1\n00:00:58,000 --> 00:00:60,000\nHi\n\n2\n00: 01: 05, 000 --> 00:01:75.500 X1:10\nHo\n\n3\n0:99:99,999 --> 01:40:40,000\nHa\n";
+    assert_eq!(
+        times(text.as_bytes()),
+        [(58_000, 60_000), (65_000, 135_500), (6_039_999, 6_040_000)]
+    );
+    assert_eq!(
+        retimed(text, &shift(1_000)),
+        "1\n00:00:59,000 --> 00:01:01,000\nHi\n\n2\n00:01:06,000 --> 00:02:16.500 X1:10\nHo\n\n3\n1:40:40,999 --> 01:40:41,000\nHa\n"
+    );
+    // A space in front of a separator is one FFmpeg stops at.
+    let text = "1\n00:00:01,000 --> 00:00:02,000\nHi\n\n2\n00:00:03,000 --> 00:00:04,000\nHo\n\n3\n00 :00:05,000 --> 00:00:06,000\nHa\n";
+    assert_eq!(times(text.as_bytes()), [(1_000, 2_000), (3_000, 4_000)]);
+    assert!(retimed(text, &shift(1_000)).contains("00 :00:05,000 --> 00:00:06,000"));
+}
+
+#[test]
+fn a_line_that_ends_before_it_starts_keeps_doing_so() {
+    let text = "1\n00:00:05,000 --> 00:00:04,000\nHi\n\n2\n00:00:06,000 --> 00:00:07,000\nHo\n";
+    assert_eq!(times(text.as_bytes()), [(5_000, 5_000), (6_000, 7_000)]);
+    assert_eq!(
+        retimed(text, &shift(2_000)),
+        "1\n00:00:07,000 --> 00:00:06,000\nHi\n\n2\n00:00:08,000 --> 00:00:09,000\nHo\n"
+    );
+}
+
+#[test]
+fn an_arrow_in_what_is_said_is_no_time() {
+    let text = "1\n00:00:01,000 --> 00:00:02,000\nLeft --> right\n\n2\n00:00:03,000 --> 00:00:04,000\n-->\n";
+    assert_eq!(times(text.as_bytes()), [(1_000, 2_000), (3_000, 4_000)]);
+    assert!(retimed(text, &shift(1_000)).contains("Left --> right"));
+}
+
+#[test]
+fn a_few_unreadable_times_stay_as_they_are_and_most_rule_the_file_out() {
+    let good =
+        |second: u32| format!("{second}\n00:00:0{second},000 --> 00:00:0{second},500\nHi\n\n");
+    for bad in [
+        "9\n00:00:09,000 --> soon\n[bang]\n\n",
+        "9\n99:59:59,000 --> 99:59:59,999\n[bang]\n\n",
+    ] {
+        let text = [good(1), good(2), bad.to_owned(), good(3)].concat();
+        let document = parse(&text);
+        assert_eq!(document.track().cues().len(), 3);
+        assert!(
+            document
+                .track()
+                .cues()
+                .iter()
+                .all(|cue| cue.kind == CueKind::Dialogue),
+            "its text belongs to no other line"
+        );
+        let moved = retimed(&text, &shift(1_000));
+        assert!(moved.contains(bad), "{moved}");
+        assert!(moved.contains("00:00:04,000 --> 00:00:04,500"));
+    }
+    let mostly = [good(1), "2\n00:00:09,000 --> soon\nHi\n\n".repeat(2)].concat();
+    assert_eq!(refused(&mostly), Refusal::Malformed { line: 6 });
+}
+
+#[test]
+fn utf_16_with_its_mark_becomes_utf_8() {
+    let text = format!("\u{feff}{}", SRT.replace("Hello", "Voil\u{e0} \u{1f3ac}"));
+    let little: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let big: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    for bytes in [little, big] {
+        let document = parse(bytes);
+        assert_eq!(document.bytes(), text.as_bytes());
+        let moved = String::from_utf8(document.retime(&shift(1_000))).unwrap();
+        assert!(moved.starts_with("\u{feff}1\n00:00:02,000 --> 00:00:03,500\nVoil\u{e0}"));
+    }
+}
+
+#[test]
+fn a_moved_copy_opens_without_the_files_name() {
+    let rest = "\nHi\n\n2\n00:00:03,000-->00:00:04,000\nHo\n";
+    let moved = "\nHi\n\n2\n00:00:04,000-->00:00:05,000\nHo\n";
+    for (first, opened) in [
+        // No number, or something else in front.
+        (
+            "00:00:01,000 --> 00:00:02,000",
+            "1\n00:00:02,000 --> 00:00:03,000",
+        ),
+        (
+            "Made by me\n\n1\n00:00:01,000 --> 00:00:02,000",
+            "1\n00:00:02,000 --> 00:00:03,000",
+        ),
+        (
+            "\u{feff}\n1\n\n00:00:01,000 --> 00:00:02,000",
+            "\u{feff}1\n00:00:02,000 --> 00:00:03,000",
+        ),
+        // No spaces around the arrow, or others.
+        (
+            "1\n00:00:01,000-->00:00:02,000",
+            "1\n00:00:02,000 --> 00:00:03,000",
+        ),
+        (
+            "1\n 00:00:01,000\t-->\t00:00:02,000. X1:1",
+            "1\n00:00:02,000 --> 00:00:03,000. X1:1",
+        ),
+        // Already fine: left alone.
+        (
+            "\n7 x\r\n00:00:01,000  -->  00:00:02,000",
+            "\n7 x\r\n00:00:02,000  -->  00:00:03,000",
+        ),
+    ] {
+        assert_eq!(
+            retimed(&format!("{first}{rest}"), &shift(1_000)),
+            format!("{opened}{moved}"),
+        );
+    }
+    // So far down that a player looking at the start of the file wouldn't see it.
+    let below = format!(
+        "{}1\n00:00:01,000 --> 00:00:02,000{rest}",
+        "\n".repeat(1_100)
+    );
+    assert_eq!(
+        retimed(&below, &shift(1_000)),
+        format!("1\n00:00:02,000 --> 00:00:03,000{moved}"),
+    );
 }
 
 #[test]
@@ -214,7 +345,7 @@ fn a_rate_past_double_or_half_speed_is_refused() {
 
 #[test]
 fn what_it_cannot_retime_safely_is_refused() {
-    let cases: [(&[u8], Refusal); 16] = [
+    let cases: [(&[u8], Refusal); 14] = [
         (b"", Refusal::NoCues),
         (b"just some text\n", Refusal::NoCues),
         (b"WEBVTT\n\n", Refusal::NoCues),
@@ -228,7 +359,7 @@ fn what_it_cannot_retime_safely_is_refused() {
             b"WEBVTT\n\n00:01.000 --> 00:02.000\nOne <00:01.500>two\n",
             Refusal::TimesInText,
         ),
-        (b"\xff\xfe1\x00\n\x00", Refusal::Encoding),
+        (b"1\x00\n\x000\x00", Refusal::Encoding),
         (
             b"1\n00:00:01,000 --> 00:00:02,000\nA\n\n2\n00:00:03,000 --> soon\nB\n",
             Refusal::Malformed { line: 6 },
@@ -238,17 +369,8 @@ fn what_it_cannot_retime_safely_is_refused() {
             Refusal::Malformed { line: 2 },
         ),
         (
-            b"1\n00:00:02,000 --> 00:00:01,000\nA\n",
-            Refusal::Malformed { line: 2 },
-        ),
-        (
-            b"1\n00:61:00,000 --> 00:62:00,000\nA\n",
-            Refusal::Malformed { line: 2 },
-        ),
-        // Players read these decimals as 5 ms, people as 500.
-        (
-            b"1\n00:00:01,5 --> 00:00:02,000\nA\n",
-            Refusal::Malformed { line: 2 },
+            b"WEBVTT\n\n61:00.000 --> 62:00.000\nA\n",
+            Refusal::Malformed { line: 3 },
         ),
         // SubRip has no times without hours.
         (

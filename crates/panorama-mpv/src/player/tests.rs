@@ -293,6 +293,18 @@ fn only_a_subtitle_is_loaded_from_memory() {
         CUE.to_owned(),
         format!("\u{feff}\r\n{}", CUE.replace('\n', "\r\n")),
         "WEBVTT - title\n\n00:01.000 --> 00:02.000\nHi\n".to_owned(),
+        // What FFmpeg reads past: a stray character, wide spacing, odd decimals, settings.
+        CUE.replace("02,000", "02,000."),
+        CUE.replace(
+            "02,000",
+            "02,000, X1:10 X2:20 Y1:30 Y2:40 and more than is ever looked at",
+        ),
+        CUE.replace(" --> ", "   -->  "),
+        CUE.replace("01,000", "1.5").replace("02,000", "02,0001"),
+        CUE.replacen("1\n", " 1 first\n", 1),
+        CUE.replace("00:00:01,000", "00: 00: 01, 000")
+            .replace("00:00:02,000", "00:00:62,000"),
+        format!("{}{CUE}", "\n".repeat(900)),
     ] {
         assert!(add(taken.as_bytes()).is_ok(), "{taken:?}");
     }
@@ -308,6 +320,10 @@ fn only_a_subtitle_is_loaded_from_memory() {
         "1\nc=IN IP4 192.168.1.1\n",
         "WEBVTT\u{c}\nc=IN IP4 192.168.1.1\n",
         "1\n1 --> \nc=IN IP4 192.168.1.1\n",
+        // FFmpeg wants the spaces around the first arrow, and nothing before its time.
+        "1\n00:00:01,000-->00:00:02,000\nc=IN IP4 192.168.1.1\n",
+        "1\nx00:00:01,000 --> 00:00:02,000\nc=IN IP4 192.168.1.1\n",
+        "one\n00:00:01,000 --> 00:00:02,000\nc=IN IP4 192.168.1.1\n",
         "1\n00:00:01,000 --> soon\nc=IN IP4 192.168.1.1\n",
         "1\n\n00:00:01,000 --> 00:00:02,000\nc=IN IP4 192.168.1.1\n",
         "1111111111111111111111111111111111111111111111111111111111111111\n",
@@ -319,7 +335,20 @@ fn only_a_subtitle_is_loaded_from_memory() {
             "{head:?}"
         );
     }
+    // A cue so far down that mpv, which looks at the start first, could try other formats.
+    for blank in ["\n", "\r\n"] {
+        let text = format!("{}{CUE}", blank.repeat(1_100));
+        assert_eq!(add(text.as_bytes()), Err(MpvError::InvalidArgument));
+    }
     assert_eq!(add(b""), Err(MpvError::InvalidArgument));
     let long = CUE.repeat(MAX_SUBTITLE_TEXT / CUE.len() + 1);
     assert_eq!(add(long.as_bytes()), Err(MpvError::InvalidArgument));
+}
+
+#[test]
+fn a_subtitle_added_by_url_has_the_source_that_url_names() {
+    let (player, _incoming, _completed) = fake();
+    let url = "https://subs.invalid/a.srt?token=secret";
+    let source = player.add_subtitle(url, "Addon", "eng").unwrap();
+    assert_eq!(source, crate::subtitle_source(url));
 }

@@ -120,6 +120,13 @@ impl Runner {
         for (id, timing) in timings.unwrap_or_default() {
             self.emit(HostEvent::Timing(id, timing));
         }
+        // The size it takes may only be known once the source has answered.
+        if !self.model.can_compare_subtitles
+            && let Some(active) = &self.active
+            && active.can_compare_subtitles()
+        {
+            self.emit(HostEvent::SubtitlesComparable);
+        }
         for event in events {
             if let PlayerEvent::FrameRate(rate) = &event {
                 self.frame_rate = *rate;

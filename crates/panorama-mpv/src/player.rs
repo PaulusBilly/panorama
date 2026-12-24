@@ -786,11 +786,18 @@ pub const PROPERTIES: &[&str] = &[
     "target-trc",
 ];
 
+/// Most of a line FFmpeg reads to tell what a file is.
+const PROBED_LINE: usize = 63;
+/// How much of the file must be enough to tell. mpv hands FFmpeg 2 KiB at first, and a file it
+/// couldn't tell from those would be tried as other formats before more is read.
+const PROBED_HEAD: usize = 1024;
+
 /// Whether a player reading these first bytes would take them for SubRip or WebVTT and nothing
-/// else: `WEBVTT`, or a cue's number with its times on the next line. No looser than FFmpeg's
-/// own checks, as what those turn down is tried as every other format.
-fn opens_as_subtitle(text: &[u8]) -> bool {
-    let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(text);
+/// else: `WEBVTT`, or a cue's number with its times on the next line. This follows FFmpeg's own
+/// checks and is never looser, as what those turn down is tried as every other format. Like
+/// them, it takes anything after the number or after the end time.
+pub fn opens_as_subtitle(file: &[u8]) -> bool {
+    let text = file.strip_prefix(b"\xef\xbb\xbf").unwrap_or(file);
     if let Some(rest) = text.strip_prefix(b"WEBVTT") {
         return matches!(rest.first(), None | Some(b'\n' | b'\r' | b' ' | b'\t'));
     }
@@ -803,21 +810,40 @@ fn opens_as_subtitle(text: &[u8]) -> bool {
     let (number, rest) = text.split_at(end);
     let rest = &rest[if rest.starts_with(b"\r\n") { 2 } else { 1 }..];
     let times = rest.split(line_end).next().unwrap_or_default();
-    let digits = |part: &[u8], most: usize| {
-        (1..=most).contains(&part.len()) && part.iter().all(u8::is_ascii_digit)
-    };
-    let stamp = |text: &[u8]| {
-        let mut parts = text.split(|byte| matches!(byte, b':' | b',' | b'.'));
-        let marks = text.iter().filter(|byte| !byte.is_ascii_digit());
-        parts.all(|part| digits(part, 3))
-            && matches!(marks.collect::<Vec<_>>()[..], [b':', b':', b',' | b'.'])
-    };
-    let arrow = times.windows(5).position(|part| part == b" --> ");
-    digits(number, 9)
-        && arrow.is_some_and(|at| {
-            let end = times[at + 5..].split(u8::is_ascii_whitespace).next();
-            stamp(&times[..at]) && end.is_some_and(stamp)
-        })
+    let times = &times[..times.len().min(PROBED_LINE)];
+    if file.len() - rest.len() + times.len() > PROBED_HEAD {
+        return false;
+    }
+    // A longer first line runs on into what FFmpeg takes for the second.
+    number.len() <= PROBED_LINE
+        && after_number(number).is_some()
+        && !number.contains(&0)
+        && !times.contains(&0)
+        && opens_with_times(times)
+}
+
+/// `start --> end` from the start of the line, with at least a space on each side of the arrow.
+fn opens_with_times(line: &[u8]) -> bool {
+    line.first().is_some_and(u8::is_ascii_digit)
+        && line.windows(5).any(|part| part == b" --> ")
+        && after_stamp(line)
+            .and_then(|rest| rest.trim_ascii_start().strip_prefix(b"-->"))
+            .and_then(after_stamp)
+            .is_some()
+}
+
+/// What follows `hours:minutes:seconds,milliseconds`, of any length each.
+fn after_stamp(text: &[u8]) -> Option<&[u8]> {
+    let text = after_number(text)?.strip_prefix(b":")?;
+    let text = after_number(text)?.strip_prefix(b":")?;
+    let text = after_number(text)?;
+    after_number(text.strip_prefix(b",").or(text.strip_prefix(b"."))?)
+}
+
+fn after_number(text: &[u8]) -> Option<&[u8]> {
+    let text = text.trim_ascii_start();
+    let digits = text.iter().take_while(|byte| byte.is_ascii_digit()).count();
+    (digits > 0).then(|| &text[digits..])
 }
 
 fn validate(value: &str) -> Result<(), MpvError> {

@@ -127,6 +127,38 @@ fn a_subtitle_right_up_to_a_missing_scene_is_mended_after_it() {
     assert!(placed.windows(2).all(|two| two[0].end <= two[1].start));
 }
 
+/// The speed is found from lines that only match on one side of the cut at a time.
+#[test]
+fn a_subtitle_at_another_speed_with_a_missing_scene_is_mended() {
+    let whole = film(4, 60.0);
+    let cut = |at: f64| match at {
+        ..1_800.0 => Some(at),
+        1_800.0..1_860.0 => None,
+        _ => Some(at - 60.0),
+    };
+    let film: Vec<f64> = whole.iter().copied().filter_map(cut).collect();
+    for (num, den) in [(25, 24), (960, 1_001)] {
+        let rate = Rate::new(num, den).unwrap();
+        let written: Vec<f64> = whole.iter().map(|at| at / rate.as_f64()).collect();
+        let verdict = compare(&track(film.clone()), &track(written.clone()));
+        let placed = placed(&verdict, &written);
+        let wrong = placed.iter().zip(whole.iter().copied().map(cut));
+        let wrong = wrong.filter(|(span, belongs)| {
+            let hidden = span.start == span.end;
+            match belongs {
+                Some(at) => hidden || (span.start.secs() - at).abs() > 0.1,
+                None => !hidden,
+            }
+        });
+        assert!(wrong.count() <= 2, "{num}/{den}: {verdict:?}");
+        let Verdict::Aligned { map, .. } = verdict else {
+            unreachable!()
+        };
+        assert_eq!(map.segments().len(), 2);
+        assert!(map.segments().iter().all(|segment| segment.rate == rate));
+    }
+}
+
 #[test]
 fn another_film_is_left_alone() {
     let verdict = compare(&track(film(5, 45.0)), &track(film(6, 45.0)));
@@ -177,8 +209,94 @@ fn evidence_says_how_much_of_the_film_was_read() {
     else {
         panic!("not aligned: {verdict:?}");
     };
-    assert_eq!(confidence, Confidence::Fair);
+    assert_eq!(confidence, Confidence::Provisional);
     assert!((1_000.0..1_201.0).contains(&evidence.until.secs()));
+    assert!((0.1..0.4).contains(&evidence.coverage));
+}
+
+#[test]
+fn a_subtitle_right_so_far_is_not_called_right_throughout() {
+    let film = film(10, 90.0);
+    let read = track(film.iter().copied().filter(|at| *at < 1_800.0));
+    assert_eq!(
+        compare(&read, &track(film)),
+        Verdict::Unsure(Reason::TooLittle)
+    );
+}
+
+#[test]
+fn a_map_for_the_whole_film_is_no_longer_provisional() {
+    let film = film(14, 45.0);
+    let late: Vec<f64> = film.iter().map(|at| at + 3.0).collect();
+    let Verdict::Aligned {
+        confidence,
+        evidence,
+        ..
+    } = compare(&track(film), &track(late))
+    else {
+        panic!("not aligned");
+    };
+    assert_eq!(confidence, Confidence::Strong);
+    assert!(evidence.coverage > 0.95);
+}
+
+/// Which half-minutes a line falls in moves with the subtitle, and must not decide.
+#[test]
+fn a_short_film_is_repaired_whichever_windows_its_lines_fall_in() {
+    for seed in 20..23 {
+        let film = film(seed, 5.0);
+        for late in 1..=10 {
+            let late: Vec<f64> = film.iter().map(|at| at + f64::from(late)).collect();
+            let verdict = compare(&track(film.clone()), &track(late.clone()));
+            assert_lands(&verdict, &late, &film);
+        }
+    }
+}
+
+/// The words of a song, which the film's own subtitle has at other times or not at all.
+fn song(seed: u64, from: f64) -> impl Iterator<Item = f64> {
+    let lines = film(seed, 3.0).into_iter().map(|at| at - 25.0);
+    lines.filter(|at| *at < 95.0).map(move |at| at + from)
+}
+
+#[test]
+fn an_opening_or_ending_song_does_not_rule_out_an_episode() {
+    for seed in 14..17 {
+        let film = film(seed, 24.0);
+        let body = |from: f64, until: f64| {
+            let kept = film.iter().copied();
+            kept.filter(move |at| (from..until).contains(at))
+        };
+        let late = |lines: Vec<f64>| lines.into_iter().map(|at| at + 3.0).collect::<Vec<_>>();
+        let opening: Vec<f64> = song(seed + 20, 17.0).chain(body(120.0, 1e9)).collect();
+        let ending: Vec<f64> = body(0.0, 1_330.0).chain(song(seed + 20, 1_332.0)).collect();
+        for lines in [opening, ending] {
+            let written = late(lines.clone());
+            let verdict = compare(&track(film.clone()), &track(written.clone()));
+            assert_lands(&verdict, &written, &lines);
+        }
+    }
+}
+
+#[test]
+fn a_stretch_that_belongs_elsewhere_is_never_moved_with_the_rest() {
+    let film = film(15, 24.0);
+    let last = film.len() - 40;
+    let extra = |i: usize| if i < last { 3.0 } else { 23.0 };
+    let written: Vec<f64> = film
+        .iter()
+        .enumerate()
+        .map(|(i, at)| at + extra(i))
+        .collect();
+    match compare(&track(film.clone()), &track(written.clone())) {
+        Verdict::Unsure(_) => {}
+        verdict => {
+            let placed = placed(&verdict, &written);
+            let wrong = placed.iter().zip(&film);
+            let wrong = wrong.filter(|(span, at)| (span.start.secs() - *at).abs() > 0.1);
+            assert!(wrong.count() <= 2, "{verdict:?}");
+        }
+    }
 }
 
 #[test]

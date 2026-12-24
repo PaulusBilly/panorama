@@ -1,16 +1,30 @@
 use super::cache::Cache;
 use super::{TorrentError, TorrentState, TorrentStats, lock, runtime::Host};
+use crate::{
+    media::fingerprint,
+    subtitle_sync::{
+        Fingerprint,
+        embedded::{EmbeddedTrack, Unreadable, read_index},
+    },
+};
+use bytes::Bytes;
 use librqbit::{ManagedTorrent, Session};
 use std::{
     collections::{HashMap, HashSet},
+    io::SeekFrom,
     num::NonZeroU32,
+    ops::Range,
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
-use tokio::time::Instant;
+use tokio::{
+    io::{AsyncReadExt, AsyncSeekExt},
+    sync::watch,
+    time::Instant,
+};
 use tokio_util::sync::CancellationToken;
 
 /// How long a torrent keeps downloading after its last reader closes.
@@ -21,6 +35,9 @@ pub(super) const IDLE_PAUSE_AFTER: Duration = Duration::from_secs(3);
 
 /// librqbit gives each open stream one of 8 permits; one goes to the anchor.
 const MAX_READERS: usize = 7;
+
+/// The longest reading the index of a film's own subtitles may take.
+const INDEX_WAIT: Duration = Duration::from_secs(30);
 
 pub(super) struct Activity {
     pub opens: usize,
@@ -320,6 +337,34 @@ pub(super) struct Playback {
     pub index: usize,
     pub size: u64,
     pub stop: CancellationToken,
+    /// Playback needs all that peers send, as of the last player sample.
+    pub strained: watch::Sender<bool>,
+}
+
+impl Playback {
+    /// The bytes of `range`, read beside playback whenever it can spare them. An open reader has
+    /// the engine fetch pieces for it, so it goes while playback can't. What fails here ends
+    /// only this, never the stream.
+    async fn beside(&self, range: Range<u64>) -> Option<Bytes> {
+        let length = usize::try_from(range.end - range.start).ok()?;
+        let mut strained = self.strained.subscribe();
+        loop {
+            strained.wait_for(|strained| !*strained).await.ok()?;
+            let read = async {
+                let mut reader = self.entry.reader(self.index).await.ok()?;
+                let start = SeekFrom::Start(range.start);
+                reader.inner.seek(start).await.ok()?;
+                let mut bytes = vec![0; length];
+                reader.inner.read_exact(&mut bytes).await.ok()?;
+                Some(Bytes::from(bytes))
+            };
+            tokio::select! {
+                biased;
+                _ = strained.wait_for(|strained| *strained) => {}
+                bytes = read => return bytes,
+            }
+        }
+    }
 }
 
 /// An open playback lease. Close explicitly to await torrent pausing.
@@ -351,6 +396,56 @@ impl TorrentStream {
             && session.ratelimits.get_download_bps() != limit
         {
             session.ratelimits.set_download_bps(limit);
+        }
+    }
+
+    /// Whether playback runs low and needs all that peers send. [`Self::own_subtitles`] waits
+    /// for as long as it does.
+    pub fn set_strained(&self, strained: bool) {
+        self.playback
+            .strained
+            .send_if_modified(|was| std::mem::replace(was, strained) != strained);
+    }
+
+    /// Tells the film that plays from any other.
+    pub fn identity(&self) -> Fingerprint {
+        let torrent = self.playback.entry.torrent.info_hash().as_string();
+        fingerprint(&[
+            b"torrent",
+            torrent.as_bytes(),
+            &(self.playback.index as u64).to_le_bytes(),
+            &self.playback.size.to_le_bytes(),
+        ])
+    }
+
+    /// When the lines of the film's own subtitles show, from the part of the file that says so.
+    /// Dropping the future stops the reading, and so does closing the stream.
+    pub fn own_subtitles(
+        &self,
+    ) -> impl Future<Output = Result<Vec<EmbeddedTrack>, Unreadable>> + Send + use<> {
+        let playback = self.playback.clone();
+        let runtime = self.host.upgrade().map(|host| host.handle.clone());
+        async move {
+            // The engine's own runtime, which its streams need.
+            let runtime = runtime.ok_or(Unreadable::NotHeld)?;
+            let stop = playback.stop.child_token();
+            let _wanted = stop.clone().drop_guard();
+            let inside = runtime.clone();
+            // A large index takes long enough to parse to hold up the streams.
+            runtime
+                .spawn_blocking(move || {
+                    let read = read_index(playback.size, |range| playback.beside(range));
+                    inside.block_on(async {
+                        tokio::select! {
+                            biased;
+                            _ = stop.cancelled() => Err(Unreadable::NotHeld),
+                            _ = tokio::time::sleep(INDEX_WAIT) => Err(Unreadable::NotHeld),
+                            tracks = read => tracks,
+                        }
+                    })
+                })
+                .await
+                .unwrap_or(Err(Unreadable::Malformed))
         }
     }
 

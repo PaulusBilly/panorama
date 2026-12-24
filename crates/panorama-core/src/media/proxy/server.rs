@@ -115,6 +115,43 @@ pub(super) fn authorized(
         && uri.authority().is_none()
 }
 
+/// The token after `prefix`, when that is all there is: a query makes it another path.
+fn token_in<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
+    path.strip_prefix(prefix).filter(|token| {
+        token.len() == 32
+            && token
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
+}
+
+/// A whole subtitle from memory. Players read these from start to end, so ranges are ignored.
+fn subtitle(method: &http::Method, token: &str, shared: &Shared) -> Response<Body> {
+    let bytes = lock(&shared.subtitles)
+        .get(token)
+        .map(|held| held.bytes.clone());
+    let Some(bytes) = bytes else {
+        return empty(404);
+    };
+    let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    let content_type = if text.starts_with(b"WEBVTT") {
+        "text/vtt"
+    } else {
+        "text/plain; charset=utf-8"
+    };
+    let mut response = empty(200);
+    let headers = response.headers_mut();
+    headers.insert("content-type", http::HeaderValue::from_static(content_type));
+    headers.insert("content-length", bytes.len().into());
+    headers.insert("cache-control", http::HeaderValue::from_static("no-store"));
+    if method != http::Method::HEAD {
+        *response.body_mut() = Full::new(bytes)
+            .map_err(|never: Infallible| match never {})
+            .boxed_unsync();
+    }
+    response
+}
+
 async fn serve(
     request: Request<Incoming>,
     peer: SocketAddr,
@@ -127,12 +164,10 @@ async fn serve(
         return empty(404);
     }
     let path = request.uri().to_string();
-    let token = path.strip_prefix("/media/").filter(|token| {
-        token.len() == 32
-            && token
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    });
+    if let Some(token) = token_in(&path, "/subtitle/") {
+        return subtitle(request.method(), token, &shared);
+    }
+    let token = token_in(&path, "/media/");
     let session = token.and_then(|token| lock(&shared.sessions).get(token).cloned());
     let Some(session) = session else {
         return empty(404);

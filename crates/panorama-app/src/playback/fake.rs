@@ -5,7 +5,7 @@ use super::{
     model::PlaybackError,
     picture::{Recovery, Setup},
     selection::PlaybackSelection,
-    subtitle_timing::{Timing, Why},
+    subtitle_timing::{Change, Timing, Why},
 };
 use futures::future::BoxFuture;
 use panorama_core::torrent::{CancellationToken, TorrentState, TorrentStats};
@@ -44,6 +44,12 @@ pub enum FixtureState {
     Reconnecting,
 }
 
+/// What a corrected track shows here.
+const FIXED: Timing = Timing::Fixed(Change::Moved {
+    millis: -2_400,
+    speed: false,
+});
+
 impl FixtureState {
     /// States that play a torrent source.
     pub fn is_torrent(self) -> bool {
@@ -67,8 +73,9 @@ impl FixtureState {
             "subtitled" => Some(Self::Subtitled),
             "timing" => Some(Self::Timed(None)),
             "timing-checking" => Some(Self::Timed(Some(Timing::Checking))),
-            "timing-fixed" => Some(Self::Timed(Some(Timing::Fixed))),
+            "timing-fixed" => Some(Self::Timed(Some(FIXED))),
             "timing-unread" => Some(Self::Timed(Some(Timing::Unfixed(Why::Unread)))),
+            "timing-short" => Some(Self::Timed(Some(Timing::Unfixed(Why::TooLittle)))),
             "timing-unsure" => Some(Self::Timed(Some(Timing::Unfixed(Why::Unsure)))),
             "bitmap" => Some(Self::Bitmap),
             "finding-peers" => Some(Self::FindingPeers),
@@ -89,6 +96,8 @@ pub struct Script {
     pub refused: Option<PlaybackError>,
     /// Whether the proxy is waiting out an outage of the source; set while the play runs.
     pub reconnecting: Arc<AtomicBool>,
+    /// Whether the film's own subtitles can be read.
+    pub comparable: bool,
 }
 
 impl Default for Script {
@@ -105,6 +114,7 @@ impl Default for Script {
             torrent: None,
             refused: None,
             reconnecting: Arc::default(),
+            comparable: false,
         }
     }
 }
@@ -257,6 +267,7 @@ impl Backend for FakeBackend {
                     Some(FixtureState::Timed(Some(timing))) => vec![(9, Some(timing))],
                     _ => vec![],
                 },
+                comparable: script.comparable || matches!(self.state, Some(FixtureState::Timed(_))),
                 link,
                 torrent,
                 refused: script.refused,
@@ -377,6 +388,7 @@ pub fn stats(state: TorrentState, peers_live: u32, download_bps: u64) -> Torrent
 struct FakePlayback {
     events: Vec<PlayerEvent>,
     timings: Vec<(i64, Option<Timing>)>,
+    comparable: bool,
     link: Option<LinkHealth>,
     torrent: Option<TorrentStats>,
     refused: Option<PlaybackError>,
@@ -430,7 +442,7 @@ impl Playback for FakePlayback {
             Command::SelectAudio(id) => format!("audio:{id}"),
             Command::SelectSubtitle(id) => format!("subtitle:{id:?}"),
             Command::MatchTiming(id) => {
-                self.timings.push((*id, Some(Timing::Fixed)));
+                self.timings.push((*id, Some(FIXED)));
                 format!("match-timing:{id}")
             }
             Command::UndoTiming(id) => {
@@ -485,6 +497,9 @@ impl Playback for FakePlayback {
     }
     fn torrent(&self) -> Option<TorrentStats> {
         self.torrent.clone()
+    }
+    fn can_compare_subtitles(&self) -> bool {
+        self.comparable
     }
     fn timings(&mut self) -> Vec<(i64, Option<Timing>)> {
         std::mem::take(&mut self.timings)

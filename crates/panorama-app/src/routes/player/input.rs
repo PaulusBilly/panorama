@@ -3,10 +3,9 @@ use super::edit::Target;
 use super::{
     Player, SourcesCache,
     content::{self, Content, RowKey},
-    keyboard::{self, FocusZone, KeyAction, Route, Shortcut},
+    keyboard::{self, FocusZone, KeyAction, PanelKey, Route, Shortcut},
     panel::{Change, PanelId, initial_row, next_row},
     panel_motion::{FALLBACK_BOTTOM, PILL_GAP},
-    panel_widgets::slot,
     pointer,
     range::{KEY_STEP, RangeId},
     widgets::Control,
@@ -360,21 +359,15 @@ impl Player {
     ) -> Option<KeyAction> {
         let id = self.panels.active()?;
         let content = self.panel_content(id, cx)?;
-        // A focused answer to "play this copy?" presses itself.
-        if matches!(key, "enter" | "space" | " ")
-            && [slot::COPY_PLAY, slot::COPY_CANCEL]
-                .iter()
-                .any(|slot| self.focus.pool[*slot].is_focused(window))
-        {
-            return None;
-        }
-        match key {
-            "up" | "left" | "down" | "right" => {
-                let delta = if matches!(key, "up" | "left") { -1 } else { 1 };
-                if self.party_ui.ask.take().is_some() {
+        let button = (self.focus.pool.iter()).any(|button| button.is_focused(window));
+        match keyboard::panel_key(key, button) {
+            PanelKey::Move(delta) => {
+                self.panels.row = next_row(self.panels.row, delta, &self.navigable(id, &content));
+                // Enter now means the row, not the button left behind.
+                let asked = self.party_ui.ask.take().is_some();
+                if asked || (button && self.panels.row.is_some()) {
                     window.focus(&self.focus.panel, cx);
                 }
-                self.panels.row = next_row(self.panels.row, delta, &self.navigable(id, &content));
                 if id == PanelId::Subtitles {
                     // The open tab's page lists its rows from 0.
                     if let Some(row) = self.panels.row {
@@ -392,7 +385,7 @@ impl Player {
                 cx.notify();
                 Some(KeyAction::Handled)
             }
-            "enter" | "space" | " " => {
+            PanelKey::Choose => {
                 let navigable = self.navigable(id, &content);
                 if let Some(row) = self
                     .panels
@@ -406,7 +399,7 @@ impl Player {
                 }
                 Some(KeyAction::Handled)
             }
-            _ => None,
+            PanelKey::Leave => None,
         }
     }
 

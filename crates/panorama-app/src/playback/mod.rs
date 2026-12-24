@@ -21,6 +21,7 @@ pub mod selection;
 pub mod shell;
 pub mod source;
 pub mod source_prefs;
+mod subtitle_files;
 pub mod subtitle_prefs;
 pub mod subtitle_render;
 pub mod subtitle_timing;

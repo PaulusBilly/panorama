@@ -9,19 +9,25 @@ mod probe;
 mod scheduler;
 mod server;
 mod session;
+mod side;
 
 use super::{
     MediaError,
     cache::{CacheStats, MediaCache, MediaCacheOptions},
     fetch::{HttpMediaFetch, MediaFetch, MediaResolver, MediaSource},
-    lock,
+    fingerprint, lock,
     policy::{BufferingSample, MAX_PARALLEL},
     token,
 };
-use crate::subtitle_sync::embedded::{self, EmbeddedTrack, Unreadable};
+use crate::subtitle_sync::{
+    Fingerprint,
+    embedded::{self, EmbeddedTrack, Unreadable},
+};
+use bytes::Bytes;
 pub use events::{EventSink, MediaProxyEvent, ProbeResult};
 use session::Session;
 use std::{
+    collections::HashMap,
     fmt,
     sync::{Arc, Mutex, atomic::AtomicUsize},
     time::Duration,
@@ -151,6 +157,13 @@ pub struct MediaWarmResult {
 const INDEX_CHUNKS: usize = 6;
 /// And the longest that may take.
 const INDEX_WAIT: Duration = Duration::from_secs(30);
+/// How often, and how many times, to look whether the film's first chunk has come.
+const IDENTITY_WAIT: Duration = Duration::from_millis(500);
+const IDENTITY_TRIES: usize = 20;
+/// Largest subtitle served. The player is left to fetch a larger one itself.
+const MAX_SUBTITLE: usize = 8 * 1_048_576;
+/// The most served together, in bytes.
+pub const MAX_SUBTITLES: usize = 32 * 1_048_576;
 
 /// Playback URL and lifetime controls; Debug never includes URL or token.
 pub struct SessionHandle {
@@ -185,8 +198,8 @@ impl SessionHandle {
         self.session.stats()
     }
     /// When the lines of the film's own subtitles show. The player leaves an index it has no
-    /// use for yet unread, so what is missing of it is downloaded, beside what plays and under
-    /// the same limits. Dropping the future stops that.
+    /// use for yet unread, so what is missing of it is downloaded beside what plays, whenever
+    /// that has enough buffered. Dropping the future stops that, and a failure is only its own.
     pub fn own_subtitles(
         &self,
     ) -> impl Future<Output = Result<Vec<EmbeddedTrack>, Unreadable>> + Send + use<> {
@@ -211,19 +224,83 @@ impl SessionHandle {
             .unwrap_or(Err(Unreadable::Malformed))
         }
     }
+    /// Tells the film that plays from any other by its size and its first chunk, once the player
+    /// has read that. Asks nothing of the source. `None` for one whose size isn't known.
+    pub fn identity(&self) -> impl Future<Output = Option<Fingerprint>> + Send + use<> {
+        let session = self.session.clone();
+        async move {
+            for _ in 0..IDENTITY_TRIES {
+                if session.stopped() {
+                    return None;
+                }
+                let size = lock(&session.state).size;
+                let opening = match size {
+                    Some(_) => session.cache.get(&session.key(0)).await,
+                    None => None,
+                };
+                if let (Some(size), Some(opening)) = (size, opening) {
+                    return tokio::task::spawn_blocking(move || {
+                        fingerprint(&[b"http", &size.to_le_bytes(), &opening])
+                    })
+                    .await
+                    .ok();
+                }
+                tokio::time::sleep(IDENTITY_WAIT).await;
+            }
+            None
+        }
+    }
+    /// Serves a subtitle already downloaded to the player, and returns its token and URL. It
+    /// goes with the session unless [`Self::remove_subtitle`] takes it off before.
+    pub fn register_subtitle(&self, bytes: Arc<[u8]>) -> Result<(String, String), MediaError> {
+        let registry = self.registry.upgrade().ok_or(MediaError::Closed)?;
+        let token = token()?;
+        let sessions = lock(&registry.sessions);
+        if !sessions.contains_key(&self.token) {
+            return Err(MediaError::Closed);
+        }
+        let mut subtitles = lock(&registry.subtitles);
+        let held: usize = subtitles.values().map(|held| held.bytes.len()).sum();
+        if bytes.len() > MAX_SUBTITLE || held + bytes.len() > MAX_SUBTITLES {
+            return Err(MediaError::MemoryBudget);
+        }
+        let url = format!("http://{}/subtitle/{token}", registry.host);
+        subtitles.insert(
+            token.clone(),
+            Subtitle {
+                session: self.token.clone(),
+                bytes: Bytes::from_owner(bytes),
+            },
+        );
+        Ok((token, url))
+    }
+    /// Stops serving a subtitle the player no longer needs.
+    pub fn remove_subtitle(&self, token: &str) {
+        if let Some(registry) = self.registry.upgrade() {
+            lock(&registry.subtitles).remove(token);
+        }
+    }
     /// Aborts transfers and explicitly removes this session's cache entries.
     pub async fn close(&self) {
         if let Some(registry) = self.registry.upgrade() {
             lock(&registry.sessions).remove(&self.token);
+            lock(&registry.subtitles).retain(|_, held| held.session != self.token);
         }
         self.session.close().await;
     }
 }
 
 pub(super) struct Shared {
-    sessions: Mutex<std::collections::HashMap<String, Arc<Session>>>,
+    sessions: Mutex<HashMap<String, Arc<Session>>>,
+    /// Subtitles served beside a film, by token. Locked after `sessions` where both are.
+    subtitles: Mutex<HashMap<String, Subtitle>>,
     host: String,
     stop: watch::Sender<bool>,
+}
+struct Subtitle {
+    /// The token of the session it goes with.
+    session: String,
+    bytes: Bytes,
 }
 struct Warmed {
     source: MediaSource,
@@ -269,6 +346,7 @@ impl MediaProxy {
         let (stop, _) = watch::channel(false);
         let shared = Arc::new(Shared {
             sessions: Default::default(),
+            subtitles: Default::default(),
             host: format!("127.0.0.1:{port}"),
             stop,
         });
@@ -325,6 +403,7 @@ impl MediaProxy {
             .drain()
             .map(|(_, session)| session)
             .collect();
+        lock(&self.shared.subtitles).clear();
         for session in previous {
             session.close().await;
         }
@@ -409,6 +488,7 @@ impl MediaProxy {
             .drain()
             .map(|(_, session)| session)
             .collect();
+        lock(&self.shared.subtitles).clear();
         for session in sessions {
             session.close().await;
         }
@@ -445,6 +525,7 @@ impl Drop for MediaProxy {
         for (_, session) in lock(&self.shared.sessions).drain() {
             session.stop();
         }
+        lock(&self.shared.subtitles).clear();
         self.cache.close_now();
     }
 }
