@@ -238,10 +238,10 @@ fn two_real_files_are_matched_by_what_their_players_heard() {
     }
     let scratch = Scratch::new();
     let (host, guest) = (scratch.0.join("host.wav"), scratch.0.join("guest.wav"));
-    film(&host, 1, 0.0, 48_000, 2, 0.9, 140);
+    film(&host, 1, 0.0, 48_000, 2, 0.9, 210);
     for offset in [1.3, -2.45] {
-        film(&guest, 1, offset, 44_100, 1, 0.3, 140);
-        let found = matched(&host, &guest, 5.0, 125.0).unwrap();
+        film(&guest, 1, offset, 44_100, 1, 0.3, 210);
+        let found = matched(&host, &guest, 5.0, 195.0).unwrap();
         eprintln!("offset {offset}: {found:?}");
         let Some((_, SoundMatch::Matched(read))) = found.last() else {
             panic!("{offset}: {found:?}");
