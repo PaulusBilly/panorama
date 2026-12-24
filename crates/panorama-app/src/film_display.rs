@@ -1,7 +1,14 @@
+use crate::playback::{
+    label_text::plain,
+    traits::{self, Traits},
+};
 use panorama_core::{
-    addons::{Episode, FailureKind, StreamGroup, StreamSource, StreamState},
+    addons::{CoreSource, Episode, FailureKind, StreamGroup, StreamSource, StreamState},
     party::Problem,
 };
+
+/// Longest message shown from an addon.
+const MESSAGE: usize = 200;
 
 /// Film's adapted primary action without service or resume states.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,9 +99,62 @@ pub fn trouble_text(problem: Problem, addon: Option<&str>) -> String {
     }
 }
 
-/// [`sources_trouble`] as the film page says it.
+/// What an addon that answered with nothing to play says instead. AIOStreams and others report
+/// a bad key or a mistake in their setup as a row that opens a web page. `true` when the row
+/// marks itself as an error; one that doesn't may only be a link, as to a streaming service.
+pub fn addon_message(group: &StreamGroup) -> Option<(bool, String)> {
+    let StreamState::Ready(streams) = &group.state else {
+        return None;
+    };
+    if (streams.iter()).any(|source| crate::playback::source::resolve(source).is_ok()) {
+        return None;
+    }
+    let external =
+        |source: &&StreamSource| matches!(source.stream.source, CoreSource::External { .. });
+    let marked = |source: &&StreamSource| {
+        (source.name.as_deref()).is_some_and(|name| name.contains(['❌', '✖', '⛔', '🚫']))
+    };
+    // Rows of statistics can come before the error.
+    let error = streams.iter().filter(external).find(marked);
+    let row = error.or_else(|| streams.iter().find(external))?;
+    let name = plain(row.name.as_deref().unwrap_or_default(), MESSAGE);
+    let reason = (row.description.as_deref().or(row.title.as_deref())).unwrap_or_default();
+    let reason = plain(reason, usize::MAX);
+    let known = name.is_empty() || plain(&group.name, MESSAGE).eq_ignore_ascii_case(&name);
+    let text = match (known, reason.is_empty()) {
+        (true, true) => return None,
+        (true, false) => reason,
+        (false, true) => name,
+        (false, false) => format!("{name}: {reason}"),
+    };
+    let mut shown = plain(&text, MESSAGE);
+    if shown.chars().count() < text.chars().count() {
+        shown = format!("{}…", shown.trim_end());
+    } else if shown.ends_with(char::is_alphanumeric) {
+        shown.push('.');
+    }
+    Some((error.is_some(), shown))
+}
+
+/// [`sources_trouble`] as the film page says it, or the addon's own words: an error it reports
+/// comes before everything, since the user can act on it, and another message before "no
+/// sources".
 pub fn sources_problem(groups: &[StreamGroup], failed: bool) -> Option<String> {
+    let said = |error: bool| {
+        groups.iter().find_map(|group| {
+            let (marked, text) = addon_message(group)?;
+            (marked || !error).then(|| format!("{}: {text}", plain(&group.name, 80)))
+        })
+    };
+    if let Some(text) = said(true) {
+        return Some(text);
+    }
     let (problem, addon) = sources_trouble(groups, failed)?;
+    if problem == Problem::NoSources
+        && let Some(text) = said(false)
+    {
+        return Some(text);
+    }
     Some(trouble_text(problem, addon.as_deref()))
 }
 
@@ -116,40 +176,19 @@ impl Quality {
     }
     /// Parse bounded addon display names, titles and behavior-hint values.
     pub fn parse(text: &str) -> Self {
-        let text = text.to_uppercase();
+        let upper = text.to_uppercase();
         Self {
-            video: if text.contains("2160P") || text.contains("4K") {
-                Some("4K")
-            } else if text.contains("1080P")
-                || text.contains("720P")
-                || text
-                    .split(|c: char| !c.is_alphanumeric())
-                    .any(|s| s == "HD")
-            {
-                Some("HD")
-            } else {
-                None
+            video: match Traits::parse(text).height {
+                Some(2160..) => Some("4K"),
+                Some(720..) => Some("HD"),
+                _ => None,
             },
-            surround: text.contains("5.1") || text.contains("6CH"),
+            surround: upper.contains("5.1") || upper.contains("6CH"),
         }
     }
     /// Inspect names, titles, filenames and additional display hints without logging them.
     pub fn from_source(source: &StreamSource) -> Self {
-        let hints = &source.stream.behavior_hints;
-        let text = [
-            source.name.as_deref(),
-            source.title.as_deref(),
-            source.description.as_deref(),
-            hints.filename.as_deref(),
-            hints.binge_group.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .chain(hints.other.values().filter_map(|value| value.as_str()))
-        .map(|text| text.chars().take(1000).collect::<String>())
-        .collect::<Vec<_>>()
-        .join(" ");
-        Self::parse(&text)
+        Self::parse(&traits::printed(source))
     }
 }
 
@@ -265,6 +304,7 @@ mod tests {
         let group = |name: &str, state| StreamGroup {
             addon: serde_json::from_value("a#0".into()).expect("key"),
             name: name.to_owned(),
+            embedded: false,
             state,
         };
         let empty = group("Cinemeta Streams", StreamState::Empty);
@@ -288,12 +328,82 @@ mod tests {
         );
         assert_eq!(sources_problem(&[], false), None);
     }
+    fn reporting(name: &str, rows: serde_json::Value) -> StreamGroup {
+        let rows = rows.as_array().expect("rows").iter().map(|row| {
+            let text = |field: &str| row[field].as_str().map(str::to_owned);
+            StreamSource {
+                stream: serde_json::from_value(row.clone()).expect("stream"),
+                name: text("name"),
+                title: text("description"),
+                description: text("description"),
+            }
+        });
+        StreamGroup {
+            addon: serde_json::from_value("aio#0".into()).expect("key"),
+            name: name.to_owned(),
+            embedded: false,
+            state: StreamState::Ready(rows.collect()),
+        }
+    }
+    #[test]
+    fn an_addon_that_reports_a_problem_is_quoted() {
+        let page = "https://github.com/Viren070/AIOStreams";
+        let error = serde_json::json!({
+            "name": "[❌] AIOStreams", "externalUrl": page,
+            "description": "Invalid\u{202E} TorBox\nAPI key",
+        });
+        let stats = serde_json::json!({
+            "name": "📊 Statistics", "externalUrl": page, "description": "0 of 12 kept",
+        });
+        let inner = serde_json::json!({
+            "name": "[❌] Torrentio", "externalUrl": page, "description": "Request timed out.",
+        });
+        let blocked = StreamGroup {
+            name: "Torrentio".into(),
+            state: StreamState::Failed(FailureKind::Offline),
+            ..reporting("", serde_json::json!([]))
+        };
+        let says = |rows: serde_json::Value| {
+            sources_problem(&[blocked.clone(), reporting("AIOStreams", rows)], false)
+        };
+        // The error the addon marks comes before its statistics and before another's failure.
+        assert_eq!(
+            says(serde_json::json!([stats, error])).as_deref(),
+            Some("AIOStreams: Invalid TorBox API key.")
+        );
+        assert_eq!(
+            says(serde_json::json!([inner])).as_deref(),
+            Some("AIOStreams: Torrentio: Request timed out.")
+        );
+        // A row that isn't marked explains an empty answer, but not another addon's failure.
+        assert_eq!(
+            says(serde_json::json!([stats])).as_deref(),
+            Some("Couldn't connect to Torrentio. This network may be blocking it.")
+        );
+        let alone = reporting("AIOStreams", serde_json::json!([stats]));
+        assert_eq!(
+            sources_problem(std::slice::from_ref(&alone), false).as_deref(),
+            Some("AIOStreams: Statistics: 0 of 12 kept.")
+        );
+        // With something to play, the row is only a link.
+        let playable = serde_json::json!({"name": "1080p", "url": "https://x.invalid/a.mkv"});
+        let mixed = reporting("AIOStreams", serde_json::json!([error, playable]));
+        assert_eq!(addon_message(&mixed), None);
+        let long = "word ".repeat(400);
+        let wordy = serde_json::json!({
+            "name": "[❌] AIOStreams", "externalUrl": page, "description": long,
+        });
+        let text = addon_message(&reporting("AIOStreams", serde_json::json!([wordy])));
+        let (marked, text) = text.expect("message");
+        assert!(marked);
+        assert!(text.ends_with("word…") && text.chars().count() <= MESSAGE + 1);
+    }
     #[test]
     fn quality_names() {
-        for text in ["2160p", "4K", "1080p 2160p"] {
+        for text in ["2160p", "4K", "1080p 2160p", "UHD"] {
             assert_eq!(Quality::parse(text).video, Some("4K"));
         }
-        for text in ["1080p", "720p", "HD"] {
+        for text in ["1080p", "720p", "HD", "FHD", "1080p UHD BluRay"] {
             assert_eq!(Quality::parse(text).video, Some("HD"));
         }
         for text in ["5.1", "DD5.1", "DDP5.1", "6CH", "ddp5.1"] {

@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test(start_paused = true)]
 async fn home_falls_back_when_first_addon_is_slow_down_or_junk() {
     for bad in [
-        page("tt1", "Late").delayed(9),
+        page("tt1", "Late").delayed(16),
         Reply::error(FailureKind::Network),
         Reply {
             delay: Duration::ZERO,
@@ -120,6 +120,8 @@ async fn catalogs_keep_account_order_and_exclude_required_extras_and_unknown_typ
             {"id":"one","type":"movie","name":"One"},
             {"id":"required","type":"movie","extra":[{"name":"genre","isRequired":true}]},
             {"id":"series","type":"series"}, {"id":"live","type":"tv"},
+            {"id":"news","type":"channel"},
+            {"id":"debrid","type":"library"}, {"id":"extras","type":"other"},
             {"id":"two","type":"movie"}
         ]),
         json!([]),
@@ -131,8 +133,10 @@ async fn catalogs_keep_account_order_and_exclude_required_extras_and_unknown_typ
             .iter()
             .map(|catalog| catalog.catalog_id.as_str())
             .collect::<Vec<_>>(),
-        ["one", "series", "two", "top"]
+        ["one", "series", "debrid", "extras", "two", "top"]
     );
+    assert_eq!(catalogs[2].kind, Kind::Library);
+    assert_eq!(catalogs[3].kind, Kind::Other);
     assert_eq!(client.catalogs(&[])[0].catalog_id, "top");
 }
 
@@ -204,4 +208,70 @@ async fn screen_calls_run_without_tokio_context_on_the_callers_thread() {
         search.collect::<Vec<_>>().await,
         [ResourceEvent::Fresh(vec![])]
     );
+}
+
+/// A debrid addon lists what the account holds under kinds of its own.
+#[tokio::test(start_paused = true)]
+async fn a_library_catalog_is_asked_and_shown_under_its_own_kind() {
+    let fake = Fake::default();
+    let client = client(&fake).await;
+    let addons = [addon(
+        "debrid.test",
+        "debrid",
+        json!([{"id":"mine","type":"library","name":"Mine"}]),
+        json!(["catalog"]),
+        Value::Null,
+    )];
+    let mut item = movie("debrid:1", "Aftersun");
+    item["type"] = json!("other");
+    fake.set(
+        "debrid.test",
+        "catalog",
+        "mine",
+        Reply::json(json!({"metas":[item, {"id":"debrid:2","type":"tv","name":"Live"}]})),
+    );
+    let catalog = client.catalogs(&addons)[0].clone();
+    let events = client
+        .catalog(&addons, Some(catalog))
+        .collect::<Vec<_>>()
+        .await;
+    let page = fresh_page(&events);
+    assert_eq!(page.catalog.kind, Kind::Library);
+    let items: Vec<_> = page.items.iter().map(|i| (i.id.as_str(), i.kind)).collect();
+    assert_eq!(items, [("debrid:1", Kind::Other)]);
+    assert_eq!(fake.calls.lock().unwrap()[0].1.r#type, "library");
+}
+
+/// AIOMetadata and other addons that merge several sources often need over ten seconds.
+#[tokio::test(start_paused = true)]
+async fn catalogs_searches_and_details_wait_fifteen_seconds() {
+    let fake = Fake::default();
+    let client = client(&fake).await;
+    let addons = [home_addon("meta.test")];
+    for (seconds, answers) in [(14, true), (16, false)] {
+        fake.set(
+            "meta.test",
+            "catalog",
+            "top",
+            Reply::json(json!({"metas":[movie("custom:1", "Aftersun")]})).delayed(seconds),
+        );
+        let id = format!("custom:{seconds}");
+        fake.set(
+            "meta.test",
+            "meta",
+            &id,
+            Reply::json(json!({"meta":movie(&id, "Aftersun")})).delayed(seconds),
+        );
+        let details = client
+            .details(&addons, Kind::Movie, &id, None)
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(matches!(details[0], ResourceEvent::Fresh(_)), answers);
+        let catalog = client.catalogs(&addons)[0].clone();
+        let page = client
+            .catalog_next(&addons, catalog, 1)
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(matches!(page[0], ResourceEvent::Fresh(_)), answers);
+    }
 }

@@ -7,7 +7,7 @@ use panorama_core::{
 };
 
 /// Signs an addon prints before a number that changes between lookups: seeders and age.
-const COUNTED: &[char] = &['👤', '👥', '🌱', '📅', '⏰', '🕒', '⌛'];
+const COUNTED: &[char] = &['👤', '👥', '🌱', '⇄', '📅', '⏰', '🕒', '⌛'];
 /// The same in words.
 const COUNTED_WORDS: &[&str] = &["seeders", "seeds", "peers", "age"];
 /// Words for whether the provider has the file yet.
@@ -140,6 +140,7 @@ mod tests {
         StreamGroup {
             addon: serde_json::from_value("addon#0".into()).unwrap(),
             name: "Addon".into(),
+            embedded: false,
             state: StreamState::Ready(streams),
         }
     }

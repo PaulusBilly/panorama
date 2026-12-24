@@ -37,6 +37,9 @@ pub fn error_copy(error: &AddonError) -> &'static str {
         AddonError::Expired => "This preview expired. Preview the addon again.",
         AddonError::Core(error) => match error {
             E::InvalidUrl => "Use an https:// or stremio:// link ending in manifest.json.",
+            E::HttpsRequired => {
+                "Panorama can only install addons from an https:// address, and not from this computer. Use the addon's https:// link."
+            }
             E::InvalidManifest => "This addon's manifest is incomplete, so it can't be installed.",
             E::TooLarge => "This addon's manifest is too large to install.",
             E::Network => "Couldn't reach the addon. Check the link and your connection.",
@@ -108,6 +111,15 @@ pub fn display_text(text: &str, cap: usize) -> String {
         .collect()
 }
 
+/// An addon's name as every part of the screen shows it, so one without a name still has one.
+pub fn addon_name(name: &str) -> String {
+    let name = display_text(name, NAME_CAP);
+    if name.is_empty() {
+        return "Untitled addon".into();
+    }
+    name
+}
+
 /// What an addon offers.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Capability {
@@ -172,6 +184,13 @@ pub struct PreviewCard {
     pub capabilities: Vec<Capability>,
     /// Movies and Series labels.
     pub types: Vec<&'static str>,
+    /// Name of the installed addon that installing this one replaces: another setup of the
+    /// same addon.
+    pub replaces: Option<String>,
+    /// The addon must be set up on its own page before it can be installed.
+    pub needs_setup: bool,
+    /// That page. It may carry what the user already set up, so it is only ever opened.
+    pub setup: Option<Url>,
 }
 
 impl std::fmt::Debug for PreviewCard {

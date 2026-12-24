@@ -144,7 +144,7 @@ async fn streams_grouped_by_addon_in_account_order_with_failures_isolated() {
         "slow.test",
         "stream",
         "tt1",
-        Reply::json(json!({"streams":[]})).delayed(26),
+        Reply::json(json!({"streams":[]})).delayed(61),
     );
     fake.set("ready.test", "stream", "tt1", Reply::json(json!({"streams":[{"url":"https://video.test/a","name":"Direct","title":"Movie","behaviorHints":{"notWebReady":true}}, {"infoHash":"0123456789012345678901234567890123456789","fileIdx":3}, {"externalUrl":"https://external.test"}]})).delayed(1));
     fake.set(
@@ -163,15 +163,19 @@ async fn streams_grouped_by_addon_in_account_order_with_failures_isolated() {
         .streams(&addons, Kind::Movie, "tt1")
         .collect::<Vec<_>>()
         .await;
-    assert_eq!(events.len(), 2);
+    assert_eq!(events.len(), 3);
     let StreamsEvent::Groups(first) = &events[0] else {
         panic!("expected groups");
     };
     assert!(first.iter().any(|group| group.name == "ready.test"));
     assert!(!first.iter().any(|group| group.name == "slow.test"));
-    let StreamsEvent::Groups(groups) = &events[1] else {
+    let StreamsEvent::Slow(late) = &events[1] else {
+        panic!("expected a slow addon to be told");
+    };
+    let StreamsEvent::Groups(groups) = &events[2] else {
         panic!("expected groups");
     };
+    assert_eq!(late, groups);
     assert_eq!(
         groups
             .iter()
@@ -517,6 +521,43 @@ async fn a_deferred_lookup_keeps_its_whole_deadline_and_its_retry() {
     assert_eq!(fake.hosts().len(), 2);
 }
 
+/// AIOStreams behind a slow debrid account can take half a minute: the viewer hears about it at
+/// 25 seconds, and its streams still arrive.
+#[tokio::test(start_paused = true)]
+async fn an_addon_late_past_the_warning_still_delivers_its_streams() {
+    let fake = Fake::default();
+    let client = client(&fake).await;
+    let sources = json!({"streams":[{"url":"https://video.test/a"}]});
+    fake.set(
+        "aio.test",
+        "stream",
+        "tt1",
+        Reply::json(sources.clone()).delayed(40),
+    );
+    fake.set("quick.test", "stream", "tt1", Reply::json(sources));
+    let addons = [home_addon("aio.test"), home_addon("quick.test")];
+    let started = tokio::time::Instant::now();
+    let mut events = client.streams(&addons, Kind::Movie, "tt1");
+    let mut heard = vec![];
+    while let Some(event) = events.next().await {
+        heard.push((started.elapsed().as_secs(), event));
+    }
+    let [
+        (0, StreamsEvent::Groups(first)),
+        (25, StreamsEvent::Slow(warned)),
+        (40, StreamsEvent::Groups(all)),
+    ] = heard.as_slice()
+    else {
+        panic!("unexpected events: {heard:?}");
+    };
+    assert_eq!(first.len(), 1);
+    assert_eq!(warned[0].name, "aio.test");
+    assert_eq!(warned[0].state, StreamState::Failed(FailureKind::Timeout));
+    assert_eq!(warned[1], first[0]);
+    assert!(matches!(all[0].state, StreamState::Ready(_)));
+    assert_eq!(fake.hosts().len(), 2, "a late addon is asked only once");
+}
+
 /// One addon never answers and others answer with rubbish; the working one is usable at once
 /// and each failure keeps its own reason.
 #[tokio::test(start_paused = true)]
@@ -550,7 +591,7 @@ async fn malformed_and_stalled_addons_fail_alone() {
     let mut usable = None;
     let mut last = None;
     while let Some(event) = events.next().await {
-        let StreamsEvent::Groups(groups) = event else {
+        let (StreamsEvent::Groups(groups) | StreamsEvent::Slow(groups)) = event else {
             panic!("expected groups");
         };
         if usable.is_none()
@@ -563,7 +604,7 @@ async fn malformed_and_stalled_addons_fail_alone() {
         last = Some(groups);
     }
     assert!(usable.unwrap() < Duration::from_secs(5), "{usable:?}");
-    assert!(started.elapsed() < Duration::from_secs(60));
+    assert_eq!(started.elapsed().as_secs(), 60);
     let groups = last.unwrap();
     let states: Vec<_> = groups.iter().map(|group| &group.state).collect();
     assert_eq!(*states[0], StreamState::Failed(FailureKind::Timeout));

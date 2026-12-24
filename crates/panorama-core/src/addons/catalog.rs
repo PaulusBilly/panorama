@@ -2,8 +2,8 @@ use futures::{FutureExt, SinkExt};
 use stremio_core::types::addon::{ExtraValue, ResourcePath, ResourceResponse};
 
 use super::{
-    AddonClient, CatalogRef, CatalogStream, FailureKind, Installation, Kind, Page, ResourceEvent,
-    delivery, only_released, sanitize,
+    AddonClient, CatalogRef, CatalogStream, FailureKind, Installation, Kind, Page,
+    RESOURCE_SECONDS, ResourceEvent, delivery, only_released, sanitize,
 };
 use crate::{store::Key, stremio::Descriptor};
 
@@ -115,7 +115,7 @@ impl AddonClient {
                         &catalog.catalog_id,
                     );
                     let result = client
-                        .request(&addon, path, 8)
+                        .request(&addon, path, RESOURCE_SECONDS)
                         .await
                         .and_then(|response| page(response, &addon, catalog.clone(), 0))
                         .and_then(|page| {
@@ -179,7 +179,7 @@ impl AddonClient {
                             }],
                         );
                         client
-                            .request(&addon, path, 8)
+                            .request(&addon, path, RESOURCE_SECONDS)
                             .await
                             .and_then(|response| page(response, &addon, catalog, skip))
                     }

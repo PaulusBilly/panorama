@@ -385,6 +385,7 @@ mod watched_tests {
             thumbnail: None,
             released: None,
             runtime: None,
+            streams: None,
         }
     }
 
@@ -486,6 +487,7 @@ mod watched_tests {
                     thumbnail: None,
                     released: day(video.released),
                     runtime: None,
+                    streams: None,
                 }
             })
             .collect()

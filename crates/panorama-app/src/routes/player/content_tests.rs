@@ -15,6 +15,7 @@ fn group(name: &str, state: StreamState) -> StreamGroup {
     StreamGroup {
         addon: serde_json::from_value::<AddonKey>(format!("{name}#0").into()).expect("fixture key"),
         name: name.into(),
+        embedded: false,
         state,
     }
 }
@@ -397,6 +398,66 @@ fn a_guests_sources_lead_with_the_hosts_file_and_rule_out_another_cut() {
     for (section, disabled) in [(0, false), (1, false), (2, false), (3, true)] {
         let rows = &page.sections[section].rows;
         assert!(rows.iter().all(|row| row.disabled == disabled), "{section}");
+    }
+}
+
+#[test]
+fn an_addon_that_only_reports_a_problem_shows_its_message() {
+    let (mut groups, guest) = guest_page(None);
+    let mut row = groups[0].clone();
+    let StreamState::Ready(streams) = &mut row.state else {
+        panic!("fixture streams");
+    };
+    streams.truncate(1);
+    streams[0].stream = serde_json::from_value(serde_json::json!({
+        "externalUrl": "https://github.com/Viren070/AIOStreams",
+    }))
+    .unwrap();
+    streams[0].name = Some("[❌] AIOStreams".into());
+    streams[0].description = Some("Invalid TorBox API key".into());
+    row.name = "AIOStreams".into();
+    groups.push(row);
+    for page in [
+        sources(&groups, NOTHING_PLAYS),
+        guest_sources(&groups, NOTHING_PLAYS, &guest),
+    ] {
+        let named = |section: &&Section| section.label.as_deref() == Some("AIOStreams");
+        let section = page.sections.iter().find(named).unwrap();
+        assert!(section.rows.is_empty());
+        assert_eq!(
+            section.note,
+            Some(Note {
+                text: "Invalid TorBox API key.".into(),
+                danger: true
+            })
+        );
+        let unplayable =
+            |row: &Row| (row.description.as_deref()).is_some_and(|text| text.contains("web page"));
+        assert!(!page.rows().any(unplayable));
+    }
+}
+
+#[test]
+fn an_ordinary_web_link_stays_in_the_list() {
+    let link = stream(
+        serde_json::json!({"externalUrl": "https://www.netflix.com/title/1"}),
+        "Netflix",
+        "Watch on Netflix",
+    );
+    let (mut groups, guest) = guest_page(None);
+    groups.push(group("Streaming Catalogs", StreamState::Ready(vec![link])));
+    let at = SourceRef {
+        group: groups.len() - 1,
+        stream: 0,
+    };
+    for page in [
+        sources(&groups, NOTHING_PLAYS),
+        guest_sources(&groups, NOTHING_PLAYS, &guest),
+    ] {
+        let row = page.rows().find(|row| row.key == RowKey::Source(at));
+        assert!(row.is_some_and(|row| row.disabled && row.label == "Netflix"));
+        let named = |section: &Section| section.label.as_deref() == Some("Streaming Catalogs");
+        assert!(!page.sections.iter().any(|s| named(s) && s.note.is_some()));
     }
 }
 

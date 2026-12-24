@@ -11,6 +11,7 @@ fn ep(id: &str, season: u32, number: u32, released: Option<&str>) -> Episode {
         thumbnail: None,
         released: released.map(Into::into),
         runtime: None,
+        streams: None,
     }
 }
 

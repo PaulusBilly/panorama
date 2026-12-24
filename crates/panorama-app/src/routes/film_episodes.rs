@@ -114,13 +114,21 @@ impl Film {
         self.episodes.iter().find(|ep| ep.id == id)
     }
 
+    /// Whether the title plays by its own id. An addon's own kinds hold films and shows alike,
+    /// and only the episodes tell them apart.
+    fn plays_whole(&self) -> bool {
+        matches!(self.kind, Kind::Library | Kind::Other) && self.episodes.is_empty()
+    }
+
     /// Choose what Play plays, and look up its sources if that changed.
     pub(super) fn sync_target(&mut self, cx: &mut Context<Self>) {
         if self.kind == Kind::Movie || self.loading {
             return;
         }
         let resume = self.resume.as_ref().and_then(|p| p.video_id.as_deref());
-        let next = target(&self.episodes, resume, &self.watched, &today()).map(|ep| ep.id.clone());
+        let next = target(&self.episodes, resume, &self.watched, &today())
+            .map(|ep| ep.id.clone())
+            .or_else(|| self.plays_whole().then(|| self.id.clone()));
         if next == self.target {
             self.sources_loading = self.sources_loading && next.is_some();
             return;
@@ -535,6 +543,7 @@ mod tests {
             thumbnail: None,
             released: None,
             runtime: None,
+            streams: None,
         }
     }
 

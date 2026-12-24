@@ -118,6 +118,14 @@ impl Route {
                 id: id.into(),
                 kind: Kind::Anime,
             }),
+            ("library", Some(id)) if !id.is_empty() => Ok(Self::Film {
+                id: id.into(),
+                kind: Kind::Library,
+            }),
+            ("other", Some(id)) if !id.is_empty() => Ok(Self::Film {
+                id: id.into(),
+                kind: Kind::Other,
+            }),
             ("player", Some(id)) if !id.is_empty() => Ok(Self::Player { id: id.into() }),
             ("festival", Some(event)) => {
                 let (slug, year) = match event.split_once(':') {

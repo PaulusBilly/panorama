@@ -37,6 +37,7 @@ fn group(key: &str, streams: Vec<StreamSource>) -> StreamGroup {
     StreamGroup {
         addon: serde_json::from_value::<AddonKey>(key.into()).unwrap(),
         name: key.into(),
+        embedded: false,
         state: StreamState::Ready(streams),
     }
 }

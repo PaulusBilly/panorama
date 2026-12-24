@@ -3,7 +3,7 @@
 use super::{
     fixture,
     model::{
-        AddonError, DESCRIPTION_CAP, InstalledRow, MetaChoice, NAME_CAP, PreviewCard, RowPending,
+        AddonError, DESCRIPTION_CAP, InstalledRow, MetaChoice, PreviewCard, RowPending, addon_name,
         capabilities, display_text, media_types,
     },
 };
@@ -125,10 +125,7 @@ async fn snapshot(session: &mut CoreSession) -> Result<Snapshot, AddonError> {
     for addon in &installed {
         let key = session.addon_key(addon).await?;
         let summary = addon.summary();
-        let mut name = display_text(&summary.name, NAME_CAP);
-        if name.is_empty() {
-            name = "Untitled addon".into();
-        }
+        let name = addon_name(&summary.name);
         if summary.movie_meta {
             choices.push(MetaChoice {
                 key: key.clone(),
@@ -154,13 +151,10 @@ async fn snapshot(session: &mut CoreSession) -> Result<Snapshot, AddonError> {
     })
 }
 
-fn card(preview: &AddonPreview) -> PreviewCard {
-    let mut name = display_text(&preview.name, NAME_CAP);
-    if name.is_empty() {
-        name = "Untitled addon".into();
-    }
+/// `replaces` is the name of the addon `preview` takes the place of.
+fn card(preview: &AddonPreview, replaces: Option<String>) -> PreviewCard {
     PreviewCard {
-        name,
+        name: addon_name(&preview.name),
         version: display_text(&preview.version, 40),
         description: preview
             .description
@@ -170,7 +164,25 @@ fn card(preview: &AddonPreview) -> PreviewCard {
         logo: preview.logo.clone(),
         capabilities: capabilities(&preview.resources),
         types: media_types(&preview.types),
+        replaces,
+        needs_setup: preview.configuration_required,
+        setup: preview.configure_url.clone(),
     }
+}
+
+/// The name of the installed addon that installing `preview` removes. The same address again is
+/// an update, which removes nothing.
+async fn replaced(session: &mut CoreSession, preview: &AddonPreview) -> Option<String> {
+    let key = preview
+        .replaces
+        .as_ref()
+        .filter(|_| !preview.already_installed)?;
+    for addon in &session.installed_addons() {
+        if session.addon_key(addon).await.ok().as_ref() == Some(key) {
+            return Some(addon_name(&addon.summary().name));
+        }
+    }
+    None
 }
 
 async fn done(session: &mut CoreSession, result: Result<(), AddonError>) -> Done {
@@ -243,11 +255,10 @@ impl Backend {
                     // which can take its full timeout, runs without it.
                     let fetch = lock_for_change(&session).await?.begin_preview(url).await?;
                     let fetched = fetch.run().await?;
-                    let preview = lock_for_change(&session)
-                        .await?
-                        .finish_preview(fetched)
-                        .await?;
-                    let card = card(&preview);
+                    let mut session = lock_for_change(&session).await?;
+                    let preview = session.finish_preview(fetched).await?;
+                    let replaces = replaced(&mut session, &preview).await;
+                    let card = card(&preview, replaces);
                     let AddonPreview { token, .. } = preview;
                     Ok((card, Token::Live(token)))
                 })
@@ -260,13 +271,21 @@ impl Backend {
         }
     }
 
-    /// Install exactly the previewed manifest.
-    pub fn install(&self, token: Token) -> Reply<Done> {
+    /// Install exactly the previewed manifest. `keep_both` leaves another setup of the same
+    /// addon installed beside it.
+    pub fn install(&self, token: Token, keep_both: bool) -> Reply<Done> {
         match (self, token) {
             (Self::Live(session, runtime), Token::Live(token)) => {
                 let session = session.clone();
                 run(runtime, async move {
-                    change(&session, async |session| session.install(token).await).await
+                    change(&session, async |session| {
+                        if keep_both {
+                            session.install_beside(token).await
+                        } else {
+                            session.install(token).await
+                        }
+                    })
+                    .await
                 })
             }
             (Self::Fixture(state, runtime), _) => {

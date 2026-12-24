@@ -21,7 +21,7 @@ pub fn country_name(value: &str) -> Option<String> {
 }
 
 pub(crate) use sanitize::valid_id;
-pub(crate) use transport::capture_metadata;
+pub(crate) use transport::{capture_metadata, resource_deadline};
 
 use std::{
     pin::Pin,
@@ -76,6 +76,10 @@ pub fn offers_streams(addons: &[Descriptor]) -> bool {
                 })
     })
 }
+
+/// How long an addon may take over a catalog, a search or a title's details. Addons that merge
+/// other addons' answers, as AIOMetadata does, often need more than ten seconds.
+const RESOURCE_SECONDS: u64 = 15;
 
 #[derive(Clone)]
 struct Installation {

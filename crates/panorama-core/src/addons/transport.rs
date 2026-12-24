@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, time::Duration};
 
 use futures::{FutureExt, future::BoxFuture};
 use stremio_core::{
@@ -44,6 +44,14 @@ pub(crate) fn capture_metadata(bytes: &[u8]) {
             *credits.borrow_mut() = super::sanitize::credits(&value);
         }
     });
+}
+
+/// How long a request for an addon's resource may take: as long as its caller waits, which can
+/// be longer than the core's own requests. `None` outside an addon's resource request.
+pub(crate) fn resource_deadline() -> Option<Duration> {
+    CREDITS
+        .try_with(|_| Duration::from_secs(super::details::STREAM_SECONDS))
+        .ok()
 }
 
 /// Injectable, secret-safe addon transport. Dropping its future cancels a request.
@@ -135,5 +143,19 @@ impl AddonTransport for CoreAddonTransport {
         }
         .with_subscriber(NoSubscriber::default())
         .boxed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_a_resource_request_outlasts_the_cores_own_limit() {
+        assert_eq!(resource_deadline(), None);
+        let inside = CREDITS
+            .scope(RefCell::default(), async { resource_deadline() })
+            .await;
+        assert!(inside.is_some_and(|limit| limit > Duration::from_secs(30)));
     }
 }

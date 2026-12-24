@@ -10,6 +10,8 @@ use crate::addons::AddonKey;
 pub enum InstallError {
     /// URL violates installation policy.
     InvalidUrl,
+    /// URL is plain HTTP, or on this computer or its network.
+    HttpsRequired,
     /// Manifest JSON or required fields are invalid.
     InvalidManifest,
     /// Manifest response exceeds 256 KiB.
@@ -85,6 +87,9 @@ pub struct AddonPreview {
     pub configuration_required: bool,
     /// This transport is already installed.
     pub already_installed: bool,
+    /// The addon's own setup page, when its address allows deriving one. It can carry the
+    /// same configuration secrets as the manifest URL.
+    pub configure_url: Option<Url>,
     /// Installation replaced by this manifest identity.
     pub replaces: Option<AddonKey>,
     /// Pass this token to `CoreSession::install` after confirmation.
@@ -94,6 +99,7 @@ pub struct AddonPreview {
 impl AddonPreview {
     pub(crate) fn new(
         manifest: &Manifest,
+        configure_url: Option<Url>,
         already_installed: bool,
         replaces: Option<AddonKey>,
         token: PreviewToken,
@@ -124,6 +130,7 @@ impl AddonPreview {
             configurable: manifest.behavior_hints.configurable,
             configuration_required: manifest.behavior_hints.configuration_required,
             already_installed,
+            configure_url,
             replaces,
             token,
         }

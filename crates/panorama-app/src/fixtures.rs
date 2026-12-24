@@ -163,6 +163,7 @@ fn show() -> FilmDetails {
         .ok(),
         released: Some(released.into()),
         runtime: Some(42 + number % 9),
+        streams: None,
     };
     film.episodes = (1..=6)
         .map(|number| episode(1, number, "2024-03-01"))
@@ -225,6 +226,7 @@ pub fn streams(empty: bool) -> StreamsEvent {
         (Ok(stream), Ok(addon)) => StreamsEvent::Groups(Arc::new(vec![StreamGroup {
             addon,
             name: "Fixture".into(),
+            embedded: false,
             state: StreamState::Ready(vec![StreamSource {
                 stream,
                 name: Some("Fixture 1080p".into()),
@@ -328,6 +330,7 @@ pub fn player_groups() -> Vec<StreamGroup> {
             .map(|addon| StreamGroup {
                 addon,
                 name: name.into(),
+                embedded: false,
                 state,
             })
     };
@@ -377,6 +380,51 @@ pub fn player_groups() -> Vec<StreamGroup> {
     .collect()
 }
 
+/// The film page's Sources sheet: [`player_groups`] and an AIOStreams set up three ways, which
+/// prints far more about each source, over several lines.
+pub fn film_groups() -> Vec<StreamGroup> {
+    let file = "Aftersun.2022.2160p.WEB-DL.DV.HDR10.DDP5.1.Atmos.H.265-GROUP.mkv";
+    let sources = [
+        (
+            serde_json::json!({
+                "url": "https://fixture.invalid/aio-2160p.mkv",
+                "behaviorHints": { "filename": file, "videoSize": 15_247_000_000_u64 },
+            }),
+            "[TB⚡] Torrentio 2160p",
+            "🎥 WEB-DL 🎞️ HEVC 🏷️ GROUP\n📺 HDR10 | DV 🎧 Atmos | DD+ 🔊 5.1\n📦 14.2 GB ⏱️ 1h 42m 📅 3d 🔍 RARBG\n🌎 English | French | Italian",
+        ),
+        (
+            serde_json::json!({
+                "url": "https://fixture.invalid/aio-1080p.mkv",
+                "behaviorHints": { "filename": "Aftersun.2022.1080p.BluRay.HDR10Plus.x265.mkv" },
+            }),
+            "🚀 FHD",
+            "🎬 Aftersun (2022)\n🎧 DTS-HD MA 🔊 7.1 🇬🇧 / 🇫🇷\n📦 9.8 GB 🌱 12\n❌ Not Ready (RD) 🔍Comet",
+        ),
+        (
+            serde_json::json!({"infoHash": "89abcdef0123456789abcdef0123456789abcdef"}),
+            "AIOStreams P2P 720p",
+            "Aftersun 2022 720p WEB-DL AAC 2.0\n👥 41 💾 1.9 GB ⚙️ 1337x",
+        ),
+    ];
+    let sources = sources
+        .into_iter()
+        .filter_map(|(stream, name, text)| fixture_source(stream, name, text))
+        .collect();
+    let mut groups = player_groups();
+    groups.extend(
+        serde_json::from_value::<AddonKey>("com.aiostreams.fixture#4".into())
+            .ok()
+            .map(|addon| StreamGroup {
+                addon,
+                name: "AIOStreams".into(),
+                embedded: false,
+                state: StreamState::Ready(sources),
+            }),
+    );
+    groups
+}
+
 /// The release a preview party's host plays. `listed` is the fixture torrent, which the guest's
 /// addons have too; otherwise it is a file none of them do.
 pub fn party_release(listed: bool) -> panorama_core::party::PartyRelease {
@@ -417,6 +465,7 @@ pub fn party_group() -> Option<StreamGroup> {
     Some(StreamGroup {
         addon: serde_json::from_value::<AddonKey>("cuts#3".into()).ok()?,
         name: "Cut Streams".into(),
+        embedded: false,
         state: StreamState::Ready(sources),
     })
 }

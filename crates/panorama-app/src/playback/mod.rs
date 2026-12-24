@@ -8,6 +8,7 @@ pub mod fake;
 pub mod file_info;
 pub mod health;
 pub mod host;
+pub mod label_text;
 pub mod launch;
 pub mod model;
 pub mod opening;

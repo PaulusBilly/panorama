@@ -13,7 +13,10 @@ use url::Url;
 use super::{CoreSession, Descriptor, fetch, session::Progress};
 use crate::addons::{
     AddonClient, AddonKey, CoreAddonTransport,
-    manage::{AddonPreview, AddonUrl, InstallError, PreviewToken, parse_manifest, replacement},
+    manage::{
+        AddonPreview, AddonUrl, InstallError, PreviewToken, configure_page, parse_manifest,
+        replacement,
+    },
 };
 
 /// A manifest fetch detached from the session. Its URL is redacted from Debug.
@@ -151,6 +154,7 @@ impl CoreSession {
             .retain(|_, token| token.expires > now);
         let summary = AddonPreview::new(
             &descriptor.as_core().manifest,
+            configure_page(&descriptor.as_core().transport_url),
             already_installed,
             replaces.clone(),
             PreviewToken(nonce),
@@ -170,6 +174,23 @@ impl CoreSession {
     /// Installs exactly the previewed manifest, without another addon fetch.
     /// Core keeps local changes on API failure; returns `ApiPush` in that case.
     pub async fn install(&mut self, token: PreviewToken) -> Result<Vec<Descriptor>, InstallError> {
+        self.install_previewed(token, false).await
+    }
+
+    /// [`Self::install`], but an installed addon with the same manifest ID stays, as two
+    /// configurations of one addon. The same address still updates in place.
+    pub async fn install_beside(
+        &mut self,
+        token: PreviewToken,
+    ) -> Result<Vec<Descriptor>, InstallError> {
+        self.install_previewed(token, true).await
+    }
+
+    async fn install_previewed(
+        &mut self,
+        token: PreviewToken,
+        beside: bool,
+    ) -> Result<Vec<Descriptor>, InstallError> {
         self.settle_collection().await?;
         let confirmation = self
             .management
@@ -184,13 +205,20 @@ impl CoreSession {
         let client = self.addon_client().await?;
         let installed = self.installed_addons();
         let mut descriptor = confirmation.descriptor;
-        let replaced = confirmation.replaces;
+        let mut replaced = confirmation.replaces;
         if replacement(&installed, &descriptor, &client)? != replaced {
             return Err(InstallError::InvalidToken);
         }
         let candidate = descriptor.as_core();
         if candidate.manifest.behavior_hints.configuration_required {
             return Err(InstallError::ConfigurationRequired);
+        }
+        if beside
+            && !installed
+                .iter()
+                .any(|addon| addon.as_core().transport_url == candidate.transport_url)
+        {
+            replaced = None;
         }
         let previous = match &replaced {
             Some(key) => Some(
@@ -312,21 +340,11 @@ impl CoreSession {
                 .is_ok_and(|installed| &installed == key)
         })?;
         let descriptor = addon.as_core();
-        if !descriptor.manifest.behavior_hints.configurable
-            || descriptor.transport_url.scheme() != "https"
-        {
-            return None;
-        }
-        let mut url = descriptor.transport_url.clone();
-        let path = url.path().strip_suffix("/manifest.json")?;
-        let path = format!("{path}/configure");
-        url.set_path(&path);
-        url.set_query(None);
-        url.set_fragment(None);
-        if !url.username().is_empty() || url.password().is_some() {
-            return None;
-        }
-        Some(url)
+        descriptor
+            .manifest
+            .behavior_hints
+            .configurable
+            .then(|| configure_page(&descriptor.transport_url))?
     }
 
     /// Returns the same salted identity used by the resource client and preferences.

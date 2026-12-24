@@ -1,7 +1,7 @@
 //! The rows each player panel shows, derived from playback state.
 use super::subtitles;
 use crate::{
-    film_display::Quality,
+    film_display::{Quality, addon_message},
     playback::{
         model::{PlaybackModel, Status},
         selection::SourceRef,
@@ -345,7 +345,7 @@ pub fn sources(groups: &[StreamGroup], current: SourceRef) -> Content {
         .iter()
         .enumerate()
         .filter_map(|(group, item)| match &item.state {
-            StreamState::Ready(streams) if !streams.is_empty() => Some(Section {
+            StreamState::Ready(streams) if !silent(item, streams) => Some(Section {
                 label: Some(item.name.clone()),
                 rows: streams
                     .iter()
@@ -371,23 +371,36 @@ fn sources_page(groups: &[StreamGroup], sections: Vec<Section>) -> Content {
     }
 }
 
-/// A line for each addon with nothing to list: those with no sources, then those that failed.
+/// The error an addon reports in place of sources.
+fn addon_error(group: &StreamGroup) -> Option<String> {
+    addon_message(group).and_then(|(marked, text)| marked.then_some(text))
+}
+
+/// Whether an addon's answer has nothing to list: no rows, or only its error.
+fn silent(group: &StreamGroup, streams: &[StreamSource]) -> bool {
+    streams.is_empty() || addon_error(group).is_some()
+}
+
+/// A line for each addon with nothing to list: those with no sources, then those that failed or
+/// say why they have none.
 fn without_sources(groups: &[StreamGroup]) -> Vec<Section> {
     let notes = |failed: bool| {
         groups.iter().filter_map(move |item| {
+            let error = addon_error(item);
             let text = match &item.state {
-                StreamState::Failed(_) if failed => "Sources could not be loaded.",
+                StreamState::Ready(_) if error.is_some() => error.filter(|_| failed)?,
+                StreamState::Failed(_) if failed => "Sources could not be loaded.".into(),
                 StreamState::Ready(streams) if !failed && streams.is_empty() => {
-                    "No sources from this addon."
+                    "No sources from this addon.".into()
                 }
-                StreamState::Empty if !failed => "No sources from this addon.",
+                StreamState::Empty if !failed => "No sources from this addon.".into(),
                 _ => return None,
             };
             Some(Section {
                 label: Some(item.name.clone()),
                 rows: vec![],
                 note: Some(Note {
-                    text: text.into(),
+                    text,
                     danger: failed,
                 }),
             })
@@ -413,6 +426,9 @@ pub fn guest_sources(groups: &[StreamGroup], current: SourceRef, guest: &Guest) 
         let StreamState::Ready(streams) = &item.state else {
             continue;
         };
+        if silent(item, streams) {
+            continue;
+        }
         for (index, stream) in streams.iter().enumerate() {
             let copy = ReleaseMetadata::of(item, stream);
             let found = copy.against(&guest.host);

@@ -14,6 +14,9 @@ fn card(name: &str) -> PreviewCard {
         logo: None,
         capabilities: vec![],
         types: vec![],
+        replaces: None,
+        needs_setup: false,
+        setup: None,
     }
 }
 
@@ -99,6 +102,7 @@ fn every_error_has_distinct_plain_copy() {
     use InstallError::*;
     let all = [
         InvalidUrl,
+        HttpsRequired,
         InvalidManifest,
         TooLarge,
         Network,
@@ -191,6 +195,14 @@ fn sections_wait_for_sign_in_and_a_loaded_list() {
 fn untrusted_text_is_flattened_and_capped() {
     assert_eq!(display_text("  a\u{0}b\nc  ", 80), "ab c");
     assert_eq!(display_text(&"x".repeat(200), NAME_CAP).len(), NAME_CAP);
+}
+
+#[test]
+fn an_addon_without_a_name_still_has_one_to_warn_with() {
+    assert_eq!(addon_name(" AIOStreams\n"), "AIOStreams");
+    for nameless in ["", "  \n", "\u{200D}\u{200C}"] {
+        assert_eq!(addon_name(nameless), "Untitled addon");
+    }
 }
 
 #[test]

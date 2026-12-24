@@ -57,6 +57,11 @@ pub fn is_torrent(stream: &StreamSource) -> bool {
 const SCAN_LIMIT: usize = 1000;
 const MAX_DIGITS: usize = 6;
 
+/// What addons print before a seeders count. A sign needs nothing between it and the number; a
+/// word may have a colon.
+const SEEDER_SIGNS: [&str; 4] = ["👤", "👥", "🌱", "⇄"];
+const SEEDER_WORDS: [&str; 3] = ["seeders", "seeds", "seeder"];
+
 /// The seeders count in an addon title ("👤 N", "Seeders: N", "Seeds: N") and the text with
 /// that token (and adjacent whitespace) removed. Untrusted text: only ASCII digits are read, a
 /// number over six digits, or one followed by a separator or letter ("1,234", "12.5k"), is
@@ -68,15 +73,13 @@ pub fn split_seeders(text: &str) -> (String, Option<u32>) {
         .map_or(text.len(), |(index, _)| index);
     // ASCII lowercasing keeps byte offsets identical to `text`.
     let lower = text[..end].to_ascii_lowercase();
-    let found = ["👤", "seeders", "seeds", "seeder"]
-        .into_iter()
-        .filter_map(|marker| {
+    let found = (SEEDER_SIGNS.iter().map(|sign| (*sign, false)))
+        .chain(SEEDER_WORDS.iter().map(|word| (*word, true)))
+        .filter_map(|(marker, word)| {
             let mut from = 0;
             while let Some(at) = lower[from..].find(marker) {
                 let start = from + at;
-                if let Some((count, stop)) =
-                    digits_after(&lower, start + marker.len(), marker != "👤")
-                {
+                if let Some((count, stop)) = digits_after(&lower, start + marker.len(), word) {
                     return Some((start, stop, count));
                 }
                 from = start + marker.len();
@@ -104,6 +107,14 @@ pub fn split_seeders(text: &str) -> (String, Option<u32>) {
 /// The seeders count alone.
 pub fn parse_seeders(text: &str) -> Option<u32> {
     split_seeders(text).1
+}
+
+/// The seeders a source prints anywhere in its labels.
+pub fn seeders(source: &StreamSource) -> Option<u32> {
+    [&source.name, &source.title, &source.description]
+        .into_iter()
+        .flatten()
+        .find_map(|label| parse_seeders(label))
 }
 
 /// Digits at `from` (after optional blanks and, for words, a colon or equals sign), and where

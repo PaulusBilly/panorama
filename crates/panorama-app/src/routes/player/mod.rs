@@ -90,6 +90,8 @@ pub struct Player {
     id: String,
     model: PlaybackModel,
     mounted: bool,
+    /// Mounted only to say no source was found; an addon still answering may change that.
+    sourceless: bool,
     external: Option<crate::playback::external::Status>,
     use_internal: bool,
     /// This player opened a film and has not been left since. A restart for the next episode
@@ -255,6 +257,7 @@ impl Player {
             id,
             model,
             mounted: false,
+            sourceless: false,
             external: None,
             use_internal: false,
             opened: false,
@@ -385,7 +388,11 @@ impl Player {
             .as_ref()
             .filter(|selection| selection.film.id == self.id)
             .map(|selection| &selection.video_id);
-        if Some(&id) != playing && id != self.id || *groups == *self.groups {
+        if Some(&id) != playing && id != self.id {
+            return;
+        }
+        let groups = crate::playback::selection::keep_places(&self.groups, groups);
+        if *groups == *self.groups {
             return;
         }
         self.send(Command::Groups(groups.clone()), cx);
@@ -577,14 +584,41 @@ impl Player {
             return;
         };
         self.state.update(cx, |state, cx| {
+            state.source_lookups.give_up_on(film.kind, &video_id);
             state.launch(film, video_id, resume, Default::default(), cx)
         });
         self.mounted = false;
+        self.sourceless = false;
         self.model.apply(HostEvent::Resolving);
         cx.notify();
     }
 
     fn mount(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // An addon answered after the player had said there was nothing to play.
+        let found = |player: &Self| {
+            let launch = player.state.read(cx).launch.as_ref();
+            let choosing =
+                launch.is_some_and(|launch| launch.id == player.id && launch.choice.is_some());
+            choosing || player.selection(cx).is_some()
+        };
+        if self.sourceless && found(self) {
+            self.sourceless = false;
+            self.mounted = false;
+            self.groups = self
+                .selection(cx)
+                .map(|selection| selection.groups)
+                .unwrap_or_default();
+            self.model.apply(HostEvent::Resolving);
+        }
+        // A late addon had the host's file, so there is nothing left to choose.
+        if self.model.status == crate::playback::model::Status::Error(PlaybackError::ChooseCopy)
+            && !self.choosing(cx)
+            && let Some(selection) = self.selection(cx)
+        {
+            self.mounted = false;
+            self.groups = selection.groups;
+            self.model.apply(HostEvent::Resolving);
+        }
         if self.mounted {
             return;
         }
@@ -641,6 +675,7 @@ impl Player {
                 // Still looking up sources: the loader holds until a source is picked.
                 Some(false) => return,
                 Some(true) => {
+                    self.sourceless = true;
                     self.model.apply(HostEvent::Failed(PlaybackError::NoSource));
                     // Nothing reaches the host, so this is the only record of the play.
                     self.report_lookup(cx);

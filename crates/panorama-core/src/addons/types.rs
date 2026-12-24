@@ -26,6 +26,10 @@ pub enum Kind {
     Movie,
     Series,
     Anime,
+    /// What meta addons call a list of the viewer's own: a debrid library, a watchlist.
+    Library,
+    /// Anything an addon files under neither films nor shows.
+    Other,
 }
 
 impl Kind {
@@ -35,15 +39,19 @@ impl Kind {
             Self::Movie => "movie",
             Self::Series => "series",
             Self::Anime => "anime",
+            Self::Library => "library",
+            Self::Other => "other",
         }
     }
 
-    /// `None` for types Panorama has no screen for, such as `tv` or `channel`.
+    /// `None` for types Panorama has no screen for: live `tv` and `channel`.
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "movie" => Some(Self::Movie),
             "series" => Some(Self::Series),
             "anime" => Some(Self::Anime),
+            "library" => Some(Self::Library),
+            "other" => Some(Self::Other),
             _ => None,
         }
     }
@@ -86,6 +94,10 @@ pub struct Episode {
     /// Length in minutes, from TMDB; addons rarely give one.
     #[serde(default)]
     pub runtime: Option<u32>,
+    /// Streams the metadata itself carries, credited to the addon that sent it. Never stored:
+    /// like any stream's, their links can hold account tokens and expire.
+    #[serde(skip)]
+    pub streams: Option<Arc<StreamGroup>>,
 }
 
 /// The episode after `video_id` in watch order, crossing seasons and skipping any released
@@ -309,6 +321,9 @@ pub struct StreamGroup {
     pub addon: AddonKey,
     /// Addon display name.
     pub name: String,
+    /// Whether these came inside an episode's metadata instead of from the addon's stream
+    /// resource. An addon can supply both, so its key alone doesn't tell the two groups apart.
+    pub embedded: bool,
     /// Isolated result.
     pub state: StreamState,
 }
@@ -322,6 +337,9 @@ pub enum StreamsEvent {
     /// with something playable, holding the addons heard from so far, and once all have.
     /// Shared, so passing an answer on to another reader never copies its rows.
     Groups(Arc<Vec<StreamGroup>>),
+    /// [`Self::Groups`] when every addon still to answer is late. Those stand as timed out so a
+    /// reader can say so, but are still being asked: a late answer comes as another event.
+    Slow(Arc<Vec<StreamGroup>>),
     /// Invalid input or offline failure.
     Failed(FailureKind),
 }

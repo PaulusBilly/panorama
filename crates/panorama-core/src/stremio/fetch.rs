@@ -161,6 +161,9 @@ pub(super) async fn fetch<
             .header(http::header::CONTENT_TYPE, "application/json")
             .body(bytes);
     }
+    if let Some(deadline) = crate::addons::resource_deadline() {
+        builder = builder.timeout(deadline);
+    }
     let mut response = builder.send().await.map_err(|error| {
         connect_failed(&state, &url, &error);
         network_error(error)
