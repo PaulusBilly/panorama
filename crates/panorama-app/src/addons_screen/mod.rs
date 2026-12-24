@@ -51,6 +51,8 @@ enum Slot {
     Reorder,
     Preview,
     Install,
+    KeepBoth,
+    Setup,
     Cancel,
     Retry,
     SignIn,

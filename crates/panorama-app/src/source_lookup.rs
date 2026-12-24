@@ -12,7 +12,7 @@ use futures::{
     channel::mpsc::{self, UnboundedSender},
 };
 use gpui::{Context, Task};
-use panorama_core::addons::{FailureKind, Kind, StreamGroup, StreamState, StreamsEvent};
+use panorama_core::addons::{Episode, FailureKind, Kind, StreamGroup, StreamState, StreamsEvent};
 use std::{
     collections::HashMap,
     rc::{Rc, Weak},
@@ -29,6 +29,8 @@ const RETRY: Duration = Duration::from_secs(15);
 pub const LAUNCH_FRESH: Duration = Duration::from_secs(2 * 60);
 /// Finished lookups kept at once; the oldest goes first. A running one is never dropped here.
 const KEPT: usize = 24;
+/// Episodes whose own streams are remembered; a long show has thousands.
+const EMBEDDED: usize = 10_000;
 
 /// Which lookup: what the addons are asked for. The kind is part of the request path.
 pub type LookupKey = (Kind, String);
@@ -40,6 +42,8 @@ pub struct SourceLookup {
     /// The same rows every consumer holds; one that changes them copies them first.
     pub groups: Arc<Vec<StreamGroup>>,
     pub finished: bool,
+    /// Every addon still to answer is late. They are still asked, so more may come.
+    pub slow: bool,
     /// The lookup itself failed, as when offline.
     pub failed: bool,
     failure: Option<FailureKind>,
@@ -123,6 +127,9 @@ pub struct SourceLookups {
     films: HashMap<LookupKey, SourceLookup>,
     /// Identifies each lookup started, so a replaced one's late answers are recognised.
     tokens: u64,
+    /// Streams that came inside an episode's metadata, by its video id. They join whatever the
+    /// addons answer for it, and go with everything else when the account or addons change.
+    embedded: HashMap<String, Arc<StreamGroup>>,
     // Play may still be waiting for metadata when an old answer is already queued.
     generation: Rc<()>,
 }
@@ -192,12 +199,23 @@ impl SourceLookups {
             .retain(|_, lookup| !lookup.finished || now.duration_since(lookup.started) < FRESH);
         self.tokens += 1;
         let token = self.tokens;
+        let groups = match self.embedded.get(&key.1) {
+            Some(group) => Arc::new(vec![(**group).clone()]),
+            None => Arc::default(),
+        };
+        if !groups.is_empty() {
+            for subscriber in &subscribers {
+                let event = StreamsEvent::Groups(groups.clone());
+                let _ = subscriber.unbounded_send((Rc::downgrade(&self.generation), event));
+            }
+        }
         let task = start(token);
         self.films.insert(
             key,
             SourceLookup {
-                groups: Arc::default(),
+                groups,
                 finished: false,
+                slow: false,
                 failed: false,
                 failure: None,
                 unanswerable: false,
@@ -215,19 +233,36 @@ impl SourceLookups {
 
     /// Records an answer from the lookup `token` and passes it to its consumers. False when
     /// that lookup has since been replaced or forgotten, so the answer must be dropped.
-    fn apply(&mut self, key: &LookupKey, token: u64, event: StreamsEvent) -> bool {
+    fn apply(&mut self, key: &LookupKey, token: u64, mut event: StreamsEvent) -> bool {
         let Some(lookup) = self.films.get_mut(key).filter(|l| l.token == token) else {
             return false;
         };
+        if let Some(group) = self.embedded.get(&key.1) {
+            match &mut event {
+                StreamsEvent::Groups(groups) | StreamsEvent::Slow(groups) => {
+                    insert_embedded(groups, group);
+                }
+                StreamsEvent::NoSources => {
+                    event = StreamsEvent::Groups(Arc::new(vec![(**group).clone()]));
+                }
+                StreamsEvent::Failed(_) => {}
+            }
+        }
         lookup.subscribers.retain(|subscriber| {
             subscriber
                 .unbounded_send((Rc::downgrade(&self.generation), event.clone()))
                 .is_ok()
         });
+        lookup.slow = matches!(event, StreamsEvent::Slow(_));
         match event {
-            StreamsEvent::Groups(groups) => {
+            StreamsEvent::Groups(groups) | StreamsEvent::Slow(groups) => {
                 let elapsed = lookup.started.elapsed();
-                if !groups.is_empty() {
+                // An addon that is only late has not answered.
+                let late = StreamState::Failed(FailureKind::Timeout);
+                if groups
+                    .iter()
+                    .any(|group| !lookup.slow || group.state != late)
+                {
                     lookup.first_answer.get_or_insert(elapsed);
                 }
                 if lookup.first_playable.is_none() && groups.iter().any(|g| playable(g) > 0) {
@@ -251,6 +286,7 @@ impl SourceLookups {
         if let Some(lookup) = self.films.get_mut(key).filter(|l| l.token == token) {
             fault = lookup.fault();
             lookup.finished = true;
+            lookup.slow = false;
             lookup.took = Some(lookup.started.elapsed());
             lookup.subscribers.clear();
             if self.films.len() > KEPT {
@@ -274,7 +310,9 @@ impl SourceLookups {
         let lookup = self.films.get_mut(key)?;
         let (sender, receiver) = mpsc::unbounded();
         let replay = |event| sender.unbounded_send((Rc::downgrade(&self.generation), event));
-        if !lookup.groups.is_empty() {
+        if lookup.slow {
+            let _ = replay(StreamsEvent::Slow(lookup.groups.clone()));
+        } else if !lookup.groups.is_empty() {
             let _ = replay(StreamsEvent::Groups(lookup.groups.clone()));
         }
         if let Some(kind) = lookup.failure {
@@ -289,6 +327,52 @@ impl SourceLookups {
         Some(receiver.filter_map(|(generation, event)| {
             std::future::ready(generation.upgrade().map(|_| event))
         }))
+    }
+
+    /// Takes the streams `episodes` carry. A lookup already running or finished for one of them
+    /// gains its group at once, since cached details arrive without any. Returns whether any did.
+    fn embed(&mut self, episodes: &[Episode]) -> bool {
+        let mut joined = false;
+        for episode in episodes {
+            let Some(group) = &episode.streams else {
+                continue;
+            };
+            if self.embedded.len() >= EMBEDDED {
+                self.embedded.clear();
+            }
+            let old = self.embedded.insert(episode.id.clone(), group.clone());
+            if old.as_ref() == Some(group) {
+                continue;
+            }
+            let lookups = self
+                .films
+                .iter_mut()
+                .filter(|((_, id), _)| *id == episode.id);
+            for (_, lookup) in lookups {
+                if let Some(old) = &old {
+                    Arc::make_mut(&mut lookup.groups).retain(|group| group != &**old);
+                }
+                insert_embedded(&mut lookup.groups, group);
+                lookup.unanswerable = false;
+                let event = if lookup.slow {
+                    StreamsEvent::Slow(lookup.groups.clone())
+                } else {
+                    StreamsEvent::Groups(lookup.groups.clone())
+                };
+                for subscriber in &lookup.subscribers {
+                    let sent = (Rc::downgrade(&self.generation), event.clone());
+                    let _ = subscriber.unbounded_send(sent);
+                }
+                joined = true;
+            }
+        }
+        joined
+    }
+
+    /// Forgets a lookup whose addons are late, so asking again starts over instead of joining it.
+    pub fn give_up_on(&mut self, kind: Kind, id: &str) {
+        self.films
+            .retain(|(asked, video), lookup| !(lookup.slow && *asked == kind && video == id));
     }
 
     /// Stops running lookups that nothing waits for any more: started only for a hover, or for
@@ -309,6 +393,7 @@ impl SourceLookups {
     /// lookup under the same key.
     fn invalidate(&mut self) -> Vec<(LookupKey, Vec<Subscriber>)> {
         self.generation = Rc::new(());
+        self.embedded.clear();
         self.films
             .drain()
             .filter_map(|(key, lookup)| {
@@ -328,6 +413,14 @@ impl SourceLookups {
             })
             .collect()
     }
+}
+
+/// Puts an episode's own streams ahead of the addons' answers, but behind the link the last play
+/// used, which keeps its place at the front.
+fn insert_embedded(groups: &mut Arc<Vec<StreamGroup>>, embedded: &StreamGroup) {
+    let saved = |group: &StreamGroup| group.name == crate::playback::selection::SAVED_GROUP;
+    let at = usize::from(groups.first().is_some_and(saved));
+    Arc::make_mut(groups).insert(at, embedded.clone());
 }
 
 /// How a fixture run answers, so captures can hold the page or show no sources.
@@ -361,6 +454,19 @@ impl AppState {
         {
             self.streams = Some((id.to_owned(), lookup.groups.clone()));
         }
+    }
+
+    /// Takes the streams a title's metadata carries for its episodes, once its details arrive.
+    pub fn embed_sources(&mut self, episodes: &[Episode], cx: &mut Context<Self>) {
+        if !self.source_lookups.embed(episodes) {
+            return;
+        }
+        if let Some((kind, id)) = &self.streams_for
+            && let Some(lookup) = self.source_lookups.get(*kind, id)
+        {
+            self.streams = Some((id.clone(), lookup.groups.clone()));
+        }
+        cx.notify();
     }
 
     /// A clicked film's, before its page mounts; a show's first episode stands in for it.
@@ -471,7 +577,11 @@ fn lookup_task(
                 }
                 let mut events = client.at(class).streams(&addons, kind, &id);
                 while let Some(mut event) = events.next().await {
-                    if let (Some(pinned), StreamsEvent::Groups(groups)) = (&pinned, &mut event) {
+                    if let (
+                        Some(pinned),
+                        StreamsEvent::Groups(groups) | StreamsEvent::Slow(groups),
+                    ) = (&pinned, &mut event)
+                    {
                         Arc::make_mut(groups).insert(0, pinned.clone());
                     }
                     if sender.unbounded_send(event).is_err() {
@@ -480,7 +590,7 @@ fn lookup_task(
                 }
             } else {
                 let _ = sender.unbounded_send(if fixture.many {
-                    StreamsEvent::Groups(Arc::new(crate::fixtures::player_groups()))
+                    StreamsEvent::Groups(Arc::new(crate::fixtures::film_groups()))
                 } else {
                     crate::fixtures::streams(fixture.none)
                 });
@@ -518,13 +628,12 @@ fn lookup_task(
     })
 }
 
-/// The id whose sources speak for a card: a film's own, or a show's first episode.
+/// The id whose sources speak for a card: a show's first episode, or the title's own.
 // ponytail: S1E1 in the Cinemeta id form; shows under other id schemes simply find no quality.
 pub fn sources_id(kind: Kind, id: &str) -> String {
-    if kind == Kind::Movie {
-        id.to_owned()
-    } else {
-        format!("{id}:1:1")
+    match kind {
+        Kind::Series | Kind::Anime => format!("{id}:1:1"),
+        Kind::Movie | Kind::Library | Kind::Other => id.to_owned(),
     }
 }
 

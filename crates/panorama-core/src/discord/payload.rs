@@ -94,11 +94,12 @@ pub fn discord_activity(playback: &DiscordPlayback, now_ms: f64) -> Value {
     fields.insert("type".into(), json!(3));
     fields.insert("name".into(), json!("in Panorama"));
     fields.insert("details".into(), json!(details));
-    if let Some(id) = tmdb_id {
-        let section = match playback.kind {
-            crate::addons::Kind::Movie => "movie",
-            _ => "tv",
-        };
+    let section = match playback.kind {
+        crate::addons::Kind::Movie => Some("movie"),
+        crate::addons::Kind::Series | crate::addons::Kind::Anime => Some("tv"),
+        crate::addons::Kind::Library | crate::addons::Kind::Other => None,
+    };
+    if let (Some(id), Some(section)) = (tmdb_id, section) {
         fields.insert(
             "details_url".into(),
             json!(format!("https://www.themoviedb.org/{section}/{id}")),

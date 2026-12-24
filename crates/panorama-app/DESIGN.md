@@ -428,10 +428,14 @@ preferences put it.
 
 | | |
 | --- | --- |
-| Row | `choice_row`, 64 high so a long list draws only what shows. Quality and size (`label`, `ink`) over addon, seeders and release (`body`, `ink_muted`, one line); a state lane (`Ready`, `Not ready`, `Torrent`); the check marks what Play plays |
+| Row | `choice_row`, 84 high so a long list draws only what shows. Up to three lines, each cut at the end, then the check that marks what Play plays |
+| First line | Quality (`label`, `ink`), a `badge` for `Dolby Vision`, `HDR10+` or `HDR`, and the size in `ink_muted`; a `status` at the trailing edge (`Ready`, `Not ready`, `Torrent`). Dolby Vision is never called HDR |
+| Second line | `body`, `ink`: the addon and whom it got the source from, a torrent's seeders, then the file's name |
+| Third line | `caption`, `ink_muted`: sound, languages, indexer. Only what the lines above leave out; a row with nothing more has two lines, centred |
+| Order | A glass `Order` button opens a `ui::menu` naming each addon that has sources, with its order checked. AIOStreams keeps its own order until another is chosen. The line under the title says which order shows |
 | Choosing | A click or Enter plays the source straight away, from where the film was left |
 | Hidden sources | Counted in a footer button that shows them after the rest. With everything hidden, the sheet and the film page say the settings did it |
-| Keyboard | Opens on the source Play would play; arrows, Home and End move; Tab reaches close and the footer; Esc closes and returns focus |
+| Keyboard | Opens on the source Play would play; arrows, Home and End move; Tab reaches Order, close and the footer; Esc closes the menu, then the sheet, and returns focus |
 
 **`ui::field`**. A text field: login, joining a party, addon links, the MDBList, TMDB and TorBox keys.
 

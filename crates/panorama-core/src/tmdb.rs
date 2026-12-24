@@ -116,6 +116,10 @@ impl TmdbClient {
         kind: Kind,
         film_id: &str,
     ) -> Result<Option<u64>, TmdbError> {
+        // An addon's own kinds don't say whether an id is a film's or a show's.
+        if matches!(kind, Kind::Library | Kind::Other) {
+            return Ok(None);
+        }
         if let Some(id) = film_id.strip_prefix("tmdb:") {
             return id.parse().map(Some).map_err(|_| TmdbError::Invalid);
         }
@@ -540,6 +544,7 @@ mod tests {
             thumbnail: None,
             released: None,
             runtime: None,
+            streams: None,
         };
         let mut episodes = vec![
             addon(1, "Episode 1"),

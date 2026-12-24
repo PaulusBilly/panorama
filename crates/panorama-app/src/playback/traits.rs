@@ -9,23 +9,65 @@ pub enum Codec {
     Av1,
 }
 
+/// What a label calls the picture's range. Dolby Vision and HDR10+ are never folded into HDR:
+/// someone with a screen for one picks a file by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DynamicRange {
+    Sdr,
+    Hdr,
+    Hdr10Plus,
+    DolbyVision,
+}
+
+impl DynamicRange {
+    /// Its badge; standard range is not worth one.
+    pub fn badge(self) -> Option<&'static str> {
+        match self {
+            Self::Sdr => None,
+            Self::Hdr => Some("HDR"),
+            Self::Hdr10Plus => Some("HDR10+"),
+            Self::DolbyVision => Some("Dolby Vision"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Traits {
     pub codec: Option<Codec>,
     pub ten_bit: Option<bool>,
-    pub hdr: Option<bool>,
+    pub range: Option<DynamicRange>,
     pub height: Option<u16>,
+}
+
+/// How much of each label is read; a description can hold thousands of characters.
+const SCAN: usize = 1000;
+
+/// Everything `source` prints about its file: its labels, the file's own name, then the release
+/// group and other hints. The film page, the lists and the ranking all read this one text, so
+/// they never disagree about a source.
+pub fn printed(source: &StreamSource) -> String {
+    let hints = &source.stream.behavior_hints;
+    // The protocol calls a title and a description the same field.
+    let title = (source.title.as_ref()).filter(|title| source.description.as_ref() != Some(title));
+    [
+        source.name.as_ref(),
+        title,
+        source.description.as_ref(),
+        hints.filename.as_ref(),
+        hints.binge_group.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(String::as_str)
+    .chain(hints.other.values().filter_map(|value| value.as_str()))
+    .map(|text| text.chars().take(SCAN).collect::<String>())
+    .collect::<Vec<_>>()
+    .join("\n")
 }
 
 impl Traits {
     pub fn of(source: &StreamSource) -> Self {
-        let text = [&source.name, &source.title, &source.description]
-            .into_iter()
-            .flatten()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(" ");
-        Self::parse(&text)
+        Self::parse(&printed(source))
     }
 
     pub fn parse(label: &str) -> Self {
@@ -55,34 +97,44 @@ impl Traits {
             // Two codecs in one label say nothing about which the file uses.
             _ => None,
         };
-        let hdr = if has(&["HDR", "HDR10", "HDR10PLUS", "HLG", "DV", "DOVI"])
-            || pair("DOLBY", "VISION")
-        {
-            Some(true)
+        // A hybrid file names several; the first here is the one a buyer of a screen looks for.
+        let range = if has(&["DV", "DOVI", "DOLBYVISION"]) || pair("DOLBY", "VISION") {
+            Some(DynamicRange::DolbyVision)
+        } else if label.contains("HDR10+") || has(&["HDR10PLUS", "HDR10P"]) {
+            Some(DynamicRange::Hdr10Plus)
+        } else if has(&["HDR", "HDR10", "HLG"]) {
+            Some(DynamicRange::Hdr)
         } else {
-            has(&["SDR"]).then_some(false)
+            has(&["SDR"]).then_some(DynamicRange::Sdr)
         };
-        let ten_bit = if hdr == Some(true) || has(&["10BIT", "HI10P", "HI10"]) || pair("10", "BIT")
-        {
+        let hdr = range.is_some_and(|range| range != DynamicRange::Sdr);
+        let ten_bit = if hdr || has(&["10BIT", "HI10P", "HI10"]) || pair("10", "BIT") {
             Some(true)
         } else {
             (has(&["8BIT"]) || pair("8", "BIT")).then_some(false)
         };
-        let height = [
-            (2160, ["2160P", "4K", "UHD"].as_slice()),
-            (1440, &["1440P", "2K"]),
-            (1080, &["1080P", "1080I", "FHD"]),
-            (720, &["720P"]),
-            (480, &["576P", "480P", "360P"]),
-        ]
-        .into_iter()
-        .find_map(|(height, names)| has(names).then_some(height));
         Self {
             codec,
             ten_bit,
-            hdr,
-            height,
+            range,
+            height: height(&words),
         }
+    }
+
+    /// Whether the label says the picture is HDR of any kind; `None` when it doesn't say.
+    pub fn hdr(&self) -> Option<bool> {
+        self.range.map(|range| range != DynamicRange::Sdr)
+    }
+
+    /// The resolution as a list shows it.
+    pub fn quality(&self) -> Option<&'static str> {
+        Some(match self.height? {
+            2160.. => "4K",
+            1440.. => "1440p",
+            1080.. => "1080p",
+            720.. => "720p",
+            _ => "SD",
+        })
     }
 
     pub fn is_4k(&self) -> bool {
@@ -93,6 +145,51 @@ impl Traits {
     pub fn as_heavy_as(&self, other: &Self) -> bool {
         self.codec == other.codec && other.height.is_some() && self.height >= other.height
     }
+}
+
+/// Lines of picture. A number decides before a word: a 1080p encode of a UHD disc prints both.
+fn height(words: &[&str]) -> Option<u16> {
+    const NUMBERS: [(u16, &[&str]); 5] = [
+        (2160, &["2160P"]),
+        (1440, &["1440P"]),
+        (1080, &["1080P", "1080I"]),
+        (720, &["720P"]),
+        (480, &["576P", "480P", "360P"]),
+    ];
+    const NAMES: [(u16, &[&str]); 3] = [
+        (2160, &["4K", "UHD"]),
+        (1440, &["2K", "QHD"]),
+        (1080, &["FHD", "FULLHD"]),
+    ];
+    // "1080p60" and "1920x1080p" are one word each.
+    let number = |names: &[&str]| {
+        words
+            .iter()
+            .any(|word| names.iter().any(|name| word.contains(name)))
+    };
+    // Two words each, whose second alone reads as 720p.
+    const PAIRS: [(u16, [&str; 2]); 3] = [
+        (2160, ["ULTRA", "HD"]),
+        (1440, ["QUAD", "HD"]),
+        (1080, ["FULL", "HD"]),
+    ];
+    let paired = || {
+        (PAIRS.iter())
+            .find(|(_, name)| words.windows(2).any(|pair| pair == name))
+            .map(|(height, _)| *height)
+    };
+    let plain_hd = |at: usize| {
+        words[at] == "HD"
+            && !(at > 0 && words[at - 1] == "DTS")
+            && !words
+                .get(at + 1)
+                .is_some_and(|next| ["MA", "HRA", "RIP", "TS", "TC", "CAM"].contains(next))
+    };
+    (NUMBERS.iter().find(|(_, names)| number(names)))
+        .or_else(|| (NAMES.iter()).find(|(_, names)| words.iter().any(|word| names.contains(word))))
+        .map(|(height, _)| *height)
+        .or_else(paired)
+        .or_else(|| (0..words.len()).any(plain_hd).then_some(720))
 }
 
 #[cfg(test)]
@@ -107,7 +204,7 @@ mod tests {
             Traits {
                 codec: Some(Codec::Hevc),
                 ten_bit: Some(true),
-                hdr: Some(true),
+                range: Some(DynamicRange::DolbyVision),
                 height: Some(2160)
             }
         );
@@ -120,10 +217,85 @@ mod tests {
             }
         );
         // "HDRip" is a source, not a colour format.
-        assert_eq!(of("Film 720p HDRip").hdr, None);
+        assert_eq!(of("Film 720p HDRip").range, None);
         assert_eq!(of("Film AV1 and HEVC").codec, None);
         assert_eq!(of("Film"), Traits::default());
-        assert_eq!(of("Film 4K SDR 8-bit").hdr, Some(false));
+        assert_eq!(of("Film 4K SDR 8-bit").hdr(), Some(false));
         assert_eq!(of("Film 4K SDR 8-bit").ten_bit, Some(false));
+    }
+
+    #[test]
+    fn a_resolution_spelled_in_two_words_is_not_720p() {
+        for (label, height) in [
+            ("Film Ultra HD BluRay", 2160),
+            ("Film.Quad.HD.WEB-DL", 1440),
+            ("Film Full-HD", 1080),
+            ("Film HD", 720),
+            // A number still decides before a word.
+            ("Film 1080p Ultra HD BluRay", 1080),
+        ] {
+            assert_eq!(Traits::parse(label).height, Some(height), "{label}");
+        }
+    }
+
+    #[test]
+    fn ranges_keep_the_name_the_release_gives_them() {
+        for (label, badge) in [
+            ("Film 2160p DV", Some("Dolby Vision")),
+            ("Film 2160p DoVi HDR10", Some("Dolby Vision")),
+            ("Film 2160p Dolby Vision", Some("Dolby Vision")),
+            ("📺 HDR10+ | DV", Some("Dolby Vision")),
+            ("Film.2160p.HDR10+.HEVC", Some("HDR10+")),
+            ("Film.2160p.HDR10Plus.HEVC", Some("HDR10+")),
+            ("Film 2160p HDR10", Some("HDR")),
+            ("Film 2160p HLG", Some("HDR")),
+            ("Film 2160p SDR", None),
+            ("Film 2160p", None),
+        ] {
+            let range = Traits::parse(label).range;
+            assert_eq!(range.and_then(DynamicRange::badge), badge, "{label}");
+        }
+    }
+
+    #[test]
+    fn resolutions_are_read_as_addons_name_them() {
+        for (label, quality) in [
+            // AIOStreams' prism, minimalistic and tamtaro names.
+            ("🔥4K UHD", Some("4K")),
+            ("✨ QHD", Some("1440p")),
+            ("🚀 FHD", Some("1080p")),
+            ("💿 HD", Some("720p")),
+            ("📀 2K 🎫", Some("1440p")),
+            ("🧿1080p 🎟️", Some("1080p")),
+            ("1080P\u{200D}\u{200D} ⚡", Some("1080p")),
+            ("Film UHD", Some("4K")),
+            ("Film 1080p60", Some("1080p")),
+            ("Film 576p", Some("SD")),
+            // The encode's own number, not the disc it came from or the site it's on.
+            ("Film.1080p.UHD.BluRay.4KHDHub", Some("1080p")),
+            // Sound and rips are not resolutions.
+            ("Film DTS-HD MA 5.1", None),
+            ("Film HD-Rip", None),
+        ] {
+            assert_eq!(Traits::parse(label).quality(), quality, "{label}");
+        }
+    }
+
+    #[test]
+    fn the_file_name_speaks_for_labels_that_say_nothing() {
+        let source = StreamSource {
+            stream: serde_json::from_value(serde_json::json!({
+                "url": "https://cdn.test/a",
+                "behaviorHints": {"filename": "Film.2022.2160p.WEB-DL.DV.H.265.mkv"},
+            }))
+            .unwrap(),
+            name: Some("AIOStreams".into()),
+            title: Some("Film".into()),
+            description: Some("Film".into()),
+        };
+        let traits = Traits::of(&source);
+        assert_eq!(traits.quality(), Some("4K"));
+        assert_eq!(traits.range, Some(DynamicRange::DolbyVision));
+        assert_eq!(traits.codec, Some(Codec::Hevc));
     }
 }

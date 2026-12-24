@@ -4,7 +4,8 @@ use futures::{FutureExt, SinkExt, StreamExt, stream};
 use stremio_core::types::addon::{ExtraValue, ResourcePath};
 
 use super::{
-    AddonClient, FailureKind, FilmDetails, Kind, ResourceEvent, SearchStream, delivery, sanitize,
+    AddonClient, FailureKind, FilmDetails, Kind, RESOURCE_SECONDS, ResourceEvent, SearchStream,
+    delivery, sanitize,
 };
 use crate::{store::Key, stremio::Descriptor};
 
@@ -31,7 +32,7 @@ impl AddonClient {
                     let client = client.clone();
                     async move {
                         client
-                            .request(&addon, path, 8)
+                            .request(&addon, path, RESOURCE_SECONDS)
                             .await
                             .and_then(|response| sanitize::films(response, true))
                     }
@@ -62,8 +63,8 @@ impl AddonClient {
         })
     }
 
-    /// Searches up to four eligible movie catalogs and four of other kinds concurrently,
-    /// merging in account order. Enriches thin cards among the first 20 results, four at a time.
+    /// Searches up to four eligible movie catalogs, four of shows and four of other kinds
+    /// concurrently, merging in account order. Enriches thin cards among the first 20 results, four at a time.
     /// Queries are trimmed and capped at 100 characters; empty queries do no I/O.
     pub fn search(&self, addons: &[Descriptor], query: &str) -> SearchStream {
         let client = self.for_request();
@@ -88,7 +89,7 @@ impl AddonClient {
                     let client = client.clone();
                     async move {
                         client
-                            .request(&addon, path, 8)
+                            .request(&addon, path, RESOURCE_SECONDS)
                             .await
                             .and_then(|response| sanitize::films(response, true))
                     }
@@ -219,8 +220,8 @@ fn fill_gaps(film: &mut FilmDetails, details: FilmDetails) {
     }
 }
 
-/// Up to four search-capable movie catalogs, and four of other kinds, in account order.
-/// Other kinds have their own budget so they never crowd movies out. Cinemeta's movie and
+/// Up to four search-capable movie catalogs, four of shows and four of other kinds, in account
+/// order. Each has its own budget so none crowds another out. Cinemeta's movie and
 /// series top catalogs when nothing is installed.
 fn search_plan(
     client: &AddonClient,
@@ -228,16 +229,16 @@ fn search_plan(
     extra: &[ExtraValue],
 ) -> Vec<(super::Installation, ResourcePath)> {
     let mut plan = Vec::new();
-    let (mut movies, mut others) = (0, 0);
+    let (mut movies, mut shows, mut others) = (0, 0, 0);
     for addon in client.installations(addons) {
         for catalog in addon.descriptor.manifest.catalogs.iter().take(100) {
             let Some(kind) = Kind::parse(&catalog.r#type) else {
                 continue;
             };
-            let used = if kind == Kind::Movie {
-                &mut movies
-            } else {
-                &mut others
+            let used = match kind {
+                Kind::Movie => &mut movies,
+                Kind::Series | Kind::Anime => &mut shows,
+                Kind::Library | Kind::Other => &mut others,
             };
             if *used < 4
                 && Key::typed_catalog(addon.key.as_str(), &catalog.r#type, &catalog.id).is_ok()

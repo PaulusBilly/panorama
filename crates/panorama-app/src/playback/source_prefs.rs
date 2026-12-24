@@ -1,8 +1,8 @@
 //! How the user wants sources picked: which to play first, and which to leave out.
 use super::{selection::ready, traits::Traits};
-use panorama_core::addons::StreamSource;
+use panorama_core::addons::{StreamGroup, StreamSource};
 use serde::{Deserialize, Serialize};
-use std::cmp::Reverse;
+use std::{cmp::Reverse, collections::BTreeMap};
 
 /// Which playable source comes first.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,17 +38,62 @@ impl Order {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SourcePrefs {
     pub order: Order,
+    /// The order chosen for one addon's sources, by its manifest id: that outlasts a new
+    /// configuration, which changes the addon's address and so its key.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub addons: BTreeMap<String, Order>,
     /// The largest file to play, in GB; zero is any size.
     pub max_gb: u32,
     pub hide_unready: bool,
     pub hide_torrents: bool,
 }
 
+/// An addon's manifest id, which its key starts with.
+pub fn manifest_id(group: &StreamGroup) -> &str {
+    let key = group.addon.as_str();
+    key.split_once('#').map_or(key, |(id, _)| id)
+}
+
+/// AIOStreams merges and sorts other addons by rules its user wrote.
+fn sorts_its_own(group: &StreamGroup) -> bool {
+    [manifest_id(group), &group.name]
+        .iter()
+        .any(|name| name.to_lowercase().contains("aiostreams"))
+}
+
 impl SourcePrefs {
+    /// The order `group` keeps for its own sources, when it isn't everyone's: the one chosen
+    /// for it, else AIOStreams' own.
+    pub fn own_order(&self, group: &StreamGroup) -> Option<Order> {
+        (self.addons.get(manifest_id(group)).copied())
+            .or_else(|| sorts_its_own(group).then_some(Order::Addon))
+    }
+
+    /// The order `group`'s sources are in.
+    pub fn order_of(&self, group: &StreamGroup) -> Order {
+        self.own_order(group).unwrap_or(self.order)
+    }
+
+    /// Chooses an order for `group` alone. Choosing the one it has anyway takes back an earlier
+    /// choice, so it follows a later change to everyone's.
+    pub fn set_order(&mut self, group: &StreamGroup, order: Order) {
+        self.addons.remove(manifest_id(group));
+        if self.order_of(group) != order {
+            self.addons.insert(manifest_id(group).to_owned(), order);
+        }
+    }
+
+    /// Takes what Settings chose for every addon. `chosen` was read when the page was drawn, so
+    /// the addons' own orders stay as they are here: the Sources sheet may have changed them since.
+    pub fn choose(&mut self, chosen: Self) {
+        let addons = std::mem::take(&mut self.addons);
+        *self = Self { addons, ..chosen };
+    }
+
     /// Whether the filters keep `source`. One that doesn't say its size or state is kept.
     pub fn keeps(&self, source: &StreamSource) -> bool {
         let too_big = self.max_gb > 0 && size_gb(source).is_some_and(|gb| gb > self.max_gb as f32);
@@ -62,13 +107,9 @@ impl SourcePrefs {
     }
 
     /// Where a source stands, higher first. A source that can't start yet never leads one that
-    /// can, unless the addon's own order says so. `score` settles the rest.
+    /// can, unless every addon's own order was asked for. `score` settles the rest.
     pub(super) fn rank(&self, source: &StreamSource, direct: bool, score: i32) -> Rank {
-        let starts = match ready(source) {
-            _ if !direct => i8::from(!super::selection::dead(source)) * 2,
-            Some(false) => 1,
-            _ => 2,
-        };
+        let starts = starts(source, direct);
         let height = || Traits::of(source).height;
         match self.order {
             Order::Recommended => (0, Reverse(0), score),
@@ -80,6 +121,30 @@ impl SourcePrefs {
                 (starts, Reverse(megabytes), score)
             }
         }
+    }
+}
+
+/// Where a source stands among its own addon's, in the order that addon keeps. Even as the
+/// addon lists them, what can't start yet waits behind what can, and dead torrents come last.
+pub(super) fn own_rank(order: Order, source: &StreamSource, direct: bool, score: i32) -> Rank {
+    let prefs = SourcePrefs {
+        order,
+        ..Default::default()
+    };
+    let (tier, by, score) = prefs.rank(source, direct, score);
+    match order {
+        Order::Addon => (starts(source, direct), by, score),
+        _ => (tier, by, score),
+    }
+}
+
+/// Two for a source that can start, one for a link the provider has yet to fetch, none for a
+/// torrent nobody seeds.
+fn starts(source: &StreamSource, direct: bool) -> i8 {
+    match ready(source) {
+        _ if !direct => i8::from(!super::selection::dead(source)) * 2,
+        Some(false) => 1,
+        _ => 2,
     }
 }
 
@@ -166,6 +231,7 @@ mod tests {
         vec![StreamGroup {
             addon: serde_json::from_value::<panorama_core::addons::AddonKey>("a#0".into()).unwrap(),
             name: "Addon".into(),
+            embedded: false,
             state: StreamState::Ready(vec![
                 link("[TB⏳] 1080p", "Film 1080p 4 GB"),
                 link("[TB⚡] 720p", "Film 720p 1.5 GB"),
@@ -211,21 +277,24 @@ mod tests {
         };
         let any = SourcePrefs::default();
         assert_eq!(
-            kept(SourcePrefs { max_gb: 5, ..any }),
+            kept(SourcePrefs {
+                max_gb: 5,
+                ..any.clone()
+            }),
             [0, 1, 4, 5],
             "58 GB and 9 GB are over"
         );
         assert_eq!(
             kept(SourcePrefs {
                 hide_unready: true,
-                ..any
+                ..any.clone()
             }),
             [1, 2, 3, 4, 5]
         );
         assert_eq!(
             kept(SourcePrefs {
                 hide_torrents: true,
-                ..any
+                ..any.clone()
             }),
             [0, 1, 2, 3]
         );
@@ -233,7 +302,7 @@ mod tests {
         let magnet = source(serde_json::json!({ "url": magnet }), "Addon", "Film");
         let hidden = SourcePrefs {
             hide_torrents: true,
-            ..any
+            ..any.clone()
         };
         assert!(any.keeps(&magnet) && !hidden.keeps(&magnet) && !hidden.resumes(&magnet));
         let unlabelled = link("Addon", "Film");
@@ -274,6 +343,145 @@ mod tests {
     fn saved_choices_survive_a_field_they_lack() {
         let prefs: SourcePrefs = serde_json::from_str(r#"{"order":"full_hd"}"#).unwrap();
         assert_eq!(prefs.order, Order::FullHd);
-        assert!(!prefs.hide_torrents);
+        assert!(!prefs.hide_torrents && prefs.addons.is_empty());
+        // Nothing new is written until an addon has an order of its own.
+        assert!(!serde_json::to_string(&prefs).unwrap().contains("addons"));
+    }
+
+    fn aiostreams(streams: Vec<StreamSource>) -> StreamGroup {
+        StreamGroup {
+            addon: serde_json::from_value("com.aiostreams.viren070#1".into()).unwrap(),
+            name: "My streams".into(),
+            embedded: false,
+            state: StreamState::Ready(streams),
+        }
+    }
+
+    fn by(prefs: SourcePrefs, groups: &[StreamGroup]) -> Vec<(usize, usize)> {
+        let taste = Taste {
+            sources: prefs,
+            ..Default::default()
+        };
+        let order = recommended(groups, &taste);
+        order.iter().map(|at| (at.group, at.stream)).collect()
+    }
+
+    #[test]
+    fn aiostreams_keeps_its_users_order_but_never_leads_with_what_cannot_start() {
+        let StreamState::Ready(streams) = listed().remove(0).state else {
+            unreachable!()
+        };
+        let groups = [aiostreams(streams)];
+        // As listed, then the link still to be fetched, then the torrent nobody seeds.
+        let kept = [(0, 1), (0, 2), (0, 3), (0, 5), (0, 0), (0, 4)];
+        for order in Order::ALL {
+            let prefs = SourcePrefs {
+                order,
+                ..Default::default()
+            };
+            assert_eq!(by(prefs, &groups), kept, "{order:?}");
+        }
+        // The user's filters still hold.
+        let filtered = SourcePrefs {
+            hide_unready: true,
+            hide_torrents: true,
+            ..Default::default()
+        };
+        assert_eq!(by(filtered, &groups), [(0, 1), (0, 2), (0, 3)]);
+        // A slow connection doesn't pick a lighter one than the user sorted first.
+        let heavy = [aiostreams(vec![
+            link("[TB⚡] 2160p", "Film 2160p 58 GB"),
+            link("[TB⚡] 720p", "Film 720p 1.5 GB"),
+        ])];
+        let taste = Taste {
+            budget: Some(5.0),
+            seconds: Some(7200.0),
+            ..Default::default()
+        };
+        assert_eq!(automatic(&heavy, &taste), Some(SourceRef::default()));
+    }
+
+    #[test]
+    fn an_order_chosen_for_one_addon_leaves_the_others_alone() {
+        let one = |label: &str| link("[TB⚡]", label);
+        let mut other = listed().remove(0);
+        other.state = StreamState::Ready(vec![one("720p"), one("1080p 3 GB")]);
+        let groups = [
+            aiostreams(vec![one("720p 2 GB"), one("2160p 9 GB"), one("1080p 4 GB")]),
+            other,
+        ];
+        let within = |prefs: &SourcePrefs, group: usize| {
+            by(prefs.clone(), &groups)
+                .into_iter()
+                .filter(|at| at.0 == group)
+                .map(|at| at.1)
+                .collect::<Vec<_>>()
+        };
+        let mut prefs = SourcePrefs::default();
+        assert_eq!(within(&prefs, 0), [0, 1, 2]);
+        assert_eq!(within(&prefs, 1), [1, 0]);
+        prefs.set_order(&groups[0], Order::UltraHd);
+        assert_eq!(prefs.order_of(&groups[0]), Order::UltraHd);
+        assert_eq!(prefs.order_of(&groups[1]), Order::Recommended);
+        assert_eq!(within(&prefs, 0), [1, 2, 0]);
+        assert_eq!(within(&prefs, 1), [1, 0]);
+        prefs.set_order(&groups[1], Order::Addon);
+        assert_eq!(within(&prefs, 1), [0, 1]);
+        // The orders they would have anyway are no choice of their own.
+        let mut back = prefs.clone();
+        back.set_order(&groups[0], Order::Addon);
+        back.set_order(&groups[1], Order::Recommended);
+        assert_eq!(back, SourcePrefs::default());
+        // Every source is listed once whatever the orders.
+        let mut all = by(prefs.clone(), &groups);
+        all.sort_unstable();
+        assert_eq!(all, [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1)]);
+        // A new configuration changes the address, and with it the key, but not the id.
+        let mut moved = groups[0].clone();
+        moved.addon = serde_json::from_value("com.aiostreams.viren070#2".into()).unwrap();
+        assert_eq!(prefs.order_of(&moved), Order::UltraHd);
+        let saved = serde_json::to_string(&prefs).unwrap();
+        assert_eq!(serde_json::from_str::<SourcePrefs>(&saved).unwrap(), prefs);
+    }
+
+    #[test]
+    fn a_choice_from_a_settings_page_drawn_earlier_keeps_the_addons_orders() {
+        let groups = listed();
+        // What the page's switch holds, from before the Sources sheet ordered an addon.
+        let mut live = SourcePrefs::default();
+        let switch = SourcePrefs {
+            hide_torrents: true,
+            ..live.clone()
+        };
+        live.set_order(&groups[0], Order::Smallest);
+        live.choose(switch);
+        assert!(live.hide_torrents);
+        assert_eq!(live.order_of(&groups[0]), Order::Smallest);
+        // Nor does an old page bring back an order taken away since.
+        let old = live.clone();
+        live.set_order(&groups[0], Order::Recommended);
+        live.choose(old);
+        assert!(live.addons.is_empty());
+    }
+
+    #[test]
+    fn aiostreams_is_known_by_its_name_or_its_id() {
+        let named = |id: &str, name: &str| StreamGroup {
+            addon: serde_json::from_value(format!("{id}#0").into()).unwrap(),
+            name: name.into(),
+            embedded: false,
+            state: StreamState::Empty,
+        };
+        let prefs = SourcePrefs::default();
+        for group in [
+            named("com.AIOStreams.viren070", "Mine"),
+            named("self.hosted", "AIOStreams | ElfHosted"),
+        ] {
+            assert_eq!(prefs.order_of(&group), Order::Addon);
+        }
+        assert_eq!(
+            prefs.order_of(&named("com.stremio.torrentio.addon", "Torrentio")),
+            Order::Recommended
+        );
     }
 }

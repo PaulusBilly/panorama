@@ -338,6 +338,7 @@ fn episode(id: &str, number: u32) -> Episode {
         thumbnail: None,
         released: None,
         runtime: None,
+        streams: None,
     }
 }
 

@@ -3,16 +3,19 @@ use serde::{Deserialize, Serialize};
 use stremio_core::types::addon::{ResourcePath, ResourceResponse};
 
 use super::{
-    AddonClient, AddonKey, DetailsStream, FailureKind, FilmDetails, Kind, ResourceEvent,
-    StreamGroup, StreamState, StreamsEvent, StreamsStream, SubtitleSource, VideoFile, delivery,
-    sanitize, supports,
+    AddonClient, AddonKey, DetailsStream, FailureKind, FilmDetails, Kind, RESOURCE_SECONDS,
+    ResourceEvent, StreamGroup, StreamState, StreamsEvent, StreamsStream, SubtitleSource,
+    VideoFile, delivery, sanitize, supports,
 };
 use crate::{store::Key, stremio::Descriptor};
 use std::{sync::Arc, time::Duration};
 
 /// Aggregating addons such as AIOStreams can take this long on a slow link; one answering
 /// sooner still shows its sources at once.
-const STREAM_SECONDS: u64 = 25;
+pub(super) const STREAM_SECONDS: u64 = 60;
+
+/// When an addon still silent counts as late, though it keeps being asked.
+const SLOW_SECONDS: u64 = 25;
 
 #[derive(Serialize, Deserialize)]
 struct CachedMeta {
@@ -47,7 +50,7 @@ impl AddonClient {
     }
 
     /// Delivers cached metadata then tries the explicit or persisted preferred addon,
-    /// matching installed meta resources, and Cinemeta for IMDb IDs, with 8s deadlines.
+    /// matching installed meta resources, and Cinemeta for IMDb IDs, with 15s deadlines.
     /// `kind` is the title's own type; the returned details carry its episodes.
     pub fn details(
         &self,
@@ -117,46 +120,40 @@ impl AddonClient {
                 }
                 let mut failure = FailureKind::InvalidResponse;
                 for addon in plan {
-                    let result =
-                        client
-                            .request(&addon, path.clone(), 8)
-                            .await
-                            .and_then(|response| match response.core {
-                                ResourceResponse::Meta { meta } => {
-                                    sanitize::film(meta.preview, false)
-                                        .filter(|details| details.id == id)
-                                        .map(|mut details| {
-                                            if details.kind != Kind::Movie {
-                                                details.episodes = sanitize::episodes(&meta.videos);
-                                            }
-                                            if !response.credits.director.is_empty() {
-                                                details.director = response.credits.director;
-                                            }
-                                            if !response.credits.cast.is_empty() {
-                                                details.cast = response.credits.cast;
-                                            }
-                                            details.people = response.credits.people;
-                                            if let Some(credits) = response
-                                                .credits
-                                                .previews
-                                                .iter()
-                                                .find(|p| p.id == id)
-                                            {
-                                                if credits.country.is_some() {
-                                                    details
-                                                        .origin_country
-                                                        .clone_from(&credits.country);
-                                                }
-                                                details
-                                                    .original_name
-                                                    .clone_from(&credits.original_name);
-                                            }
-                                            details
-                                        })
-                                        .ok_or(FailureKind::InvalidResponse)
-                                }
-                                _ => Err(FailureKind::InvalidResponse),
-                            });
+                    let result = client
+                        .request(&addon, path.clone(), RESOURCE_SECONDS)
+                        .await
+                        .and_then(|response| match response.core {
+                            ResourceResponse::Meta { meta } => sanitize::film(meta.preview, false)
+                                .filter(|details| details.id == id)
+                                .map(|mut details| {
+                                    if details.kind != Kind::Movie {
+                                        details.episodes = sanitize::episodes(
+                                            &meta.videos,
+                                            &addon.key,
+                                            &addon.descriptor.manifest.name,
+                                        );
+                                    }
+                                    if !response.credits.director.is_empty() {
+                                        details.director = response.credits.director;
+                                    }
+                                    if !response.credits.cast.is_empty() {
+                                        details.cast = response.credits.cast;
+                                    }
+                                    details.people = response.credits.people;
+                                    if let Some(credits) =
+                                        response.credits.previews.iter().find(|p| p.id == id)
+                                    {
+                                        if credits.country.is_some() {
+                                            details.origin_country.clone_from(&credits.country);
+                                        }
+                                        details.original_name.clone_from(&credits.original_name);
+                                    }
+                                    details
+                                })
+                                .ok_or(FailureKind::InvalidResponse),
+                            _ => Err(FailureKind::InvalidResponse),
+                        });
                     match result {
                         Ok(details) => {
                             let cached = CachedMeta {
@@ -240,7 +237,8 @@ impl AddonClient {
         join_all(requests).await.into_iter().flatten().collect()
     }
 
-    /// Queries matching stream resources concurrently, with isolated 25s deadlines.
+    /// Queries matching stream resources concurrently, with isolated 60s deadlines and a
+    /// [`StreamsEvent::Slow`] once all that remain have taken 25s.
     /// Links are never cached; an unrecognized film explicitly yields `NoSources`.
     /// `video_id` is the film's ID, or an episode's `Video.id`, passed on untouched.
     pub fn streams(&self, addons: &[Descriptor], kind: Kind, video_id: &str) -> StreamsStream {
@@ -265,9 +263,21 @@ impl AddonClient {
                     return;
                 }
                 let mut answered = vec![None; plan.len()];
+                let mut late = plan
+                    .iter()
+                    .map(|addon| StreamGroup {
+                        addon: addon.key.clone(),
+                        name: sanitize::text(&addon.descriptor.manifest.name, 300),
+                        embedded: false,
+                        state: StreamState::Failed(FailureKind::Timeout),
+                    })
+                    .map(|group| (false, group))
+                    .collect::<Vec<_>>();
+                let (overdue, mut overdue_at) = futures::channel::mpsc::unbounded();
                 let requests = plan.into_iter().enumerate().map(|(index, addon)| {
                     let client = client.clone();
                     let path = path.clone();
+                    let overdue = overdue.clone();
                     async move {
                         let ask = || async {
                             client
@@ -280,42 +290,82 @@ impl AddonClient {
                         // A quick failure, as a dropped connection, gets one more try; a
                         // timeout does not, since a second wait would double it.
                         let started = tokio::time::Instant::now();
-                        let answer = match ask().await {
-                            Err(FailureKind::Offline | FailureKind::Network)
-                                if started.elapsed() < Duration::from_secs(5) =>
-                            {
-                                tokio::time::sleep(Duration::from_secs(1)).await;
-                                tokio::time::timeout_at(
-                                    started + Duration::from_secs(STREAM_SECONDS),
-                                    ask(),
-                                )
-                                .await
-                                .unwrap_or(Err(FailureKind::Timeout))
+                        let answer = async {
+                            match ask().await {
+                                Err(FailureKind::Offline | FailureKind::Network)
+                                    if started.elapsed() < Duration::from_secs(5) =>
+                                {
+                                    tokio::time::sleep(Duration::from_secs(1)).await;
+                                    tokio::time::timeout_at(
+                                        started + Duration::from_secs(STREAM_SECONDS),
+                                        ask(),
+                                    )
+                                    .await
+                                    .unwrap_or(Err(FailureKind::Timeout))
+                                }
+                                answer => answer,
                             }
-                            answer => answer,
+                        };
+                        tokio::pin!(answer);
+                        let on_time = tokio::time::timeout_at(
+                            started + Duration::from_secs(SLOW_SECONDS),
+                            answer.as_mut(),
+                        )
+                        .await;
+                        let answer = match on_time {
+                            Ok(answer) => answer,
+                            Err(_) => {
+                                let _ = overdue.unbounded_send(index);
+                                answer.await
+                            }
                         };
                         let state = match answer {
                             Ok(sources) if sources.is_empty() => StreamState::Empty,
                             Ok(sources) => StreamState::Ready(sources),
                             Err(kind) => StreamState::Failed(kind),
                         };
-                        let group = StreamGroup {
-                            addon: addon.key,
-                            name: sanitize::text(&addon.descriptor.manifest.name, 300),
-                            state,
-                        };
-                        (index, group)
+                        (index, state)
                     }
                 });
                 let mut pending = requests.collect::<FuturesUnordered<_>>();
-                while let Some((index, group)) = pending.next().await {
-                    let playable = matches!(group.state, StreamState::Ready(_));
-                    answered[index] = Some(group);
-                    if playable && !pending.is_empty() {
-                        let partial = Arc::new(answered.iter().flatten().cloned().collect());
-                        if sender.send(StreamsEvent::Groups(partial)).await.is_err() {
-                            return;
+                loop {
+                    let playable = tokio::select! {
+                        biased;
+                        answer = pending.next() => {
+                            let Some((index, state)) = answer else { break };
+                            let playable = matches!(state, StreamState::Ready(_));
+                            answered[index] = Some(StreamGroup {
+                                state,
+                                ..late[index].1.clone()
+                            });
+                            playable
                         }
+                        Some(index) = overdue_at.next() => {
+                            late[index].0 = true;
+                            false
+                        }
+                    };
+                    if pending.is_empty() {
+                        continue;
+                    }
+                    let stalled = std::iter::zip(&answered, &late)
+                        .all(|(answer, (late, _))| answer.is_some() || *late);
+                    if !(playable || stalled) {
+                        continue;
+                    }
+                    let partial = std::iter::zip(&answered, &late)
+                        .filter_map(|(answer, (late, waiting))| {
+                            answer.as_ref().or(late.then_some(waiting))
+                        })
+                        .cloned()
+                        .collect();
+                    let event = if stalled {
+                        StreamsEvent::Slow(Arc::new(partial))
+                    } else {
+                        StreamsEvent::Groups(Arc::new(partial))
+                    };
+                    if sender.send(event).await.is_err() {
+                        return;
                     }
                 }
                 let groups = answered.into_iter().flatten().collect::<Vec<_>>();

@@ -139,7 +139,7 @@ impl Controls<'_, '_> {
             "Infinite leaves 1 GiB free on the drive. Changes apply to the next video. Existing files stay in place. If the drive is disconnected, Panorama uses app storage."
         );
         div()
-            .child(self.sources(s.sources))
+            .child(self.sources(&s.sources))
             .child(section("Downloads"))
             .child(row(
                 view,
@@ -187,14 +187,17 @@ impl Controls<'_, '_> {
     }
 
     /// Which source Play starts with, and which ones it leaves out.
-    fn sources(&mut self, prefs: SourcePrefs) -> Div {
+    fn sources(&mut self, prefs: &SourcePrefs) -> Div {
         let view = self.view;
         let order = self.picker(
             "Play first",
             "Continue keeps the source you last watched.",
             prefs.order.label(),
             Order::ALL.map(|order| {
-                let next = SourcePrefs { order, ..prefs };
+                let next = SourcePrefs {
+                    order,
+                    ..prefs.clone()
+                };
                 (order.label().to_string(), Action::Sources(next))
             }),
         );
@@ -210,7 +213,10 @@ impl Controls<'_, '_> {
             "Sources that don’t list a size still show.",
             &size(prefs.max_gb),
             [2, 5, 10, 20, 40, 80, 0].map(|max_gb| {
-                let next = SourcePrefs { max_gb, ..prefs };
+                let next = SourcePrefs {
+                    max_gb,
+                    ..prefs.clone()
+                };
                 (size(max_gb), Action::Sources(next))
             }),
         );
@@ -220,7 +226,7 @@ impl Controls<'_, '_> {
             prefs.hide_unready,
             Action::Sources(SourcePrefs {
                 hide_unready: !prefs.hide_unready,
-                ..prefs
+                ..prefs.clone()
             }),
         );
         let torrents = self.switch(
@@ -229,7 +235,7 @@ impl Controls<'_, '_> {
             prefs.hide_torrents,
             Action::Sources(SourcePrefs {
                 hide_torrents: !prefs.hide_torrents,
-                ..prefs
+                ..prefs.clone()
             }),
         );
         div()

@@ -97,7 +97,12 @@ impl MdbListClient {
         kind: Kind,
         ids: &[String],
     ) -> Result<HashMap<String, Scores>, MdbListError> {
-        let path = if kind == Kind::Movie { "movie" } else { "show" };
+        let path = match kind {
+            Kind::Movie => "movie",
+            Kind::Series | Kind::Anime => "show",
+            // An addon's own kinds don't say which list a title is in.
+            Kind::Library | Kind::Other => return Ok(HashMap::new()),
+        };
         let mut found = HashMap::new();
         let key = match access {
             MdbListAccess::Own(key) => key.trim(),

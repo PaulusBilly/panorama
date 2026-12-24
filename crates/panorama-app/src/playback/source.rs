@@ -133,7 +133,7 @@ impl Refresh {
             .at(recovery)
             .streams(&[descriptor], self.kind, &self.video);
         while let Some(event) = events.next().await {
-            let StreamsEvent::Groups(groups) = event else {
+            let (StreamsEvent::Groups(groups) | StreamsEvent::Slow(groups)) = event else {
                 continue;
             };
             let links: Vec<_> = super::source_match::candidates(&self.from, &self.playing, &groups)
@@ -200,6 +200,7 @@ pub(super) fn refresh(
         from: StreamGroup {
             addon: from.addon.clone(),
             name: from.name.clone(),
+            embedded: from.embedded,
             state: StreamState::Ready(vec![]),
         },
         playing: selection.selected()?.clone(),

@@ -1,33 +1,32 @@
 //! The film page's Sources sheet: everything the addons offered for what Play would play, in
 //! the order the user's preferences put it, to play one by hand.
+mod order_menu;
+mod rows;
+
 use crate::{
     app::AppShell,
     button::{Button, Icon},
-    party_lobby::{CloseLobby, NextControl, PreviousControl, source_rows::one_line},
+    party_lobby::{CloseLobby, NextControl, PreviousControl},
     performance::Taste,
-    playback::{
-        selection::{SourceRef, ranked, ready, recommended},
-        source_prefs::{Order, size_gb},
-        torrent_ui,
-        traits::Traits,
-    },
+    playback::selection::SourceRef,
     routes::film::Film,
     theme::{Place, Theme, Typography, elevation, focus_ring, motion::*, space},
     transition::Tween,
-    ui::{choice_row, status},
+    ui::{badge::badge, choice_row, status},
 };
 use gpui::{
     Context, Div, Entity, FocusHandle, Render, ScrollStrategy, Stateful, Subscription,
     UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, uniform_list,
 };
-use panorama_core::addons::{StreamGroup, StreamSource, StreamState};
+use order_menu::OrderMenu;
+use panorama_core::addons::StreamGroup;
+use rows::{Row, rows, summary};
 use std::{sync::Arc, time::Instant};
 
 const WIDTH: f32 = 560.0;
 /// Every row is this tall, so a list of hundreds draws only what shows.
-const ROW: f32 = 64.0;
-/// Fits "Not ready" and its dot, so the states line up.
-const STATE: f32 = 88.0;
+/// Three lines and the padding `choice_row` gives them.
+const ROW: f32 = 84.0;
 
 /// What the film page knows about its sources.
 #[derive(Clone, Default)]
@@ -37,122 +36,6 @@ pub(crate) struct Listed {
     /// Addons are still answering and nothing can play yet.
     pub loading: bool,
     pub taste: Taste,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct Row {
-    source: SourceRef,
-    /// "4K HDR · 14.2 GB".
-    title: String,
-    /// The addon, then the release as it names it.
-    detail: String,
-    state: Option<(status::Tone, &'static str)>,
-}
-
-/// The rows to show, best first, and how many the user's filters leave out.
-fn rows(listed: &Listed, show_hidden: bool) -> (Vec<Row>, usize) {
-    let kept = recommended(&listed.groups, &listed.taste);
-    let hidden = ranked(&listed.groups).len() - kept.len();
-    let mut shown = kept;
-    if show_hidden && hidden > 0 {
-        let mut all = listed.taste.clone();
-        all.sources = crate::playback::source_prefs::SourcePrefs {
-            order: all.sources.order,
-            ..Default::default()
-        };
-        // Hidden sources follow the ones Play may pick.
-        let rest: Vec<_> = recommended(&listed.groups, &all)
-            .into_iter()
-            .filter(|at| !shown.contains(at))
-            .collect();
-        shown.extend(rest);
-    }
-    let rows = shown
-        .into_iter()
-        .filter_map(|at| {
-            let group = listed.groups.get(at.group)?;
-            let StreamState::Ready(streams) = &group.state else {
-                return None;
-            };
-            Some(row(at, &group.name, streams.get(at.stream)?))
-        })
-        .collect();
-    (rows, hidden)
-}
-
-fn row(at: SourceRef, addon: &str, source: &StreamSource) -> Row {
-    let video = Traits::of(source);
-    let quality = match video.height {
-        Some(2160) => "4K",
-        Some(1440) => "1440p",
-        Some(1080) => "1080p",
-        Some(720) => "720p",
-        Some(_) => "SD",
-        None => "Unknown quality",
-    };
-    let mut title = quality.to_owned();
-    if video.hdr == Some(true) {
-        title.push_str(" HDR");
-    }
-    if let Some(gb) = size_gb(source) {
-        title.push_str(&if gb < 1.0 {
-            format!(" · {:.0} MB", gb * 1024.0)
-        } else {
-            format!(" · {gb:.1} GB")
-        });
-    }
-    let torrent = torrent_ui::is_torrent(source);
-    let seeders = torrent
-        .then(|| {
-            [&source.title, &source.description]
-                .into_iter()
-                .flatten()
-                .find_map(|text| torrent_ui::parse_seeders(text))
-        })
-        .flatten()
-        .map(torrent_ui::seeders_label);
-    let release = [
-        source.stream.behavior_hints.filename.as_ref(),
-        source.title.as_ref(),
-        source.description.as_ref(),
-        source.name.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|text| one_line(text))
-    .find(|text| !text.is_empty());
-    let detail = [Some(addon.to_owned()), seeders, release]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ");
-    let state = match (torrent, ready(source)) {
-        (true, _) => Some((status::Tone::Neutral, "Torrent")),
-        (false, Some(true)) => Some((status::Tone::Positive, "Ready")),
-        (false, Some(false)) => Some((status::Tone::Caution, "Not ready")),
-        (false, None) => None,
-    };
-    Row {
-        source: at,
-        title,
-        detail,
-        state,
-    }
-}
-
-/// How many sources, and the order they are in.
-fn summary(count: usize, order: Order) -> String {
-    let sources = match count {
-        1 => "1 source".to_owned(),
-        count => format!("{count} sources"),
-    };
-    match order {
-        Order::Recommended => format!("{sources}, recommended first"),
-        Order::FullHd => format!("{sources}, 1080p first"),
-        Order::UltraHd => format!("{sources}, 4K first"),
-        Order::Smallest => format!("{sources}, smallest first"),
-        Order::Addon => format!("{sources}, in your addons’ order"),
-    }
 }
 
 pub struct SourceSheet {
@@ -168,6 +51,9 @@ pub struct SourceSheet {
     list: FocusHandle,
     close: FocusHandle,
     toggle: FocusHandle,
+    order: FocusHandle,
+    /// The orders to choose from, while they show.
+    menu: Option<OrderMenu>,
     /// What had focus before the sheet, to hand it back.
     back: Option<FocusHandle>,
     scroll: UniformListScrollHandle,
@@ -200,6 +86,8 @@ impl SourceSheet {
             list,
             close: cx.focus_handle(),
             toggle: cx.focus_handle(),
+            order: cx.focus_handle(),
+            menu: None,
             back,
             scroll: UniformListScrollHandle::new(),
             presence,
@@ -277,8 +165,13 @@ impl SourceSheet {
         cx.notify();
     }
 
-    fn cycle(&self, backward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let mut stops = vec![&self.close];
+    fn cycle(&mut self, backward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_menu(window, cx);
+        let mut stops = vec![];
+        if self.can_order() {
+            stops.push(&self.order);
+        }
+        stops.push(&self.close);
         if !self.rows.is_empty() {
             stops.push(&self.list);
         }
@@ -312,14 +205,10 @@ impl SourceSheet {
         let state = row
             .state
             .map(|(tone, word)| status::status(tone, word).flex_none());
-        let spoken = match row.state {
-            Some((_, word)) => format!("{}, {word}, {}", row.title, row.detail),
-            None => format!("{}, {}", row.title, row.detail),
-        };
         let base = div()
             .id(("source", index))
             .role(gpui::Role::ListBoxOption)
-            .aria_label(format!("Play {spoken}"))
+            .aria_label(format!("Play {}", row.spoken()))
             .aria_selected(selected)
             .w_full()
             .h(px(ROW))
@@ -337,20 +226,37 @@ impl SourceSheet {
                     .gap(space::XXS)
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .gap(space::SM)
                             .label()
                             .text_color(theme.ink)
-                            .truncate()
-                            .child(row.title.clone()),
+                            .whitespace_nowrap()
+                            .child(row.quality)
+                            .children(row.range.map(badge))
+                            .children(
+                                row.size
+                                    .clone()
+                                    .map(|size| div().text_color(theme.ink_muted).child(size)),
+                            )
+                            .child(div().flex_1())
+                            .children(state),
                     )
                     .child(
                         div()
                             .body()
-                            .text_color(theme.ink_muted)
+                            .text_color(theme.ink)
                             .truncate()
                             .child(row.detail.clone()),
-                    ),
+                    )
+                    .children(row.extra.clone().map(|extra| {
+                        div()
+                            .caption()
+                            .text_color(theme.ink_muted)
+                            .truncate()
+                            .child(extra)
+                    })),
             )
-            .child(div().flex_none().w(px(STATE)).children(state))
             .child(choice_row::check(selected))
     }
 
@@ -358,11 +264,12 @@ impl SourceSheet {
         let body = div().flex_1().min_h_0();
         if self.rows.is_empty() {
             let text = if self.hidden > 0 {
-                "Your source settings hide every source for this film."
+                "Your source settings hide every source for this film.".to_owned()
             } else if self.listed.loading {
-                "Looking for sources…"
+                "Looking for sources…".to_owned()
             } else {
-                "No sources available."
+                crate::film_display::sources_problem(&self.listed.groups, false)
+                    .unwrap_or_else(|| "No sources available.".to_owned())
             };
             return body.child(
                 div()
@@ -444,10 +351,13 @@ impl Render for SourceSheet {
                             div()
                                 .body()
                                 .text_color(theme.ink_muted)
-                                .child(summary(self.rows.len(), self.listed.taste.sources.order)),
+                                .child(summary(self.rows.len(), &self.listed)),
                         )
                     }),
             )
+            .when(self.can_order(), |head| {
+                head.child(self.order_button(keyboard, reduced, window, cx))
+            })
             .child(
                 Button::round("sources-close", Icon::Close, "Close sources")
                     .compact()
@@ -501,7 +411,20 @@ impl Render for SourceSheet {
             .shadow(elevation::sheet_shadow(theme))
             .child(head)
             .child(self.body(theme, keyboard, window, cx))
-            .children(footer);
+            .children(footer)
+            // While the orders show, a click elsewhere on the sheet only puts them away.
+            .when(self.menu.is_some(), |panel| {
+                panel.child(
+                    div()
+                        .id("sources-menu-scrim")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_click(cx.listener(|sheet, _, window, cx| {
+                            sheet.close_menu(window, cx);
+                        })),
+                )
+            });
         div()
             .id("sources-sheet")
             .absolute()
@@ -517,7 +440,12 @@ impl Render for SourceSheet {
             .on_action(
                 cx.listener(|sheet, _: &PreviousControl, window, cx| sheet.cycle(true, window, cx)),
             )
-            .on_action(cx.listener(|sheet, _: &CloseLobby, window, cx| sheet.close(window, cx)))
+            .on_action(cx.listener(|sheet, _: &CloseLobby, window, cx| {
+                if !sheet.close_menu(window, cx) {
+                    sheet.close(window, cx);
+                }
+                cx.stop_propagation();
+            }))
             .child(
                 div()
                     .id("sources-scrim")
@@ -525,7 +453,11 @@ impl Render for SourceSheet {
                     .inset_0()
                     .bg(theme.scrim.opacity(elevation::DIM_SHEET))
                     .opacity(progress)
-                    .on_click(cx.listener(|sheet, _, window, cx| sheet.close(window, cx))),
+                    .on_click(cx.listener(|sheet, _, window, cx| {
+                        if !sheet.close_menu(window, cx) {
+                            sheet.close(window, cx);
+                        }
+                    })),
             )
             .child(panel)
     }
@@ -556,53 +488,5 @@ impl AppShell {
             None => window.focus(&self.focus, cx),
         }
         cx.notify();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::playback::source_prefs::SourcePrefs;
-
-    fn listed(sources: SourcePrefs) -> Listed {
-        Listed {
-            groups: Arc::new(crate::fixtures::player_groups()),
-            taste: Taste {
-                sources,
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn a_row_says_the_quality_size_addon_and_state() {
-        let (rows, hidden) = rows(&listed(SourcePrefs::default()), false);
-        assert_eq!((rows.len(), hidden), (5, 0));
-        let first = &rows[0];
-        assert_eq!(first.title, "4K HDR · 14.2 GB");
-        assert!(first.detail.starts_with("Fixture Streams · Aftersun 2160p"));
-        let remux = rows.iter().find(|row| row.title.contains("29.2")).unwrap();
-        assert_eq!(remux.state, Some((status::Tone::Positive, "Ready")));
-        let torrent = rows
-            .iter()
-            .find(|row| row.title.ends_with("· 4.2 GB"))
-            .unwrap();
-        assert_eq!(torrent.state, Some((status::Tone::Neutral, "Torrent")));
-        assert!(torrent.detail.contains("128 seeders"));
-    }
-
-    #[test]
-    fn hidden_sources_are_counted_and_come_last_when_shown() {
-        let prefs = SourcePrefs {
-            max_gb: 10,
-            hide_torrents: true,
-            ..Default::default()
-        };
-        let (kept, hidden) = rows(&listed(prefs), false);
-        assert_eq!((kept.len(), hidden), (2, 3));
-        let (all, hidden) = rows(&listed(prefs), true);
-        assert_eq!((all.len(), hidden), (5, 3));
-        assert_eq!(all[..2], kept[..]);
     }
 }

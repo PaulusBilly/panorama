@@ -81,7 +81,7 @@ use gpui::{
 };
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Action {
     Hardware,
     Performance(Choice),
@@ -335,6 +335,12 @@ impl Page {
     }
 
     fn save(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
+        // The Sources sheet gives one addon an order while this page may be open.
+        if let Some(shell) = self.shell.upgrade() {
+            let state = shell.read(cx).state.clone();
+            let live = &state.read(cx).source_prefs;
+            self.settings.sources.addons.clone_from(&live.addons);
+        }
         let mut next = self.settings.clone();
         change(&mut next);
         let Some(services) = self.services.clone() else {
@@ -354,7 +360,7 @@ impl Page {
             let _ = this.update(cx, |page, cx| {
                 page.saving = false;
                 if let Ok(Ok(next)) = saved {
-                    let sources = next.sources;
+                    let sources = next.sources.clone();
                     let limited = page.settings.share_mbps != next.share_mbps;
                     page.settings = next;
                     // Film pages left open pick again by the new preferences.
@@ -485,7 +491,7 @@ impl Page {
                 .detach();
             }
             Action::Device(d) => self.save(cx, |s| s.device = d),
-            Action::Sources(sources) => self.save(cx, |s| s.sources = sources),
+            Action::Sources(sources) => self.save(cx, |s| s.sources.choose(sources)),
             Action::ShareFiles => self.save(cx, |s| s.share_files = !s.share_files),
             Action::ShareLimit(mbps) => self.save(cx, |s| s.share_mbps = mbps),
             Action::Profile(profile) => self.save(cx, |s| s.torrent_profile = profile),

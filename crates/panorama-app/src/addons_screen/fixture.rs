@@ -110,6 +110,9 @@ pub fn preview_card() -> PreviewCard {
         logo: None,
         capabilities: vec![Capability::Catalogs, Capability::Streams],
         types: vec!["Movies"],
+        replaces: None,
+        needs_setup: false,
+        setup: None,
     }
 }
 

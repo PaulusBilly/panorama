@@ -42,6 +42,10 @@ impl Film {
                                 let mut meta = trusted(film.card.as_ref(), meta);
                                 film.retitle(&mut meta);
                                 film.set_episodes(std::mem::take(&mut meta.episodes));
+                                let episodes = film.episodes.clone();
+                                film.state.update(cx, |state, cx| {
+                                    state.embed_sources(&episodes, cx);
+                                });
                                 if let Some(services) = &film.state.read(cx).services {
                                     services.remember_film(&meta);
                                 }
@@ -271,7 +275,7 @@ impl Film {
             self.groups = lookup.groups.clone();
             self.playable = crate::playback::selection::ranked(&self.groups).len();
             self.taste = crate::performance::Taste {
-                sources: state.source_prefs,
+                sources: state.source_prefs.clone(),
                 ..state.taste(seconds)
             };
             // The source this video last played from, while its addon still offers it.
@@ -287,7 +291,8 @@ impl Film {
                 .groups
                 .iter()
                 .any(|group| matches!(group.state, StreamState::Failed(_)));
-        if lookup.finished || self.selected.is_some() {
+        // Late addons may still answer, but the page says so instead of loading on.
+        if lookup.finished || lookup.slow || self.selected.is_some() {
             self.sources_loading = false;
         }
     }

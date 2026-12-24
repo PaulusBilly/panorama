@@ -127,8 +127,8 @@ mod tests {
                 ..case("anime")
             },
             Case {
-                kind: "other",
-                ..case("other")
+                kind: "tv",
+                ..case("live")
             },
             Case {
                 removed: true,

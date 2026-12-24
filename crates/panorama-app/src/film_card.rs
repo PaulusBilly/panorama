@@ -201,7 +201,11 @@ fn a_series_shows_only_the_year_it_began() {
 /// an optional `note` over the title; a series without one is labelled "Series" there.
 /// `shown` is how far the director and year line under the title is out: its opacity and height.
 pub fn caption(film: &FilmDetails, note: Option<&str>, shown: f32, theme: Theme) -> Div {
-    let note = note.or((film.kind != panorama_core::addons::Kind::Movie).then_some("Series"));
+    let show = matches!(
+        film.kind,
+        panorama_core::addons::Kind::Series | panorama_core::addons::Kind::Anime
+    );
+    let note = note.or(show.then_some("Series"));
     let credits = div()
         .flex()
         .min_w_0()

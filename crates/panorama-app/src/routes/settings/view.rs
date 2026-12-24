@@ -52,9 +52,9 @@ impl Controls<'_, '_> {
                         Hover::Wash => b.hover(|s| s.bg(view.theme.hover)),
                         Hover::Own => b,
                     })
-                    .on_click(self.cx.listener(move |page, _, window, cx| match action {
+                    .on_click(self.cx.listener(move |page, _, window, cx| match &action {
                         Action::Updates => page.updates(window, cx),
-                        action => page.act(action, cx),
+                        action => page.act(action.clone(), cx),
                     }))
             })
             .when(!enabled, |b| b.opacity(0.45));

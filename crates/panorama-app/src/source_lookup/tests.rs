@@ -352,6 +352,95 @@ fn a_lookup_has_a_fault_only_when_every_addon_failed() {
     assert_eq!(finish("e", vec![offline]), Some(FailureKind::Offline));
 }
 
+#[test]
+fn a_slow_lookup_says_so_keeps_asking_and_takes_the_late_answer() {
+    let now = Instant::now();
+    let mut lookups = SourceLookups::default();
+    let film = key("tt1");
+    let mut started = vec![];
+    ensure(&mut lookups, &film, false, FRESH, true, now, &mut started);
+    let late = Arc::new(vec![StreamGroup {
+        state: StreamState::Failed(FailureKind::Timeout),
+        ..groups()[0].clone()
+    }]);
+    lookups.apply(&film, started[0], StreamsEvent::Slow(late.clone()));
+    let lookup = lookups.get(Kind::Movie, "tt1").unwrap();
+    assert!(lookup.slow && !lookup.finished && lookup.first_answer.is_none());
+    // Whoever joins now learns it is late, and still gets the answer.
+    let mut play = lookups.subscribe(&film).unwrap();
+    lookups.apply(&film, started[0], StreamsEvent::Groups(groups()));
+    let (events, ended) = drain(&mut play);
+    assert_eq!(
+        events,
+        [StreamsEvent::Slow(late), StreamsEvent::Groups(groups())]
+    );
+    assert!(!ended);
+    let lookup = lookups.get(Kind::Movie, "tt1").unwrap();
+    assert!(!lookup.slow && lookup.first_answer.is_some());
+    // Asking again leaves a lookup that isn't late alone, and starts a late one over.
+    lookups.give_up_on(Kind::Movie, "tt1");
+    assert!(lookups.get(Kind::Movie, "tt1").is_some());
+    lookups.apply(&film, started[0], StreamsEvent::Slow(groups()));
+    lookups.give_up_on(Kind::Movie, "tt1");
+    assert!(lookups.get(Kind::Movie, "tt1").is_none());
+}
+
+#[test]
+fn an_episodes_own_streams_join_whatever_the_addons_answer() {
+    let now = Instant::now();
+    let own = |name: &str| StreamGroup {
+        name: name.into(),
+        ..groups()[0].clone()
+    };
+    let episode = |id: &str, streams: Option<StreamGroup>| Episode {
+        id: id.into(),
+        streams: streams.map(Arc::new),
+        ..crate::fixtures::details(crate::fixtures::SHOW)
+            .unwrap()
+            .episodes[0]
+            .clone()
+    };
+    let names = |lookups: &SourceLookups, id: &str| -> Vec<String> {
+        let lookup = lookups.get(Kind::Movie, id).unwrap();
+        lookup
+            .groups
+            .iter()
+            .map(|group| group.name.clone())
+            .collect()
+    };
+    let mut lookups = SourceLookups::default();
+    let (early, late) = (key("ep1"), key("ep2"));
+    let mut started = vec![];
+    assert!(!lookups.embed(&[episode("ep1", Some(own("Library"))), episode("ep2", None)]));
+    ensure(&mut lookups, &early, false, FRESH, true, now, &mut started);
+    ensure(&mut lookups, &late, false, FRESH, true, now, &mut started);
+    // Known before the lookup starts, they play before any addon answers.
+    assert_eq!(names(&lookups, "ep1"), ["Library"]);
+    // No stream addon to ask is no reason to lose them.
+    lookups.apply(&early, started[0], StreamsEvent::NoSources);
+    lookups.finish(&early, started[0]);
+    assert_eq!(names(&lookups, "ep1"), ["Library"]);
+    // The link the last play used stays first.
+    let saved = own(crate::playback::selection::SAVED_GROUP);
+    let answer = Arc::new(vec![saved, own("Fixture")]);
+    lookups.apply(&late, started[1], StreamsEvent::Groups(answer));
+    let mut play = lookups.subscribe(&late).unwrap();
+    drain(&mut play);
+    assert!(lookups.embed(&[episode("ep2", Some(own("Library")))]));
+    assert_eq!(
+        names(&lookups, "ep2"),
+        ["Last played", "Library", "Fixture"]
+    );
+    assert_eq!(drain(&mut play).0.len(), 1);
+    // The same details again change nothing; new ones replace the old group.
+    assert!(!lookups.embed(&[episode("ep2", Some(own("Library")))]));
+    assert!(lookups.embed(&[episode("ep2", Some(own("Newer")))]));
+    assert_eq!(names(&lookups, "ep2"), ["Last played", "Newer", "Fixture"]);
+    lookups.invalidate();
+    ensure(&mut lookups, &early, false, FRESH, true, now, &mut started);
+    assert!(names(&lookups, "ep1").is_empty(), "another account's");
+}
+
 /// Prints the fixed size of a cached lookup and its rows, for the memory estimate in
 /// `crates/panorama-core/ADDON_LOOKUPS.md`. Run with `--ignored --nocapture`.
 #[test]

@@ -1,4 +1,8 @@
-use super::traits::Traits;
+use super::{
+    source_prefs::own_rank,
+    torrent_ui::{is_torrent, seeders},
+    traits::Traits,
+};
 use crate::{
     party::copies::is_party_only,
     performance::{Profile, Taste},
@@ -87,6 +91,7 @@ impl PlaybackSelection {
         let group = StreamGroup {
             addon: serde_json::from_value(addon.into()).ok()?,
             name: label.into(),
+            embedded: false,
             state: StreamState::Ready(vec![StreamSource {
                 stream: serde_json::from_value(stream).ok()?,
                 name: Some(label.into()),
@@ -127,6 +132,10 @@ pub struct LastSource {
     torrent: Option<String>,
     label: String,
     binge_group: Option<String>,
+    /// The file's own name and size in bytes, where the addon gives them. Labels carry seeders,
+    /// ages and cache marks that change between lookups; these don't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file: Option<(String, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     link: Option<SavedLink>,
 }
@@ -183,6 +192,7 @@ impl LastSource {
             torrent,
             label: label(source),
             binge_group: source.stream.behavior_hints.binge_group.clone(),
+            file: file(source),
             link: None,
         }
     }
@@ -237,6 +247,7 @@ impl LastSource {
         Some(StreamGroup {
             addon: serde_json::from_value(self.addon.clone().into()).ok()?,
             name: SAVED_GROUP.into(),
+            embedded: false,
             state: StreamState::Ready(vec![StreamSource {
                 stream: serde_json::from_value(link.stream.clone()).ok()?,
                 name: link.name.clone(),
@@ -246,8 +257,9 @@ impl LastSource {
         })
     }
 
-    /// The same stream among `groups`, if its addon still offers it: by torrent, then by label,
-    /// as debrid links change on every lookup while their labels hold.
+    /// The same stream among `groups`, if its addon still offers it: by torrent, then by the
+    /// file's name and size, then by label, as debrid links change on every lookup while these
+    /// hold. Of several offers of one file, the one under the same label is the one that played.
     pub fn find(&self, groups: &[StreamGroup]) -> Option<SourceRef> {
         let ranked = ranked(groups);
         let candidates = || {
@@ -259,18 +271,21 @@ impl LastSource {
                 (group.addon.as_str() == self.addon).then(|| (at, streams.get(at.stream)))
             })
         };
-        let same = |at: SourceRef, source: Option<&StreamSource>| {
-            source.map(|source| (at, Self::from_stream(&self.addon, source)))
+        let offered: Vec<_> = candidates()
+            .filter_map(|(at, source)| Some((at, Self::from_stream(&self.addon, source?))))
+            .collect();
+        let first = |same: &dyn Fn(&Self) -> bool| {
+            offered
+                .iter()
+                .find(|(_, other)| same(other))
+                .map(|(at, _)| *at)
         };
-        candidates()
-            .filter_map(|(at, source)| same(at, source))
-            .find(|(_, other)| self.torrent.is_some() && other.torrent == self.torrent)
-            .or_else(|| {
-                candidates()
-                    .filter_map(|(at, source)| same(at, source))
-                    .find(|(_, other)| other.label == self.label)
-            })
-            .map(|(at, _)| at)
+        let label = |other: &Self| other.label == self.label;
+        let file = |other: &Self| self.file.is_some() && other.file == self.file;
+        first(&|other| self.torrent.is_some() && other.torrent == self.torrent)
+            .or_else(|| first(&|other| file(other) && label(other)))
+            .or_else(|| first(&file))
+            .or_else(|| first(&label))
     }
 
     /// [`Self::find`], unless the user has since hidden that kind of source.
@@ -286,6 +301,12 @@ impl LastSource {
     pub fn release(&self, groups: &[StreamGroup], taste: &Taste) -> Option<SourceRef> {
         binge_source(groups, self.binge_group.as_deref()?, taste)
     }
+}
+
+fn file(source: &StreamSource) -> Option<(String, u64)> {
+    let hints = &source.stream.behavior_hints;
+    let size = hints.video_size.filter(|size| *size > 0)?;
+    Some((hints.filename.clone()?, size))
 }
 
 fn label(source: &StreamSource) -> String {
@@ -304,12 +325,14 @@ pub fn first_source(groups: &[StreamGroup]) -> Option<SourceRef> {
 }
 
 /// The source to start with when nothing was chosen: the best [`recommended`] one, unless it is
-/// a direct link that exceeds the recent budget and the user set no order of their own. A source
+/// a direct link that exceeds the recent budget and nobody set an order for its addon. A source
 /// whose bitrate is neither printed nor known from its size and length is not demoted.
 pub fn automatic(groups: &[StreamGroup], taste: &Taste) -> Option<SourceRef> {
     let choices = recommended(groups, taste);
-    let budget =
-        (taste.budget).filter(|_| taste.sources.order == super::source_prefs::Order::Recommended);
+    let sorted = |at: &SourceRef| {
+        taste.sources.order_of(&groups[at.group]) != super::source_prefs::Order::Recommended
+    };
+    let budget = (taste.budget).filter(|_| !choices.first().is_some_and(sorted));
     match budget {
         Some(limit) => within_budget(groups, choices, limit, taste.seconds),
         None => choices.first().copied(),
@@ -410,23 +433,63 @@ pub fn binge_source(groups: &[StreamGroup], group: &str, taste: &Taste) -> Optio
 /// torrents last. Ties keep the account's addon order.
 pub fn ranked(groups: &[StreamGroup]) -> Vec<SourceRef> {
     ordered(groups, |source, direct| {
-        Some(score(source, direct, None, None))
+        Some(score(source, Traits::of(source), direct, None, None))
     })
+}
+
+/// `new` with every group `old` has in its old place, so a [`SourceRef`] into `old` still names
+/// the same source. Lookups list addons in account order, so a late answer lands in the middle.
+pub fn keep_places(old: &[StreamGroup], new: Arc<Vec<StreamGroup>>) -> Arc<Vec<StreamGroup>> {
+    let same = |a: &StreamGroup, b: &StreamGroup| {
+        a.addon == b.addon && a.name == b.name && a.embedded == b.embedded
+    };
+    if new.len() >= old.len() && old.iter().zip(new.iter()).all(|(old, new)| same(old, new)) {
+        return new;
+    }
+    let mut rest: Vec<&StreamGroup> = new.iter().collect();
+    let mut placed: Vec<StreamGroup> = old
+        .iter()
+        .map(|old| {
+            let at = (rest.iter().position(|new| *new == old))
+                .or_else(|| rest.iter().position(|new| same(old, new)));
+            at.map_or(old, |at| rest.remove(at)).clone()
+        })
+        .collect();
+    placed.extend(rest.into_iter().cloned());
+    Arc::new(placed)
 }
 
 /// [`ranked`], moved by what this computer plays well. Reliability still comes first: no
 /// preference lifts a dead torrent, or puts a torrent above a direct link that [`ranked`]
 /// puts ahead of it (an oversized link can already sit below a torrent there). The user's own
-/// order and filters, when they set any, come before all of it.
+/// order and filters, when they set any, come before all of it. An addon with an order of its
+/// own keeps the places its sources earned among the others', and fills them in that order.
 pub fn recommended(groups: &[StreamGroup], taste: &Taste) -> Vec<SourceRef> {
-    ordered(groups, |source, direct| {
-        let prefs = &taste.sources;
-        let score = score(source, direct, taste.seconds, taste.budget)
-            + preference(Traits::of(source), taste);
+    let prefs = &taste.sources;
+    let points = |source: &StreamSource, direct| {
+        let video = Traits::of(source);
+        score(source, video, direct, taste.seconds, taste.budget) + preference(video, taste)
+    };
+    let mut order = ordered(groups, |source, direct| {
         prefs
             .keeps(source)
-            .then(|| prefs.rank(source, direct, score))
-    })
+            .then(|| prefs.rank(source, direct, points(source, direct)))
+    });
+    for (index, group) in groups.iter().enumerate() {
+        let Some(own) = prefs.own_order(group) else {
+            continue;
+        };
+        let kept = ordered(std::slice::from_ref(group), |source, direct| {
+            prefs
+                .keeps(source)
+                .then(|| own_rank(own, source, direct, points(source, direct)))
+        });
+        let places = order.iter_mut().filter(|at| at.group == index);
+        for (place, at) in places.zip(kept) {
+            place.stream = at.stream;
+        }
+    }
+    order
 }
 
 /// Points for or against a source on this computer. A trait the label leaves out, or support
@@ -445,13 +508,13 @@ fn preference(video: Traits, taste: &Taste) -> i32 {
             points -= if decodes == Some(true) { 60 } else { 200 };
         }
         // Mapping HDR down to an SDR screen is work a slow GPU can skip.
-        if video.hdr == Some(true) && taste.hdr != Some(true) {
+        if video.hdr() == Some(true) && taste.hdr != Some(true) {
             points -= 150;
         }
     }
     if taste.profile == Profile::High
         && video.is_4k()
-        && video.hdr == Some(true)
+        && video.hdr() == Some(true)
         && decodes == Some(true)
         && taste.hdr == Some(true)
     {
@@ -504,14 +567,14 @@ const HEAVY_4K_MBPS: f64 = 35.8;
 /// heavy is its bitrate: `seconds` is how long it plays, two hours when unknown. A direct link
 /// within `budget`, the Mbps the connection was measured to sustain, is not marked down for it,
 /// short of the heaviest.
-fn score(source: &StreamSource, direct: bool, seconds: Option<f64>, budget: Option<f64>) -> i32 {
-    let text = [&source.name, &source.title, &source.description]
-        .into_iter()
-        .flatten()
-        .map(|text| text.to_uppercase())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let seeders = after(&text, "👤").map(|value| value as u32);
+fn score(
+    source: &StreamSource,
+    video: Traits,
+    direct: bool,
+    seconds: Option<f64>,
+    budget: Option<f64>,
+) -> i32 {
+    let seeders = seeders(source);
     let rate =
         super::source_prefs::size_gb(source).map(|gb| mbps(gb.into(), seconds.unwrap_or(7200.0)));
     let fits = direct
@@ -526,20 +589,13 @@ fn score(source: &StreamSource, direct: bool, seconds: Option<f64>, budget: Opti
         (false, None) => 60,
     };
     let healthy = direct || seeders.is_some_and(|seeders| seeders >= 100);
-    let resolution = if text.contains("2160P") || text.contains("4K") || text.contains("UHD") {
-        if healthy && (fits || rate.is_none_or(|rate| rate <= HEAVY_4K_MBPS)) {
-            350
-        } else {
-            120
-        }
-    } else if text.contains("1080P") {
-        300
-    } else if text.contains("720P") {
-        200
-    } else if text.contains("480P") || text.contains("360P") {
-        50
-    } else {
-        150
+    let resolution = match video.height {
+        Some(2160..) if healthy && (fits || rate.is_none_or(|rate| rate <= HEAVY_4K_MBPS)) => 350,
+        Some(2160..) => 120,
+        Some(1080..) => 300,
+        Some(720..) => 200,
+        Some(_) => 50,
+        None => 150,
     };
     let weight = match rate {
         _ if fits => 0,
@@ -550,16 +606,37 @@ fn score(source: &StreamSource, direct: bool, seconds: Option<f64>, budget: Opti
     transport + resolution + weight
 }
 
+/// Marks for a file the provider still has to fetch. They are looked for before [`HELD`]: some
+/// contain one, as "uncached" does.
+const TO_FETCH: [&str; 6] = ["⏳", "❌", "🎟", "NOT READY", "UNCACHED", " DOWNLOAD]"];
+/// Marks for a file the provider has. "Ready" and "instant" only count with their sign, since
+/// films are called both.
+const HELD: [&str; 5] = ["⚡", "🎫", "CACHED", "(INSTANT", "+]"];
+
 /// Whether the provider already has the file, from the mark addons print beside its name
-/// ("[TB⚡]", "[RD+]" against "[TB⏳]", "[RD download]"); `None` without one. Only the name is
-/// read: a description may use the same symbols for a running time or a speed.
+/// ("[TB⚡]", "[RD+]" against "[TB⏳]", "[RD download]"); `None` without one, and for a torrent,
+/// which has no provider. A description may use the same symbols for a running time or a speed,
+/// so there only the whole phrase counts, which AIOStreams' prism format prints on its own line.
 pub fn ready(source: &StreamSource) -> Option<bool> {
-    let name = source.name.as_ref()?.to_uppercase();
-    let marked = |marks: &[&str]| marks.iter().any(|mark| name.contains(mark));
-    if marked(&["⏳", "UNCACHED", " DOWNLOAD]"]) {
-        Some(false)
+    if is_torrent(source) {
+        return None;
+    }
+    let marked = |text: &str, marks: &[&str]| marks.iter().any(|mark| text.contains(mark));
+    let name = source.name.as_deref().unwrap_or_default().to_uppercase();
+    if marked(&name, &TO_FETCH) {
+        return Some(false);
+    }
+    if marked(&name, &HELD) {
+        return Some(true);
+    }
+    let text = (source.description.as_deref())
+        .or(source.title.as_deref())?
+        .to_uppercase();
+    // Prism calls a plain web link "not ready" too, though there is no provider to fetch it.
+    if marked(&text, &["❌ NOT READY", "❌NOT READY"]) {
+        (!text.contains("WEB LINK")).then_some(false)
     } else {
-        marked(&["⚡", "CACHED", "+]"]).then_some(true)
+        marked(&text, &["⚡READY", "⚡ READY"]).then_some(true)
     }
 }
 
@@ -568,16 +645,7 @@ pub(super) fn dead(source: &StreamSource) -> bool {
     [&source.name, &source.title, &source.description]
         .into_iter()
         .flatten()
-        .any(|label| after(label, "👤") == Some(0.0))
-}
-
-/// The number printed after `marker`, as in "👤 140" or "💾 4.1 GB".
-fn after(text: &str, marker: &str) -> Option<f32> {
-    let rest = text.split_once(marker)?.1.trim_start();
-    let end = rest
-        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
-        .unwrap_or(rest.len());
-    rest[..end].parse().ok()
+        .any(|label| super::torrent_ui::parse_seeders(label) == Some(0))
 }
 
 #[cfg(test)]
@@ -698,6 +766,7 @@ mod ranking {
             .map(|(index, streams)| StreamGroup {
                 addon: serde_json::from_value::<AddonKey>(format!("addon#{index}").into()).unwrap(),
                 name: format!("Addon {index}"),
+                embedded: false,
                 state: StreamState::Ready(streams),
             })
             .collect()
@@ -874,6 +943,65 @@ mod ranking {
     }
 
     #[test]
+    fn a_late_addon_does_not_move_the_source_that_plays() {
+        let stream = |name: &str| source(serde_json::json!({"url": "https://x.invalid/a"}), name);
+        let mut all = groups(vec![
+            vec![stream("a")],
+            vec![stream("b")],
+            vec![stream("c")],
+        ]);
+        for (index, group) in all.iter_mut().enumerate() {
+            group.addon = serde_json::from_value(format!("addon#{index}").into()).unwrap();
+        }
+        let names = |groups: &[StreamGroup]| -> Vec<String> {
+            groups
+                .iter()
+                .map(|group| group.addon.as_str().into())
+                .collect()
+        };
+        // The second addon answered first and plays; the others land around it.
+        let old = [all[1].clone()];
+        let placed = keep_places(&old, Arc::new(all.clone()));
+        assert_eq!(placed[0], all[1]);
+        assert_eq!(names(&placed), ["addon#1", "addon#0", "addon#2"]);
+        // One that has yet to answer a new lookup stays; one that did is brought up to date.
+        let mut newer = all[2].clone();
+        newer.state = StreamState::Empty;
+        let placed = keep_places(&placed, Arc::new(vec![newer.clone()]));
+        assert_eq!(names(&placed), ["addon#1", "addon#0", "addon#2"]);
+        assert_eq!((&placed[0], &placed[2]), (&all[1], &newer));
+        // Nothing moved, nothing is copied.
+        let more = Arc::new(all.clone());
+        assert!(Arc::ptr_eq(&keep_places(&all[..2], more.clone()), &more));
+    }
+
+    #[test]
+    fn an_addons_embedded_group_does_not_take_the_place_of_the_one_that_plays() {
+        let link = |file: &str| {
+            let url = format!("https://x.invalid/{file}");
+            source(serde_json::json!({ "url": url }), file)
+        };
+        let playing = groups(vec![vec![link("v1")]]).remove(0);
+        let embedded = StreamGroup {
+            embedded: true,
+            state: StreamState::Ready(vec![link("embedded")]),
+            ..playing.clone()
+        };
+        // The same answer again, then one the addon has since changed.
+        let newer = StreamGroup {
+            state: StreamState::Ready(vec![link("v2")]),
+            ..playing.clone()
+        };
+        for answer in [playing.clone(), newer] {
+            let placed = keep_places(
+                std::slice::from_ref(&playing),
+                Arc::new(vec![embedded.clone(), answer.clone()]),
+            );
+            assert_eq!(*placed, [answer, embedded.clone()]);
+        }
+    }
+
+    #[test]
     fn a_saved_link_is_tried_first_only_while_young_and_never_printed() {
         let hour = 60 * 60 * 1000;
         let selection = debrid_selection("https://rd.test/token-1/a.mkv");
@@ -974,5 +1102,77 @@ mod ranking {
         // The next episode keeps waiting for the release the last one played.
         let binge = Pick::Binge("addon|1080p|WEB".into());
         assert_eq!(binge.after_wait(&after, Some(&last), &taste), None);
+    }
+
+    /// The names and descriptions AIOStreams' own formatters print.
+    #[test]
+    fn every_aiostreams_format_says_whether_it_is_ready() {
+        for (name, description, expected) in [
+            ("[RD+] Torrentio 1080p", "", Some(true)),
+            ("[RD download] Torrentio 1080p", "", Some(false)),
+            ("Comet (Instant TB) (1080p)", "", Some(true)),
+            ("Comet (TB) (1080p)", "", None),
+            ("[TB⚡] Comet 2160p", "", Some(true)),
+            ("[TB⏳] Comet 2160p", "", Some(false)),
+            ("✨ 4K 🎫 \nWEB-DL", "", Some(true)),
+            ("✨ 4K 🎟️ \nWEB-DL", "", Some(false)),
+            ("🚀 FHD", "🎬 Film\n⚡Ready (TB) 🔍Comet", Some(true)),
+            ("🚀 FHD", "🎬 Film\n❌ Not Ready (TB) 🔍Comet", Some(false)),
+            ("🚀 FHD", "🎬 Film\n❌ Not Ready 💻 Web Link 🔍Site", None),
+            ("[RD] Uncached 1080p", "", Some(false)),
+            ("⚡ Not Ready 1080p", "", Some(false)),
+            // Film names, running times and speeds are not marks.
+            ("Addon 1080p", "Ready Player One ⚡ 90 Mbps ⏳ 2h 20m", None),
+            ("Addon Instant Family 1080p", "", None),
+        ] {
+            let source = StreamSource {
+                name: Some(name.into()),
+                title: Some(description.into()),
+                description: Some(description.into()),
+                ..link("")
+            };
+            assert_eq!(ready(&source), expected, "{name} / {description}");
+        }
+        let mut peer = torrent('a', "Film");
+        peer.name = Some("[P2P] ⏳] AIOStreams 1080p".into());
+        assert_eq!(ready(&peer), None);
+    }
+
+    #[test]
+    fn a_torrent_nobody_seeds_is_dead_under_any_sign() {
+        for sign in ["👤 ", "👥 ", "🌱 ", "⇄ ", "Seeders: "] {
+            assert!(dead(&torrent('a', &format!("Film 1080p\n{sign}0"))));
+            assert!(!dead(&torrent('a', &format!("Film 1080p\n{sign}10"))));
+        }
+    }
+
+    #[test]
+    fn a_file_is_found_by_its_name_and_size_before_its_label() {
+        let file = |url: &str, name: &str, size: u64, label: &str| {
+            let hints = serde_json::json!({ "filename": name, "videoSize": size });
+            source(
+                serde_json::json!({ "url": url, "behaviorHints": hints }),
+                label,
+            )
+        };
+        let last = playing(
+            groups(vec![vec![file("https://a.test/1", "Film.mkv", 9, "👥 12")]]),
+            at(0, 0),
+        );
+        let after = groups(vec![vec![
+            file("https://a.test/2", "Extended.mkv", 9, "👥 12"),
+            file("https://a.test/3", "Film.mkv", 8, "👥 12"),
+            file("https://a.test/4", "Film.mkv", 9, "👥 13"),
+        ]]);
+        assert_eq!(last.find(&after), Some(at(0, 2)));
+        // The same file from two providers: the one that played.
+        let twice = groups(vec![vec![
+            file("https://a.test/5", "Film.mkv", 9, "👥 14"),
+            file("https://a.test/6", "Film.mkv", 9, "👥 12"),
+        ]]);
+        assert_eq!(last.find(&twice), Some(at(0, 1)));
+        // An addon that stops naming its files is still matched by label.
+        let plain = groups(vec![vec![link("Else"), link("👥 12")]]);
+        assert_eq!(last.find(&plain), Some(at(0, 1)));
     }
 }

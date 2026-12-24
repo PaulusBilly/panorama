@@ -129,6 +129,63 @@ async fn videos_without_series_info_are_numbered_by_position_in_season_one() {
     assert_eq!(numbered, [("custom:1:a", 1, 1), ("custom:1:b", 1, 2)]);
 }
 
+/// Addons for channels and personal files put an episode's streams in its metadata.
+#[tokio::test(start_paused = true)]
+async fn streams_inside_a_video_are_kept_bounded_and_never_stored() {
+    let fake = Fake::default();
+    let addons = [typed_addon(
+        "meta.test",
+        json!(["series"]),
+        json!([]),
+        json!(["meta"]),
+    )];
+    let mut first = video("custom:1:1", 1, 1);
+    first["streams"] = json!(
+        (0..60)
+            .map(
+                |n| json!({"url":format!("https://cdn.test/{n}?token=SECRET"),
+                "name":"n".repeat(400),"title":"Episode"})
+            )
+            .collect::<Vec<_>>()
+    );
+    fake.set(
+        "meta.test",
+        "meta",
+        "custom:1",
+        Reply::json(
+            json!({"meta": {"id":"custom:1","type":"series","name":"Plain",
+            "videos":[first, video("custom:1:2", 1, 2)]}}),
+        ),
+    );
+    let client = client(&fake).await;
+    let mut seen = vec![];
+    for _ in 0..2 {
+        let events = client
+            .details(&addons, Kind::Series, "custom:1", None)
+            .collect::<Vec<_>>()
+            .await;
+        assert!(!format!("{events:?}").contains("SECRET"));
+        seen.extend(events);
+    }
+    let [
+        ResourceEvent::Fresh(film),
+        ResourceEvent::CacheHit(cached),
+        ResourceEvent::Fresh(_),
+    ] = seen.as_slice()
+    else {
+        panic!("unexpected events: {seen:?}");
+    };
+    let group = film.episodes[0].streams.as_ref().unwrap();
+    assert_eq!(group.name, "meta.test");
+    let StreamState::Ready(sources) = &group.state else {
+        panic!("expected streams");
+    };
+    assert_eq!(sources.len(), 50);
+    assert_eq!(sources[0].name.as_ref().unwrap().len(), 300);
+    assert_eq!(film.episodes[1].streams, None);
+    assert_eq!(cached.episodes[0].streams, None);
+}
+
 #[tokio::test(start_paused = true)]
 async fn movie_details_carry_no_episodes() {
     let fake = Fake::default();

@@ -1,10 +1,14 @@
+use std::sync::Arc;
 use stremio_core::types::{
     addon::ResourceResponse,
     resource::{MetaItemPreview, Video},
 };
 use url::Url;
 
-use super::{Episode, FailureKind, FilmDetails, Kind, StreamSource, TransportResponse};
+use super::{
+    AddonKey, Episode, FailureKind, FilmDetails, Kind, StreamGroup, StreamSource, StreamState,
+    TransportResponse,
+};
 
 pub(super) const BODY_LIMIT: usize = 8 * 1024 * 1024;
 
@@ -463,9 +467,14 @@ pub(super) fn film(preview: MetaItemPreview, thin: bool) -> Option<FilmDetails> 
 /// At most this many episodes per title; long-running anime reach the thousands.
 const EPISODE_LIMIT: usize = 5000;
 
+/// At most this many streams inside one episode of a title's metadata.
+const EMBEDDED_LIMIT: usize = 50;
+
 /// Episodes in watch order with specials last. A video without `series_info` is numbered by
 /// its position in season 1. Videos with unusable ids are dropped; ids are kept verbatim.
-pub(super) fn episodes(videos: &[Video]) -> Vec<Episode> {
+/// Streams a video carries are credited to `addon`, displayed as `name`.
+pub(super) fn episodes(videos: &[Video], addon: &AddonKey, name: &str) -> Vec<Episode> {
+    let name = text(name, 300);
     let mut episodes = videos
         .iter()
         .enumerate()
@@ -489,6 +498,14 @@ pub(super) fn episodes(videos: &[Video]) -> Vec<Episode> {
                     .and_then(|url| image(Some(url))),
                 released: video.released.map(|date| date.format("%F").to_string()),
                 runtime: None,
+                streams: (!video.streams.is_empty()).then(|| {
+                    Arc::new(StreamGroup {
+                        addon: addon.clone(),
+                        name: name.clone(),
+                        embedded: true,
+                        state: StreamState::Ready(listed(video.streams.clone(), EMBEDDED_LIMIT)),
+                    })
+                }),
             }
         })
         .collect::<Vec<_>>();
@@ -581,9 +598,13 @@ pub(super) fn sources(response: Response) -> Result<Vec<StreamSource>, FailureKi
     let ResourceResponse::Streams { streams } = response.core else {
         return Err(FailureKind::InvalidResponse);
     };
-    Ok(streams
+    Ok(listed(streams, 200))
+}
+
+fn listed(streams: Vec<stremio_core::types::resource::Stream>, limit: usize) -> Vec<StreamSource> {
+    streams
         .into_iter()
-        .take(200)
+        .take(limit)
         .map(|mut stream| {
             stream.name = optional(stream.name, 300);
             stream.description = optional(stream.description, 5000);
@@ -600,5 +621,5 @@ pub(super) fn sources(response: Response) -> Result<Vec<StreamSource>, FailureKi
                 stream,
             }
         })
-        .collect())
+        .collect()
 }

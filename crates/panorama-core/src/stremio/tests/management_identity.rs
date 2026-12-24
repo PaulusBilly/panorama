@@ -296,3 +296,43 @@ fn confirmation_does_not_retarget_after_a_shared_id_installation_is_removed() {
         assert_eq!(fixture.state.store.get(&kept).unwrap().unwrap(), b"first");
     });
 }
+
+#[test]
+fn installing_beside_keeps_the_addon_a_plain_install_would_replace() {
+    let api = MockApi::start();
+    let mut fixture = TestEnv::memory(Some(api.base.clone()));
+    let (server, url) = server(&mut fixture);
+    fixture.runtime.block_on(async {
+        let mut session = configured_session(
+            &fixture,
+            &api,
+            &[("X", "https://addon.test/u1/manifest.json")],
+        )
+        .await;
+        let before = session.installed_addons();
+        let first = session.addon_key(&before[0]).await.unwrap();
+        let kept = Key::catalog(first.as_str(), "movies").unwrap();
+        fixture.state.store.set(&kept, b"first").unwrap();
+        *server.body.lock().unwrap() = serde_json::to_vec(&body("X")).unwrap();
+        let preview = session.preview(url.clone()).await.unwrap();
+        assert_eq!(preview.replaces, Some(first));
+        assert!(!preview.already_installed);
+        let mut expected = vec![before[0].as_core().clone()];
+        let mut second = expected[0].clone();
+        second.transport_url = url.as_str().parse().unwrap();
+        expected.push(second);
+        let installed = session.install_beside(preview.token).await.unwrap();
+        assert_addons(&installed, &expected);
+        assert_eq!(fixture.state.store.get(&kept).unwrap().unwrap(), b"first");
+
+        // The same address again is an update, never a third copy.
+        let mut manifest = body("X");
+        manifest["version"] = serde_json::json!("2.0.0");
+        *server.body.lock().unwrap() = serde_json::to_vec(&manifest).unwrap();
+        let preview = session.preview(url).await.unwrap();
+        assert!(preview.already_installed);
+        expected[1].manifest = serde_json::from_value(manifest).unwrap();
+        let installed = session.install_beside(preview.token).await.unwrap();
+        assert_addons(&installed, &expected);
+    });
+}

@@ -82,6 +82,8 @@ pub struct AppState {
     health: Option<Task<()>>,
     /// How the user wants sources picked, as Settings last saved it.
     pub source_prefs: crate::playback::source_prefs::SourcePrefs,
+    /// An addon's order is being written; a change made meanwhile is written after it.
+    pub(crate) saving_orders: bool,
     /// The card a film page just shrank onto.
     pub quiet: Option<crate::zoom::Quiet>,
     pub capacity: Option<crate::playback::health::Capacity>,
@@ -234,6 +236,7 @@ impl AppState {
             addon_health: Default::default(),
             stream_trouble: false,
             health: None,
+            saving_orders: false,
             source_prefs: services
                 .as_ref()
                 .map(|services| services.settings().sources)
@@ -542,6 +545,8 @@ impl AppState {
                     (Kind::Movie, ""),
                     (Kind::Series, "Shows · "),
                     (Kind::Anime, "Anime · "),
+                    (Kind::Library, "Library · "),
+                    (Kind::Other, "Other · "),
                 ]
                 .into_iter()
                 .flat_map(|(kind, prefix)| {

@@ -166,7 +166,26 @@ impl Addons {
         }
     }
 
-    pub(super) fn confirm_install(&mut self, cx: &mut Context<Self>) {
+    /// Opens the page that sets the previewed addon up, in the browser. The page gives a new
+    /// link, so the preview goes and the field is ready for it.
+    pub(super) fn open_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let InstallFlow::Preview { card, .. } = &self.flow else {
+            return;
+        };
+        let Some(url) = card.setup.clone() else {
+            return;
+        };
+        cx.open_url(url.as_str());
+        self.cancel_preview(cx);
+        self.pending_input = Some(String::new());
+        self.input.update(cx, |input, cx| input.focus(window, cx));
+        self.set_notice(
+            "Finish the setup in your browser, then paste the link it gives you.".into(),
+            cx,
+        );
+    }
+
+    pub(super) fn confirm_install(&mut self, keep_both: bool, cx: &mut Context<Self>) {
         let Some(token) = self.flow.confirm(Instant::now()) else {
             cx.notify();
             return;
@@ -177,7 +196,7 @@ impl Addons {
             return;
         };
         self.set_input_locked(true, cx);
-        let reply = backend.install(token);
+        let reply = backend.install(token, keep_both);
         self.request(reply, cx, |this, done, cx| this.installed(done, cx));
         cx.notify();
     }

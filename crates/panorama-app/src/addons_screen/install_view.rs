@@ -196,13 +196,22 @@ impl Addons {
                     .child(logo(64.0, &card.name, image, true, theme))
                     .child(details),
             )
+            .children(consequence(&card).map(|text| {
+                div()
+                    .mt(space::LG)
+                    .body()
+                    .text_color(theme.ink)
+                    .max_w(px(590.0))
+                    .child(text)
+            }))
             .child(
                 div()
                     .mt(space::XL)
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap(space::LG)
-                    .child(self.install_button(installing, view, cx))
+                    .gap(space::MD)
+                    .children(self.install_buttons(&card, installing, view, cx))
                     .when(!installing, |row| {
                         let focus = self.handle(Slot::Cancel, cx);
                         row.child(
@@ -240,21 +249,92 @@ impl Addons {
             )
     }
 
-    fn install_button(&mut self, installing: bool, view: View, cx: &mut Context<Self>) -> Button {
+    /// What the preview offers: Install, with Keep both beside it when it would replace an
+    /// addon, or the setup page while the addon can't work without one.
+    fn install_buttons(
+        &mut self,
+        card: &PreviewCard,
+        installing: bool,
+        view: View,
+        cx: &mut Context<Self>,
+    ) -> Vec<Button> {
+        if card.needs_setup {
+            let focus = self.handle(Slot::Setup, cx);
+            return (card.setup.is_some())
+                .then(|| {
+                    Button::primary("addon-setup", "Open setup page")
+                        .compact()
+                        .focus(&focus, view.keyboard)
+                        .tab_stop(view.active)
+                        .on_click(cx.listener(|this, _, window, cx| this.open_setup(window, cx)))
+                })
+                .into_iter()
+                .collect();
+        }
         let focus = self.handle(Slot::Install, cx);
-        Button::primary(
-            "addon-install",
-            if installing {
-                "Installing"
-            } else {
-                "Install addon"
-            },
-        )
-        .compact()
-        .busy(installing)
-        .reduced_motion(view.reduced)
-        .focus(&focus, view.keyboard)
-        .tab_stop(view.active)
-        .on_click(cx.listener(|this, _, _, cx| this.confirm_install(cx)))
+        let label = match (installing, &card.replaces) {
+            (true, _) => "Installing",
+            (false, Some(_)) => "Replace addon",
+            (false, None) => "Install addon",
+        };
+        let install = Button::primary("addon-install", label)
+            .compact()
+            .busy(installing)
+            .reduced_motion(view.reduced)
+            .focus(&focus, view.keyboard)
+            .tab_stop(view.active)
+            .on_click(cx.listener(|this, _, _, cx| this.confirm_install(false, cx)));
+        let mut buttons = vec![install];
+        if card.replaces.is_some() && !installing {
+            let focus = self.handle(Slot::KeepBoth, cx);
+            buttons.push(
+                Button::glass("addon-keep-both", "Keep both")
+                    .compact()
+                    .focus(&focus, view.keyboard)
+                    .tab_stop(view.active)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        // This button goes while installing; the one that says so stays.
+                        this.handle(Slot::Install, cx).focus(window, cx);
+                        this.confirm_install(true, cx);
+                    })),
+            );
+        }
+        buttons
+    }
+}
+
+/// What installing would do that the preview doesn't show, or what has to happen first.
+fn consequence(card: &PreviewCard) -> Option<String> {
+    if card.needs_setup {
+        return Some(if card.setup.is_some() {
+            "This addon needs setting up first. Finish on its setup page, then paste the link it gives you here.".into()
+        } else {
+            "This addon needs setting up first. Finish on the addon’s own website, then paste the link it gives you here.".into()
+        });
+    }
+    card.replaces
+        .as_ref()
+        .map(|name| format!("Replaces your installed {name}."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_preview_says_what_it_replaces_and_what_comes_first() {
+        let mut card = super::super::fixture::preview_card();
+        assert_eq!(consequence(&card), None);
+        card.replaces = Some("AIOStreams".into());
+        assert_eq!(
+            consequence(&card).as_deref(),
+            Some("Replaces your installed AIOStreams.")
+        );
+        card.needs_setup = true;
+        let without_page = consequence(&card).unwrap();
+        assert!(without_page.contains("paste the link"));
+        card.setup = Url::parse("https://aio.example/configure").ok();
+        let with_page = consequence(&card).unwrap();
+        assert!(with_page.contains("setup page") && with_page != without_page);
     }
 }

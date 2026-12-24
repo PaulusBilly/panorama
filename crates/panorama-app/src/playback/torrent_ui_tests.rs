@@ -10,6 +10,10 @@ fn seeders_are_read_from_the_common_forms() {
         ("Seeds: 0", Some(0)),
         ("Name | Seeders:   15 | ThePirateBay", Some(15)),
         ("👤 999999", Some(999_999)),
+        // AIOStreams' gdrive, prism and tamtaro formatters.
+        ("📦 14.2 GB ⏱️ 1h 42m 👥 120 📅 3d", Some(120)),
+        ("📊 18.4 Mbps 🌱 7 ", Some(7)),
+        ("◈ 14.2 GB · 18.4 ᴹᵇᵖˢ⇄ 31❦ · 3d", Some(31)),
     ] {
         assert_eq!(parse_seeders(text), expected, "{text}");
     }

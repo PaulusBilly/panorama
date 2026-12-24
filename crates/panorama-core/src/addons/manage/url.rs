@@ -26,6 +26,8 @@ impl AddonUrl {
             format!("https://{rest}")
         } else if scheme.eq_ignore_ascii_case("https") {
             input.to_owned()
+        } else if scheme.eq_ignore_ascii_case("http") {
+            return Err(InstallError::HttpsRequired);
         } else {
             return Err(InstallError::InvalidUrl);
         };
@@ -38,9 +40,13 @@ impl AddonUrl {
             || !parsed.username().is_empty()
             || parsed.password().is_some()
             || parsed.fragment().is_some()
-            || !parsed.path().ends_with("/manifest.json")
-            || forbidden_host(&parsed)
         {
+            return Err(InstallError::InvalidUrl);
+        }
+        if forbidden_host(&parsed) || local_name(&parsed) {
+            return Err(InstallError::HttpsRequired);
+        }
+        if !parsed.path().ends_with("/manifest.json") {
             return Err(InstallError::InvalidUrl);
         }
         let path = rest
@@ -62,6 +68,34 @@ impl AddonUrl {
     pub fn as_str(&self) -> &str {
         &self.raw
     }
+}
+
+/// The setup page an addon serves beside its manifest, or `None` where that would not be a
+/// plain HTTPS address. The path keeps any configuration, so the page opens with it filled in.
+pub(crate) fn configure_page(manifest: &Url) -> Option<Url> {
+    if manifest.scheme() != "https"
+        || !manifest.username().is_empty()
+        || manifest.password().is_some()
+    {
+        return None;
+    }
+    let path = manifest.path().strip_suffix("/manifest.json")?;
+    let mut page = manifest.clone();
+    page.set_path(&format!("{path}/configure"));
+    page.set_query(None);
+    page.set_fragment(None);
+    Some(page)
+}
+
+/// Names that only ever mean this computer or its own network.
+fn local_name(url: &Url) -> bool {
+    let Some(Host::Domain(name)) = url.host() else {
+        return false;
+    };
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    ["localhost", "local"]
+        .iter()
+        .any(|local| name.rsplit('.').next() == Some(local))
 }
 
 pub(crate) fn forbidden_host(url: &Url) -> bool {
