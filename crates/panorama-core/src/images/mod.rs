@@ -14,7 +14,6 @@
 
 mod cache;
 mod decode;
-mod destination;
 mod headers;
 mod loader;
 
@@ -93,7 +92,7 @@ fn valid_url(url: &reqwest::Url) -> bool {
         && url.as_str().chars().count() <= 2048
         && url.host_str().is_some_and(|host| {
             match host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
-                Ok(address) => !destination::forbidden_address(address),
+                Ok(address) => !crate::destination::forbidden_address(address),
                 Err(_) => true,
             }
         })

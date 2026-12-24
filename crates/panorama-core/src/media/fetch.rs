@@ -1,13 +1,14 @@
 //! Manual HTTP redirects.
 
 use super::{MediaError, Notice};
+use crate::{
+    destination::{forbidden_address, is_forbidden},
+    guarded::{GuardedClient, GuardedError},
+};
 use bytes::Bytes;
 use futures::{Stream, StreamExt, future::BoxFuture};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use std::{fmt, net::IpAddr, pin::Pin, sync::Arc, time::Duration};
-
-mod destination;
-use destination::{SafeDns, forbidden_address, transport_error};
 
 /// HTTP source without URL credentials, with redacted diagnostics, plus the request headers
 /// its addon says the server needs (`behaviorHints.proxyHeaders.request`), which may carry a
@@ -199,35 +200,45 @@ pub trait MediaFetch: Send + Sync {
     fn hurry(&self, _index: u64) {}
 }
 
-/// Reqwest transport using rustls, no cookie jar and no automatic redirects.
+/// Reqwest transport using rustls, no cookie jar and no automatic redirects. Each hop is
+/// checked and sent on its own, so the guard sees every address.
 pub struct HttpMediaFetch {
-    client: reqwest::Client,
+    client: Arc<GuardedClient>,
 }
 impl HttpMediaFetch {
     /// Constructs a transport with no decompression or cookies.
     pub fn new() -> Result<Self, MediaError> {
-        Self::build(crate::http::with_system_tls(Self::builder()))
+        Self::from_client(GuardedClient::new(Self::builder))
     }
     fn builder() -> reqwest::ClientBuilder {
         reqwest::Client::builder()
             .use_rustls_tls()
             // Some CDNs answer 403 to a request with no User-Agent, which reads as an expired link.
             .user_agent(crate::http::USER_AGENT)
+            .referer(false)
             .no_gzip()
             .no_brotli()
             .no_deflate()
             .no_zstd()
-            .no_proxy()
-            .dns_resolver(Arc::new(SafeDns))
-            .redirect(reqwest::redirect::Policy::none())
     }
-    fn build(builder: reqwest::ClientBuilder) -> Result<Self, MediaError> {
-        let client = builder.build().map_err(|_| MediaError::Transport)?;
+    fn from_client(client: reqwest::Result<GuardedClient>) -> Result<Self, MediaError> {
+        let client = Arc::new(client.map_err(|_| MediaError::Transport)?);
         Ok(Self { client })
     }
     #[cfg(test)]
     pub(crate) fn for_test(address: std::net::SocketAddr) -> Result<Self, MediaError> {
-        Self::build(Self::builder().resolve("upstream.invalid", address))
+        let dns = crate::dns::SafeDns::offline();
+        Self::from_client(GuardedClient::build(dns, None, || {
+            Self::builder().resolve("upstream.invalid", address)
+        }))
+    }
+}
+
+fn transport_error(error: GuardedError) -> MediaError {
+    if is_forbidden(&error) {
+        MediaError::InvalidDestination
+    } else {
+        MediaError::Transport
     }
 }
 impl MediaFetch for HttpMediaFetch {
@@ -254,9 +265,11 @@ impl MediaFetch for HttpMediaFetch {
                     http::HeaderValue::from_static("no-store"),
                 );
                 let response = client
-                    .request(request.method.clone(), source.url.clone())
-                    .headers(headers)
-                    .send()
+                    .send(&source.url, |client| {
+                        client
+                            .request(request.method.clone(), source.url.clone())
+                            .headers(headers.clone())
+                    })
                     .await
                     .map_err(transport_error)?;
                 let status = response.status().as_u16();

@@ -3,6 +3,7 @@
 //! page's sections; callers fall back to Wikidata (`crate::credits`) when MUBI has nothing.
 use crate::{
     credits::{Award, AwardResult, CreditsError, Event, json, text},
+    metadata_http::MetadataClient,
     net::Class,
 };
 use serde_json::Value;
@@ -81,8 +82,7 @@ pub struct FestivalPage {
 /// MUBI over HTTPS, with bounded answers.
 #[derive(Clone)]
 pub struct MubiClient {
-    http: reqwest::Client,
-    class: Class,
+    client: MetadataClient,
 }
 
 impl MubiClient {
@@ -93,26 +93,17 @@ impl MubiClient {
             "Client-Country",
             "US".parse().map_err(|_| CreditsError::Network)?,
         );
-        let http = crate::http::builder()
-            .https_only(true)
-            .referer(false)
-            .user_agent(USER_AGENT)
-            .default_headers(headers)
-            .timeout(TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| CreditsError::Network)?;
-        Ok(Self {
-            http,
-            class: Class::default(),
+        let client = MetadataClient::new(TIMEOUT, |builder| {
+            builder.user_agent(USER_AGENT).default_headers(headers)
         })
+        .map_err(|_| CreditsError::Network)?;
+        Ok(Self { client })
     }
 
     /// The same client, whose requests wait their turn as `class`.
     pub fn at(&self, class: Class) -> Self {
         Self {
-            class,
-            ..self.clone()
+            client: self.client.at(class),
         }
     }
 
@@ -187,8 +178,9 @@ impl MubiClient {
 
     async fn api(&self, url: Url) -> Result<Value, CreditsError> {
         json(
-            &self.class,
-            self.http
+            &self.client.class,
+            self.client
+                .http
                 .get(url)
                 .header(reqwest::header::ACCEPT, "application/json"),
         )
@@ -200,8 +192,9 @@ impl MubiClient {
         url.path_segments_mut()
             .map_err(|_| CreditsError::Invalid)?
             .push(slug);
-        let _permit = self.class.admit().await;
+        let _permit = self.client.class.admit().await;
         let mut response = self
+            .client
             .http
             .get(url)
             .header(reqwest::header::ACCEPT, "text/html")

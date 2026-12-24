@@ -37,33 +37,68 @@ async fn production_resolver_rejects_hostname_resolving_only_to_loopback() {
     assert_eq!(server.connections(), 0);
 }
 
-#[test]
-fn dns_answers_drop_forbidden_addresses_and_allow_private_lan() {
-    let addresses = [
-        "127.0.0.1:0",
-        "[::1]:0",
-        "[::ffff:127.4.5.6]:0",
-        "0.0.0.0:0",
-        "[::]:0",
-        "169.254.169.254:0",
-        "[fe80::1]:0",
-        "10.0.0.1:0",
-    ];
-    let parse = || {
-        addresses
-            .iter()
-            .map(|address| address.parse::<std::net::SocketAddr>().unwrap())
-    };
-    use super::super::destination::filter_addresses as filter;
+#[tokio::test]
+async fn artwork_requests_name_panorama_as_the_user_agent() {
+    let server = server::Server::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let loader = server.loader(options(dir.path()));
+    loader.load(request(&server, "/png", 10, 10)).await.unwrap();
     assert_eq!(
-        filter(parse()).unwrap().collect::<Vec<_>>(),
-        ["10.0.0.1:0".parse().unwrap()]
+        server.counts.user_agent.lock().unwrap().as_deref(),
+        Some(crate::http::USER_AGENT)
     );
-    assert!(matches!(filter(parse().take(7)), Err(ImageError::Network)));
-    assert!(matches!(
-        filter(std::iter::empty()),
-        Err(ImageError::Network)
-    ));
+}
+
+fn artwork(path: &str) -> ImageRequest {
+    ImageRequest {
+        url: ImageUrl::parse(&format!("https://art.example{path}")).unwrap(),
+        target: ImageTarget {
+            max_width: 10,
+            max_height: 10,
+        },
+    }
+}
+
+#[tokio::test]
+async fn artwork_falls_back_to_the_proxy_and_checks_every_redirect_there() {
+    let server = server::Server::start().await;
+    let proxy = server.proxy().await;
+    let dir = tempfile::tempdir().unwrap();
+    let loader = server.loader_behind(&proxy, &[], options(dir.path()));
+    assert!(loader.load(artwork("/to?/png")).await.is_ok());
+    assert_eq!(server.requests(), 2);
+    for to in [
+        "https://127.0.0.1/png",
+        "https://169.254.169.254/png",
+        "https://[::1]/png",
+        "https://localhost/png",
+        "https://app.localhost/png",
+        "https://nas/png",
+        "http://art.example/png",
+    ] {
+        let before = server.requests();
+        let error = loader.load(artwork(&format!("/to?{to}"))).await;
+        assert_eq!(error.unwrap_err(), ImageError::Network, "{to}");
+        assert_eq!(
+            server.requests(),
+            before + 1,
+            "only the redirect itself: {to}"
+        );
+    }
+    let asked = proxy.asked.lock().unwrap();
+    let only_art = |head: &String| head.starts_with("connect art.example:443 ");
+    assert!(asked.iter().all(only_art), "{asked:?}");
+}
+
+#[tokio::test]
+async fn artwork_found_on_this_computer_is_never_asked_for_through_the_proxy() {
+    let server = server::Server::start().await;
+    let proxy = server.proxy().await;
+    let dir = tempfile::tempdir().unwrap();
+    let loader = server.loader_behind(&proxy, &["127.0.0.1"], options(dir.path()));
+    let error = loader.load(artwork("/png")).await.unwrap_err();
+    assert_eq!(error, ImageError::Network);
+    assert_eq!(proxy.requests(), 0);
 }
 
 #[tokio::test]

@@ -1,7 +1,7 @@
 //! The film page's sections below the hero. Cast and crew come with the metadata addon's
 //! answer (`app_extras`, as TMDB-backed addons such as AIOMetadata send it); awards come from
 //! MUBI (`crate::mubi`), else Wikidata. Both are optional: without them the section is left out.
-use crate::net::Class;
+use crate::{metadata_http::MetadataClient, net::Class};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
@@ -72,31 +72,20 @@ pub enum CreditsError {
 /// Wikidata over HTTPS, with bounded answers.
 #[derive(Clone)]
 pub struct CreditsClient {
-    http: reqwest::Client,
-    class: Class,
+    client: MetadataClient,
 }
 
 impl CreditsClient {
     pub fn new() -> Result<Self, CreditsError> {
-        let http = crate::http::builder()
-            .https_only(true)
-            .referer(false)
-            .user_agent(USER_AGENT)
-            .timeout(TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
+        let client = MetadataClient::new(TIMEOUT, |builder| builder.user_agent(USER_AGENT))
             .map_err(|_| CreditsError::Network)?;
-        Ok(Self {
-            http,
-            class: Class::default(),
-        })
+        Ok(Self { client })
     }
 
     /// The same client, whose requests wait their turn as `class`.
     pub fn at(&self, class: Class) -> Self {
         Self {
-            class,
-            ..self.clone()
+            client: self.client.at(class),
         }
     }
 
@@ -111,11 +100,14 @@ impl CreditsClient {
              SERVICE wikibase:label {{ bd:serviceParam wikibase:language \"en,mul\". }} }} LIMIT 300"
         );
         let request = self
+            .client
             .http
             .get(WIKIDATA_SPARQL)
             .query(&[("query", query.as_str())])
             .header(reqwest::header::ACCEPT, "application/sparql-results+json");
-        Ok(awards_from_sparql(&json(&self.class, request).await?))
+        Ok(awards_from_sparql(
+            &json(&self.client.class, request).await?,
+        ))
     }
 
     /// The film's original title, when it is not an English one. Going by the title and not
@@ -129,11 +121,14 @@ impl CreditsClient {
              FILTER(LANGMATCHES(LANG(?english), \"en\")) }} }} LIMIT 1"
         );
         let request = self
+            .client
             .http
             .get(WIKIDATA_SPARQL)
             .query(&[("query", query.as_str())])
             .header(reqwest::header::ACCEPT, "application/sparql-results+json");
-        Ok(original_from_sparql(&json(&self.class, request).await?))
+        Ok(original_from_sparql(
+            &json(&self.client.class, request).await?,
+        ))
     }
 }
 

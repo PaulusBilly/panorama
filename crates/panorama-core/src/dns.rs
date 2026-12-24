@@ -1,7 +1,13 @@
-//! Addon and account hosts are looked up by the system first, as browsers and the other
-//! Stremio clients do. DNS-over-HTTPS stands in for a host when the system can't find it, or
+//! Addon, account, media and artwork hosts are looked up by the system first, as browsers and
+//! the other Stremio clients do. DNS-over-HTTPS stands in for a host when the system can't find it, or
 //! when a connection to the addresses it gave failed, so a network whose resolver hides or
 //! redirects a host (as some ISPs do for streaming addons) still reaches it.
+//!
+//! The two lookups differ when the system places a host only on this computer or its link.
+//! [`SecureDns`], for addon and API hosts, uses that answer like any other, so a failed
+//! connection to it brings in DNS-over-HTTPS. [`SafeDns`], for media and artwork, takes it as
+//! final: neither DNS-over-HTTPS nor a proxy is tried, since either could lead a link anyone can
+//! write past the refusal.
 //!
 //! The resolvers are asked in order, one at a time while they answer. When the first one stalls
 //! or fails and the next one answers, new hosts start with that one for [`Timing::prefer`], so
@@ -13,6 +19,9 @@
 //! than [`Timing::budget`], neither returns an address, or a connection to the addresses they
 //! gave failed too. Certificate checks are unchanged either way: reqwest still verifies the
 //! server against the host name.
+//!
+//! [`SafeDns`] is the lookup for media and artwork, whose links anyone can write: it also
+//! refuses every address on this computer or its link, whichever resolver gave it.
 
 use std::{
     collections::HashMap,
@@ -30,6 +39,12 @@ use futures::{
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use serde::Deserialize;
 
+use crate::destination::{ForbiddenDestination, forbidden_address, public_name};
+
+/// How long finding, connecting to and shaking hands with a server may take for the clients
+/// that use [`SecureDns`] on its own.
+pub(crate) const CONNECT: Duration = Duration::from_secs(15);
+
 /// Resolvers reached by IP, so looking them up never needs DNS itself.
 const RESOLVERS: [&str; 2] = ["https://1.1.1.1/dns-query", "https://8.8.8.8/resolve"];
 const SHORTEST: Duration = Duration::from_secs(60);
@@ -39,7 +54,7 @@ const MAX_HOSTS: usize = 256;
 
 /// How long each step of a secure lookup may take.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Timing {
+pub(crate) struct Timing {
     /// One HTTP request to one resolver, connection included.
     pub query: Duration,
     /// When the next resolver is asked if the current one hasn't produced an address.
@@ -74,13 +89,18 @@ impl Default for Timing {
             down: Duration::from_secs(30),
             prefer: Duration::from_secs(2 * 60),
             escalate: Duration::from_secs(10 * 60),
-            settle: super::fetch::CONNECT,
+            settle: CONNECT,
         }
     }
 }
 
 type SystemLookup =
     Arc<dyn Fn(String) -> BoxFuture<'static, io::Result<Vec<SocketAddr>>> + Send + Sync>;
+/// Asks the operating system.
+fn system_lookup() -> SystemLookup {
+    Arc::new(|host| async move { Ok(tokio::net::lookup_host((host, 0)).await?.collect()) }.boxed())
+}
+
 type InFlight = Shared<BoxFuture<'static, Option<Vec<IpAddr>>>>;
 
 /// A fallback resolver that new lookups start with, until it's time to try the first again.
@@ -197,13 +217,60 @@ impl Cache {
     }
 }
 
+/// Hosts for which any resolver gave a forbidden address, even beside a usable one, and until
+/// when that is remembered. If the bounded set fills with unexpired hosts, every host is treated
+/// as suspect until those entries expire so an exclusion is never dropped early.
+#[derive(Default)]
+struct SuspectsState {
+    hosts: HashMap<String, Instant>,
+    overflow_until: Option<Instant>,
+}
+
+#[derive(Clone, Default)]
+struct Suspects(Arc<Mutex<SuspectsState>>);
+
+impl Suspects {
+    fn lock(&self) -> std::sync::MutexGuard<'_, SuspectsState> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn add(&self, host: &str) {
+        let now = Instant::now();
+        let until = now + LONGEST;
+        let mut state = self.lock();
+        state.hosts.retain(|_, until| *until > now);
+        if state.overflow_until.is_some_and(|until| until <= now) {
+            state.overflow_until = None;
+        }
+        if state.hosts.contains_key(host) || state.hosts.len() < MAX_HOSTS {
+            state.hosts.insert(host.to_owned(), until);
+        } else {
+            state.overflow_until = Some(
+                state
+                    .overflow_until
+                    .map_or(until, |current| current.max(until)),
+            );
+        }
+    }
+
+    fn has(&self, host: &str) -> bool {
+        let now = Instant::now();
+        let state = self.lock();
+        state.overflow_until.is_some_and(|until| now < until)
+            || state.hosts.get(host).is_some_and(|until| now < *until)
+    }
+}
+
 #[derive(Clone)]
-pub(super) struct SecureDns {
+pub(crate) struct SecureDns {
     client: reqwest::Client,
     resolvers: Arc<[String]>,
     timing: Timing,
     system: SystemLookup,
     cache: Arc<Mutex<Cache>>,
+    suspects: Suspects,
 }
 
 /// What one resolver said about one address family.
@@ -211,6 +278,8 @@ enum Family {
     Found(Vec<IpAddr>, Duration),
     /// The resolver answered without addresses.
     Empty,
+    /// The resolver answered, but only with addresses on this computer or its link.
+    Forbidden,
     /// No usable answer: the request failed, timed out or was malformed.
     Failed,
 }
@@ -219,6 +288,8 @@ enum Family {
 struct Outcome {
     addresses: Vec<IpAddr>,
     ttl: Duration,
+    /// Some family's addresses were all on this computer or its link.
+    forbidden: bool,
     /// Some family answered, so the resolver itself is reachable.
     answered: bool,
     /// Both families answered; otherwise the result is cached briefly.
@@ -226,14 +297,12 @@ struct Outcome {
 }
 
 impl SecureDns {
-    pub(super) fn new() -> Option<Self> {
+    pub(crate) fn new() -> Option<Self> {
         Self::build(
             RESOLVERS.iter().map(|r| (*r).to_owned()).collect(),
             Timing::default(),
             true,
-            Arc::new(|host| {
-                async move { Ok(tokio::net::lookup_host((host, 0)).await?.collect()) }.boxed()
-            }),
+            system_lookup(),
         )
     }
 
@@ -255,6 +324,7 @@ impl SecureDns {
             timing,
             system,
             cache: Arc::default(),
+            suspects: Suspects::default(),
         })
     }
 
@@ -274,7 +344,7 @@ impl SecureDns {
     /// A connection to `host` failed. If it went to the system's addresses, the host is looked
     /// up securely for a while; if it went to secure ones, the system gets the next turn.
     /// Either way one bad answer can't strand a host.
-    pub(super) fn connect_failed(&self, host: &str) {
+    pub(crate) fn connect_failed(&self, host: &str) {
         let mut cache = self.lock();
         let now = Instant::now();
         let settle = self.timing.settle;
@@ -315,7 +385,8 @@ impl SecureDns {
             .is_some_and(|until| Instant::now() < *until)
     }
 
-    /// Securely resolved addresses, or `None` when the system resolver should answer.
+    /// Securely resolved addresses, or `None` when the system resolver should answer. An empty
+    /// list means the host was found only on this computer or its link.
     async fn secure(&self, host: &str) -> Option<Vec<IpAddr>> {
         let running = {
             let mut cache = self.lock();
@@ -349,7 +420,9 @@ impl SecureDns {
             let mut cache = dns.lock();
             cache.running.remove(&host);
             let (addresses, ttl) = found?;
-            cache.insert(&host, addresses.clone(), Instant::now() + ttl);
+            if !addresses.is_empty() {
+                cache.insert(&host, addresses.clone(), Instant::now() + ttl);
+            }
             Some(addresses)
         };
         match tokio::runtime::Handle::try_current() {
@@ -374,6 +447,7 @@ impl SecureDns {
             .peekable();
         let mut asking = FuturesUnordered::new();
         let mut answered = false;
+        let mut forbidden = false;
         let mut first_answered = false;
         let mut found = None;
         let mut hedge = tokio::time::Instant::now();
@@ -394,6 +468,7 @@ impl SecureDns {
             tokio::select! {
                 Some((resolver, outcome)) = asking.next() => {
                     answered |= outcome.answered;
+                    forbidden |= outcome.forbidden;
                     first_answered |= outcome.answered && resolver == route.first;
                     if !outcome.addresses.is_empty() {
                         let ttl = if outcome.complete { outcome.ttl } else { SHORTEST };
@@ -415,7 +490,9 @@ impl SecureDns {
             None => Showed::Nothing,
         };
         self.lock().learn(route, showed, now, &self.timing);
-        found.map(|(_, addresses, ttl)| (addresses, ttl))
+        found
+            .map(|(_, addresses, ttl)| (addresses, ttl))
+            .or_else(|| forbidden.then(|| (Vec::new(), SHORTEST)))
     }
 
     /// A and AAAA together from one resolver. A usable family waits `grace` for the other.
@@ -435,6 +512,7 @@ impl SecureDns {
         let mut outcome = Outcome {
             addresses: Vec::new(),
             ttl: LONGEST,
+            forbidden: false,
             answered: false,
             complete: true,
         };
@@ -447,6 +525,10 @@ impl SecureDns {
                     outcome.ttl = outcome.ttl.min(ttl);
                 }
                 Some(Family::Empty) => outcome.answered = true,
+                Some(Family::Forbidden) => {
+                    outcome.answered = true;
+                    outcome.forbidden = true;
+                }
                 Some(Family::Failed) | None => outcome.complete = false,
             }
         }
@@ -478,11 +560,16 @@ impl SecureDns {
         let Ok(answer) = response.json::<Answer>().await else {
             return Family::Failed;
         };
+        if answer.forbidden() {
+            self.suspects.add(host);
+        }
         let (addresses, ttl) = answer.addresses();
-        if addresses.is_empty() {
-            Family::Empty
-        } else {
+        if !addresses.is_empty() {
             Family::Found(addresses, ttl)
+        } else if answer.forbidden() {
+            Family::Forbidden
+        } else {
+            Family::Empty
         }
     }
 }
@@ -496,6 +583,7 @@ impl SecureDns {
             Err(error) => error,
         };
         match self.secure(&host).await {
+            Some(addresses) if addresses.is_empty() => Err(io::Error::other(ForbiddenDestination)),
             Some(addresses) => Ok(sockets(addresses)),
             None => Err(failure),
         }
@@ -504,8 +592,8 @@ impl SecureDns {
     /// Secure addresses, or the system's when the secure lookup can't answer.
     async fn secure_first(&self, host: String) -> io::Result<Vec<SocketAddr>> {
         match self.secure(&host).await {
-            Some(addresses) => Ok(sockets(addresses)),
-            None => (self.system)(host).await,
+            Some(addresses) if !addresses.is_empty() => Ok(sockets(addresses)),
+            _ => (self.system)(host).await,
         }
     }
 }
@@ -533,9 +621,122 @@ impl Resolve for SecureDns {
     }
 }
 
+/// The lookup for media and artwork: the system's answer with the secure one behind it, never
+/// giving an address on this computer or its link. A host found only there is a
+/// [`ForbiddenDestination`], which no other route may be tried for.
+#[derive(Clone)]
+pub(crate) struct SafeDns {
+    system: SystemLookup,
+    suspects: Suspects,
+    secure: Option<SecureDns>,
+}
+
+impl SafeDns {
+    pub(crate) fn new() -> Self {
+        let secure = SecureDns::new();
+        Self {
+            system: system_lookup(),
+            suspects: secure
+                .as_ref()
+                .map(|dns| dns.suspects.clone())
+                .unwrap_or_default(),
+            secure,
+        }
+    }
+
+    /// The system's answer alone, so a test never reaches the public resolvers.
+    #[cfg(test)]
+    pub(crate) fn offline() -> Self {
+        Self {
+            system: system_lookup(),
+            suspects: Suspects::default(),
+            secure: None,
+        }
+    }
+
+    /// Gives `addresses` for every host, or fails to find it when there are none.
+    #[cfg(test)]
+    pub(crate) fn answering(addresses: &[&str]) -> Self {
+        Self::answering_after(Duration::ZERO, addresses)
+    }
+
+    /// The same, `delay` after each lookup starts.
+    #[cfg(test)]
+    pub(crate) fn answering_after(delay: Duration, addresses: &[&str]) -> Self {
+        let addresses: Vec<_> = sockets(addresses.iter().map(|a| a.parse().unwrap()).collect());
+        Self {
+            system: Arc::new(move |_| {
+                let addresses = addresses.clone();
+                async move {
+                    tokio::time::sleep(delay).await;
+                    if addresses.is_empty() {
+                        Err(io::Error::new(io::ErrorKind::NotFound, "hidden"))
+                    } else {
+                        Ok(addresses)
+                    }
+                }
+                .boxed()
+            }),
+            suspects: Suspects::default(),
+            secure: None,
+        }
+    }
+
+    /// See [`SecureDns::connect_failed`]. Never call it for a [`ForbiddenDestination`]: the
+    /// secure lookup would then hide what the system said about the host.
+    pub(crate) fn connect_failed(&self, host: &str) {
+        if let Some(secure) = &self.secure {
+            secure.connect_failed(host);
+        }
+    }
+
+    /// Whether any resolver has lately placed `host` on this computer or its link. Another
+    /// machine that looks it up, such as a proxy, could be sent there.
+    pub(crate) fn suspects(&self, host: &str) -> bool {
+        self.suspects.has(host)
+    }
+
+    async fn lookup(&self, host: String) -> io::Result<Vec<SocketAddr>> {
+        // A name only this network knows is never told to a public resolver.
+        let secure = self.secure.as_ref().filter(|_| public_name(&host));
+        let found = match secure {
+            Some(dns) if dns.escalated(&host) => match dns.secure(&host).await {
+                Some(addresses) => sockets(addresses),
+                None => (self.system)(host.clone()).await?,
+            },
+            Some(dns) => dns.system_first(host.clone()).await?,
+            None => (self.system)(host.clone()).await?,
+        };
+        if found.iter().any(|address| forbidden_address(address.ip())) {
+            self.suspects.add(&host);
+        }
+        safe(found)
+    }
+}
+
+/// `addresses` without the forbidden ones; an error when none are left.
+fn safe(mut addresses: Vec<SocketAddr>) -> io::Result<Vec<SocketAddr>> {
+    addresses.retain(|address| !forbidden_address(address.ip()));
+    if addresses.is_empty() {
+        return Err(io::Error::other(ForbiddenDestination));
+    }
+    Ok(addresses)
+}
+
+impl Resolve for SafeDns {
+    fn resolve(&self, name: Name) -> Resolving {
+        let dns = self.clone();
+        Box::pin(async move {
+            let addresses: Addrs =
+                Box::new(dns.lookup(name.as_str().to_owned()).await?.into_iter());
+            Ok(addresses)
+        })
+    }
+}
+
 /// The JSON answer both resolvers give.
 #[derive(Deserialize)]
-pub(super) struct Answer {
+pub(crate) struct Answer {
     #[serde(rename = "Status")]
     status: u32,
     #[serde(rename = "Answer", default)]
@@ -552,9 +753,17 @@ struct Record {
 }
 
 impl Answer {
+    /// Whether any address given is on this computer or its link.
+    fn forbidden(&self) -> bool {
+        self.status == 0
+            && self.answer.iter().any(|record| {
+                matches!(record.kind, 1 | 28) && record.data.parse().is_ok_and(forbidden_address)
+            })
+    }
+
     /// Address records only, skipping the CNAMEs that lead to them, with the shortest TTL
     /// kept between one and thirty minutes.
-    pub(super) fn addresses(&self) -> (Vec<IpAddr>, Duration) {
+    pub(crate) fn addresses(&self) -> (Vec<IpAddr>, Duration) {
         if self.status != 0 {
             return (Vec::new(), SHORTEST);
         }
@@ -567,7 +776,7 @@ impl Answer {
                 ttl = ttl.min(Duration::from_secs(record.ttl));
                 record.data.parse::<IpAddr>().ok()
             })
-            .filter(|address| !crate::destination::forbidden_address(*address))
+            .filter(|address| !forbidden_address(*address))
             .collect();
         (addresses, ttl.max(SHORTEST))
     }

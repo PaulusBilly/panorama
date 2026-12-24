@@ -732,7 +732,7 @@ async fn sequential(dns: &SecureDns, host: &str) -> Vec<IpAddr> {
 #[ignore = "benchmark; prints a table"]
 async fn compare_sequential_and_overlapping_lookups() {
     const RTT: Duration = Duration::from_millis(30);
-    const CONNECT: Duration = super::super::fetch::CONNECT;
+    const CONNECT: Duration = super::CONNECT;
     let ok = || Reply::After(RTT, V4);
     let ok6 = || Reply::After(RTT, V6);
     let cases: Vec<(&str, Vec<(Reply, Reply)>)> = vec![
@@ -906,5 +906,139 @@ mod properties {
         };
         let lines = [mapped("::ffff:127.0.0.1"), mapped("::ffff:0.0.0.0")];
         assert_eq!(answer(0, &lines).addresses().0, Vec::<IpAddr>::new());
+    }
+}
+
+mod safe {
+    use super::*;
+    use crate::destination::is_forbidden;
+
+    fn at(address: &str) -> SocketAddr {
+        SocketAddr::new(ip(address), 0)
+    }
+
+    /// Production's lookup, with a system that says `system` and a fixture secure resolver.
+    async fn dns(system: SystemLookup, secure: &'static str) -> (SafeDns, Fixture) {
+        let (a, aaaa) = (both(secure).0, both(NONE).1);
+        let fixture = Fixture::start(a, aaaa).await;
+        let timing = Timing {
+            settle: Duration::ZERO,
+            ..Timing::default()
+        };
+        let resolvers = vec![fixture.url.clone()];
+        let secure = SecureDns::build(resolvers, timing, false, Arc::clone(&system)).unwrap();
+        let dns = SafeDns {
+            system,
+            suspects: secure.suspects.clone(),
+            secure: Some(secure),
+        };
+        (dns, fixture)
+    }
+
+    fn says(addresses: &'static [&'static str]) -> SystemLookup {
+        Arc::new(move |_| async move { Ok(addresses.iter().map(|a| at(a)).collect()) }.boxed())
+    }
+
+    async fn found(dns: &SafeDns, host: &str) -> Result<Vec<IpAddr>, bool> {
+        match dns.resolve(host.parse().unwrap()).await {
+            Ok(addresses) => Ok(addresses.map(|address| address.ip()).collect()),
+            Err(error) => Err(is_forbidden(error.as_ref())),
+        }
+    }
+
+    const LOOPBACK: &str = r#"{"Status":0,"Answer":[{"type":1,"TTL":300,"data":"127.0.0.1"},{"type":28,"TTL":300,"data":"::1"}]}"#;
+    const MIXED: &str = r#"{"Status":0,"Answer":[{"type":1,"TTL":300,"data":"169.254.169.254"},{"type":1,"TTL":300,"data":"203.0.113.7"}]}"#;
+
+    #[tokio::test]
+    async fn the_systems_forbidden_addresses_are_dropped_and_none_left_is_refused() {
+        let (mixed, _fixture) = dns(
+            says(&[
+                "127.0.0.1",
+                "::ffff:127.4.5.6",
+                "169.254.169.254",
+                "fe80::1",
+                "10.0.0.1",
+            ]),
+            V4,
+        )
+        .await;
+        assert!(!mixed.suspects("film.test"));
+        assert_eq!(found(&mixed, "film.test").await, Ok(vec![ip("10.0.0.1")]));
+        assert!(mixed.suspects("film.test") && !mixed.suspects("other.test"));
+        let (only, fixture) = dns(says(&["127.0.0.1", "0.0.0.0", "::1"]), V4).await;
+        assert_eq!(found(&only, "film.test").await, Err(true));
+        assert_eq!(fixture.requests(), 0, "a refusal is final");
+        assert!(safe(vec![]).is_err_and(|error| is_forbidden(&error)));
+    }
+
+    #[tokio::test]
+    async fn secure_answers_are_filtered_too() {
+        let calls = Arc::default();
+        let (only, _fixture) = dns(hidden(Arc::clone(&calls)), LOOPBACK).await;
+        assert_eq!(found(&only, "film.test").await, Err(true));
+        let (mixed, _fixture) = dns(hidden(calls), MIXED).await;
+        assert_eq!(
+            found(&mixed, "film.test").await,
+            Ok(vec![ip("203.0.113.7")])
+        );
+        assert!(mixed.suspects("film.test"));
+        // The same once a failed connection has put the secure lookup first.
+        let (escalated, _fixture) = dns(says(&["198.51.100.9"]), LOOPBACK).await;
+        assert_eq!(
+            found(&escalated, "film.test").await,
+            Ok(vec![ip("198.51.100.9")])
+        );
+        escalated.connect_failed("film.test");
+        assert_eq!(found(&escalated, "film.test").await, Err(true));
+    }
+
+    #[tokio::test]
+    async fn a_host_nobody_finds_is_a_failure_and_not_a_refusal() {
+        let (dns, _fixture) = dns(hidden(Arc::default()), NONE).await;
+        assert_eq!(found(&dns, "film.test").await, Err(false));
+    }
+
+    #[tokio::test]
+    async fn a_failed_connection_brings_in_the_secure_lookup() {
+        let (dns, _fixture) = dns(says(&["198.51.100.9"]), V4).await;
+        dns.connect_failed("film.test");
+        assert_eq!(found(&dns, "film.test").await, Ok(vec![ip("203.0.113.7")]));
+    }
+
+    #[tokio::test]
+    async fn local_names_are_never_told_to_the_public_resolvers() {
+        let (dns, fixture) = dns(hidden(Arc::default()), V4).await;
+        for host in ["nas", "localhost", "app.localhost", "nas.local", "nas.lan"] {
+            dns.connect_failed(host);
+            assert_eq!(found(&dns, host).await, Err(false));
+        }
+        assert_eq!(fixture.requests(), 0);
+    }
+
+    #[test]
+    fn filling_the_suspect_tracker_fails_closed_until_it_expires() {
+        let suspects = Suspects::default();
+        suspects.add("first.example");
+        for index in 0..MAX_HOSTS {
+            suspects.add(&format!("fill-{index}.example"));
+        }
+        assert!(suspects.has("first.example"));
+        assert!(suspects.has("unseen.example"));
+        assert_eq!(suspects.lock().hosts.len(), MAX_HOSTS);
+
+        // Once the overflow window and expired hosts pass, normal lookups resume.
+        let past = Instant::now() - Duration::from_secs(1);
+        {
+            let mut state = suspects.lock();
+            state.overflow_until = Some(past);
+            for until in state.hosts.values_mut() {
+                *until = past;
+            }
+        }
+        assert!(!suspects.has("first.example"));
+        assert!(!suspects.has("unseen.example"));
+        suspects.add("fresh.example");
+        assert!(suspects.has("fresh.example"));
+        assert!(!suspects.has("unseen.example"));
     }
 }

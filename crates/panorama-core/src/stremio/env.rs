@@ -49,7 +49,7 @@ impl fmt::Debug for EnvConfig {
 pub(super) struct State {
     pub(super) client: reqwest::Client,
     /// The secure resolver behind `client`, told when a connection fails.
-    pub(super) dns: Option<super::dns::SecureDns>,
+    pub(super) dns: Option<crate::dns::SecureDns>,
     pub(super) api_base: Option<Url>,
     pub(super) store: Arc<Store>,
     pub(super) runtime: Handle,

@@ -143,11 +143,9 @@ impl Host {
                     options.cache_dir = directory.path.clone();
                     let setup = async {
                         let budget = Budget::new(&options.cache_dir, options.max_cache_bytes)?;
-                        let listener =
-                            tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-                                .await
-                                .map_err(|_| TorrentError::Engine)?;
-                        let address = listener.local_addr().map_err(|_| TorrentError::Engine)?;
+                        let (listener, host) = crate::loopback::bind()
+                            .await
+                            .map_err(|_| TorrentError::Engine)?;
                         let shared = Arc::new(Shared {
                             options: options.clone(),
                             network,
@@ -162,7 +160,7 @@ impl Host {
                             budget,
                             directory: directory.clone(),
                             initializations: Mutex::new(HashMap::new()),
-                            host: address.to_string(),
+                            host,
                             operations: AtomicUsize::new(0),
                             accepting: Mutex::new(true),
                         });

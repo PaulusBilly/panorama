@@ -4,37 +4,18 @@ use super::{
     Shared,
     session::{Mode, Session, cancelled},
 };
-use crate::media::{
-    MediaError,
-    fetch::FetchRequest,
-    lock,
-    range::{MAX_SAFE_INTEGER, header},
+use crate::{
+    loopback::{self, authorized, empty, parse_client_range, token_in},
+    media::{MediaError, fetch::FetchRequest, lock, range::header},
 };
-use bytes::Bytes;
 use futures::StreamExt;
 use http::{Request, Response};
-use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
-use hyper::{
-    body::{Frame, Incoming},
-    server::conn::http1,
-    service::service_fn,
-};
-use hyper_util::rt::TokioIo;
-use std::{convert::Infallible, net::SocketAddr, sync::Arc, time::Duration};
-use tokio::{net::TcpListener, task::JoinSet};
+use http_body_util::{BodyExt, StreamBody};
+use hyper::body::{Frame, Incoming};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
+use tokio::net::TcpListener;
 
-type Body = UnsyncBoxBody<Bytes, MediaError>;
-fn empty(status: u16) -> Response<Body> {
-    let mut response = Response::new(
-        Full::new(Bytes::new())
-            .map_err(|never: Infallible| match never {})
-            .boxed_unsync(),
-    );
-    if let Ok(status) = http::StatusCode::from_u16(status) {
-        *response.status_mut() = status;
-    }
-    response
-}
+type Body = loopback::Body<MediaError>;
 
 pub(super) async fn accept(listener: TcpListener, shared: Arc<Shared>, deadline: Duration) {
     let listener = Arc::new(listener);
@@ -49,81 +30,26 @@ pub(super) async fn accept(listener: TcpListener, shared: Arc<Shared>, deadline:
     .await;
 }
 
-async fn accept_with<F, Fut>(mut next: F, shared: Arc<Shared>, deadline: Duration)
+async fn accept_with<F, Fut>(next: F, shared: Arc<Shared>, deadline: Duration)
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = std::io::Result<(tokio::net::TcpStream, SocketAddr)>>,
 {
-    let mut connections = JoinSet::new();
-    loop {
-        tokio::select! {
-            biased;
-            _ = cancelled(shared.stop.subscribe()) => break,
-            _ = connections.join_next(), if !connections.is_empty() => {},
-            result = next() => {
-                let (socket, peer) = match result {
-                    Ok(connection) => connection,
-                    Err(_) => {
-                        tokio::select! {
-                            biased;
-                            _ = cancelled(shared.stop.subscribe()) => break,
-                            _ = tokio::time::sleep(Duration::from_millis(50)) => {},
-                        }
-                        continue;
-                    }
-                };
-                let shared = shared.clone();
-                connections.spawn(async move {
-                    let state = shared.clone();
-                    let service = service_fn(move |request| { let state = state.clone(); async move { Ok::<_, Infallible>(serve(request, peer, state).await) } });
-                    let connection = http1::Builder::new().serve_connection(TokioIo::new(socket), service);
-                    tokio::pin!(connection);
-                    tokio::select! {
-                        _ = &mut connection => {},
-                        _ = cancelled(shared.stop.subscribe()) => {
-                            connection.as_mut().graceful_shutdown();
-                            let _ = tokio::time::timeout(deadline, &mut connection).await;
-                        }
-                    }
-                });
-            }
+    let stop = shared.stop.clone();
+    let stopped = || cancelled(stop.subscribe());
+    loopback::accept(next, stopped, deadline, |socket, peer| {
+        let shared = shared.clone();
+        async move {
+            let serve = |request| serve(request, peer, shared.clone());
+            let stopping = cancelled(shared.stop.subscribe());
+            loopback::serve_connection(socket, serve, stopping, deadline).await;
         }
-    }
-    drop(next);
-    let drained = tokio::time::timeout(deadline, async {
-        while connections.join_next().await.is_some() {}
     })
     .await;
-    if drained.is_err() {
-        connections.abort_all();
-        while connections.join_next().await.is_some() {}
-    }
 }
 
 #[cfg(test)]
 mod tests;
-
-pub(super) fn authorized(
-    headers: &http::HeaderMap,
-    uri: &http::Uri,
-    peer: SocketAddr,
-    host: &str,
-) -> bool {
-    peer.ip().is_loopback()
-        && header(headers, "host") == Some(host)
-        && uri.scheme().is_none()
-        && uri.authority().is_none()
-}
-
-/// The token after `prefix`, when that is all there is: a query makes it another path.
-fn token_in<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
-    path.strip_prefix(prefix).filter(|token| {
-        token.len() == 32
-            && token
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    })
-}
 
 /// A whole subtitle from memory. Players read these from start to end, so ranges are ignored.
 fn subtitle(method: &http::Method, token: &str, shared: &Shared) -> Response<Body> {
@@ -145,9 +71,7 @@ fn subtitle(method: &http::Method, token: &str, shared: &Shared) -> Response<Bod
     headers.insert("content-length", bytes.len().into());
     headers.insert("cache-control", http::HeaderValue::from_static("no-store"));
     if method != http::Method::HEAD {
-        *response.body_mut() = Full::new(bytes)
-            .map_err(|never: Infallible| match never {})
-            .boxed_unsync();
+        *response.body_mut() = loopback::whole(bytes);
     }
     response
 }
@@ -157,10 +81,9 @@ async fn serve(
     peer: SocketAddr,
     shared: Arc<Shared>,
 ) -> Response<Body> {
-    if !authorized(request.headers(), request.uri(), peer, &shared.host) {
-        return empty(404);
-    }
-    if request.method() != http::Method::GET && request.method() != http::Method::HEAD {
+    if !authorized(request.headers(), request.uri(), peer, &shared.host)
+        || !loopback::reads(request.method())
+    {
         return empty(404);
     }
     let path = request.uri().to_string();
@@ -193,41 +116,42 @@ async fn serve(
         let state = lock(&session.state);
         (state.size.unwrap_or(0), state.content_type.clone())
     };
-    let range = client_range(header(request.headers(), "range"), size);
-    let (start, end, ranged) = match range {
-        Ok(range) => range,
-        Err(()) => {
-            let mut response = empty(416);
-            if let Ok(value) = http::HeaderValue::from_str(&format!("bytes */{size}")) {
-                response.headers_mut().insert("content-range", value);
-            }
-            return response;
+    // An empty file has nothing for a player.
+    let range = parse_client_range(header(request.headers(), "range"), size)
+        .ok()
+        .filter(|range| range.len() > 0);
+    let Some(range) = range else {
+        let mut response = empty(416);
+        if let Ok(value) = http::HeaderValue::from_str(&format!("bytes */{size}")) {
+            response.headers_mut().insert("content-range", value);
         }
+        return response;
     };
-    let mut response = empty(if ranged { 206 } else { 200 });
+    let mut response = empty(if range.ranged { 206 } else { 200 });
     for (name, value) in [
         ("accept-ranges", "bytes".into()),
-        ("content-length", (end - start + 1).to_string()),
+        ("content-length", range.len().to_string()),
         ("content-type", content_type),
     ] {
         if let Ok(value) = http::HeaderValue::from_str(&value) {
             response.headers_mut().insert(name, value);
         }
     }
-    if ranged && let Ok(value) = http::HeaderValue::from_str(&format!("bytes {start}-{end}/{size}"))
+    if range.ranged
+        && let Ok(value) = http::HeaderValue::from_str(&range.content_range(size))
     {
         response.headers_mut().insert("content-range", value);
     }
     if request.method() == http::Method::HEAD {
         return response;
     }
-    let reader = match session.add_reader(start) {
+    let reader = match session.add_reader(range.start) {
         Ok(reader) => reader,
         Err(_) => return empty(503),
     };
     let stream = futures::stream::unfold(Some(reader), move |reader| async move {
         let mut reader = reader?;
-        match reader.read(end).await {
+        match reader.read(range.end - 1).await {
             Ok(Some(bytes)) => Some((Ok::<_, MediaError>(Frame::data(bytes)), Some(reader))),
             Ok(None) => None,
             Err(error) => Some((Err(error), None)),
@@ -235,43 +159,6 @@ async fn serve(
     });
     *response.body_mut() = StreamBody::new(stream).boxed_unsync();
     response
-}
-
-pub(super) fn client_range(value: Option<&str>, size: u64) -> Result<(u64, u64, bool), ()> {
-    if size == 0 {
-        return Err(());
-    }
-    let parsed = value
-        .and_then(|value| value.strip_prefix("bytes="))
-        .and_then(|value| value.split_once('-'))
-        .filter(|(start, end)| {
-            start.bytes().all(|byte| byte.is_ascii_digit())
-                && end.bytes().all(|byte| byte.is_ascii_digit())
-                && !(start.is_empty() && end.is_empty())
-        });
-    let (mut start, mut end) = (0, size - 1);
-    let mut ranged = parsed.is_some();
-    if let Some((left, right)) = parsed {
-        if !left.is_empty() {
-            start = left.parse::<u64>().map_err(|_| ())?;
-            if !right.is_empty() {
-                let last = right.parse::<u64>().map_err(|_| ())?;
-                // A range that runs backwards is invalid, so the header is ignored (RFC 9110
-                // 14.2).
-                if last < start {
-                    (start, ranged) = (0, false);
-                } else {
-                    end = last.min(size - 1);
-                }
-            }
-        } else {
-            start = size.saturating_sub(right.parse::<u64>().map_err(|_| ())?);
-        }
-    }
-    if start > MAX_SAFE_INTEGER || end > MAX_SAFE_INTEGER || start >= size || start > end {
-        return Err(());
-    }
-    Ok((start, end, ranged))
 }
 
 async fn passthrough(request: Request<Incoming>, session: Arc<Session>) -> Response<Body> {

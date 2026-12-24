@@ -126,11 +126,15 @@ The production adapter bounds encoded request URIs before invoking the core's in
 ## App shell
 
 Run `cargo run -p panorama-app -- --reduced-motion` to disable route transitions.
-The app has one dark theme. Debug captures:
+The app has one dark theme. Captures, preview fixtures and party automation
+(`args::CaptureArgs`) are in debug builds, and in a release build only with
+`cargo build --release -p panorama-app --features capture`; a shipped build answers their
+flags with "Unknown argument". It keeps `--open-url`, opened links, `--data-dir`,
+`--play-file`, `--size` and `--synthetic-panic`.
 
 ```sh
-target/release/panorama.exe --screenshot home home.png
-target/release/panorama.exe --screenshot search:arrival search.png --size 1280x800 --reduced-motion
+target/debug/panorama --screenshot home home.png
+target/debug/panorama --screenshot search:arrival search.png --size 1280x800 --reduced-motion
 ```
 
 Screenshot sizes use logical pixels and respect the 960x600 window minimum.
@@ -775,24 +779,24 @@ Reduced motion holds the static frame. Film's resume button uses the core resume
 point and the ported `format_time_left`; `AddonClient::metadata_base` is the
 only core accessor added, preserving the actual cached metadata addon.
 
-Developer aids (no media is copied into the repository):
+Developer aids, in a debug build or one with `--features capture` (no media is copied into the
+repository):
 
 ```powershell
 $env:PANORAMA_LIBMPV_DIR = 'D:\codeOS\panorama\.cache\panorama\windows-libmpv\current'
-target/release/panorama.exe --screenshot player:tmdb:100 player-preparing.png --player-state preparing
-target/release/panorama.exe --screenshot player:tmdb:100 player-buffering.png --player-state buffering
-target/release/panorama.exe --screenshot player:tmdb:100 player-error.png --player-state error
-target/release/panorama.exe --screenshot player:tmdb:100 player-ended.png --player-state ended
-target/release/panorama.exe --screenshot film:tmdb:100 film-resume.png --film-resume
-target/release/panorama.exe --screenshot player:tmdb:100 player-video.png --play-file <absolute-media-path>
-target/release/panorama.exe --play-url <public-https-mp4>
-target/release/panorama.exe --play-torrent
+target/debug/panorama.exe --screenshot player:tmdb:100 player-preparing.png --player-state preparing
+target/debug/panorama.exe --screenshot player:tmdb:100 player-buffering.png --player-state buffering
+target/debug/panorama.exe --screenshot player:tmdb:100 player-error.png --player-state error
+target/debug/panorama.exe --screenshot player:tmdb:100 player-ended.png --player-state ended
+target/debug/panorama.exe --screenshot film:tmdb:100 film-resume.png --film-resume
+target/debug/panorama.exe --screenshot player:tmdb:100 player-video.png --play-file <absolute-media-path>
+target/debug/panorama.exe --play-url <public-https-mp4>
+target/debug/panorama.exe --play-torrent
 ```
 
 `--player-state preparing|loading|buffering|error|ended|ready` holds a
 no-network FakeBackend in that state. `--play-file` loads directly into mpv,
-bypassing the proxy; it is a debug aid available in debug builds or explicitly
-requested release screenshot runs. `--play-url` uses the real range proxy;
+bypassing the proxy; every build has it. `--play-url` uses the real range proxy;
 `--play-torrent` opens Gate 6's Big Buck Bunny source with its DHT marker and
 trackers. These developer inputs use fixture Film data without touching account
 state. They emit only sanitized hwdec, seek-confirmation and close-duration

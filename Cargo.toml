@@ -43,7 +43,9 @@ getrandom = "=0.3.4"
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio"] }
 hyper = { version = "=1.13.1", features = ["server", "http1"] }
-hyper-util = { version = "=0.1.21", features = ["tokio"] }
+# The proxy features are the ones reqwest's `system-proxy` already compiles in; they tell media and
+# artwork whether a system proxy applies.
+hyper-util = { version = "=0.1.21", features = ["tokio", "client-proxy", "client-proxy-system"] }
 http-body-util = "=0.1.5"
 bytes = "=1.12.2"
 httpdate = "=1.0.3"

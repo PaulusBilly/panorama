@@ -1,4 +1,5 @@
 use super::*;
+use crate::guarded::fixture::{Origin, Proxy, body, redirect};
 
 #[test]
 fn literal_ip_sources_reject_forbidden_destinations_without_exposing_urls() {
@@ -360,4 +361,99 @@ async fn a_small_file_that_comes_compressed_is_refused_rather_than_misread() {
             Err(MediaError::Representation("File is compressed")),
         );
     }
+}
+
+/// A transport whose hosts are found at `addresses`, or not at all, on a system with `proxy`.
+/// It trusts `origin`.
+fn behind(proxy: &Proxy, origin: &Origin, addresses: &[&str]) -> HttpMediaFetch {
+    let dns = crate::dns::SafeDns::answering(addresses);
+    let client = GuardedClient::build(dns, Some(proxy.system()), || {
+        HttpMediaFetch::builder().add_root_certificate(origin.certificate.clone())
+    });
+    HttpMediaFetch::from_client(client).unwrap()
+}
+
+async fn status(fetch: &HttpMediaFetch, source: MediaSource) -> Result<u16, MediaError> {
+    let request = FetchRequest {
+        method: Method::GET,
+        headers: HeaderMap::new(),
+    };
+    fetch.fetch(source, request).await.map(|found| found.status)
+}
+
+#[tokio::test]
+async fn media_falls_back_to_the_proxy_and_checks_every_redirect_there() {
+    let origin =
+        Origin::start(
+            |line| match line.split("to=").nth(1).and_then(|to| to.split(' ').next()) {
+                Some(to) => redirect(to),
+                None => body("film"),
+            },
+        )
+        .await;
+    let proxy = Proxy::start(origin.address).await;
+    let fetch = behind(&proxy, &origin, &[]);
+    let source = |to: &str| {
+        let url = format!("https://media.example/play?to={to}");
+        MediaSource::with_headers(
+            &url,
+            [
+                ("Cookie", "id=secret"),
+                ("Authorization", "secret"),
+                ("Referer", "http://a.b/"),
+            ],
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        status(&fetch, source("https://cdn.example/film")).await,
+        Ok(200)
+    );
+    {
+        let tunnels = proxy.asked.lock().unwrap();
+        assert!(tunnels[0].starts_with("connect media.example:443 "));
+        assert!(tunnels[1].starts_with("connect cdn.example:443 "));
+        assert_eq!(tunnels.len(), 2);
+        assert!(!tunnels.iter().any(|head| head.contains("secret")));
+        let asked = origin.asked.lock().unwrap();
+        assert!(asked[0].starts_with("get /play"));
+        assert!(asked[0].contains("id=secret"));
+        assert!(asked[1].starts_with("get /film"));
+        assert!(!asked[1].contains("secret"), "{}", asked[1]);
+        assert!(asked[1].contains("referer: http://a.b/"));
+        assert_eq!(asked.len(), 2);
+    }
+    for (to, error) in [
+        ("http://127.0.0.1/", MediaError::InvalidDestination),
+        (
+            "http://169.254.169.254/latest",
+            MediaError::InvalidDestination,
+        ),
+        ("http://[::1]/", MediaError::InvalidDestination),
+        ("http://user@cdn.example/", MediaError::InvalidDestination),
+        ("https://localhost/", MediaError::Transport),
+        ("https://nas/", MediaError::Transport),
+        ("http://cdn.example/film", MediaError::Transport),
+    ] {
+        let before = proxy.requests();
+        assert_eq!(status(&fetch, source(to)).await, Err(error), "{to}");
+        assert_eq!(
+            proxy.requests(),
+            before + 1,
+            "only the redirect itself: {to}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn media_found_on_this_computer_is_never_asked_for_through_the_proxy() {
+    let origin = Origin::start(|_| body("private")).await;
+    let proxy = Proxy::start(origin.address).await;
+    let source = MediaSource::new("https://media.example/film").unwrap();
+    let fetch = behind(&proxy, &origin, &["127.0.0.1", "169.254.169.254"]);
+    assert_eq!(
+        status(&fetch, source).await,
+        Err(MediaError::InvalidDestination)
+    );
+    assert_eq!(proxy.requests(), 0);
 }
