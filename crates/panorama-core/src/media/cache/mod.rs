@@ -297,6 +297,16 @@ impl MediaCache {
     }
     /// Reads and touches a completed entry. Disk reads require available memory.
     pub async fn get(&self, key: &str) -> Option<Bytes> {
+        {
+            let mut state = lock(&self.state);
+            let entry = state.entries.get(key)?;
+            if let Some(data) = entry.data.clone() {
+                state.order.retain(|old| old != key);
+                state.order.push_back(key.to_owned());
+                return Some(data);
+            }
+            entry.file.as_ref()?;
+        }
         let cache = self.clone();
         let key = key.to_owned();
         tokio::task::spawn_blocking(move || cache.read(&key))

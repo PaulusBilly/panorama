@@ -281,16 +281,14 @@ pub async fn setup(
 }
 /// [`setup`], as a party's file is played.
 pub async fn setup_from_peers(fixture: &Fixture) -> (tempfile::TempDir, MediaProxy, SessionHandle) {
-    set_up(
-        fixture,
-        ProxyOptions {
-            adaptive: true,
-            from_peers: true,
-            stall_timeout: Duration::from_secs(40),
-            ..ProxyOptions::default()
-        },
-    )
-    .await
+    let mut options = ProxyOptions {
+        adaptive: true,
+        from_peers: true,
+        stall_timeout: Duration::from_secs(40),
+        ..ProxyOptions::default()
+    };
+    options.cache.max_disk_bytes = 0;
+    set_up(fixture, options).await
 }
 async fn set_up(
     fixture: &Fixture,

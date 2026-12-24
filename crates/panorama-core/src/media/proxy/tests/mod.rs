@@ -271,16 +271,22 @@ async fn friends_hear_when_a_player_comes_to_wait_for_a_chunk_already_asked_for(
 /// only one with the chunk.
 #[tokio::test(start_paused = true)]
 async fn a_friend_who_fails_does_not_make_the_next_ask_wait() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::sized(32 * 1_048_576 + 123);
     let (_dir, mut proxy, handle) = drive(setup_from_peers(&fixture)).await;
     drive(read(&handle, 0, 65_535)).await.unwrap();
     lock(&fixture.0.faults).failed = true;
-    let asked = fixture.ranges().len();
     let last = fixture.0.bytes.len() as u64 - 1;
+    let tail = format!("bytes={}-", (last / CHUNK_BYTES) * CHUNK_BYTES);
     let (bytes, took) = finish(
         async {
             let failing = async {
-                while fixture.ranges().len() < asked + 3 {
+                while fixture
+                    .ranges()
+                    .iter()
+                    .filter(|range| range.starts_with(&tail))
+                    .count()
+                    < 3
+                {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
                 lock(&fixture.0.faults).failed = false;
