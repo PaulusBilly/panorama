@@ -145,7 +145,8 @@ pub struct Args {
     pub party_invite_file: Option<PathBuf>,
     /// Debug: open this film (`film:<id>`, `series:<id>` or `anime:<id>`) and play it.
     pub party_play: Option<(panorama_core::addons::Kind, String)>,
-    /// Show a made-up party in the player for a capture: `host`, `member` or `ended`.
+    /// Show a made-up party in the player for a capture: `host`, `host-details` with streaming
+    /// figures on, `member`, `choose`, `ended` or `reconnecting`.
     pub party_preview: Option<String>,
     /// With `party_preview`, what matching by sound shows: one of `SOUND_PREVIEWS`.
     pub party_sound: Option<String>,
@@ -488,11 +489,16 @@ impl Args {
                         .filter(|value| {
                             matches!(
                                 value.as_str(),
-                                "host" | "member" | "choose" | "ended" | "reconnecting"
+                                "host"
+                                    | "host-details"
+                                    | "member"
+                                    | "choose"
+                                    | "ended"
+                                    | "reconnecting"
                             )
                         })
                         .ok_or(
-                            "--party-preview needs host, member, choose, ended or reconnecting",
+                            "--party-preview needs host, host-details, member, choose, ended or reconnecting",
                         )?;
                     result.party_preview = Some(kind);
                 }

@@ -14,8 +14,8 @@ use panorama_core::{
     net::Priority,
     party::{
         Action, Compatibility, ConnId, Gate, Hidden, HostLink, HostSettings, MemberState,
-        PartyMedia, Problem, ReleaseMetadata, SharedLink, SoundBatch, SoundMatch, TimelineOffset,
-        TrackChoice,
+        PartyMedia, Problem, ReleaseMetadata, SharedLink, SoundBatch, SoundMatch, SourceHealth,
+        TimelineOffset, TrackChoice,
         transport::{InviteError, parse_join},
     },
     store::Key,
@@ -885,6 +885,13 @@ impl AppState {
                 position,
                 duration,
             });
+        }
+    }
+
+    /// How the local player's source keeps up, each time it is measured.
+    pub fn party_health(&self, health: SourceHealth) {
+        if let Some(party) = &self.party {
+            party.send(Input::Health(health));
         }
     }
 

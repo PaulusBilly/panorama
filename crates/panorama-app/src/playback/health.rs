@@ -1,5 +1,6 @@
 //! Port of `components/usePlaybackHealth.ts`: wait estimate and heavy-source detection.
 
+use panorama_core::party::{SourceHealth, SourceTrouble};
 use std::time::{Duration, Instant};
 
 /// A short-lived hint for the next automatic HTTP pick. Never persisted.
@@ -73,6 +74,30 @@ pub fn is_source_too_heavy(samples: &[f64], source_mbps: Option<f64>, rebuffers:
     average_rate(samples).is_some_and(|rate| rate < source * HEAVY_RATIO)
 }
 
+/// With less film than this loaded, trouble at the source is about to show in the picture.
+const AT_RISK_SECONDS: f64 = 15.0;
+/// A download below this share of the film's bitrate can't keep up with it.
+const SLOW_RATIO: f64 = 0.9;
+
+/// A source's latest retry: its status, when it answered, and whether it had gone quiet.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Retry {
+    pub status: Option<u16>,
+    pub stalled: bool,
+}
+
+impl Retry {
+    fn trouble(self) -> Option<SourceTrouble> {
+        match self.status {
+            Some(429) => Some(SourceTrouble::Limited),
+            Some(401 | 403) => Some(SourceTrouble::Refused),
+            Some(500..=599) => Some(SourceTrouble::ServerError),
+            None => Some(SourceTrouble::Silent),
+            Some(_) => self.stalled.then_some(SourceTrouble::Silent),
+        }
+    }
+}
+
 /// Rate with one decimal below 10 Mbps.
 pub fn format_mbps(value: f64) -> String {
     if value >= 10.0 {
@@ -104,6 +129,10 @@ pub struct Health {
     pub wait_seconds: Option<f64>,
     /// Whether the source outpaces the connection.
     pub too_heavy: bool,
+    /// The player was asking for more at the last measurement, so its download rate is current.
+    demanding: bool,
+    /// Film the proxy holds beyond the player's own buffer.
+    held_seconds: f64,
 }
 
 impl Health {
@@ -153,6 +182,8 @@ impl Health {
         let demanding = link
             .transfer_demanded
             .unwrap_or(buffering || cache_seconds.unwrap_or(0.0) < DEMAND_BUFFER_SECONDS);
+        self.demanding = demanding;
+        self.held_seconds = link.held_seconds.max(0.0);
         if let Some(rate) = link.download_mbps.filter(|rate| rate.is_finite())
             && demanding
         {
@@ -175,6 +206,29 @@ impl Health {
                 )
             })
             .flatten();
+    }
+
+    /// What the party's host hears about this source. `retry` is one from the last moments, and
+    /// counts only while little film is loaded: a player with minutes in hand rides it out.
+    pub fn for_party(
+        &self,
+        cache_seconds: Option<f64>,
+        buffering: bool,
+        reconnecting: bool,
+        retry: Option<Retry>,
+    ) -> SourceHealth {
+        let ahead = cache_seconds.map(|cache| cache + self.held_seconds);
+        let download = self.download_mbps.filter(|_| self.demanding);
+        let at_risk = buffering || ahead.is_none_or(|ahead| ahead < AT_RISK_SECONDS);
+        let slow = buffering
+            && matches!((download, self.source_mbps),
+                (Some(download), Some(film)) if download < film * SLOW_RATIO);
+        let trouble = retry
+            .filter(|_| at_risk || reconnecting)
+            .and_then(Retry::trouble)
+            .or(reconnecting.then_some(SourceTrouble::Silent))
+            .or(slow.then_some(SourceTrouble::Slow));
+        SourceHealth::new(ahead, download, self.source_mbps, trouble)
     }
 
     pub fn loading_caption(&self, cache_seconds: Option<f64>) -> Option<String> {
@@ -229,6 +283,81 @@ mod tests {
         assert_eq!(
             health.loading_caption(Some(f64::NAN)).as_deref(),
             Some("8.7 Mbps")
+        );
+    }
+
+    /// Health after one measurement of a 15 Mbps film.
+    fn measured(download: f64, demanded: bool, held: f64) -> Health {
+        let mut health = Health::default();
+        let link = LinkHealth {
+            source_mbps: Some(15.0),
+            download_mbps: Some(download),
+            transfer_demanded: Some(true),
+            held_seconds: held,
+            wait_for: None,
+        };
+        health.observe(link, false, Some(1.0), 0);
+        let link = LinkHealth {
+            transfer_demanded: Some(demanded),
+            ..link
+        };
+        health.observe(link, false, Some(1.0), 0);
+        health
+    }
+
+    #[test]
+    fn a_full_buffer_with_an_idle_download_reads_as_healthy() {
+        let told = measured(0.0, false, 100.0).for_party(Some(40.0), false, false, None);
+        assert_eq!(told, SourceHealth::new(Some(140.0), None, Some(15.0), None));
+    }
+
+    #[test]
+    fn nothing_measured_says_nothing() {
+        let told = Health::default().for_party(None, false, false, None);
+        assert_eq!(told, SourceHealth::default());
+    }
+
+    #[test]
+    fn each_kind_of_trouble_reads_apart() {
+        let trouble = |status, stalled| {
+            measured(9.0, true, 0.0)
+                .for_party(Some(2.0), true, false, Some(Retry { status, stalled }))
+                .trouble
+        };
+        assert_eq!(trouble(Some(429), false), Some(SourceTrouble::Limited));
+        assert_eq!(trouble(Some(403), false), Some(SourceTrouble::Refused));
+        assert_eq!(trouble(Some(502), false), Some(SourceTrouble::ServerError));
+        assert_eq!(trouble(None, false), Some(SourceTrouble::Silent));
+        assert_eq!(trouble(Some(206), true), Some(SourceTrouble::Silent));
+        // An expired link is refreshed, so what is left is a download short of the film.
+        assert_eq!(trouble(Some(410), false), Some(SourceTrouble::Slow));
+    }
+
+    #[test]
+    fn trouble_stays_quiet_while_plenty_is_loaded() {
+        let limited = Some(Retry {
+            status: Some(429),
+            stalled: false,
+        });
+        let health = measured(9.0, true, 60.0);
+        assert_eq!(
+            health.for_party(Some(5.0), false, false, limited).trouble,
+            None
+        );
+        assert_eq!(
+            health.for_party(Some(5.0), false, true, None).trouble,
+            Some(SourceTrouble::Silent)
+        );
+        // Slower than the film matters once it stops the picture.
+        assert_eq!(
+            health.for_party(Some(5.0), false, false, None).trouble,
+            None
+        );
+        assert_eq!(
+            measured(40.0, true, 0.0)
+                .for_party(Some(1.0), true, false, None)
+                .trouble,
+            None
         );
     }
 

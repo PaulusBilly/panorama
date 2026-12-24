@@ -3,6 +3,7 @@ use crate::addons::Kind;
 
 mod clock;
 mod drift;
+mod health;
 mod host;
 mod knock;
 mod member;

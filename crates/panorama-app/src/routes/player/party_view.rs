@@ -8,14 +8,17 @@ use super::{
 use crate::theme::space;
 use crate::{
     button::{Button, Icon},
-    party::{EndReason, Link, Party, PartySync, PartyView, Role, RosterRow},
+    party::{
+        EndReason, HeardHealth, Link, Party, PartySync, PartyView, Role, RosterRow,
+        person::Watching,
+    },
     playback::selection::{PlaybackSelection, SourceRef},
     theme::{Theme, Typography, focus_ring},
 };
 use gpui::{AnyElement, ClipboardItem, Div, SharedString, Window, div, prelude::*, px};
 use panorama_core::party::{
     ByeReason, Gate, HostSettings, MemberState, Notice, NoticeKind, PartyMedia, SoundMatch,
-    TimelineOffset, transport::PathKind,
+    SourceHealth, SourceTrouble, TimelineOffset, transport::PathKind,
 };
 use panorama_mpv::SoundProblem;
 use std::time::{Duration, Instant};
@@ -53,6 +56,8 @@ pub(super) struct PartyUi {
     revealed: std::cell::Cell<Option<usize>>,
     /// Member: the copy asked about on the Sources page, and the host's media it was asked for.
     pub(super) ask: Option<(SourceRef, PartyMedia, panorama_core::party::ReleaseMetadata)>,
+    /// Host: show each person's streaming figures under their name.
+    pub(super) figures: bool,
 }
 
 impl Player {
@@ -445,18 +450,30 @@ impl Player {
             .enumerate()
             .map(|(at, knock)| self.knock_row(at, knock, theme, keyboard, cx))
             .collect::<Vec<_>>();
+        let door_rows = door.len();
+        let watching = Watching {
+            figures: host && self.party_ui.figures,
+        };
         let mut people = body
             .pb_0()
             .children(door)
             .children(view.roster.iter().map(|person| {
                 div().flex_none().px(INSET).child(
-                    crate::party::person::row(person, &view, true, theme, self.reduced)
+                    crate::party::person::row(person, &view, Some(watching), theme, self.reduced)
                         .when(compact, |row| row.min_h(px(37.)).py(space::XXS)),
                 )
             }));
+        // The controls scroll with the people: they can't all fit, and whoever the party waits
+        // for must not be squeezed out by switches.
+        let code = view.room_code().filter(|_| host);
+        let above = door_rows + view.roster.len();
+        let controls = if host {
+            self.host_control_row(code.is_some(), window)
+        } else {
+            self.guest_control_row(window)
+        };
+        self.reveal_focused(controls.map(|row| above + row), keyboard);
         if !host {
-            // A guest's controls scroll with the people: in a short window they can't all fit.
-            self.reveal_focused(view.roster.len(), keyboard, window);
             let sync = view.sync;
             people = people
                 .pb(space::SM)
@@ -520,25 +537,14 @@ impl Player {
                     .into(),
                 ));
         }
-        let people = div()
-            .relative()
-            .flex()
-            .flex_col()
-            .min_h_0()
-            .child(people)
-            .when(
-                super::panel_view::more_below(&self.scrolls[PARTY_SCROLL]),
-                |people| people.child(super::panel_view::bottom_fade(theme).h(px(14.))),
-            );
-        let mut body = div().flex_none();
         if let Role::Host { settings, .. } = &view.role {
             let settings = *settings;
-            if let Some(code) = view.room_code() {
-                body = body
+            if let Some(code) = code {
+                people = people
                     .child(section("Room code"))
                     .child(self.code_line(code, theme, keyboard, cx));
             }
-            body = body
+            people = people
                 .pb(space::SM)
                 .child(section("Host controls"))
                 .child(self.checkbox(
@@ -609,17 +615,41 @@ impl Player {
                      your account, so they count toward its limits."
                         .into(),
                 ))
+                .child(self.checkbox(
+                    "party-figures",
+                    slot::PARTY_FIGURES,
+                    "Show streaming details",
+                    self.party_ui.figures,
+                    false,
+                    theme,
+                    keyboard,
+                    window,
+                    |player, cx| {
+                        player.party_ui.figures = !player.party_ui.figures;
+                        cx.notify();
+                    },
+                    cx,
+                ))
                 .when_some(host_sound_text(&view, self.deaf()), |section, text| {
                     section.child(helper(text.into()))
                 });
         }
+        let people = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .child(people)
+            .when(
+                super::panel_view::more_below(&self.scrolls[PARTY_SCROLL]),
+                |people| people.child(super::panel_view::bottom_fade(theme).h(px(14.))),
+            );
         div()
             .flex()
             .flex_col()
             .min_h_0()
             .child(header)
             .child(people)
-            .child(body)
             .child(
                 row.flex_none()
                     .border_t_1()
@@ -631,11 +661,10 @@ impl Player {
             .into_any_element()
     }
 
-    /// Brings a guest's control into view as the keyboard reaches it. Its place counts the
-    /// page's rows: the people, then each section's heading and controls.
-    fn reveal_focused(&self, people: usize, keyboard: bool, window: &Window) {
+    /// Which row below the people holds the guest's focused control.
+    fn guest_control_row(&self, window: &Window) -> Option<usize> {
         let at = |slot: usize| self.focus.pool[slot].is_focused(window);
-        let row = if (0..OFFSET_STEPS.len()).any(|step| at(slot::PARTY_OFFSET + step)) {
+        if (0..OFFSET_STEPS.len()).any(|step| at(slot::PARTY_OFFSET + step)) {
             Some(1)
         } else if at(slot::PARTY_SOUND) || at(slot::PARTY_SOUND_AGAIN) {
             Some(2)
@@ -645,8 +674,32 @@ impl Player {
             Some(5)
         } else {
             None
-        };
-        let row = row.filter(|_| keyboard).map(|row| people + row);
+        }
+    }
+
+    /// Which row below the people holds the host's focused control. A room code adds its own
+    /// heading and row above the switches.
+    fn host_control_row(&self, code: bool, window: &Window) -> Option<usize> {
+        let at = |slot: usize| self.focus.pool[slot].is_focused(window);
+        let switches = if code { 2 } else { 0 };
+        if at(slot::PARTY_NEW_CODE) {
+            Some(1)
+        } else if at(slot::PARTY_WAIT) {
+            Some(switches + 1)
+        } else if at(slot::PARTY_CONTROL) {
+            Some(switches + 3)
+        } else if at(slot::PARTY_SOUND) {
+            Some(switches + 4)
+        } else if at(slot::PARTY_FIGURES) {
+            Some(switches + 6)
+        } else {
+            None
+        }
+    }
+
+    /// Brings the control in `row` into view as the keyboard reaches it.
+    fn reveal_focused(&self, row: Option<usize>, keyboard: bool) {
+        let row = row.filter(|_| keyboard);
         if self.party_ui.revealed.replace(row) != row
             && let Some(row) = row
         {
@@ -1260,8 +1313,9 @@ pub(super) fn preview(kind: &str) -> PartyView {
             problem: None,
         },
         path,
+        health: None,
     };
-    let host = kind == "host";
+    let host = matches!(kind, "host" | "host-details");
     let mut view = crate::party::worst_case(PartyView {
         role: if host {
             Role::Host {
@@ -1321,7 +1375,7 @@ pub(super) fn preview(kind: &str) -> PartyView {
         }],
         sync: PartySync::default(),
         me: Some(if host { 0 } else { 1 }),
-        gate: matches!(kind, "host" | "member").then_some(Gate::Waiting(2)),
+        gate: (host || kind == "member").then_some(Gate::Waiting(2)),
         different_length: kind == "member",
         sound: SoundMatch::default(),
         sound_epoch: 0,
@@ -1330,6 +1384,22 @@ pub(super) fn preview(kind: &str) -> PartyView {
         code: None,
         knocks: Vec::new(),
     });
+    if host {
+        let healths = [
+            SourceHealth::new(Some(212.0), None, Some(15.2), None),
+            SourceHealth::new(Some(48.0), Some(42.0), Some(15.2), None),
+            SourceHealth::new(
+                Some(0.0),
+                Some(3.1),
+                Some(15.2),
+                Some(SourceTrouble::Limited),
+            ),
+        ];
+        for (row, health) in view.roster.iter_mut().zip(healths) {
+            let at = Instant::now();
+            row.health = Some(HeardHealth { health, at });
+        }
+    }
     crate::party::preview_door(&mut view);
     view
 }

@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use super::{
     MAX_MEMBERS, PROTOCOL_VERSION,
     code::RoomCode,
+    health::{EXPIRES_MS, SourceHealth, TAKEN_EVERY_MS},
     protocol::{
         Action, Aside, ByeReason, Down, Gate, MAX_NAME, MAX_POSITION, MemberState, MemberView,
         Notice, NoticeKind, PartyMedia, PlaybackState, Problem, TrackChoice, Up, WireLink,
@@ -100,6 +101,8 @@ pub enum HostInput {
         position: f64,
         duration: Option<f64>,
     },
+    /// How the host's own source keeps up.
+    LocalHealth(SourceHealth),
     /// The host opened `media` at `at` seconds; everyone opens it paused there. `link` is the
     /// host's own link to it, for the friends who may have it.
     SetMedia {
@@ -305,6 +308,8 @@ struct Participant {
     in_step_since: Option<i64>,
     /// Loading that holds nobody, as the member last said.
     aside: Option<Aside>,
+    /// How its source last kept up with this media, and when it said so.
+    health: Option<(SourceHealth, i64)>,
 }
 
 impl Participant {
@@ -327,6 +332,7 @@ impl Participant {
             joining: false,
             in_step_since: None,
             aside: None,
+            health: None,
         }
     }
 
@@ -495,6 +501,7 @@ impl HostSession {
                     out.push(HostOutput::Apply(published.playback));
                 }
             }
+            HostInput::LocalHealth(health) => self.host.health = Some((health, now_ms)),
             HostInput::SetMedia { media, at, link } => {
                 self.load(now_ms, media, at, link, &mut out);
             }
@@ -631,6 +638,7 @@ impl HostSession {
                     Up::Report { .. }
                     | Up::Request { .. }
                     | Up::Listen { .. }
+                    | Up::Health { .. }
                     | Up::Claim { .. } => {}
                 }
                 return;
@@ -689,6 +697,18 @@ impl HostSession {
             }
             Up::Request { .. } => self.deny(conn, out),
             Up::Listen { on } => joined.listens = on,
+            Up::Health { revision, health } => {
+                let current = self
+                    .showing
+                    .as_ref()
+                    .is_some_and(|showing| (showing.loaded..=self.revision).contains(&revision));
+                let early = joined
+                    .health
+                    .is_some_and(|(_, at)| now - at < TAKEN_EVERY_MS);
+                if current && !early {
+                    joined.health = Some((health, now));
+                }
+            }
             Up::Claim { revision, proof } => {
                 let link = self
                     .showing
@@ -786,6 +806,25 @@ impl HostSession {
                 Phase::WaitingForReady { .. } | Phase::WaitingFor { .. }
             )
         })
+    }
+
+    /// How each person's source keeps up, by member id, and how many milliseconds ago they
+    /// said so. Leaves out anyone without the film open, and anyone not heard from lately.
+    pub fn health(&self, now: i64) -> impl Iterator<Item = (u32, SourceHealth, i64)> + '_ {
+        std::iter::once(&self.host)
+            .chain(self.joined())
+            .filter(|person| {
+                !matches!(
+                    person.state,
+                    MemberState::Failed | MemberState::Away | MemberState::Joining
+                )
+            })
+            .filter_map(move |person| {
+                let (health, at) = person.health?;
+                // The host's own player measures nothing while it is stuck, and is right here.
+                let stuck = person.id == HOST_ID && person.state == MemberState::Buffering;
+                (stuck || now - at < EXPIRES_MS).then_some((person.id, health, now - at))
+            })
     }
 
     /// What holds the party's timeline now.

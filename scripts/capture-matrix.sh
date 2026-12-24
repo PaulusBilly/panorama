@@ -94,6 +94,7 @@ player-panel-subtitles|--player-state ready --open-panel subtitles --screenshot 
 player-panel-settings|--player-state ready --open-panel settings --screenshot $PLAY
 player-panel-party|--player-state ready --open-panel party --screenshot $PLAY
 player-party-host|--player-state ready --party-preview host --screenshot $PLAY
+player-party-host-details|--player-state ready --party-preview host-details --open-panel party --screenshot $PLAY
 player-party-member|--player-state ready --party-preview member --screenshot $PLAY
 player-party-choose|--player-state ready --party-preview choose --screenshot $PLAY
 player-party-ended|--player-state ready --party-preview ended --screenshot $PLAY
