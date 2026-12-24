@@ -166,9 +166,10 @@ async fn passthrough(request: Request<Incoming>, session: Arc<Session>) -> Respo
     if let Some(range) = request.headers().get("range") {
         headers.insert("range", range.clone());
     }
+    let source = lock(&session.state).source.clone();
     let upstream = tokio::select! {
         _ = cancelled(session.stop_signal.subscribe()) => return empty(410),
-        result = session.fetch.fetch(session.original.clone(), FetchRequest { method: request.method().clone(), headers }) => match result { Ok(result) => result, Err(_) => return empty(502) },
+        result = session.fetch.fetch(source, FetchRequest { method: request.method().clone(), headers }) => match result { Ok(result) => result, Err(_) => return empty(502) },
     };
     let mut response = empty(upstream.status);
     for name in [

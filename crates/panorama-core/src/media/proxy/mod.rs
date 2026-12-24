@@ -25,6 +25,7 @@ use crate::subtitle_sync::{
 };
 use bytes::Bytes;
 pub use events::{EventSink, MediaProxyEvent, ProbeResult};
+pub use outage::MAX_CANDIDATES;
 use session::Session;
 use std::{
     collections::HashMap,
@@ -163,6 +164,11 @@ impl SessionHandle {
         lock(&self.session.state).background = background;
         self.session.capacity.notify_waiters();
         self.session.schedule();
+    }
+    /// The size the addon states for the file. Set before the player opens the URL, it decides
+    /// which fresh link replaces one refused at the start.
+    pub fn expect_size(&self, size: Option<u64>) {
+        lock(&self.session.state).expected_size = size.filter(|size| *size > 0);
     }
     /// The player showed the first frame: from now on an outage is waited out, never failed.
     pub fn played(&self) {

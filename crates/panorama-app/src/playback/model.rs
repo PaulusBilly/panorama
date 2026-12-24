@@ -22,6 +22,8 @@ pub enum PlaybackError {
     SourceExpired,
     /// The provider is still fetching the file.
     SourceNotReady,
+    /// The debrid account is unpaid or expired, or its key was refused.
+    Account,
     RateLimited,
     VideoServerUnavailable,
     NoPeers,
@@ -54,6 +56,7 @@ impl PlaybackError {
             Self::SourceNotReady => {
                 "Your provider is still getting this source ready. Try another source, or come back in a few minutes."
             }
+            Self::Account => "Check your debrid subscription or key.",
             Self::NoPeers => "No one is sharing this torrent right now. Try another source.",
             Self::NoVideoFile => "This source does not contain a video. Try another source.",
             Self::TorrentCache => {

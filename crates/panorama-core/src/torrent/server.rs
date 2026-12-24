@@ -20,6 +20,10 @@ type Body = loopback::Body<TorrentError>;
 /// The playback a connection last asked for, whose end closes it.
 type Lease = Option<CancellationToken>;
 const DEADLINE: Duration = Duration::from_millis(300);
+/// Times in a row a failed read is tried again on a new reader, the first after this long and
+/// each after twice the last: three seconds in all.
+const REOPENS: u32 = 4;
+const REOPEN_AFTER: Duration = Duration::from_millis(200);
 
 pub(super) async fn accept(listener: TcpListener, shared: Arc<Shared>) {
     let listener = Arc::new(listener);
@@ -137,51 +141,109 @@ async fn serve(
         return empty(503);
     }
     lock(&playback.entry.activity).last_progress = tokio::time::Instant::now();
-    *response.body_mut() = body(reader, length, playback);
+    *response.body_mut() = body(reader, range.start, length, playback);
     response
 }
 
-pub(super) fn body(reader: Reader, length: u64, playback: Arc<Playback>) -> Body {
-    let stream = futures::stream::try_unfold(
-        (reader, length, playback),
-        |(mut reader, remaining, playback)| async move {
-            if remaining == 0 {
-                return Ok(None);
-            }
-            if let Some(error) = playback.entry.snapshot().error {
+/// A response body on its way out.
+struct Sending {
+    /// `None` after a failed read, until it is opened again.
+    reader: Option<Reader>,
+    /// The next byte of the file to send.
+    at: u64,
+    remaining: u64,
+    /// Reads in a row that failed.
+    failures: u32,
+    playback: Arc<Playback>,
+}
+
+impl Sending {
+    /// The next bytes. A read that fails is tried again on a new reader, so that a passing
+    /// fault, such as the engine restarting the torrent under it, isn't taken for the end.
+    async fn next(&mut self) -> Result<Bytes, TorrentError> {
+        // Spans the retries, and ends with the request if the player drops it.
+        let entry = self.playback.entry.clone();
+        let _waiting = entry.wait();
+        loop {
+            if let Some(error) = self.playback.entry.snapshot().error {
                 return Err(error);
             }
-            let mut buf = vec![0; remaining.min(64 * 1024) as usize];
-            let count = {
-                let read = reader.inner.read(&mut buf);
-                tokio::pin!(read);
-                let mut interval = tokio::time::interval(Duration::from_millis(50));
-                loop {
-                    tokio::select! {
-                        _ = playback.stop.cancelled() => return Err(TorrentError::Cancelled),
-                        _ = interval.tick() => {
-                            if let Some(error) = playback.entry.snapshot().error {
-                                return Err(error);
-                            }
-                        }
-                        result = &mut read => break result.map_err(|_| {
-                            let error = playback.entry.snapshot().error.unwrap_or(TorrentError::Engine);
-                            playback.entry.fail(error);
-                            error
-                        })?,
+            if let Some(reader) = &mut self.reader {
+                match read(reader, self.remaining, &self.playback).await? {
+                    Some(bytes) => {
+                        self.failures = 0;
+                        self.at += bytes.len() as u64;
+                        self.remaining -= bytes.len() as u64;
+                        return Ok(bytes);
                     }
+                    // Closed before the next opens: the engine allows only so many.
+                    None => self.reader = None,
                 }
-            };
-            if count == 0 {
+            }
+            if self.failures == REOPENS {
+                self.playback.entry.fail(TorrentError::Engine);
                 return Err(TorrentError::Engine);
             }
-            buf.truncate(count);
-            Ok(Some((
-                Frame::data(Bytes::from(buf)),
-                (reader, remaining - count as u64, playback),
-            )))
-        },
-    );
+            let pause = REOPEN_AFTER * 2_u32.pow(self.failures);
+            self.failures += 1;
+            tokio::select! {
+                _ = self.playback.stop.cancelled() => return Err(TorrentError::Cancelled),
+                _ = tokio::time::sleep(pause) => {}
+            }
+            self.reader = self.playback.reader_at(self.at).await.ok();
+        }
+    }
+}
+
+/// Up to 64 KiB from `reader`, or `None` if the read failed.
+async fn read(
+    reader: &mut Reader,
+    remaining: u64,
+    playback: &Playback,
+) -> Result<Option<Bytes>, TorrentError> {
+    let mut buf = vec![0; remaining.min(64 * 1024) as usize];
+    let count = {
+        let read = reader.inner.read(&mut buf);
+        tokio::pin!(read);
+        let mut interval = tokio::time::interval(Duration::from_millis(50));
+        loop {
+            tokio::select! {
+                _ = playback.stop.cancelled() => return Err(TorrentError::Cancelled),
+                _ = interval.tick() => {
+                    if let Some(error) = playback.entry.snapshot().error {
+                        return Err(error);
+                    }
+                }
+                result = &mut read => match result {
+                    Ok(count) => break count,
+                    Err(_) => return Ok(None),
+                },
+            }
+        }
+    };
+    if count == 0 {
+        return Err(TorrentError::Engine);
+    }
+    buf.truncate(count);
+    Ok(Some(Bytes::from(buf)))
+}
+
+/// `length` bytes of the file from byte `start`, where `reader` already is.
+pub(super) fn body(reader: Reader, start: u64, length: u64, playback: Arc<Playback>) -> Body {
+    let sending = Sending {
+        reader: Some(reader),
+        at: start,
+        remaining: length,
+        failures: 0,
+        playback,
+    };
+    let stream = futures::stream::try_unfold(sending, |mut sending| async move {
+        if sending.remaining == 0 {
+            return Ok(None);
+        }
+        let bytes = sending.next().await?;
+        Ok(Some((Frame::data(bytes), sending)))
+    });
     StreamBody::new(stream).boxed_unsync()
 }
 

@@ -98,6 +98,8 @@ pub struct Script {
     pub reconnecting: Arc<AtomicBool>,
     /// Whether the film's own subtitles can be read.
     pub comparable: bool,
+    /// It plays as a file on this computer.
+    pub local: bool,
 }
 
 impl Default for Script {
@@ -115,6 +117,7 @@ impl Default for Script {
             refused: None,
             reconnecting: Arc::default(),
             comparable: false,
+            local: false,
         }
     }
 }
@@ -215,7 +218,10 @@ impl Backend for FakeBackend {
                     | FixtureState::Reconnecting => {
                         events.push(PlayerEvent::PausedForCache(true));
                     }
-                    FixtureState::Ended => events.push(PlayerEvent::EofReached(true)),
+                    FixtureState::Ended => {
+                        events.push(PlayerEvent::TimePos(Some(6099.0)));
+                        events.push(PlayerEvent::EofReached(true));
+                    }
                     FixtureState::Heavy => {
                         // A stall only counts once this load has moved.
                         events.push(PlayerEvent::TimePos(Some(1201.0)));
@@ -268,6 +274,7 @@ impl Backend for FakeBackend {
                     _ => vec![],
                 },
                 comparable: script.comparable || matches!(self.state, Some(FixtureState::Timed(_))),
+                local: script.local,
                 link,
                 torrent,
                 refused: script.refused,
@@ -389,6 +396,7 @@ struct FakePlayback {
     events: Vec<PlayerEvent>,
     timings: Vec<(i64, Option<Timing>)>,
     comparable: bool,
+    local: bool,
     link: Option<LinkHealth>,
     torrent: Option<TorrentStats>,
     refused: Option<PlaybackError>,
@@ -497,6 +505,9 @@ impl Playback for FakePlayback {
     }
     fn torrent(&self) -> Option<TorrentStats> {
         self.torrent.clone()
+    }
+    fn is_local(&self) -> bool {
+        self.local
     }
     fn can_compare_subtitles(&self) -> bool {
         self.comparable

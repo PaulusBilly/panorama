@@ -21,20 +21,52 @@ pub enum Notice {
     Limited,
     /// The addon's server failed.
     ServerError,
+    /// The debrid account can't be used: unpaid, expired, or its key is refused.
+    Account,
     /// The file can't be had: gone, refused, or a notice this version doesn't know.
     Unavailable,
 }
 
 impl Notice {
-    /// The notice at `path`, a clip in an addon server's own `/static/` folder.
+    /// The notice at `path`, a clip on an addon's own server: anything in `/static/`, or one of
+    /// Torrentio's versioned clips, such as `/videos/downloading_v3.mp4`. A film may well sit in
+    /// `/videos/`, so there only a known name with a version counts.
     fn at(path: &str) -> Option<Self> {
-        let name = path.strip_prefix("/static/")?.strip_suffix(".mp4")?;
-        let name = name.rsplit('/').next().unwrap_or(name);
+        let path = path.strip_suffix(".mp4")?;
+        if let Some(name) = path.strip_prefix("/static/") {
+            let name = name.rsplit('/').next().unwrap_or(name);
+            return Some(Self::named(name).unwrap_or(Self::Unavailable));
+        }
+        let (name, version) = path.strip_prefix("/videos/")?.rsplit_once("_v")?;
+        (!version.is_empty() && version.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| Self::named(name))
+            .flatten()
+    }
+
+    /// The notice a clip called `name` stands for, if it is a known one.
+    fn named(name: &str) -> Option<Self> {
         Some(match name {
             "downloading" => Self::NotReady,
-            "429" | "store_limit_exceeded" | "content_proxy_limit_reached" => Self::Limited,
+            "429"
+            | "store_limit_exceeded"
+            | "content_proxy_limit_reached"
+            | "limit"
+            | "limits_exceeded" => Self::Limited,
             "500" => Self::ServerError,
-            _ => Self::Unavailable,
+            "payment_required" | "payment-required" | "unauthorized" | "unauthorised"
+            | "invalid_apikey" | "access_denied" | "expired_apikey" => Self::Account,
+            "unavail"
+            | "unavailable"
+            | "download_failed"
+            | "failed_download"
+            | "failed_opening"
+            | "failed_rar"
+            | "failed_infringement"
+            | "failed_too_big"
+            | "failed_access"
+            | "failed_unexpected"
+            | "blocked_access" => Self::Unavailable,
+            _ => return None,
         })
     }
 }
@@ -73,6 +105,17 @@ impl MediaError {
     /// answer 400 once a link runs out, to the same request they served a moment before.
     pub fn link_refused(&self) -> bool {
         matches!(self, Self::Status(400 | 401 | 403 | 404 | 410))
+    }
+
+    /// Whether bytes were compared and proved to be another file's. Nothing after that can be
+    /// trusted to continue what already played.
+    pub(crate) fn other_file(&self) -> bool {
+        matches!(
+            self,
+            Self::Representation(
+                "Media content changed" | "Resolved media size changed" | "Media identity changed"
+            )
+        )
     }
 }
 impl fmt::Display for MediaError {

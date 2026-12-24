@@ -559,11 +559,18 @@ impl Services {
         }
     }
 
-    /// The source `video_id` last played from, kept in the local store.
+    /// The source `video_id` last played from, kept in the local store. An earlier version also
+    /// kept links lent for a party, which carry someone else's account: those are deleted.
     pub fn last_source(&self, video_id: &str) -> Option<crate::playback::selection::LastSource> {
         let key = panorama_core::store::Key::last_source(video_id).ok()?;
-        let bytes = self.store.as_ref()?.get(&key).ok()??;
-        serde_json::from_slice(&bytes).ok()
+        let store = self.store.as_ref()?;
+        let bytes = store.get(&key).ok()??;
+        let source: crate::playback::selection::LastSource = serde_json::from_slice(&bytes).ok()?;
+        if source.is_party_only() {
+            let _ = store.remove(&key);
+            return None;
+        }
+        Some(source)
     }
 
     /// Keep the source `video_id` is playing from, for the next resume.

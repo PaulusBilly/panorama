@@ -4,22 +4,30 @@ use super::MediaProxyEvent;
 use super::{
     CHUNK_BYTES,
     identity::{Added, OPENING_BYTES, Overlap, UNCOMPARED, needs_refresh},
-    outage::Troubled,
+    outage::{REFRESH_LIMIT, Troubled, share},
     partial::Partial,
     session::{Chunk, Session, cancelled},
 };
 use crate::media::{
     MediaError,
-    fetch::FetchResponse,
+    fetch::{FetchResponse, MediaSource},
     lock,
     policy::MAX_PARALLEL,
     range::{header, media_validator, validate_media_range},
 };
+use bytes::Bytes;
 use std::{
     sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 use tokio::time::Instant;
+
+/// Longest a request that escalated its patience waits for the next bytes.
+const MAX_STALL: Duration = Duration::from_secs(30);
+/// Least time between link refreshes a refused link asks for.
+const REFRESH_SPACING: Duration = Duration::from_secs(30);
+/// What a request must bring before it stalls for its host to count as healthy again.
+const HEALTHY_BYTES: u64 = 256 * 1024;
 
 /// Whether a failed transfer should leave the server alone for a while, with one connection
 /// fewer, rather than retry at once. A server that stalls, says it is busy, or won't take a
@@ -37,6 +45,20 @@ impl Session {
     /// Whether `error` should leave the source alone for a while.
     pub(super) fn backs_off(&self, error: &MediaError, progressed: bool) -> bool {
         !self.from_peers && backs_off(error, progressed)
+    }
+
+    /// How long a request may go without bytes after `stalls` before it did: 8, 15, then 30
+    /// seconds, or in proportion for another base. A host that is only slow to start gets the
+    /// time it needs, while the first stall is still noticed soon.
+    pub(super) fn patience(&self, stalls: u32) -> Duration {
+        let factor = match stalls {
+            0 => return self.stall_timeout,
+            1 => 1.875,
+            _ => 3.75,
+        };
+        self.stall_timeout
+            .mul_f64(factor)
+            .min(MAX_STALL.max(self.stall_timeout))
     }
 
     /// Whether the seventh failed try in a row ends the transfer, unless the session has
@@ -81,6 +103,8 @@ impl Session {
         let start = index * CHUNK_BYTES;
         let end = start + length - 1;
         let mut attempt = 0_u32;
+        // Requests in a row that went quiet.
+        let mut stalls = 0_u32;
         let mut trouble_since: Option<Instant> = None;
         let mut trouble = Troubled::new(self);
         // The validator the held bytes came with.
@@ -91,7 +115,7 @@ impl Session {
                 if let Some(active) = held.take() {
                     break (active, Connected::new(chunk));
                 }
-                self.cooldown().await?;
+                self.cooldown_for(index, &mut trouble).await?;
                 let capacity = self.capacity.notified();
                 // A stop and freed capacity can wake this together: check the stop first,
                 // so a closing session or a dropped chunk never starts a request.
@@ -141,20 +165,17 @@ impl Session {
                 )
             };
             let expected_start = start + received - overlap.bytes();
+            let patience = self.patience(stalls);
             let response = match initial.take() {
                 Some(response) => Ok(response),
-                None => {
-                    self.request(source, expected_start, end, self.stall_timeout)
-                        .await
-                }
+                None => self.request(source, expected_start, end, patience).await,
             };
             let mut retry_after = None;
             let result = async {
                 let response = response?;
                 retry_after = header(&response.headers, "retry-after").map(str::to_owned);
                 let found = media_validator(&response.headers);
-                let mut partial =
-                    Partial::accept(response, expected_start, end, total, self.stall_timeout)?;
+                let mut partial = Partial::accept(response, expected_start, end, total, patience)?;
                 self.check_validator(found.as_deref(), generation);
                 if received > 0 && overlap.bytes() == 0 && found != served {
                     return Err(UNCOMPARED);
@@ -193,18 +214,25 @@ impl Session {
                 served = None;
                 continue;
             }
+            let arrived = (lock(&chunk.data).data.len() as u64).saturating_sub(received);
+            if arrived >= HEALTHY_BYTES {
+                stalls = 0;
+            }
+            if error == MediaError::Timeout {
+                stalls += 1;
+            }
             let refresh = needs_refresh(&error);
-            if matches!(error, MediaError::Representation(_)) && !refresh {
+            if matches!(error, MediaError::Representation(_)) && !refresh && !self.outlasts(&error)
+            {
                 return Err(error);
             }
             if refresh
                 && let Err(failure) = self.reresolve(generation).await
                 && !self.outlasts(&failure)
             {
-                self.fail(failure.clone());
                 return Err(failure);
             }
-            let progressed = lock(&chunk.data).data.len() as u64 > received;
+            let progressed = arrived > 0;
             let throttled = self.backs_off(&error, progressed);
             if progressed {
                 trouble_since = None;
@@ -270,7 +298,7 @@ impl Session {
             }
             drop(active);
             if ended {
-                self.wait_out(attempt, generation, chunk.stop.subscribe())
+                self.wait_out(index, attempt, generation, chunk.stop.subscribe())
                     .await?;
             } else if !throttled && !(progressed && attempt == 0) {
                 // A transfer that was moving resumes at once.
@@ -305,39 +333,55 @@ impl Session {
             state.resolves.back().copied()
         };
         if let Some(last) = last {
-            tokio::select! { _ = cancelled(self.stop_signal.subscribe()) => return Err(MediaError::Closed), _ = tokio::time::sleep_until(last + Duration::from_secs(30)) => {} }
+            // A film that plays goes on asking the link it has rather than hold its reader up.
+            if lock(&self.state).played && last.elapsed() < REFRESH_SPACING {
+                return Err(MediaError::ResolveLimit);
+            }
+            tokio::select! { _ = cancelled(self.stop_signal.subscribe()) => return Err(MediaError::Closed), _ = tokio::time::sleep_until(last + REFRESH_SPACING) => {} }
         }
         lock(&self.state).resolves.push_back(Instant::now());
         self.renew().await
     }
 
     /// Replaces the source with a fresh link to the same media: a file of the same size that
-    /// opens with the same bytes. Its validator may differ.
+    /// opens with the same bytes. Its validator may differ. A link to anything else is passed
+    /// over, and never held against the film: another may turn up later.
     pub(super) async fn renew(&self) -> Result<(), MediaError> {
-        let fresh = if let Some(resolver) = &self.resolver {
-            tokio::select! { _ = cancelled(self.stop_signal.subscribe()) => return Err(MediaError::Closed), result = tokio::time::timeout(Duration::from_secs(90), resolver.resolve(self.original.clone())) => result.map_err(|_| MediaError::ResolverFailed)?.map_err(|_| MediaError::ResolverFailed)? }
-        } else {
-            self.original.clone()
-        };
+        tokio::select! {
+            _ = cancelled(self.stop_signal.subscribe()) => Err(MediaError::Closed),
+            renewed = tokio::time::timeout(REFRESH_LIMIT, self.try_candidates()) => {
+                renewed.unwrap_or(Err(MediaError::ResolverFailed))
+            }
+        }
+    }
+
+    async fn try_candidates(&self) -> Result<(), MediaError> {
+        let deadline = Instant::now() + REFRESH_LIMIT;
+        let candidates = self.candidates().await?;
+        let mut refused = None;
+        for (tried, candidate) in candidates.iter().enumerate() {
+            let share = share(deadline, tried + 1 == candidates.len());
+            let error = match tokio::time::timeout(share, self.adopt(candidate)).await {
+                Ok(Ok(())) => return Ok(()),
+                Ok(Err(MediaError::Closed)) => return Err(MediaError::Closed),
+                Ok(Err(error)) => error,
+                Err(_) => MediaError::Timeout,
+            };
+            if !matches!(error, MediaError::Representation(_)) {
+                refused.get_or_insert(error);
+            }
+        }
+        Err(refused.unwrap_or(MediaError::ResolverFailed))
+    }
+
+    /// Goes on from `candidate`, if it leads to the same media.
+    async fn adopt(&self, candidate: &MediaSource) -> Result<(), MediaError> {
         let total = lock(&self.state).size;
         let last = total.map_or(0, |total| total.min(OPENING_BYTES).saturating_sub(1));
         let mut retried = false;
         let (response, opening) = loop {
-            let mut response = self
-                .request(fresh.clone(), 0, last, Duration::from_secs(90))
-                .await?;
-            if response.status != 206 {
-                return Err(MediaError::Status(response.status));
-            }
-            let range = validate_media_range(&response.headers, 0, last, None)?;
-            if Some(range.total) != total {
-                return Err(MediaError::Representation("Resolved media size changed"));
-            }
-            match self
-                .read_opening(&mut response.body, last as usize + 1)
-                .await
-            {
-                Ok(opening) => break (response, opening),
+            match self.open_candidate(candidate, total, last).await {
+                Ok(opened) => break opened,
                 Err(MediaError::Transport | MediaError::Timeout) if !retried => retried = true,
                 Err(error) => return Err(error),
             }
@@ -360,5 +404,28 @@ impl Session {
         state.source = response.final_source;
         state.generation += 1;
         Ok(())
+    }
+
+    /// What `candidate` answers for the start of a file of `total` bytes, up to byte `last`.
+    async fn open_candidate(
+        &self,
+        candidate: &MediaSource,
+        total: Option<u64>,
+        last: u64,
+    ) -> Result<(FetchResponse, Bytes), MediaError> {
+        let mut response = self
+            .request(candidate.clone(), 0, last, REFRESH_LIMIT)
+            .await?;
+        if response.status != 206 {
+            return Err(MediaError::Status(response.status));
+        }
+        let range = validate_media_range(&response.headers, 0, last, None)?;
+        if Some(range.total) != total {
+            return Err(MediaError::Representation("Resolved media size changed"));
+        }
+        let opening = self
+            .read_opening(&mut response.body, last as usize + 1)
+            .await?;
+        Ok((response, opening))
     }
 }

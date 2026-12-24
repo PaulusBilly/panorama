@@ -32,6 +32,8 @@ enum Cut {
     AfterOnePart,
     /// Cut after one part, which belongs to another file.
     AfterOtherBytes,
+    /// Cut after one good part; from then on the link serves another file.
+    OtherFileAfter,
     /// Every byte arrives, but the response never ends.
     NoEnd,
     /// The same with the bytes of another file.
@@ -102,6 +104,13 @@ impl MediaFetch for Edges {
                         .map(|part| part.map(|part| Bytes::from(vec![OTHER; part.len()]))),
                 );
             }
+            if host.cut == Cut::OtherFileAfter && was_cut {
+                response.body = Box::pin(
+                    response
+                        .body
+                        .map(|part| part.map(|part| Bytes::from(vec![OTHER; part.len()]))),
+                );
+            }
             if host.cut.hits(&range)
                 && response.status == 206
                 && !host.cut_done.swap(true, Ordering::SeqCst)
@@ -111,7 +120,9 @@ impl MediaFetch for Edges {
                 }
                 let cut = futures::stream::once(async { Err(MediaError::Transport) });
                 response.body = match host.cut {
-                    Cut::AfterOnePart => Box::pin(response.body.take(1).chain(cut)),
+                    Cut::AfterOnePart | Cut::OtherFileAfter => {
+                        Box::pin(response.body.take(1).chain(cut))
+                    }
                     Cut::AfterOtherBytes => Box::pin(
                         futures::stream::once(async {
                             Ok(Bytes::from(vec![OTHER; PART as usize]))
@@ -293,6 +304,47 @@ async fn a_resume_that_finds_other_bytes_ends_the_session() {
     }
 }
 
+/// The same in a chunk only read-ahead asked for: fetched afresh, it would come whole from the
+/// other file, with nothing left to compare it with.
+#[tokio::test(start_paused = true)]
+async fn other_bytes_in_a_chunk_nobody_waits_for_end_the_session_too() {
+    for (cut, played) in [
+        (Cut::AfterOtherBytes, false),
+        (Cut::AfterOtherBytes, true),
+        (Cut::OtherFileAfter, false),
+        (Cut::OtherFileAfter, true),
+    ] {
+        let case = format!("{cut:?} {played}");
+        let changed = MediaError::Representation("Media content changed");
+        let fixture = Fixture::new();
+        let (_dir, mut proxy, handle) = drive(open(&fixture, Tag::Missing, cut, false)).await;
+        if played {
+            handle.played();
+        }
+        let mut reader = handle.session.add_reader(0).unwrap();
+        drive(reader.read(99)).await.unwrap();
+        handle.session.schedule();
+        assert!(!handle.session.needed(1), "{case}");
+        drive(async {
+            while !handle.session.stopped() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert_eq!(handle.stats().error, Some(changed.clone()), "{case}");
+        assert!(handle.stats().representation_changed, "{case}");
+        // Nothing of the other file ever reaches the player.
+        reader.position = CHUNK_BYTES;
+        assert_eq!(
+            drive(reader.read(2 * CHUNK_BYTES - 1)).await,
+            Err(changed),
+            "{case}"
+        );
+        drop(reader);
+        drive(proxy.close()).await;
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_expired_link_is_replaced_by_one_with_the_same_size_and_opening_bytes() {
     for tag in [Tag::Missing, Tag::PerResponse] {
@@ -319,11 +371,8 @@ async fn an_expired_link_is_replaced_by_one_with_the_same_size_and_opening_bytes
 #[tokio::test(start_paused = true)]
 async fn a_refreshed_link_to_another_file_is_refused() {
     for tag in [Tag::Missing, Tag::PerResponse] {
-        for (replaced, reason) in [
-            (true, "Media identity changed"),
-            (false, "Resolved media size changed"),
-        ] {
-            let case = format!("{tag:?} {reason}");
+        for replaced in [true, false] {
+            let case = format!("{tag:?} {replaced}");
             let fixture = Fixture::new();
             {
                 let mut faults = lock(&fixture.0.faults);
@@ -333,10 +382,10 @@ async fn a_refreshed_link_to_another_file_is_refused() {
             let (_dir, mut proxy, handle) = drive(open(&fixture, tag, Cut::Never, replaced)).await;
             assert_eq!(
                 drive(whole(&handle, &fixture)).await.err(),
-                Some(MediaError::Representation(reason)),
+                Some(MediaError::ResolverFailed),
                 "{case}"
             );
-            assert!(handle.stats().representation_changed, "{case}");
+            assert!(!handle.stats().representation_changed, "{case}");
             drive(proxy.close()).await;
         }
     }
@@ -377,13 +426,7 @@ async fn a_link_that_expires_before_the_opening_arrived_is_replaced_whatever_its
 
 #[tokio::test(start_paused = true)]
 async fn without_an_opening_the_validators_decide_only_once_later_bytes_arrived() {
-    for (later, expected) in [
-        (false, Ok(())),
-        (
-            true,
-            Err(MediaError::Representation("Media identity changed")),
-        ),
-    ] {
+    for (later, expected) in [(false, Ok(())), (true, Err(MediaError::ResolverFailed))] {
         let fixture = Fixture::new();
         let (_dir, mut proxy, handle) =
             drive(open(&fixture, Tag::PerLink, Cut::Never, false)).await;
@@ -459,7 +502,7 @@ async fn a_refresh_whose_opening_is_cut_or_trickles_is_asked_once_more() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_file_replaced_by_one_of_another_size_is_named_at_the_first_416() {
+async fn a_file_replaced_by_one_of_another_size_ends_at_the_first_416() {
     let fixture = Fixture::new();
     {
         let mut faults = lock(&fixture.0.faults);
@@ -469,7 +512,7 @@ async fn a_file_replaced_by_one_of_another_size_is_named_at_the_first_416() {
     let (_dir, mut proxy, handle) = drive(open(&fixture, Tag::Missing, Cut::Never, false)).await;
     assert_eq!(
         drive(whole(&handle, &fixture)).await.err(),
-        Some(MediaError::Representation("Resolved media size changed"))
+        Some(MediaError::ResolverFailed)
     );
     let starts = starts(&fixture);
     let asked = starts.iter().filter(|start| **start > 0).count();

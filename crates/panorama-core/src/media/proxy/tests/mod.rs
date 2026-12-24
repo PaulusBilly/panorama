@@ -1,4 +1,5 @@
 //! Test equivalents from `tests/unit/media-proxy.test.ts`.
+mod candidates;
 mod failures;
 mod faults;
 mod fixture;

@@ -586,12 +586,24 @@ impl Playback for NativePlayback {
     }
 
     fn reconnecting(&self) -> bool {
-        matches!(&self.transport, Transport::Http(session) if session.stats().reconnecting)
+        match &self.transport {
+            Transport::Http(session) => session.stats().reconnecting,
+            Transport::Torrent(stream) => {
+                stream.stats().state == panorama_core::torrent::TorrentState::Reconnecting
+            }
+            Transport::File => false,
+        }
+    }
+
+    fn is_local(&self) -> bool {
+        matches!(self.transport, Transport::File)
     }
 
     fn played(&self) {
-        if let Transport::Http(session) = &self.transport {
-            session.played();
+        match &self.transport {
+            Transport::Http(session) => session.played(),
+            Transport::Torrent(stream) => stream.played(),
+            Transport::File => {}
         }
     }
 
@@ -702,8 +714,9 @@ fn network_need(cache: &CacheState, held: f64, duration: Option<f64>) -> Need {
 /// How mpv reads the loopback proxy, which waits out an outage with the read held open.
 fn http_options(transport: &Transport) -> &'static [(&'static str, &'static str)] {
     match transport {
-        Transport::Http(_) => panorama_mpv::LOOPBACK_HTTP_OPTIONS,
-        Transport::File | Transport::Torrent(_) => &[],
+        // Both wait out an outage behind an open read.
+        Transport::Http(_) | Transport::Torrent(_) => panorama_mpv::LOOPBACK_HTTP_OPTIONS,
+        Transport::File => &[],
     }
 }
 

@@ -96,9 +96,9 @@ async fn a_playing_session_keeps_retrying_a_refusing_host_at_a_capped_pace() {
     assert!(!handle.session.stopped());
     assert_eq!(handle.stats().error, None);
     assert!(handle.stats().reconnecting);
-    // Seven tries, then one every 30 seconds or so.
+    // Seven tries, then one every 10 seconds or so while the reader is out of bytes.
     let asked = calls.load(Ordering::SeqCst);
-    assert!((7..=40).contains(&asked), "{asked}");
+    assert!((50..=75).contains(&asked), "{asked}");
     drive(proxy.close()).await;
 }
 #[tokio::test(start_paused = true)]

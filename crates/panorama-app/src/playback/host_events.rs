@@ -3,8 +3,18 @@ use crate::playback::{source_prefs::SourcePrefs, traits::Traits};
 
 /// Automatic source changes allowed in one play before its failure is shown.
 pub(super) const MAX_FALLBACKS: u8 = 3;
-/// How long a source may go without a first frame before the next one is tried.
+/// How long a source may go without a first frame before the player says it is slow, and a
+/// torrent before the next source is tried.
 pub(super) const STUCK_AFTER: Duration = Duration::from_secs(45);
+/// The same for a web link, whose host may stall twice before its answer comes. One that fails
+/// outright moves on at once.
+pub(super) const HTTP_STUCK_AFTER: Duration = Duration::from_secs(70);
+
+/// Reopenings allowed within `REOPENS_KEPT` when a stream ends before its film does.
+pub(super) const MAX_REOPENS: usize = 2;
+const REOPENS_KEPT: Duration = Duration::from_secs(300);
+/// An end this near where the last reopening went on from, in seconds, is the same end.
+const SAME_END: f64 = 5.0;
 
 /// How often a play's memory use is read for the report.
 const MEMORY_EVERY: Duration = Duration::from_secs(10);
@@ -44,6 +54,7 @@ impl Runner {
         }
         match command {
             Command::SetPaused(paused) => {
+                self.pause_wanted = paused;
                 self.emit(HostEvent::Mpv(PlayerEvent::Pause(paused)));
                 self.sample(false).await;
             }
@@ -151,6 +162,19 @@ impl Runner {
             {
                 continue;
             }
+            // A stream that breaks off looks like its end to mpv.
+            if matches!(
+                event,
+                PlayerEvent::EofReached(true)
+                    | PlayerEvent::EndFile {
+                        reason: panorama_mpv::EndReason::Eof,
+                        ..
+                    }
+            ) && self.breaks_off()
+            {
+                self.ended_early = true;
+                break;
+            }
             // The proxy can identify a provider error that mpv sees only as a failed read.
             if matches!(
                 event,
@@ -164,6 +188,7 @@ impl Runner {
                 | PlaybackError::VideoServerUnavailable
                 | PlaybackError::SourceExpired
                 | PlaybackError::SourceNotReady
+                | PlaybackError::Account
                 | PlaybackError::SourceUnavailable),
             ) = self.active.as_ref().and_then(|active| active.error())
             {
@@ -236,6 +261,7 @@ impl Runner {
                     ))
                     .await;
                 self.begun = true;
+                self.reopening = false;
                 if let Some(active) = &self.active {
                     active.played();
                 }
@@ -272,6 +298,7 @@ impl Runner {
                 SourceUnavailable
                     | SourceExpired
                     | SourceNotReady
+                    | Account
                     | VideoServerUnavailable
                     | NoPeers
                     | NoVideoFile
@@ -325,6 +352,7 @@ impl Runner {
         self.record.failed(error);
         self.fallbacks += 1;
         selection.source = source;
+        self.forget_interruption();
         self.start(selection, self.window.clone(), true).await;
         self.emit(HostEvent::FallingBack);
     }
@@ -356,10 +384,70 @@ impl Runner {
             return;
         };
         let paused = self.model.paused;
+        let reopening = self.reopening;
         self.record.redrawn(trouble);
         self.start(selection, self.window.clone(), true).await;
+        self.reopening = reopening;
         self.recovery = next;
         if paused {
+            self.emit(HostEvent::Mpv(PlayerEvent::Pause(true)));
+        }
+    }
+
+    /// Whether an end reported now is a stream breaking off rather than the film's own: over 30
+    /// seconds, and over a twentieth of it, are still to come. A file on this computer never
+    /// breaks off, and neither does a stream that ends where it did before without an error:
+    /// its stated length is wrong.
+    fn breaks_off(&self) -> bool {
+        let Some(active) = self.active.as_ref().filter(|active| !active.is_local()) else {
+            return false;
+        };
+        let midway = |duration: f64| {
+            duration > 60.0 && duration - self.position > 30.0 && self.position / duration < 0.95
+        };
+        if self.reopening {
+            // It was midway when it broke off, whether or not it has said its length again.
+            return matches!(
+                self.model.status,
+                Status::Preparing(_) | Status::Ready | Status::Buffering
+            ) && self.model.duration.is_none_or(midway);
+        }
+        // Until playback is back where it was, an end says nothing about that spot.
+        let same_end = self.awaiting_resume.is_none()
+            && self
+                .last_reopen_position
+                .is_some_and(|last| (self.position - last).abs() <= SAME_END)
+            && active.error().is_none();
+        self.begun
+            && matches!(self.model.status, Status::Ready | Status::Buffering)
+            && self.model.duration.is_some_and(midway)
+            && !same_end
+    }
+
+    /// Open the same source again where its stream broke off, without a word. One that keeps
+    /// breaking off fails instead, at the same spot, so a retry goes on from there.
+    pub(super) async fn reopen(&mut self) {
+        self.ended_early = false;
+        self.reopened.retain(|at| at.elapsed() < REOPENS_KEPT);
+        let Some(mut selection) = self.selection.clone() else {
+            return;
+        };
+        crate::debug::log(format!("player stream broke off n={}", self.reopened.len()));
+        if self.reopened.len() >= MAX_REOPENS {
+            // Said while the player is still open: once it shows again, this is no reason to
+            // change the source.
+            let error = self.active.as_ref().and_then(|active| active.error());
+            self.emit(HostEvent::Failed(error.unwrap_or(PlaybackError::Network)));
+            return;
+        }
+        self.reopened.push(Instant::now());
+        self.last_reopen_position = Some(self.position);
+        selection.start = StartMode::Resume(self.position);
+        let recovery = self.recovery;
+        self.start(selection, self.window.clone(), true).await;
+        self.reopening = true;
+        self.recovery = recovery;
+        if self.pause_wanted {
             self.emit(HostEvent::Mpv(PlayerEvent::Pause(true)));
         }
     }
@@ -425,13 +513,18 @@ impl Runner {
         if self.model.status == Status::NoPeers {
             return;
         }
+        let patience = if self.torrent_since.is_some() {
+            STUCK_AFTER
+        } else {
+            HTTP_STUCK_AFTER
+        };
         // Still no first frame long after starting: treat the source as unplayable, but only
         // when there is somewhere to go; otherwise keep waiting as before.
         if !self.begun
             && self.fallback_due.is_none()
             && self
                 .source_since
-                .is_some_and(|since| since.elapsed() >= STUCK_AFTER)
+                .is_some_and(|since| since.elapsed() >= patience)
             && matches!(self.model.status, Status::Preparing(_) | Status::Buffering)
             && self.can_fall_back(PlaybackError::SourceUnavailable)
         {

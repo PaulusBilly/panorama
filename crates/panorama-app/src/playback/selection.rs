@@ -1,5 +1,8 @@
 use super::traits::Traits;
-use crate::performance::{Profile, Taste};
+use crate::{
+    party::copies::is_party_only,
+    performance::{Profile, Taste},
+};
 use panorama_core::addons::{FilmDetails, StreamGroup, StreamSource, StreamState};
 use std::sync::Arc;
 use url::Url;
@@ -184,14 +187,23 @@ impl LastSource {
         }
     }
 
+    /// Whether it came with a party, so it is someone else's and must not be kept.
+    pub fn is_party_only(&self) -> bool {
+        is_party_only(&self.addon)
+    }
+
     /// What plays in `selection`, with the stream itself kept for the next resume. A link that
-    /// `previous` already held keeps its age.
+    /// `previous` already held keeps its age. `None` for a copy that came with a party: the
+    /// link is someone else's.
     pub fn with_link(
         selection: &PlaybackSelection,
         previous: Option<&Self>,
         now_ms: i64,
     ) -> Option<Self> {
         let mut source = Self::of(selection)?;
+        if source.is_party_only() {
+            return None;
+        }
         let selected = selection.selected()?;
         let stream = serde_json::to_value(&selected.stream).ok()?;
         let saved_ms = previous
@@ -211,7 +223,8 @@ impl LastSource {
     /// The saved stream as a group of its own, while it is young enough to try. It goes by its
     /// addon's key, so a link that has expired refreshes through that addon like any other.
     pub fn pinned(&self, now_ms: i64) -> Option<StreamGroup> {
-        let link = self.link.as_ref()?;
+        // Links lent for a party were saved once, and may still be in the store.
+        let link = self.link.as_ref().filter(|_| !self.is_party_only())?;
         let life = if self.torrent.is_some() {
             TORRENT_LIFE_MS
         } else {

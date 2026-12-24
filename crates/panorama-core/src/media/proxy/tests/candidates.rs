@@ -1,0 +1,346 @@
+//! A link refresh tries every candidate, and none of them can end the film.
+use super::*;
+use crate::media::Notice;
+use crate::media::fetch::{FetchRequest, FetchResponse, MediaFetch, MediaResolver};
+use crate::media::proxy::scheduler::ReadGuard;
+use futures::{StreamExt, future::BoxFuture};
+use std::sync::atomic::{AtomicBool, AtomicUsize};
+use tokio::time::Instant;
+
+fn link(path: &str) -> MediaSource {
+    MediaSource::new(&format!("http://fixture.invalid{path}")).unwrap()
+}
+
+/// Answers by path: `/good` is the film, and the rest each fail in their own way. The first
+/// link, `/resolve`, is refused once `expired`, past the opening only unless `from_start`.
+struct Links {
+    fixture: Fixture,
+    expired: AtomicBool,
+    from_start: bool,
+    asked: Mutex<Vec<String>>,
+    cut: AtomicBool,
+}
+#[derive(Clone)]
+struct Shelf(Arc<Links>);
+impl MediaFetch for Shelf {
+    fn fetch(
+        &self,
+        source: MediaSource,
+        request: FetchRequest,
+    ) -> BoxFuture<'static, Result<FetchResponse, MediaError>> {
+        let links = self.0.clone();
+        Box::pin(async move {
+            let path = reqwest::Url::parse(source.as_str())
+                .unwrap()
+                .path()
+                .to_owned();
+            lock(&links.asked).push(path.clone());
+            let opening = crate::media::range::header(&request.headers, "range")
+                .is_some_and(|range| range.starts_with("bytes=0-"));
+            match path.as_str() {
+                "/hangs" => return std::future::pending().await,
+                "/notice" => return Err(MediaError::Notice(Notice::NotReady)),
+                "/cut-once" if !links.cut.swap(true, Ordering::SeqCst) => {
+                    return Err(MediaError::Transport);
+                }
+                _ => {}
+            }
+            let mut response = links.fixture.fetch(link("/film"), request).await?;
+            let refused = path == "/refused"
+                || path == "/resolve"
+                    && links.expired.load(Ordering::SeqCst)
+                    && (links.from_start || !opening);
+            if refused {
+                response.status = 403;
+                response.body = Box::pin(futures::stream::empty());
+            }
+            if path == "/whole" {
+                response.status = 200;
+            }
+            if let Some(kind) = path.strip_prefix("/page/") {
+                response.status = 200;
+                response
+                    .headers
+                    .insert("content-type", kind.parse().unwrap());
+            }
+            if path == "/wrong-size" {
+                let range = response.headers["content-range"].to_str().unwrap();
+                let range = format!("{}/999999999", range.split_once('/').unwrap().0);
+                response
+                    .headers
+                    .insert("content-range", range.parse().unwrap());
+            }
+            if path == "/wrong-bytes" {
+                response.body = Box::pin(
+                    response
+                        .body
+                        .map(|part| part.map(|part| Bytes::from(vec![0xff; part.len()]))),
+                );
+            }
+            response.final_source = source;
+            Ok(response)
+        })
+    }
+}
+
+/// Hands out these links, or never answers when there are none.
+struct Several {
+    paths: Arc<Mutex<Vec<&'static str>>>,
+    hits: Arc<AtomicUsize>,
+}
+impl MediaResolver for Several {
+    fn resolve(&self, _: MediaSource) -> BoxFuture<'static, Result<MediaSource, MediaError>> {
+        unreachable!("the proxy asks for every candidate")
+    }
+    fn candidates(
+        &self,
+        _: MediaSource,
+    ) -> BoxFuture<'static, Result<Vec<MediaSource>, MediaError>> {
+        self.hits.fetch_add(1, Ordering::SeqCst);
+        let paths = lock(&self.paths).clone();
+        Box::pin(async move {
+            if paths.is_empty() {
+                std::future::pending::<()>().await;
+            }
+            Ok(paths.into_iter().map(link).collect())
+        })
+    }
+}
+
+struct Refresh {
+    _dir: tempfile::TempDir,
+    proxy: MediaProxy,
+    handle: SessionHandle,
+    links: Arc<Links>,
+    paths: Arc<Mutex<Vec<&'static str>>>,
+    hits: Arc<AtomicUsize>,
+}
+impl Refresh {
+    async fn new(from_start: bool, paths: &[&'static str]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let mut options = ProxyOptions::default();
+        options.cache.directory = dir.path().to_owned();
+        options.cache.reserve_free_bytes = 0;
+        let links = Arc::new(Links {
+            fixture: Fixture::new(),
+            expired: AtomicBool::new(true),
+            from_start,
+            asked: Mutex::default(),
+            cut: AtomicBool::new(false),
+        });
+        let mut proxy = MediaProxy::with_fetch(options, Arc::new(Shelf(links.clone())), None)
+            .await
+            .unwrap();
+        let paths = Arc::new(Mutex::new(paths.to_vec()));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let resolver = Several {
+            paths: paths.clone(),
+            hits: hits.clone(),
+        };
+        let handle = proxy
+            .create_session_with_resolver(Fixture::source(), Some(Arc::new(resolver)))
+            .await
+            .unwrap();
+        Self {
+            _dir: dir,
+            proxy,
+            handle,
+            links,
+            paths,
+            hits,
+        }
+    }
+    fn film(&self) -> &Bytes {
+        &self.links.fixture.0.bytes
+    }
+    fn tried(&self) -> Vec<String> {
+        let mut tried = lock(&self.links.asked).clone();
+        tried.retain(|path| path != "/resolve");
+        tried.dedup();
+        tried
+    }
+    /// Reads the opening chunk, and says the first frame showed.
+    async fn play(&self) -> ReadGuard {
+        self.handle.session.prepare().await.unwrap();
+        let mut reader = self.handle.session.add_reader(0).unwrap();
+        while reader.read(CHUNK_BYTES - 1).await.unwrap().is_some() {}
+        self.handle.played();
+        reader
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn candidates_that_lead_elsewhere_are_passed_over_for_the_one_that_matches() {
+    let paths = [
+        "/wrong-size",
+        "/wrong-bytes",
+        "/notice",
+        "/refused",
+        "/good",
+    ];
+    let mut world = drive(Refresh::new(false, &paths)).await;
+    let bytes = drive(read(&world.handle, 0, world.film().len() as u64 - 1)).await;
+    assert!(
+        bytes.as_ref().is_ok_and(|bytes| bytes == world.film()),
+        "{:?}",
+        bytes.err()
+    );
+    assert_eq!(world.tried(), paths);
+    assert_eq!(world.hits.load(Ordering::SeqCst), 1);
+    assert_eq!(world.handle.stats().error, None);
+    assert!(!world.handle.stats().representation_changed);
+    drive(world.proxy.close()).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refresh_that_finds_only_other_files_keeps_the_film_open_until_one_matches() {
+    let mut world = drive(Refresh::new(false, &["/wrong-size", "/wrong-bytes"])).await;
+    let end = world.film().len() as u64 - 1;
+    let mut reader = drive(world.play()).await;
+    let rest = async {
+        let mut bytes = Vec::new();
+        while let Some(part) = reader.read(end).await.unwrap() {
+            bytes.extend_from_slice(&part);
+        }
+        bytes
+    };
+    tokio::pin!(rest);
+    for _ in 0..300 {
+        for _ in 0..100 {
+            assert!(futures::poll!(&mut rest).is_pending());
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(Duration::from_secs(1)).await;
+    }
+    assert!(!world.handle.session.stopped());
+    assert_eq!(world.handle.stats().error, None);
+    assert!(world.handle.stats().reconnecting);
+    lock(&world.paths).push("/good");
+    // The next refresh is at most a minute away.
+    let (bytes, _) = finish(&mut rest, Duration::from_secs(80)).await;
+    assert_eq!(bytes, world.film()[CHUNK_BYTES as usize..]);
+    assert!(!world.handle.stats().reconnecting);
+    drive(world.proxy.close()).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_whole_refresh_ends_within_thirty_seconds() {
+    for (paths, expected) in [
+        // The addon never answers.
+        (&[][..], Err(MediaError::ResolverFailed)),
+        (&["/hangs"], Err(MediaError::ResolverFailed)),
+        (
+            &["/hangs", "/hangs", "/hangs"],
+            Err(MediaError::ResolverFailed),
+        ),
+        // One that hangs leaves time for the next.
+        (&["/hangs", "/good"], Ok(())),
+        // One failed connection is tried once more.
+        (&["/cut-once"], Ok(())),
+    ] {
+        let mut world = drive(Refresh::new(false, paths)).await;
+        drive(world.handle.session.prepare()).await.unwrap();
+        let started = Instant::now();
+        let renewed = drive(world.handle.session.reresolve(0)).await;
+        let took = started.elapsed();
+        match expected {
+            Ok(()) => assert_eq!(renewed, Ok(()), "{paths:?}"),
+            // A candidate that hangs to the end may be named by its own timeout.
+            Err(_) => assert!(
+                matches!(
+                    renewed,
+                    Err(MediaError::ResolverFailed | MediaError::Timeout)
+                ),
+                "{paths:?}: {renewed:?}"
+            ),
+        }
+        assert!(took <= Duration::from_secs(31), "{paths:?}: {took:?}");
+        assert!(!world.handle.session.stopped(), "{paths:?}");
+        assert!(world.handle.session.resolve_lock.try_lock().is_ok());
+        drive(world.proxy.close()).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_link_refused_at_the_start_is_replaced_before_the_source_is_given_up() {
+    let mut world = drive(Refresh::new(true, &["/resolve", "/refused", "/good"])).await;
+    let bytes = drive(read(&world.handle, 0, world.film().len() as u64 - 1)).await;
+    assert_eq!(bytes.as_ref(), Ok(world.film()));
+    assert_eq!(world.tried(), ["/refused", "/good"]);
+    drive(world.proxy.close()).await;
+
+    // A server without ranges is read straight through, from the link that worked.
+    let mut world = drive(Refresh::new(true, &["/whole"])).await;
+    let response = drive(reqwest::get(&world.handle.url)).await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(drive(response.bytes()).await.unwrap(), world.film());
+    drive(world.proxy.close()).await;
+
+    // Nothing better turns up: the first refusal is what the player hears about.
+    let mut world = drive(Refresh::new(true, &["/refused"])).await;
+    assert_eq!(
+        drive(world.handle.session.prepare()).await,
+        Err(MediaError::Status(403))
+    );
+    assert_eq!(world.hits.load(Ordering::SeqCst), 1);
+    drive(world.proxy.close()).await;
+}
+
+/// The source each probe settles on, after trying `tried`.
+async fn settles_on(paths: &[&'static str], size: Option<u64>, tried: &[&str], chosen: &str) {
+    let mut world = drive(Refresh::new(true, paths)).await;
+    world.handle.expect_size(size);
+    let mode = drive(world.handle.session.prepare()).await;
+    assert!(mode.is_ok(), "{paths:?}: {mode:?}");
+    assert_eq!(world.tried(), tried, "{paths:?}");
+    let source = lock(&world.handle.session.state).source.clone();
+    assert_eq!(source, link(chosen), "{paths:?}");
+    drive(world.proxy.close()).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_page_in_place_of_the_video_is_passed_over_for_the_next_link() {
+    for page in [
+        "/page/text/html;charset=utf-8",
+        "/page/Text/HTML",
+        "/page/application/json",
+        "/page/application/xhtml+xml",
+        "/page/application/xml",
+    ] {
+        settles_on(&[page, "/good"], None, &[page, "/good"], "/good").await;
+        // With nothing else, the first refusal stands: a page never plays.
+        let mut world = drive(Refresh::new(true, &[page])).await;
+        assert_eq!(
+            drive(world.handle.session.prepare()).await,
+            Err(MediaError::Status(403)),
+            "{page}"
+        );
+        drive(world.proxy.close()).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_link_with_ranges_wins_over_an_earlier_one_without() {
+    settles_on(&["/whole", "/good"], None, &["/whole", "/good"], "/good").await;
+    settles_on(
+        &["/whole", "/refused"],
+        None,
+        &["/whole", "/refused"],
+        "/whole",
+    )
+    .await;
+    // Also when the last link hangs until the time for a refresh is up.
+    settles_on(&["/whole", "/hangs"], None, &["/whole", "/hangs"], "/whole").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_link_of_the_stated_size_wins_over_an_earlier_one_of_another() {
+    let size = Fixture::new().0.bytes.len() as u64;
+    let paths = ["/wrong-size", "/whole", "/good"];
+    settles_on(&paths, Some(size), &paths, "/good").await;
+    // Without a stated size, or when no link has it, the first with ranges plays.
+    settles_on(&["/good", "/refused"], None, &["/good"], "/good").await;
+    settles_on(&["/good", "/refused"], Some(0), &["/good"], "/good").await;
+    let none = ["/whole", "/good", "/wrong-size"];
+    settles_on(&none, Some(1), &none, "/good").await;
+}

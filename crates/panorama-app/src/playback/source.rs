@@ -1,5 +1,19 @@
 use super::model::PlaybackError;
-use panorama_core::{addons::StreamSource, media::fetch::MediaSource, torrent::TorrentSource};
+use crate::services::Services;
+use futures::{StreamExt, future::BoxFuture};
+use panorama_core::{
+    addons::{Kind, StreamGroup, StreamSource, StreamState, StreamsEvent},
+    media::{
+        MediaError,
+        fetch::{MediaResolver, MediaSource},
+        proxy::MAX_CANDIDATES,
+    },
+    torrent::TorrentSource,
+};
+use std::{
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 #[derive(Debug)]
 pub enum ResolvedSource {
@@ -83,57 +97,115 @@ pub(super) fn episode(selection: &super::selection::PlaybackSelection) -> Option
         .map(|episode| (episode.season, episode.number))
 }
 
-pub(super) fn refresh(
-    services: &std::sync::Arc<crate::services::Services>,
-    selection: &super::selection::PlaybackSelection,
-) -> Option<std::sync::Arc<dyn panorama_core::media::fetch::MediaResolver>> {
-    use futures::{StreamExt, future::BoxFuture};
-    use panorama_core::{addons::StreamsEvent, media::MediaError};
-    use std::sync::Arc;
+/// How long an addon may take to answer when a link ran out. The proxy gives a whole refresh
+/// thirty seconds, and the old link deserves another try in what is left.
+const LOOKUP_WAIT: Duration = Duration::from_secs(20);
 
-    let addon = selection.groups.get(selection.source.group)?.addon.clone();
-    let selected = super::selection::LastSource::of(selection)?;
-    let video = selection.video_id.clone();
-    let kind = selection.film.kind;
-    let services = Arc::downgrade(services);
-    Some(Arc::new(
-        move |original: MediaSource| -> BoxFuture<'static, Result<MediaSource, MediaError>> {
-            let services = services.clone();
-            let selected = selected.clone();
-            let addon = addon.clone();
-            let video = video.clone();
-            Box::pin(async move {
-                let Some(services) = services.upgrade() else {
-                    return Ok(original);
-                };
-                let (Some(client), Some(session)) = (&services.addons, &services.session) else {
-                    return Ok(original);
-                };
-                let installed = session.lock().await.installed_addons();
-                let Some(descriptor) = installed
-                    .into_iter()
-                    .find(|d| client.addon_key(d).is_ok_and(|key| key == addon))
-                else {
-                    return Ok(original);
-                };
-                let recovery = services
-                    .network
-                    .class(panorama_core::net::Priority::Selected);
-                let mut events = client.at(recovery).streams(&[descriptor], kind, &video);
-                while let Some(event) = events.next().await {
-                    if let StreamsEvent::Groups(groups) = event
-                        && let Some(at) = selected.find(&groups)
-                        && let panorama_core::addons::StreamState::Ready(streams) =
-                            &groups[at.group].state
-                        && let Ok(ResolvedSource::Http(fresh)) = resolve(&streams[at.stream])
-                    {
-                        return Ok(fresh);
-                    }
-                }
-                Ok(original)
-            })
+/// Asks the addon the playing source came from for its links anew.
+struct Refresh {
+    services: Weak<Services>,
+    from: StreamGroup,
+    playing: StreamSource,
+    kind: Kind,
+    video: String,
+}
+
+impl Refresh {
+    /// Every fresh link that may lead to the file, the likeliest first.
+    async fn links(&self) -> Vec<MediaSource> {
+        let Some(services) = self.services.upgrade() else {
+            return vec![];
+        };
+        let (Some(client), Some(session)) = (&services.addons, &services.session) else {
+            return vec![];
+        };
+        let installed = session.lock().await.installed_addons();
+        let Some(descriptor) = installed
+            .into_iter()
+            .find(|d| client.addon_key(d).is_ok_and(|key| key == self.from.addon))
+        else {
+            return vec![];
+        };
+        let recovery = services
+            .network
+            .class(panorama_core::net::Priority::Selected);
+        let mut events = client
+            .at(recovery)
+            .streams(&[descriptor], self.kind, &self.video);
+        while let Some(event) = events.next().await {
+            let StreamsEvent::Groups(groups) = event else {
+                continue;
+            };
+            let links: Vec<_> = super::source_match::candidates(&self.from, &self.playing, &groups)
+                .into_iter()
+                .filter_map(|source| match resolve(source) {
+                    Ok(ResolvedSource::Http(link)) => Some(link),
+                    _ => None,
+                })
+                .collect();
+            if !links.is_empty() {
+                return links;
+            }
+        }
+        vec![]
+    }
+}
+
+/// Shared so a lookup can outlive the call that asked for it.
+struct Refresher(Arc<Refresh>);
+
+impl MediaResolver for Refresher {
+    fn resolve(&self, source: MediaSource) -> BoxFuture<'static, Result<MediaSource, MediaError>> {
+        let candidates = self.candidates(source.clone());
+        Box::pin(async move { Ok(candidates.await?.into_iter().next().unwrap_or(source)) })
+    }
+
+    /// The fresh links, then the old one: an addon that doesn't answer, or no longer offers the
+    /// file, says nothing about whether the link works again.
+    fn candidates(
+        &self,
+        original: MediaSource,
+    ) -> BoxFuture<'static, Result<Vec<MediaSource>, MediaError>> {
+        let refresh = self.0.clone();
+        Box::pin(async move {
+            let found = tokio::time::timeout(LOOKUP_WAIT, refresh.links()).await;
+            Ok(with_original(found.unwrap_or_default(), original))
+        })
+    }
+}
+
+/// `links` without repeats, few enough that `original` still gets its turn.
+fn with_original(links: Vec<MediaSource>, original: MediaSource) -> Vec<MediaSource> {
+    let mut all: Vec<MediaSource> = Vec::new();
+    for link in links {
+        if all.len() + 1 == MAX_CANDIDATES {
+            break;
+        }
+        if link != original && !all.contains(&link) {
+            all.push(link);
+        }
+    }
+    all.push(original);
+    all
+}
+
+pub(super) fn refresh(
+    services: &Arc<Services>,
+    selection: &super::selection::PlaybackSelection,
+) -> Option<Arc<dyn MediaResolver>> {
+    let from = selection.groups.get(selection.source.group)?;
+    Some(Arc::new(Refresher(Arc::new(Refresh {
+        services: Arc::downgrade(services),
+        // Only which addon it is: its other streams are of no use here.
+        from: StreamGroup {
+            addon: from.addon.clone(),
+            name: from.name.clone(),
+            state: StreamState::Ready(vec![]),
         },
-    ))
+        playing: selection.selected()?.clone(),
+        kind: selection.film.kind,
+        video: selection.video_id.clone(),
+    }))))
 }
 
 #[cfg(test)]
@@ -147,6 +219,19 @@ mod tests {
             title: None,
             description: None,
         }
+    }
+
+    #[test]
+    fn the_old_link_is_always_the_last_one_tried() {
+        let link = |n: usize| MediaSource::new(&format!("https://cdn.invalid/{n}")).unwrap();
+        assert_eq!(with_original(vec![], link(0)), [link(0)]);
+        assert_eq!(
+            with_original(vec![link(1), link(0), link(1), link(2)], link(0)),
+            [link(1), link(2), link(0)]
+        );
+        let many = with_original((1..20).map(link).collect(), link(0));
+        assert_eq!(many.len(), MAX_CANDIDATES);
+        assert_eq!(many.last(), Some(&link(0)));
     }
 
     #[test]

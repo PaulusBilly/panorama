@@ -85,6 +85,10 @@ pub trait Playback: Send {
     fn reconnecting(&self) -> bool {
         false
     }
+    /// It plays a file on this computer, whose end is always its own: no stream can break off.
+    fn is_local(&self) -> bool {
+        false
+    }
     /// The first frame showed: from now on the source is waited for through an outage
     /// instead of given up on.
     fn played(&self) {}
@@ -251,6 +255,8 @@ impl NativeBackend {
                         if cancel.is_cancelled() {
                             return Err(PlaybackError::SourceUnavailable);
                         }
+                        let size = (selection.selected())
+                            .and_then(|source| source.stream.behavior_hints.video_size);
                         let session = slot
                             .as_mut()
                             .ok_or(PlaybackError::Network)?
@@ -260,6 +266,7 @@ impl NativeBackend {
                             )
                             .await
                             .map_err(media_error)?;
+                        session.expect_size(size);
                         (session.url.clone(), Transport::Http(session))
                     }
                     ResolvedSource::Shared(source) => {
@@ -459,6 +466,7 @@ fn media_error(error: MediaError) -> PlaybackError {
         MediaError::Notice(Notice::NotReady) => PlaybackError::SourceNotReady,
         MediaError::Notice(Notice::Limited) => PlaybackError::RateLimited,
         MediaError::Notice(Notice::ServerError) => PlaybackError::VideoServerUnavailable,
+        MediaError::Notice(Notice::Account) => PlaybackError::Account,
         MediaError::Notice(Notice::Unavailable) => PlaybackError::SourceUnavailable,
         refused if refused.link_refused() => PlaybackError::SourceExpired,
         MediaError::ResolverFailed | MediaError::ResolveLimit | MediaError::Representation(_) => {
@@ -501,5 +509,8 @@ fn provider_errors_are_distinct_from_link_loss() {
         media_error(MediaError::Status(400)),
         PlaybackError::SourceExpired
     );
+    let account = media_error(MediaError::Notice(Notice::Account));
+    assert_eq!(account, PlaybackError::Account);
+    assert_eq!(account.message(), "Check your debrid subscription or key.");
     assert_eq!(media_error(MediaError::Transport), PlaybackError::Network);
 }

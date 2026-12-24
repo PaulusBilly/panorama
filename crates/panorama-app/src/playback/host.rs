@@ -195,6 +195,16 @@ struct Runner {
     setup: Option<Setup>,
     /// The picture failed in a way another renderer or decoder may avoid; acted on by `recover`.
     trouble: Option<Trouble>,
+    /// The stream ended long before the film does; acted on by `reopen`.
+    ended_early: bool,
+    /// When this play was reopened after such an end.
+    reopened: Vec<Instant>,
+    /// It was opened again after such an end, and nothing of it has shown yet.
+    reopening: bool,
+    /// Where the last reopening went on from. An end met there again is the film's own.
+    last_reopen_position: Option<f64>,
+    /// Whether the viewer paused, which mpv also does by itself at the end of a stream.
+    pause_wanted: bool,
     smoothness: Smoothness,
     frame_rate: Option<f64>,
     link_interval: Duration,
@@ -250,6 +260,11 @@ impl Runner {
             recovery: Recovery::default(),
             setup: None,
             trouble: None,
+            ended_early: false,
+            reopened: Vec::new(),
+            reopening: false,
+            last_reopen_position: None,
+            pause_wanted: false,
             smoothness: Smoothness::default(),
             frame_rate: None,
             link_interval,
@@ -284,6 +299,8 @@ impl Runner {
         self.watch = Watch::default();
         self.recovery = Recovery::default();
         self.trouble = None;
+        self.ended_early = false;
+        self.reopening = false;
         self.smoothness = Smoothness::default();
         self.frame_rate = None;
         self.generation = self.generation.wrapping_add(1);
@@ -311,6 +328,13 @@ impl Runner {
         self.torrent_since = None;
     }
 
+    /// The viewer, or a failure, moved on: neither a pause nor a reopening from before counts.
+    fn forget_interruption(&mut self) {
+        self.pause_wanted = false;
+        self.reopening = false;
+        self.last_reopen_position = None;
+    }
+
     async fn start(
         &mut self,
         selection: PlaybackSelection,
@@ -323,6 +347,8 @@ impl Runner {
             self.addon_subtitles.clone_from(&selection.subtitles);
             self.tried.clear();
             self.fallbacks = 0;
+            self.reopened.clear();
+            self.forget_interruption();
             self.model = PlaybackModel::new(selection.film.name.clone(), selection.source);
             self.emit(HostEvent::Closed);
             self.emit(HostEvent::Volume(100));
@@ -503,6 +529,7 @@ impl Runner {
                         return;
                     }
                     selection.start = StartMode::Resume(self.position);
+                    self.forget_interruption();
                     self.start(selection, self.window.clone(), true).await;
                 }
             }
@@ -512,6 +539,7 @@ impl Runner {
                 {
                     selection.source = source;
                     selection.start = StartMode::Resume(self.position);
+                    self.forget_interruption();
                     self.start(selection, self.window.clone(), true).await;
                 }
             }
@@ -530,6 +558,7 @@ impl Runner {
             Command::Retry => {
                 if let Some(mut selection) = self.selection.clone() {
                     selection.start = StartMode::Resume(self.position);
+                    self.forget_interruption();
                     self.start(selection, self.window.clone(), true).await;
                 }
             }
@@ -538,6 +567,7 @@ impl Runner {
                     && let Some(mut selection) = self.selection.clone()
                 {
                     selection.start = StartMode::Resume(self.position);
+                    self.forget_interruption();
                     self.start(selection, self.window.clone(), true).await;
                 }
             }
@@ -568,6 +598,9 @@ impl Runner {
             }
             if let Some(trouble) = self.trouble.take() {
                 self.recover(trouble).await;
+            }
+            if self.ended_early {
+                self.reopen().await;
             }
             if self.fallback_due.is_some() {
                 self.fall_back().await;

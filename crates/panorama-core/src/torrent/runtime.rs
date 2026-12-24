@@ -77,6 +77,7 @@ impl Shared {
                 && self.operations.load(Ordering::Acquire) == 0;
             if inactive {
                 lock(&playback.entry.anchor).take();
+                lock(&playback.entry.activity).unplayed();
                 playback.entry.snapshot();
                 if let Some(session) = playback.entry.session.upgrade() {
                     let _ = session.pause(&playback.entry.torrent).await;

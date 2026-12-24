@@ -358,6 +358,16 @@ mod tests;
 pub trait MediaResolver: Send + Sync {
     /// Resolves the original source to a fresh credential-free HTTP URL.
     fn resolve(&self, source: MediaSource) -> BoxFuture<'static, Result<MediaSource, MediaError>>;
+
+    /// Every link that may lead to the same file as `source`, the likeliest first. The proxy
+    /// takes the first that proves to: right size, right opening bytes.
+    fn candidates(
+        &self,
+        source: MediaSource,
+    ) -> BoxFuture<'static, Result<Vec<MediaSource>, MediaError>> {
+        let resolved = self.resolve(source);
+        Box::pin(async move { Ok(vec![resolved.await?]) })
+    }
 }
 
 impl<F> MediaResolver for F

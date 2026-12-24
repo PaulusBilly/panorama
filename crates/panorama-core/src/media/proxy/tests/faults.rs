@@ -186,7 +186,14 @@ async fn an_outage_longer_than_the_old_retry_limit_is_waited_out() {
     assert_eq!(handle.stats().error, None);
     assert!(!handle.stats().reconnecting);
     let asked = origin.asked_while_down();
-    assert!(asked.len() <= 16, "{asked:?}");
+    assert!(asked.len() <= 24, "{asked:?}");
+    // The reader is out of bytes, so the host's return is never noticed late.
+    assert!(
+        asked
+            .windows(2)
+            .all(|pair| pair[1] - pair[0] <= Duration::from_secs(11)),
+        "{asked:?}"
+    );
     // Still asking after the old limit, though never in a tight loop.
     assert!(
         *asked.last().unwrap() > Duration::from_secs(120),

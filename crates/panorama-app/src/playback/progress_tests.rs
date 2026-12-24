@@ -25,7 +25,7 @@ async fn signed_out_core_progress_changes_no_library_and_emits_no_actions() {
     ];
     let before = keys.each_ref().map(|key| store.get(key).unwrap());
     let session = Arc::new(tokio::sync::Mutex::new(session));
-    let progress = core_progress(store.clone(), session.clone()).await;
+    let progress = core_progress(store.clone(), Some(session.clone()), None).await;
     let args = crate::args::Args::parse(["--fixtures".into()]).unwrap();
     let selection = crate::playback::debug::selection("tmdb:100", &args).unwrap();
     let id = selection.film.id.clone();
@@ -70,16 +70,69 @@ async fn signed_out_core_progress_changes_no_library_and_emits_no_actions() {
     ));
 }
 
+/// A link a host lent carries their account: it plays, and nothing of it stays on this computer.
+#[tokio::test]
+async fn a_partys_copy_is_never_kept_as_the_last_source() {
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let progress = core_progress(store.clone(), None, Some(store.clone())).await;
+    let args = crate::args::Args::parse(["--fixtures".into()]).unwrap();
+    let mine = crate::playback::debug::selection("tmdb:100", &args).unwrap();
+    let of_party = |addon: &str| {
+        let mut selection = mine.clone();
+        let at = selection.source.group;
+        Arc::make_mut(&mut selection.groups)[at].addon =
+            serde_json::from_value(addon.into()).unwrap();
+        selection
+    };
+    let from_parties = [
+        "com.stremio.torrentio.addon#party-link",
+        "party.host#copy",
+        "party.torbox#own",
+        "panorama.party#file",
+    ]
+    .map(of_party);
+    let kept = || progress.services.last_source(&mine.video_id);
+    let play = |selection: &PlaybackSelection| {
+        progress.send(Progress::Begin(Box::new(selection.clone()), 0.0))
+    };
+    for selection in &from_parties {
+        play(selection).await;
+        assert_eq!(kept(), None);
+    }
+    // A source of one's own is kept, and a party later leaves it as it was.
+    play(&mine).await;
+    let own = kept().expect("the source just played");
+    assert!(own.pinned(crate::services::now_ms()).is_some());
+    for selection in &from_parties {
+        play(selection).await;
+        assert_eq!(kept().as_ref(), Some(&own));
+    }
+    // One an earlier version kept is not opened again.
+    let mut row = serde_json::to_value(&own).unwrap();
+    row["addon"] = "com.stremio.torrentio.addon#party-link".into();
+    let lent: crate::playback::selection::LastSource = serde_json::from_value(row).unwrap();
+    assert!(lent.pinned(crate::services::now_ms()).is_none());
+    // And reading it takes it off the disk, while one's own stays.
+    let key = Key::last_source(&mine.video_id).unwrap();
+    assert_eq!(kept().as_ref(), Some(&own));
+    assert!(store.get(&key).unwrap().is_some());
+    progress.services.remember_source(&mine.video_id, &lent);
+    assert!(store.get(&key).unwrap().is_some());
+    assert_eq!(kept(), None);
+    assert_eq!(store.get(&key).unwrap(), None);
+}
+
 async fn core_progress(
     store: Arc<Store>,
-    session: Arc<tokio::sync::Mutex<CoreSession>>,
+    session: Option<Arc<tokio::sync::Mutex<CoreSession>>>,
+    kept: Option<Arc<Store>>,
 ) -> CoreProgress {
     CoreProgress::new(Arc::new(Services {
         data_dir: Default::default(),
         discord: None,
         runtime: tokio::runtime::Handle::current(),
         network: Default::default(),
-        session: Some(session),
+        session,
         addons: Some(
             panorama_core::addons::AddonClient::new(
                 store.clone(),
@@ -89,7 +142,7 @@ async fn core_progress(
             .unwrap(),
         ),
         images: None,
-        store: None,
+        store: kept,
         storage_reset: false,
         device: Default::default(),
         performance: Default::default(),

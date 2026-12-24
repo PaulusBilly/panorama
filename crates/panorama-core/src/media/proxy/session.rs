@@ -62,6 +62,8 @@ pub(super) struct Reader {
 pub(super) struct State {
     pub mode: Option<Mode>,
     pub size: Option<u64>,
+    /// The size the addon states for the file, which picks among links before `size` is known.
+    pub expected_size: Option<u64>,
     pub source: MediaSource,
     /// The current link's validator, while every response has carried the same one.
     pub validator: Option<String>,
@@ -76,6 +78,8 @@ pub(super) struct State {
     pub unreachable_at: Option<Instant>,
     pub chunks: HashMap<u64, Arc<Chunk>>,
     pub chunk_order: VecDeque<u64>,
+    /// Chunks whose read-ahead failed, and until when it leaves them for a reader to ask for.
+    pub set_aside: HashMap<u64, Instant>,
     pub readers: HashMap<u64, Reader>,
     pub next_reader: u64,
     pub ever_served: bool,
@@ -91,6 +95,9 @@ pub(super) struct State {
     /// Read-ahead stays off until then after the cache could not take a chunk.
     pub prefetch_after: Instant,
     pub paused_until: Instant,
+    /// When the current pause began, and until when the host itself asked for one.
+    pub paused_at: Instant,
+    pub host_until: Instant,
     pub cooldown: Duration,
     pub last_stall: Instant,
     pub active: usize,
@@ -117,6 +124,9 @@ pub(super) struct State {
 /// How long read-ahead pauses after the cache could not take a chunk. A full cache often frees
 /// room as the reader moves on, so read-ahead tries again rather than staying off all film.
 pub(super) const PREFETCH_RETRY: Duration = Duration::from_secs(20);
+/// Longest wait a host's `Retry-After` gets. A player sits behind it, and one request a minute
+/// is little to ask of any host.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 /// Media kept on disk ahead of the player: enough for a host that goes silent for a minute or
 /// two, as TorBox did for 75 s on 13 December 2026.
 const DEEP_SECONDS: f64 = 180.0;
@@ -138,6 +148,12 @@ impl State {
     pub fn hard_limit(&self) -> usize {
         let limit = if self.background { 2 } else { MAX_PARALLEL };
         self.stall_cap.min(self.connections).min(limit)
+    }
+    /// Whether a reader is at chunk `index`.
+    pub fn needs(&self, index: u64) -> bool {
+        self.readers
+            .values()
+            .any(|reader| reader.position / CHUNK_BYTES == index)
     }
     /// Whether a player waits for chunk `index`: a reader is there that has just opened, or that
     /// has little left to play.
@@ -252,6 +268,7 @@ impl Session {
             state: Mutex::new(State {
                 mode: None,
                 size: None,
+                expected_size: None,
                 source,
                 validator: None,
                 fingerprint: None,
@@ -263,6 +280,7 @@ impl Session {
                 unreachable_at: None,
                 chunks: Default::default(),
                 chunk_order: Default::default(),
+                set_aside: Default::default(),
                 readers: Default::default(),
                 next_reader: 0,
                 ever_served: false,
@@ -277,6 +295,8 @@ impl Session {
                 held: 0,
                 prefetch_after: Instant::now(),
                 paused_until: now,
+                paused_at: now,
+                host_until: now,
                 cooldown: base_cooldown,
                 last_stall: now,
                 active: 0,
@@ -511,21 +531,19 @@ impl Session {
             .saturating_add(self.created_at.elapsed().as_millis().min(u64::MAX as u128) as u64);
         let server_wait = retry_after_deadline(retry, unix_ms)
             .map(|deadline| Duration::from_millis(deadline.saturating_sub(unix_ms)))
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .min(MAX_RETRY_AFTER);
         let mut state = lock(&self.state);
         let now = Instant::now();
+        state.host_until = state.host_until.max(now + server_wait);
         if now < state.paused_until {
-            if let Some(until) = now.checked_add(server_wait) {
-                state.paused_until = state.paused_until.max(until);
-            }
+            state.paused_until = state.paused_until.max(state.host_until);
             return;
         }
         state.stall_cap = state.parallel().saturating_sub(1).max(1);
         state.last_stall = now;
-        let wait = server_wait.max(state.cooldown);
-        if let Some(until) = Instant::now().checked_add(wait) {
-            state.paused_until = state.paused_until.max(until);
-        }
+        state.paused_at = now;
+        state.paused_until = (now + state.cooldown).max(state.host_until);
         state.cooldown = (state.cooldown * 2).min(self.max_cooldown);
     }
     /// Sends no `If-Range`: a CDN whose servers disagree on the validator would answer with the

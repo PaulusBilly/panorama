@@ -164,6 +164,9 @@ pub enum TorrentState {
     Metadata,
     /// Verified media is available.
     Streaming,
+    /// Playback had begun and a read has waited too long for bytes, whether the peers went away
+    /// or only stopped sending; the engine keeps trying.
+    Reconnecting,
     /// Peerless timeout, disk failure, or library failure; inspect `error`.
     Stalled,
 }

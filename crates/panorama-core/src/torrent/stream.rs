@@ -16,7 +16,7 @@ use std::{
     ops::Range,
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -36,6 +36,16 @@ pub(super) const IDLE_PAUSE_AFTER: Duration = Duration::from_secs(3);
 /// librqbit gives each open stream one of 8 permits; one goes to the anchor.
 const MAX_READERS: usize = 7;
 
+/// How long one read of a film that plays may wait for bytes before it is reconnecting, however
+/// many peers are connected: they may all be choking this one.
+pub(super) const RECONNECT_AFTER: Duration = Duration::from_secs(20);
+/// How long a film that plays may go without a peer or a byte before it counts as peerless.
+const PEERLESS_AFTER: Duration = Duration::from_secs(5);
+/// How often a torrent without peers is restarted to look for them anew, and how often once it
+/// has gone without for a while: a restart also abandons the search under way.
+const LOOK_AGAIN: Duration = Duration::from_millis(500);
+const LOOK_AGAIN_LATER: Duration = Duration::from_secs(10);
+
 /// The longest reading the index of a film's own subtitles may take.
 const INDEX_WAIT: Duration = Duration::from_secs(30);
 
@@ -48,6 +58,20 @@ pub(super) struct Activity {
     previous_fetched: u64,
     fetched_offset: u64,
     snapshot: TorrentStats,
+    /// The player showed the first frame, as [`TorrentStream::played`] says. Until then a lack
+    /// of peers ends the stream, so another source can be tried.
+    pub played: bool,
+    /// Since when a film that plays has been without peers, which paces the search for them. It
+    /// is no trouble by itself: what plays may already be on the disk.
+    pub peerless_since: Option<Instant>,
+}
+
+impl Activity {
+    /// The last lease closed: whoever opens the torrent next has yet to play it.
+    pub fn unplayed(&mut self) {
+        self.played = false;
+        self.peerless_since = None;
+    }
 }
 
 pub(super) struct Entry {
@@ -65,6 +89,9 @@ pub(super) struct Entry {
     /// It takes one of librqbit's stream permits, hence `MAX_READERS`.
     pub anchor: Mutex<Option<std::pin::Pin<Box<dyn MediaRead>>>>,
     read_files: Mutex<HashMap<usize, usize>>,
+    /// Since when each of the player's reads under way has waited for bytes.
+    pub waits: Mutex<HashMap<u64, Instant>>,
+    next_wait: AtomicU64,
     refresh: AtomicBool,
 }
 
@@ -84,6 +111,8 @@ impl Entry {
             selected: Mutex::new(HashSet::from([index])),
             anchor: Mutex::new(None),
             read_files: Mutex::new(HashMap::new()),
+            waits: Mutex::default(),
+            next_wait: AtomicU64::new(0),
             refresh: AtomicBool::new(false),
             activity: Mutex::new(Activity {
                 opens: 0,
@@ -93,6 +122,8 @@ impl Entry {
                 last_retry: Instant::now(),
                 previous_fetched: 0,
                 fetched_offset: 0,
+                played: false,
+                peerless_since: None,
                 snapshot: TorrentStats {
                     peers_live: 0,
                     peers_connecting: 0,
@@ -105,6 +136,20 @@ impl Entry {
                 },
             }),
         }
+    }
+
+    /// A read by the player begins to wait for bytes, until the guard is dropped.
+    pub fn wait(&self) -> Waiting<'_> {
+        let id = self.next_wait.fetch_add(1, Ordering::Relaxed);
+        lock(&self.waits).insert(id, Instant::now());
+        Waiting { entry: self, id }
+    }
+
+    /// Whether a read by the player has waited too long.
+    fn starved(&self) -> bool {
+        lock(&self.waits)
+            .values()
+            .any(|since| since.elapsed() >= RECONNECT_AFTER)
     }
 
     pub fn snapshot(&self) -> TorrentStats {
@@ -135,9 +180,13 @@ impl Entry {
             stats.download_bps = 0;
             stats.upload_bps = 0;
         }
+        let idle = self.readers.load(Ordering::Acquire) == 0;
+        if stats.downloaded_bytes > activity.snapshot.downloaded_bytes || idle {
+            activity.peerless_since = None;
+        }
         if stats.downloaded_bytes > activity.snapshot.downloaded_bytes
             || self.torrent.is_paused()
-            || self.readers.load(Ordering::Acquire) == 0
+            || idle
         {
             activity.last_progress = Instant::now();
         }
@@ -147,6 +196,8 @@ impl Entry {
         }
         stats.state = if stats.error.is_some() {
             TorrentState::Stalled
+        } else if activity.played && self.starved() {
+            TorrentState::Reconnecting
         } else if matches!(raw.state, librqbit::TorrentStatsState::Initializing { .. }) {
             TorrentState::Metadata
         } else if stats.verified_bytes > 0 {
@@ -177,13 +228,19 @@ impl Entry {
         });
         {
             let mut activity = lock(&self.activity);
+            let quiet = activity.last_progress.elapsed();
             if self.readers.load(Ordering::Acquire) > 0
                 && stats.peers_live == 0
                 && stats.peers_connecting == 0
-                && activity.last_progress.elapsed() >= timeout
                 && unfinished
             {
-                activity.snapshot.error = Some(TorrentError::NoPeers);
+                if !activity.played {
+                    if quiet >= timeout {
+                        activity.snapshot.error = Some(TorrentError::NoPeers);
+                    }
+                } else if quiet >= PEERLESS_AFTER {
+                    activity.peerless_since.get_or_insert_with(Instant::now);
+                }
             }
         }
         if let Some(metadata) = self.torrent.metadata.load_full() {
@@ -205,6 +262,14 @@ impl Entry {
             let inactive = self.readers.load(Ordering::Acquire) == 0;
             let idle = inactive && lock(&self.activity).readers_left.elapsed() >= IDLE_PAUSE_AFTER;
             let refresh = self.refresh.load(Ordering::Acquire);
+            let look_again = {
+                let since = lock(&self.activity).peerless_since;
+                if since.is_some_and(|since| since.elapsed() >= LOOK_AGAIN_LATER) {
+                    LOOK_AGAIN_LATER
+                } else {
+                    LOOK_AGAIN
+                }
+            };
             if let Some(session) = self.session.upgrade() {
                 if (idle || stats.error.is_some()) && !self.torrent.is_paused() {
                     let _ = session.pause(&self.torrent).await;
@@ -216,8 +281,7 @@ impl Entry {
                     && stats.error.is_none()
                     && stats.peers_live == 0
                     && stats.peers_connecting == 0
-                    && (refresh
-                        || lock(&self.activity).last_retry.elapsed() >= Duration::from_millis(500))
+                    && (refresh || lock(&self.activity).last_retry.elapsed() >= look_again)
                 {
                     self.refresh.store(false, Ordering::Release);
                     lock(&self.activity).last_retry = Instant::now();
@@ -255,17 +319,36 @@ impl Entry {
         Ok(())
     }
 
+    /// Forgets a failure that opening the torrent again may get past, once nobody has it open.
+    /// A disk failure stays: the cache holds on to that one itself.
     pub async fn retry(&self) -> Result<(), TorrentError> {
         let _guard = self.control.lock().await;
-        let mut activity = lock(&self.activity);
-        if activity.opens == 0
-            && self.readers.load(Ordering::Acquire) == 0
-            && activity.snapshot.error == Some(TorrentError::NoPeers)
         {
+            let mut activity = lock(&self.activity);
+            if activity.opens > 0
+                || self.readers.load(Ordering::Acquire) > 0
+                || !matches!(
+                    activity.snapshot.error,
+                    Some(TorrentError::NoPeers | TorrentError::Engine)
+                )
+            {
+                return Ok(());
+            }
             activity.snapshot.error = None;
             activity.last_progress = Instant::now();
             activity.last_retry = Instant::now();
             self.refresh.store(false, Ordering::Release);
+        }
+        // The library gave up on the torrent itself: it checks what it has and starts over.
+        if matches!(
+            self.torrent.stats().state,
+            librqbit::TorrentStatsState::Error
+        ) {
+            let session = self.session.upgrade().ok_or(TorrentError::Cancelled)?;
+            session
+                .unpause(&self.torrent)
+                .await
+                .map_err(|_| TorrentError::Engine)?;
         }
         Ok(())
     }
@@ -302,6 +385,18 @@ impl Entry {
             entry: self.clone(),
             index,
         })
+    }
+}
+
+/// See [`Entry::wait`].
+pub(super) struct Waiting<'a> {
+    entry: &'a Entry,
+    id: u64,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        lock(&self.entry.waits).remove(&self.id);
     }
 }
 
@@ -342,6 +437,17 @@ pub(super) struct Playback {
 }
 
 impl Playback {
+    /// A reader at byte `at`, in place of one that failed.
+    pub async fn reader_at(&self, at: u64) -> Result<Reader, TorrentError> {
+        let mut reader = self.entry.reader(self.index).await?;
+        reader
+            .inner
+            .seek(SeekFrom::Start(at))
+            .await
+            .map_err(|_| TorrentError::Engine)?;
+        Ok(reader)
+    }
+
     /// The bytes of `range`, read beside playback whenever it can spare them. An open reader has
     /// the engine fetch pieces for it, so it goes while playback can't. What fails here ends
     /// only this, never the stream.
@@ -384,6 +490,12 @@ impl TorrentStream {
     /// Current peer, transfer, availability, and terminal-error snapshot.
     pub fn stats(&self) -> TorrentStats {
         self.playback.entry.snapshot()
+    }
+
+    /// The player shows this torrent's first frame. From here on a lack of peers is waited out
+    /// rather than ending the stream.
+    pub fn played(&self) {
+        lock(&self.playback.entry.activity).played = true;
     }
 
     /// Download at most this many bytes a second, or as fast as peers send. The engine asks

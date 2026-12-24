@@ -10,6 +10,21 @@ use panorama_core::{
 
 use crate::playback::selection::SourceRef;
 
+/// The addon keys of copies only a party plays. None is an installed addon's: those end in a
+/// salted hash.
+pub const HOST_COPY: &str = "party.host#copy";
+pub const OWN_TORBOX: &str = "party.torbox#own";
+/// What a host's link carries in place of the salt, after the addon it came from.
+pub const PARTY_LINK: &str = "#party-link";
+
+/// Whether the addon key `addon` marks a copy that came with a party: the host's own link, one
+/// they lent, their torrent, or their file found or shared for this party alone. Its link may
+/// carry someone else's account, and is gone when the party is, so it must never be saved.
+pub fn is_party_only(addon: &str) -> bool {
+    matches!(addon, HOST_COPY | OWN_TORBOX | super::share::SHARED_FILE)
+        || addon.ends_with(PARTY_LINK)
+}
+
 /// A match this near the offset already set isn't worth the jump: playback drifts as far.
 const SAME_OFFSET_MS: i32 = 80;
 
