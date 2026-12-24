@@ -1,13 +1,13 @@
 //! Test equivalents from `tests/unit/media-proxy.test.ts`.
-mod adaptive;
 mod failures;
 mod faults;
 mod fixture;
 mod identity;
 mod integrity;
 mod outage;
-mod pace;
+mod read_ahead;
 mod regression;
+mod resume;
 mod subtitles;
 mod upstream;
 use super::*;
@@ -15,10 +15,16 @@ use bytes::Bytes;
 use fixture::*;
 use std::sync::atomic::Ordering;
 
+/// What the policy asks for once measurements show that more connections help.
+fn demand(handle: &SessionHandle, connections: usize) {
+    lock(&handle.session.state).demand = connections;
+}
+
 #[tokio::test(start_paused = true)]
 async fn serves_exact_byte_ranges_assembled_from_parallel_upstream_requests() {
     let fixture = Fixture::new();
-    let (_dir, mut proxy, handle) = drive(setup(&fixture, false)).await;
+    let (_dir, mut proxy, handle) = drive(setup(&fixture)).await;
+    demand(&handle, 3);
     assert_eq!(handle.stats().parallel, 3);
     let whole = drive(async {
         reqwest::get(&handle.url)
@@ -67,7 +73,7 @@ async fn serves_exact_byte_ranges_assembled_from_parallel_upstream_requests() {
 async fn abandons_silently_stalled_upstream_requests_and_still_delivers_every_byte() {
     let fixture = Fixture::new();
     lock(&fixture.0.faults).stalls = 3;
-    let (_dir, mut proxy, handle) = drive(setup(&fixture, false)).await;
+    let (_dir, mut proxy, handle) = drive(setup(&fixture)).await;
     assert_eq!(
         drive(read(&handle, 0, fixture.0.bytes.len() as u64 - 1))
             .await
@@ -81,7 +87,7 @@ async fn abandons_silently_stalled_upstream_requests_and_still_delivers_every_by
 async fn recovers_a_throttled_probe_within_the_same_playback_request() {
     let fixture = Fixture::new();
     lock(&fixture.0.faults).probe_throttle = true;
-    let (_dir, mut proxy, handle) = drive(setup(&fixture, false)).await;
+    let (_dir, mut proxy, handle) = drive(setup(&fixture)).await;
     let events = Arc::new(Mutex::new(Vec::new()));
     let recorder = events.clone();
     proxy.set_event_sink(Some(Arc::new(move |event| lock(&recorder).push(event))));
@@ -106,7 +112,7 @@ async fn recovers_a_throttled_probe_within_the_same_playback_request() {
 async fn refreshes_an_expired_redirect_target_once_instead_of_per_range() {
     let fixture = Fixture::new();
     lock(&fixture.0.faults).expire = Some(403);
-    let (_dir, mut proxy, handle) = drive(setup(&fixture, false)).await;
+    let (_dir, mut proxy, handle) = drive(setup(&fixture)).await;
     assert_eq!(
         drive(read(&handle, 0, fixture.0.bytes.len() as u64 - 1))
             .await
@@ -123,7 +129,7 @@ async fn refreshes_an_expired_redirect_target_once_instead_of_per_range() {
 async fn opening_jumps_let_requests_in_flight_finish_on_one_connection() {
     let fixture = Fixture::sized(16 * 1_048_576);
     lock(&fixture.0.faults).part_time = Duration::from_millis(5);
-    let (_dir, mut proxy, handle) = drive(setup(&fixture, true)).await;
+    let (_dir, mut proxy, handle) = drive(setup(&fixture)).await;
     let size = fixture.0.bytes.len() as u64;
     let bytes = &fixture.0.bytes;
     assert_eq!(
@@ -183,7 +189,7 @@ async fn a_seek_stops_what_friends_were_sending_for_the_old_place() {
 #[tokio::test(start_paused = true)]
 async fn a_party_opens_on_two_requests_and_a_server_on_one() {
     let fixture = Fixture::new();
-    let (_dir, mut proxy, handle) = drive(setup(&fixture, true)).await;
+    let (_dir, mut proxy, handle) = drive(setup(&fixture)).await;
     assert_eq!(handle.stats().parallel, 1);
     drive(proxy.close()).await;
     let (_dir, mut proxy, handle) = drive(setup_from_peers(&fixture)).await;
@@ -223,7 +229,7 @@ async fn friends_hear_which_chunk_a_player_waits_for_and_servers_do_not() {
     drive(proxy.close()).await;
 
     lock(&fixture.0.waited_for).clear();
-    let (_dir, mut proxy, handle) = drive(setup(&fixture, true)).await;
+    let (_dir, mut proxy, handle) = drive(setup(&fixture)).await;
     drive(read(&handle, 0, 65_535)).await.unwrap();
     assert!(lock(&fixture.0.waited_for).is_empty());
     drive(proxy.close()).await;
@@ -264,7 +270,7 @@ async fn friends_hear_when_a_player_comes_to_wait_for_a_chunk_already_asked_for(
 
     lock(&fixture.0.faults).part_time = Duration::ZERO;
     lock(&fixture.0.hurried).clear();
-    let (_dir, mut proxy, handle) = drive(setup(&fixture, true)).await;
+    let (_dir, mut proxy, handle) = drive(setup(&fixture)).await;
     drive(read(&handle, 0, CHUNK_BYTES)).await.unwrap();
     assert!(lock(&fixture.0.hurried).is_empty(), "a server has no use");
     drive(proxy.close()).await;
@@ -304,10 +310,11 @@ async fn a_friend_who_fails_does_not_make_the_next_ask_wait() {
     drive(proxy.close()).await;
 }
 #[tokio::test(start_paused = true)]
-async fn uses_one_connection_when_the_player_has_plenty_buffered_and_several_when_it_is_short() {
+async fn uses_one_connection_when_the_player_has_plenty_buffered_and_several_when_the_policy_asks()
+{
     let fixture = Fixture::new();
     lock(&fixture.0.faults).delay = true;
-    let (_dir, mut proxy, handle) = drive(setup(&fixture, false)).await;
+    let (_dir, mut proxy, handle) = drive(setup(&fixture)).await;
     handle.set_read_ahead(sample(300.0, false));
     assert_eq!(
         drive(read(&handle, 0, fixture.0.bytes.len() as u64 - 1))
@@ -322,6 +329,7 @@ async fn uses_one_connection_when_the_player_has_plenty_buffered_and_several_whe
         .await
         .unwrap();
     handle.set_read_ahead(sample(2.0, true));
+    demand(&handle, 3);
     assert_eq!(
         drive(read(&handle, 0, fixture.0.bytes.len() as u64 - 1))
             .await
@@ -339,7 +347,7 @@ async fn streams_the_first_bytes_before_a_range_completes_and_resumes_a_dropped_
         faults.slow = true;
         faults.drop_range = true;
     }
-    let (_dir, mut proxy, handle) = drive(setup(&fixture, false)).await;
+    let (_dir, mut proxy, handle) = drive(setup(&fixture)).await;
     let start = tokio::time::Instant::now();
     drive(handle.session.prepare()).await.unwrap();
     let mut reader = handle.session.add_reader(0).unwrap();
@@ -363,7 +371,7 @@ async fn streams_the_first_bytes_before_a_range_completes_and_resumes_a_dropped_
 #[tokio::test(start_paused = true)]
 async fn warms_the_opening_and_tail_and_reuses_both_when_playback_opens_the_same_source() {
     let fixture = Fixture::new();
-    let (_dir, mut proxy, old) = drive(setup(&fixture, false)).await;
+    let (_dir, mut proxy, old) = drive(setup(&fixture)).await;
     drive(old.close()).await;
     assert_eq!(
         drive(proxy.warm(Fixture::source())).await.unwrap(),
@@ -414,7 +422,7 @@ async fn warms_the_opening_and_tail_and_reuses_both_when_playback_opens_the_same
 async fn cancels_an_unfinished_tail_warm_up_without_retrying_it() {
     let fixture = Fixture::new();
     lock(&fixture.0.faults).pending_tail = true;
-    let (_dir, mut proxy, _) = drive(setup(&fixture, false)).await;
+    let (_dir, mut proxy, _) = drive(setup(&fixture)).await;
     assert!(drive(proxy.warm(Fixture::source())).await.unwrap().ready);
     until(|| {
         fixture
@@ -439,7 +447,7 @@ async fn cancels_an_unfinished_tail_warm_up_without_retrying_it() {
 async fn cancels_a_queued_tail_warm_up_within_the_connection_cap() {
     let fixture = Fixture::new();
     lock(&fixture.0.faults).pending_all = true;
-    let (_dir, mut proxy, _) = drive(setup(&fixture, true)).await;
+    let (_dir, mut proxy, _) = drive(setup(&fixture)).await;
     assert!(drive(proxy.warm(Fixture::source())).await.unwrap().ready);
     // One connection: the probe's unfinished response holds it, and chunks 1 and 2 and
     // the tail wait their turn.
@@ -460,7 +468,7 @@ async fn cancels_a_queued_tail_warm_up_within_the_connection_cap() {
 async fn the_probes_response_holds_its_connection_slot_at_once() {
     let fixture = Fixture::new();
     lock(&fixture.0.faults).pending_all = true;
-    let (_dir, mut proxy, handle) = drive(setup(&fixture, true)).await;
+    let (_dir, mut proxy, handle) = drive(setup(&fixture)).await;
     assert!(drive(handle.session.prepare()).await.is_ok());
     assert_eq!(lock(&handle.session.state).active, 1);
     drive(proxy.close()).await;
@@ -470,7 +478,7 @@ async fn the_probes_response_holds_its_connection_slot_at_once() {
 async fn reuses_an_in_progress_range_across_a_brief_gap_between_player_reads() {
     let fixture = Fixture::new();
     lock(&fixture.0.faults).slow = true;
-    let (_dir, mut proxy, handle) = drive(setup(&fixture, false)).await;
+    let (_dir, mut proxy, handle) = drive(setup(&fixture)).await;
     assert_eq!(
         drive(read(&handle, 0, 65535)).await.unwrap(),
         fixture.0.bytes.slice(..65536)
@@ -487,7 +495,7 @@ async fn reuses_an_in_progress_range_across_a_brief_gap_between_player_reads() {
 async fn remembers_a_source_whose_server_refuses_connections_and_fails_fast() {
     let fixture = Fixture::new();
     lock(&fixture.0.faults).failed = true;
-    let (_dir, mut proxy, _handle) = drive(setup(&fixture, false)).await;
+    let (_dir, mut proxy, _handle) = drive(setup(&fixture)).await;
     let result = drive(proxy.warm(Fixture::source())).await.unwrap();
     assert!(!result.ready);
     assert!(result.unreachable);
@@ -515,7 +523,7 @@ async fn remembers_a_source_whose_server_refuses_connections_and_fails_fast() {
 async fn passes_through_sources_that_do_not_support_range_requests() {
     let fixture = Fixture::new();
     lock(&fixture.0.faults).ranged = false;
-    let (_dir, mut proxy, handle) = drive(setup(&fixture, false)).await;
+    let (_dir, mut proxy, handle) = drive(setup(&fixture)).await;
     let response = drive(reqwest::get(&handle.url)).await.unwrap();
     assert_eq!(response.status(), 200);
     assert_eq!(drive(response.bytes()).await.unwrap(), fixture.0.bytes);
@@ -525,7 +533,7 @@ async fn passes_through_sources_that_do_not_support_range_requests() {
 #[tokio::test(start_paused = true)]
 async fn rejects_unknown_and_replaced_sessions() {
     let fixture = Fixture::new();
-    let (_dir, mut proxy, first) = drive(setup(&fixture, false)).await;
+    let (_dir, mut proxy, first) = drive(setup(&fixture)).await;
     drive(proxy.create_session(Fixture::source()))
         .await
         .unwrap();
@@ -542,9 +550,9 @@ async fn rejects_unknown_and_replaced_sessions() {
 #[tokio::test(start_paused = true)]
 async fn range_demand_tracks_focus_and_collapses_a_burst_of_throttles() {
     let fixture = Fixture::new();
-    let (_dir, mut proxy, handle) = drive(setup(&fixture, false)).await;
-    assert_eq!(handle.stats().parallel, 3);
-    handle.set_read_ahead(sample(3.0, true));
+    let (_dir, mut proxy, handle) = drive(setup(&fixture)).await;
+    assert_eq!(handle.stats().parallel, 1);
+    demand(&handle, 4);
     assert_eq!(handle.stats().parallel, 4);
     handle.set_background(true);
     assert_eq!(handle.stats().parallel, 2);
@@ -564,6 +572,7 @@ async fn range_demand_tracks_focus_and_collapses_a_burst_of_throttles() {
     assert!(now.elapsed() >= Duration::from_secs(10));
     tokio::time::advance(Duration::from_secs(61)).await;
     handle.set_read_ahead(sample(4.0, true));
+    demand(&handle, 4);
     assert_eq!(handle.stats().parallel, 4);
     let mut paused = sample(25.0, false);
     paused.paused = true;
@@ -575,7 +584,7 @@ async fn range_demand_tracks_focus_and_collapses_a_burst_of_throttles() {
 #[tokio::test(start_paused = true)]
 async fn adaptive_read_ahead_limits_speculation_and_samples_only_current_burst() {
     let fixture = Fixture::new();
-    let (_dir, mut proxy, handle) = drive(setup(&fixture, true)).await;
+    let (_dir, mut proxy, handle) = drive(setup(&fixture)).await;
     handle.set_read_ahead(sample(35.0, false));
     assert_eq!(handle.stats().parallel, 1);
     assert_eq!(lock(&handle.session.state).window, 3);
@@ -610,7 +619,7 @@ async fn adaptive_read_ahead_limits_speculation_and_samples_only_current_burst()
 #[tokio::test(start_paused = true)]
 async fn read_ahead_comes_back_after_the_cache_refused_a_chunk() {
     let fixture = Fixture::new();
-    let (_dir, mut proxy, handle) = drive(setup(&fixture, false)).await;
+    let (_dir, mut proxy, handle) = drive(setup(&fixture)).await;
     lock(&handle.session.state).pause_prefetch();
     assert!(!lock(&handle.session.state).prefetching());
     tokio::time::advance(session::PREFETCH_RETRY - Duration::from_millis(1)).await;

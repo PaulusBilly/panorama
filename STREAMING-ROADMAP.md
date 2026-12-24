@@ -84,7 +84,7 @@ Keep GPUI for the interface, Stremio Core for addon and account models, reqwest 
 
 ### 1 · HTTP playback
 
-**Local comparison complete.** The [three-way benchmark](crates/panorama-core/DIRECT_PLAYBACK.md) compares Standard (chunked proxy), Efficiency (adaptive proxy) and developer-only native FFmpeg. Efficiency cut request counts and read-ahead while retaining similar startup. Standard still won short forward seeks. Repeat on Windows, real HTTPS sources and a shared bandwidth cap before changing defaults. Keep the experiment opt-in. Show the requested and actual path in diagnostics, including the reason for any fallback.
+**Decided: one range proxy.** A local comparison covered the proxy's standard transfer, a second adaptive one and native FFmpeg. The adaptive transfer cut request counts but lost short forward seeks and missed its CPU and memory targets. FFmpeg could not refresh an expired link. Both were removed on 24 December 2026, so recovery work hardens one engine. The options below are the original proposal.
 
 | Proposed setting | Who fetches media | When to use it |
 |---|---|---|
@@ -142,9 +142,9 @@ Keep explicit user choices. Test hardware decoding and renderer failures indepen
 
 **Implemented and tested locally.** [Network benchmarks and reproduction steps](crates/panorama-core/NETWORK_SCHEDULING.md) cover a simulated shared link, three HTTP transports, party echoes, one local torrent peer and [Tower](spikes/network-bench/README.md). Panorama now schedules chosen requests ahead of visible and speculative work. Each class gets a chance to progress. Playback recovery gets priority. Party commands bypass the queue.
 
-**Defaults.** Keep the existing HTTP transports. HTTP read pacing remains experimental because it reduced buffer headroom without a consistent latency benefit. Torrent downloads slow to 1.5 times the estimated playback rate with 30 seconds buffered and return to full speed on seek or below 20 seconds. This improved simulated gaming latency with one local seeder.
+**Defaults.** HTTP read pacing was removed because it reduced buffer headroom without a consistent latency benefit. Torrent downloads slow to 1.5 times the estimated playback rate with 30 seconds buffered and return to full speed on seek or below 20 seconds. This improved simulated gaming latency with one local seeder.
 
-**Still open.** HTTP gaming and party latency rose in several trials even as startup improved. Investigate the direct path’s steady-state latency and Efficiency’s slower backward seek at 25 Mbps. Verify on Windows, shared Wi-Fi and a real swarm, including upload contention. Test prolonged browsing and cancellation when the pointer leaves a card for empty space.
+**Still open.** HTTP gaming and party latency rose in several trials even as startup improved. Verify on Windows, shared Wi-Fi and a real swarm, including upload contention. Test prolonged browsing and cancellation when the pointer leaves a card for empty space.
 
 ### 6 · Diagnostics and failure tests
 

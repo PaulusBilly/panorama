@@ -1,7 +1,7 @@
 use crate::services::Services;
 pub use panorama_core::torrent::TorrentProfile;
 use panorama_core::{
-    media::proxy::{HttpTransfer, ProxyOptions},
+    media::proxy::ProxyOptions,
     store::{Key, Store},
     torrent::TorrentOptions,
 };
@@ -23,11 +23,6 @@ pub struct Settings {
     pub hardware: bool,
     /// How much this computer is asked to do; never synced.
     pub performance: crate::performance::Choice,
-    /// Measured buffering for the chunked transfer.
-    pub adaptive: bool,
-    /// Adaptive transfer: long sequential requests instead of one per 2 MiB chunk.
-    /// `PANORAMA_HTTP_TRANSPORT=adaptive` or `=proxy` overrides it for one run.
-    pub adaptive_transfer: bool,
     /// Parent chosen by the user. Neither engine ever owns that directory.
     pub cache_root: Option<PathBuf>,
     /// Independent on-disk budgets. Zero removes the cap but keeps the disk reserve.
@@ -48,8 +43,6 @@ impl Default for Settings {
             device: Default::default(),
             hardware: true,
             performance: Default::default(),
-            adaptive: options.adaptive,
-            adaptive_transfer: options.transfer == HttpTransfer::Adaptive,
             cache_root: None,
             cache_gib: options.cache.max_disk_bytes / GIB,
             torrent_cache_gib: TorrentOptions::default().max_cache_bytes / GIB,
@@ -117,15 +110,7 @@ impl Settings {
     }
 
     pub(crate) fn proxy_options(&self, dir: &Path) -> ProxyOptions {
-        let mut options = ProxyOptions {
-            adaptive: self.adaptive,
-            ..Default::default()
-        }
-        .with_transfer(if self.adaptive_transfer {
-            HttpTransfer::Adaptive
-        } else {
-            HttpTransfer::Chunked
-        });
+        let mut options = ProxyOptions::default();
         options.cache.directory = dir.join("media-cache");
         options.cache.max_disk_bytes = budget_bytes(self.cache_gib);
         options
@@ -218,21 +203,33 @@ mod tests {
     use super::*;
     use crate::performance::Choice;
 
+    /// Earlier versions wrote the streaming mode and the buffering switch, on or off.
     #[test]
-    fn efficiency_survives_relaunch_without_changing_standard_buffering() {
+    fn settings_saved_with_the_removed_streaming_modes_keep_everything_else() {
         let store = Store::open_in_memory().unwrap();
-        let mut settings = Settings::load(&store);
-        settings.adaptive = false;
-        for (efficient, transfer) in [
-            (true, HttpTransfer::Adaptive),
-            (false, HttpTransfer::Chunked),
-        ] {
-            settings.adaptive_transfer = efficient;
-            settings.save(&store).unwrap();
-            let saved = Settings::load(&store);
-            assert_eq!(saved.proxy_options(Path::new("example")).transfer, transfer);
-            assert!(!saved.adaptive);
+        let saved = Settings {
+            hardware: false,
+            cache_gib: 16,
+            torrent_cache_gib: 50,
+            torrent_profile: TorrentProfile::Fast,
+            share_files: true,
+            share_mbps: 20,
+            ..Default::default()
+        };
+        for (adaptive, adaptive_transfer) in [(false, false), (false, true), (true, true)] {
+            let mut old = serde_json::to_value(&saved).unwrap();
+            old["adaptive"] = adaptive.into();
+            old["adaptive_transfer"] = adaptive_transfer.into();
+            old["adaptive_concurrency"] = adaptive.into();
+            old["adaptive_buffering"] = adaptive.into();
+            let bytes = serde_json::to_vec(&old).unwrap();
+            store.set(&Key::pref(KEY).unwrap(), &bytes).unwrap();
+            assert!(Settings::load(&store) == saved, "{old}");
         }
+        // Saving again leaves them behind.
+        saved.save(&store).unwrap();
+        let bytes = store.get(&Key::pref(KEY).unwrap()).unwrap().unwrap();
+        assert!(!String::from_utf8(bytes).unwrap().contains("adaptive"));
     }
 
     #[test]
@@ -242,26 +239,12 @@ mod tests {
         assert!(settings.hardware);
         assert_eq!(settings.cache_gib, 2);
         settings.hardware = false;
-        settings.adaptive = false;
         settings.cache_gib = 8;
         settings.save(&store).unwrap();
         let restored = Settings::load(&store);
         assert!(restored == settings);
         let options = restored.proxy_options(Path::new("example"));
         assert_eq!(options.cache.max_disk_bytes, 8 * GIB);
-        assert!(!options.adaptive);
-        assert_eq!(options.transfer, HttpTransfer::Chunked);
-        let adaptive = Settings {
-            adaptive_transfer: true,
-            ..restored.clone()
-        }
-        .proxy_options(Path::new("example"));
-        assert_eq!(adaptive.transfer, HttpTransfer::Adaptive);
-        assert!(
-            !adaptive.adaptive,
-            "measured buffering stays a separate switch"
-        );
-        assert_eq!(adaptive.cache.max_disk_bytes, 8 * GIB);
         settings.cache_gib = u64::MAX;
         assert!(settings.save(&store).is_err());
         assert!(Settings::load(&store) == restored);
@@ -273,7 +256,6 @@ mod tests {
     #[test]
     fn legacy_settings_keep_their_budgets_and_profile() {
         let old: Settings = serde_json::from_str(r#"{"cache_gib":4,"hardware":false}"#).unwrap();
-        assert!(!old.adaptive_transfer);
         assert_eq!(old.cache_gib, 4);
         assert!(!old.hardware);
         assert_eq!(old.torrent_cache_gib, 10);

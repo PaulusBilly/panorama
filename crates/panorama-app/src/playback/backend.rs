@@ -6,7 +6,7 @@ use super::{
     report::{Recorder, Transport as Reported},
     runtime::RuntimeProblem,
     selection::PlaybackSelection,
-    source::{self, HttpRoute, ResolvedSource},
+    source::{self, ResolvedSource},
     subtitle_timing::SharedHistory,
 };
 use crate::party::share::Local;
@@ -14,10 +14,9 @@ use futures::future::BoxFuture;
 use panorama_core::{
     media::{
         MediaError, Notice,
-        direct::{self, DirectSource},
-        fetch::{HttpMediaFetch, MediaSource},
+        fetch::HttpMediaFetch,
         policy::BufferingSample,
-        proxy::{HttpTransfer, MediaProxy, SessionHandle},
+        proxy::{MediaProxy, SessionHandle},
     },
     net::{Need, Play},
     torrent::{CancellationToken, TorrentEngine, TorrentError, TorrentStats, TorrentStream},
@@ -110,10 +109,7 @@ pub struct NativeBackend {
     services: std::sync::Weak<crate::services::Services>,
     file: Option<PathBuf>,
     diagnostics: bool,
-    route: HttpRoute,
-    /// Proxy transfer chosen by the environment, over the setting.
-    transfer: Option<HttpTransfer>,
-    /// Client for the direct-playback probe and for subtitles to correct; built on first use.
+    /// Client for subtitles to correct; built on first use.
     client: Arc<OnceCell<Arc<HttpMediaFetch>>>,
     stats: OnceCell<Option<super::diagnostics::Diagnostics>>,
     library: OnceCell<MpvLibrary>,
@@ -135,8 +131,6 @@ impl NativeBackend {
             services,
             file,
             diagnostics,
-            route: HttpRoute::from_env(),
-            transfer: source::transfer_from_env(),
             client: Default::default(),
             stats: OnceCell::new(),
             library: OnceCell::new(),
@@ -159,63 +153,21 @@ impl NativeBackend {
             .cloned()
     }
 
-    /// The direct source for `source`, when direct playback was asked for and the source
-    /// qualifies; reports the path taken either way.
-    async fn direct(
-        &self,
-        source: &MediaSource,
-        route: HttpRoute,
-        settings: &crate::settings_prefs::Settings,
-        cancel: &CancellationToken,
-        stats: Option<&super::diagnostics::Diagnostics>,
-        record: &Recorder,
-    ) -> Option<DirectSource> {
-        let result = match route {
-            HttpRoute::Proxy => Err("selected"),
-            HttpRoute::Direct(_) => match self
-                .client
-                .get_or_try_init(|| async { HttpMediaFetch::new().map(Arc::new) })
-                .await
-            {
-                Err(_) => Err("probe_failed"),
-                Ok(fetch) => tokio::select! {
-                    result = direct::qualify(fetch.as_ref(), source.clone()) =>
-                        result.map_err(|reason| reason.label()).and_then(|file| {
-                            if route.permits(&file.source) { Ok(file) } else { Err("other_origin") }
-                        }),
-                    () = cancel.cancelled() => return None,
-                },
-            },
-        };
-        let transfer = if settings.adaptive_transfer {
-            HttpTransfer::Adaptive
-        } else {
-            HttpTransfer::Chunked
-        };
-        let path = match &result {
-            Ok(_) => {
-                record.transport(Reported::Direct);
-                "direct".to_owned()
-            }
-            Err(reason) => {
-                record.transport(Reported::Proxy { transfer, reason });
-                format!("proxy reason={reason} transfer={}", transfer.label())
-            }
-        };
+    /// Reports the path an HTTP source took to the player.
+    fn proxied(&self, stats: Option<&super::diagnostics::Diagnostics>, record: &Recorder) {
+        record.transport(Reported::Proxy);
         if self.diagnostics {
-            crate::debug::log(format!("player transport={path}"));
+            crate::debug::log("player transport=proxy".into());
         }
         if let Some(log) = stats {
-            log.transport(&path);
+            log.transport("proxy");
         }
-        result.ok()
     }
 
     fn resolve_with(
         self: Arc<Self>,
         selection: PlaybackSelection,
         cancel: CancellationToken,
-        route: HttpRoute,
         record: Recorder,
     ) -> BoxFuture<'static, Result<Box<dyn Playback>, PlaybackError>> {
         Box::pin(async move {
@@ -235,7 +187,7 @@ impl NativeBackend {
             // Opening needs the network most, before the player can report.
             let network = self.file.is_none().then(|| services.network.play());
             let library = self.library().await?;
-            let (mut settings, cache_dir) = tokio::task::spawn_blocking({
+            let (settings, cache_dir) = tokio::task::spawn_blocking({
                 let services = services.clone();
                 move || {
                     let settings = services.settings();
@@ -245,9 +197,6 @@ impl NativeBackend {
             })
             .await
             .map_err(|_| PlaybackError::Unknown)?;
-            if let Some(transfer) = self.transfer {
-                settings.adaptive_transfer = transfer == HttpTransfer::Adaptive;
-            }
             if cancel.is_cancelled() {
                 return Err(PlaybackError::SourceUnavailable);
             }
@@ -269,16 +218,8 @@ impl NativeBackend {
                 (path.to_string_lossy().into_owned(), Transport::File)
             } else {
                 match resolved.ok_or(PlaybackError::SourceUnavailable)? {
-                    ResolvedSource::Http(source) => 'http: {
-                        if let Some(direct) = self
-                            .direct(&source, route, &settings, &cancel, stats.as_ref(), &record)
-                            .await
-                        {
-                            break 'http (
-                                direct.source.as_str().to_owned(),
-                                Transport::Direct { size: direct.size },
-                            );
-                        }
+                    ResolvedSource::Http(source) => {
+                        self.proxied(stats.as_ref(), &record);
                         let mut slot = self.proxy.lock().await;
                         if cancel.is_cancelled() {
                             return Err(PlaybackError::SourceUnavailable);
@@ -343,13 +284,8 @@ impl NativeBackend {
                                 (path.to_string_lossy().into_owned(), Transport::File)
                             }
                             Ok(fetch) => {
-                                let transfer = HttpTransfer::Chunked;
-                                record.transport(Reported::Proxy {
-                                    transfer,
-                                    reason: "party",
-                                });
-                                let options =
-                                    settings.proxy_options(&cache_dir).with_transfer(transfer);
+                                record.transport(Reported::Proxy);
+                                let options = settings.proxy_options(&cache_dir);
                                 let proxy =
                                     slot.insert(fetch.proxy(options).await.map_err(media_error)?);
                                 if cancel.is_cancelled() {
@@ -467,13 +403,12 @@ impl Backend for NativeBackend {
         selection: PlaybackSelection,
         cancel: CancellationToken,
     ) -> BoxFuture<'static, Result<Box<dyn Playback>, PlaybackError>> {
-        let route = self.route.clone();
         let record = self
             .services
             .upgrade()
             .map(|services| services.reports.current())
             .unwrap_or_default();
-        self.resolve_with(selection, cancel, route, record)
+        self.resolve_with(selection, cancel, record)
     }
 
     fn resolve_local(
@@ -482,7 +417,7 @@ impl Backend for NativeBackend {
         cancel: CancellationToken,
     ) -> BoxFuture<'static, Result<Box<dyn Playback>, PlaybackError>> {
         // Another program plays this, and reports nothing back.
-        self.resolve_with(selection, cancel, HttpRoute::Proxy, Recorder::default())
+        self.resolve_with(selection, cancel, Recorder::default())
     }
 
     fn taste(&self) -> crate::performance::Taste {

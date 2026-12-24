@@ -13,8 +13,8 @@ async fn settled(fixture: &Fixture, handle: &SessionHandle) -> Vec<String> {
 }
 
 /// A 40 MB film whose index is at the end, opened at its start as the player does.
-async fn opened(transfer: HttpTransfer) -> (Fixture, tempfile::TempDir, MediaProxy, SessionHandle) {
-    opened_with(ProxyOptions::default().with_transfer(transfer)).await
+async fn opened() -> (Fixture, tempfile::TempDir, MediaProxy, SessionHandle) {
+    opened_with(ProxyOptions::default()).await
 }
 
 async fn opened_with(
@@ -35,7 +35,7 @@ async fn opened_with(
 
 #[tokio::test(start_paused = true)]
 async fn the_index_of_the_films_own_subtitles_is_downloaded_once_beside_what_plays() {
-    let (fixture, _dir, mut proxy, handle) = drive(opened(HttpTransfer::Chunked)).await;
+    let (fixture, _dir, mut proxy, handle) = drive(opened()).await;
     let size = fixture.0.bytes.len() as u64;
     let own = || drive(handle.own_subtitles());
     assert_eq!(own().await, Err(Unreadable::NotHeld), "nothing opened yet");
@@ -70,7 +70,7 @@ async fn the_index_of_the_films_own_subtitles_is_downloaded_once_beside_what_pla
 
 #[tokio::test(start_paused = true)]
 async fn an_index_that_is_too_much_is_left_alone() {
-    let (fixture, _dir, mut proxy, handle) = drive(opened(HttpTransfer::Chunked)).await;
+    let (fixture, _dir, mut proxy, handle) = drive(opened()).await;
     drive(read(&handle, 0, 65_535)).await.unwrap();
     let before = settled(&fixture, &handle).await;
     let size = fixture.0.bytes.len() as u64;
@@ -82,16 +82,14 @@ async fn an_index_that_is_too_much_is_left_alone() {
 }
 
 /// Opens the film with a player reading its start, and nothing more on its way.
-async fn playing(
-    transfer: HttpTransfer,
-) -> (
+async fn playing() -> (
     Fixture,
     tempfile::TempDir,
     MediaProxy,
     SessionHandle,
     super::super::scheduler::ReadGuard,
 ) {
-    let (fixture, dir, proxy, handle) = drive(opened(transfer)).await;
+    let (fixture, dir, proxy, handle) = drive(opened()).await;
     drive(handle.session.prepare()).await.unwrap();
     // Reads only a little ahead, so the end of this small film stays out of reach.
     handle.set_background(true);
@@ -121,58 +119,37 @@ fn asked_for_the_end(fixture: &Fixture) -> bool {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_adaptive_transfer_reads_the_index_without_taking_it_for_a_seek() {
-    let (fixture, _dir, mut proxy, handle, mut player) = playing(HttpTransfer::Adaptive).await;
-    assert!(!asked_for_the_end(&fixture));
-    let tracks = drive(handle.own_subtitles()).await.unwrap();
-    assert_eq!(tracks[0].cues.cues().len(), 2);
+async fn an_index_that_fails_leaves_playback_alone() {
+    let (fixture, _dir, mut proxy, handle, mut player) = playing().await;
+    // Not even a played session, which would wait an outage out, and never one that fails.
+    lock(&fixture.0.faults).failed = true;
+    assert_eq!(
+        drive(handle.own_subtitles()).await,
+        Err(Unreadable::NotHeld)
+    );
     assert!(asked_for_the_end(&fixture));
-    {
-        let state = lock(&handle.session.state);
-        assert_eq!(state.readers.len(), 1);
-        assert!(state.readers[&player.id].foreground);
-    }
+    let stats = handle.stats();
+    assert_eq!(stats.error, None);
+    assert!(!stats.reconnecting);
+    assert!(!handle.session.stopped());
+    lock(&fixture.0.faults).failed = false;
     drive(player.read(CHUNK_BYTES)).await.unwrap();
+    assert!(drive(handle.own_subtitles()).await.is_ok(), "asked again");
     drop(player);
     drive(proxy.close()).await;
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_index_that_fails_leaves_playback_alone() {
-    for transfer in [HttpTransfer::Chunked, HttpTransfer::Adaptive] {
-        let (fixture, _dir, mut proxy, handle, mut player) = playing(transfer).await;
-        // Not even a played session, which would wait an outage out, and never one that fails.
-        lock(&fixture.0.faults).failed = true;
-        assert_eq!(
-            drive(handle.own_subtitles()).await,
-            Err(Unreadable::NotHeld)
-        );
-        assert!(asked_for_the_end(&fixture));
-        let stats = handle.stats();
-        assert_eq!(stats.error, None);
-        assert!(!stats.reconnecting);
-        assert!(!handle.session.stopped());
-        lock(&fixture.0.faults).failed = false;
-        drive(player.read(CHUNK_BYTES)).await.unwrap();
-        assert!(drive(handle.own_subtitles()).await.is_ok(), "asked again");
-        drop(player);
-        drive(proxy.close()).await;
-    }
-}
-
-#[tokio::test(start_paused = true)]
 async fn the_index_waits_until_playback_has_enough_buffered() {
-    for transfer in [HttpTransfer::Chunked, HttpTransfer::Adaptive] {
-        let (fixture, _dir, mut proxy, handle, player) = playing(transfer).await;
-        handle.set_read_ahead(sample(0.5, true));
-        let asking = tokio::spawn(handle.own_subtitles());
-        drive(tokio::time::sleep(Duration::from_secs(3))).await;
-        assert!(!asked_for_the_end(&fixture), "while the player waits");
-        handle.set_read_ahead(sample(60.0, false));
-        assert!(drive(asking).await.unwrap().is_ok());
-        drop(player);
-        drive(proxy.close()).await;
-    }
+    let (fixture, _dir, mut proxy, handle, player) = playing().await;
+    handle.set_read_ahead(sample(0.5, true));
+    let asking = tokio::spawn(handle.own_subtitles());
+    drive(tokio::time::sleep(Duration::from_secs(3))).await;
+    assert!(!asked_for_the_end(&fixture), "while the player waits");
+    handle.set_read_ahead(sample(60.0, false));
+    assert!(drive(asking).await.unwrap().is_ok());
+    drop(player);
+    drive(proxy.close()).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -197,7 +174,7 @@ async fn the_index_waits_for_the_only_connection_a_session_may_use() {
 
 #[tokio::test(start_paused = true)]
 async fn an_index_under_way_makes_room_when_playback_runs_low() {
-    let (fixture, _dir, mut proxy, handle, player) = playing(HttpTransfer::Chunked).await;
+    let (fixture, _dir, mut proxy, handle, player) = playing().await;
     let idle = fixture.0.open.load(Ordering::SeqCst);
     lock(&fixture.0.faults).pending_all = true;
     let asking = tokio::spawn(handle.own_subtitles());
@@ -216,7 +193,7 @@ async fn an_index_under_way_makes_room_when_playback_runs_low() {
 #[tokio::test(start_paused = true)]
 async fn playback_counts_the_index_against_the_connections_a_session_may_use() {
     const FURTHER: u64 = 10;
-    let (fixture, _dir, mut proxy, handle, player) = playing(HttpTransfer::Chunked).await;
+    let (fixture, _dir, mut proxy, handle, player) = playing().await;
     let session = &handle.session;
     lock(&session.state).connections = 1;
     let idle = fixture.0.open.load(Ordering::SeqCst);
@@ -256,7 +233,7 @@ async fn playback_counts_the_index_against_the_connections_a_session_may_use() {
 
 #[tokio::test(start_paused = true)]
 async fn giving_up_on_the_index_lets_go_of_the_download() {
-    let (fixture, _dir, mut proxy, handle) = drive(opened(HttpTransfer::Chunked)).await;
+    let (fixture, _dir, mut proxy, handle) = drive(opened()).await;
     drive(read(&handle, 0, 65_535)).await.unwrap();
     settled(&fixture, &handle).await;
     lock(&fixture.0.faults).pending_all = true;
@@ -280,7 +257,7 @@ async fn status(url: &str) -> u16 {
 
 #[tokio::test(start_paused = true)]
 async fn a_subtitle_is_served_only_at_its_own_address_and_only_while_it_is_needed() {
-    let (fixture, _dir, mut proxy, handle) = drive(opened(HttpTransfer::Chunked)).await;
+    let (fixture, _dir, mut proxy, handle) = drive(opened()).await;
     let (token, url) = handle.register_subtitle(SRT.into()).unwrap();
     const VTT: &[u8] = b"\xef\xbb\xbfWEBVTT\n";
     let (_, vtt) = handle.register_subtitle(VTT.into()).unwrap();
@@ -326,7 +303,7 @@ async fn a_subtitle_is_served_only_at_its_own_address_and_only_while_it_is_neede
 
 #[tokio::test(start_paused = true)]
 async fn subtitles_go_with_the_film_they_came_for_and_take_only_so_much_memory() {
-    let (_fixture, _dir, mut proxy, handle) = drive(opened(HttpTransfer::Chunked)).await;
+    let (_fixture, _dir, mut proxy, handle) = drive(opened()).await;
     let (_, url) = handle.register_subtitle(SRT.into()).unwrap();
     let next = drive(proxy.create_session(Fixture::source()))
         .await
@@ -342,7 +319,7 @@ async fn subtitles_go_with_the_film_they_came_for_and_take_only_so_much_memory()
 
 #[tokio::test(start_paused = true)]
 async fn a_film_is_known_again_by_its_size_and_opening() {
-    let (fixture, _dir, mut proxy, handle) = drive(opened(HttpTransfer::Chunked)).await;
+    let (fixture, _dir, mut proxy, handle) = drive(opened()).await;
     assert_eq!(drive(handle.identity()).await, None, "nothing opened yet");
     assert!(fixture.ranges().is_empty());
     drive(read(&handle, 0, 65_535)).await.unwrap();
@@ -360,7 +337,7 @@ async fn a_film_is_known_again_by_its_size_and_opening() {
     drive(proxy.close()).await;
 
     let fixture = Fixture::sized(9 * 1_048_576);
-    let (_dir, mut proxy, other) = drive(setup(&fixture, false)).await;
+    let (_dir, mut proxy, other) = drive(setup(&fixture)).await;
     drive(read(&other, 0, 65_535)).await.unwrap();
     assert_ne!(drive(other.identity()).await, known);
     drive(proxy.close()).await;

@@ -1,19 +1,18 @@
 //! Downloads beside playback, such as the index of a film's own subtitles.
 //!
-//! These never become a reader: the player's reader stays the one read-ahead follows, the
-//! adaptive transfer takes no seek from them, and one that fails ends only what asked for it.
+//! These never become a reader: the player's reader stays the one read-ahead follows, and one
+//! that fails ends only what asked for it.
 
 use super::{
     CHUNK_BYTES,
+    partial::Partial,
     session::{Session, State, cancelled},
 };
 use crate::media::{
     MediaError, lock,
-    policy::{BufferingSample, MAX_PARALLEL, TRANSFER_LOW_SECONDS},
-    range::validate_media_range,
+    policy::{BufferingSample, MAX_PARALLEL},
 };
 use bytes::{Bytes, BytesMut};
-use futures::StreamExt;
 use std::{
     ops::Range,
     sync::atomic::{AtomicUsize, Ordering},
@@ -25,27 +24,25 @@ const TRIES: usize = 2;
 /// How often to look again whether playback leaves room, besides when a transfer ends.
 const LOOK_AGAIN: Duration = Duration::from_millis(250);
 
-/// Whether playback needs the whole connection. `sample` counts what the chunked transfer holds
-/// as buffered; the adaptive one keeps far less ahead, so there half as much is still enough.
-pub(super) fn strained(state: &State, sample: &BufferingSample, chunked: bool) -> bool {
+/// With less than this buffered, playback needs the whole connection. It outlasts the
+/// eight-second stall watchdog plus a reconnect.
+const LOW_SECONDS: f64 = 10.0;
+
+/// Whether playback needs the whole connection. `sample` counts what the proxy holds as buffered.
+pub(super) fn strained(state: &State, sample: &BufferingSample) -> bool {
     let speed = if sample.playback_speed.is_finite() {
         sample.playback_speed.max(0.25)
     } else {
         1.0
     };
-    let low = if chunked {
-        TRANSFER_LOW_SECONDS
-    } else {
-        TRANSFER_LOW_SECONDS / 2.0
-    };
     // What the proxy holds can't be told in seconds without the film's rate.
-    let unmeasured = chunked && sample.source_mbps.is_none() && state.held >= CHUNK_BYTES;
+    let unmeasured = sample.source_mbps.is_none() && state.held >= CHUNK_BYTES;
     sample.buffering
         || state.troubled > 0
         || (!unmeasured
             && sample
                 .buffered_seconds
-                .is_some_and(|seconds| seconds / speed < low))
+                .is_some_and(|seconds| seconds / speed < LOW_SECONDS))
 }
 
 /// Room for one download beside playback, which counts as a connection while this is held.
@@ -161,24 +158,11 @@ impl Session {
             .filter(|length| *length > 0)
             .ok_or(MediaError::Representation("Media range changed"))?;
         let end = start + length - 1;
-        let mut response = self.request(source, start, end, self.stall_timeout).await?;
-        if response.status != 206 {
-            return Err(MediaError::Status(response.status));
-        }
-        validate_media_range(&response.headers, start, end, total)?;
+        let response = self.request(source, start, end, self.stall_timeout).await?;
+        let mut partial = Partial::accept(response, start, end, total, self.stall_timeout)?;
         let mut bytes = BytesMut::with_capacity(length as usize);
-        while let Some(part) = tokio::time::timeout(self.stall_timeout, response.body.next())
-            .await
-            .map_err(|_| MediaError::Timeout)?
-        {
-            let part = part?;
-            if part.len() as u64 > length - bytes.len() as u64 {
-                return Err(MediaError::Representation("Overlong media range"));
-            }
+        while let Some(part) = partial.next().await? {
             bytes.extend_from_slice(&part);
-        }
-        if bytes.len() as u64 != length {
-            return Err(MediaError::Transport);
         }
         Ok(bytes.freeze())
     }

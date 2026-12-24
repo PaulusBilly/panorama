@@ -5,6 +5,7 @@ use super::{
     CHUNK_BYTES,
     identity::{Added, OPENING_BYTES, Overlap, UNCOMPARED, needs_refresh},
     outage::Troubled,
+    partial::Partial,
     session::{Chunk, Session, cancelled},
 };
 use crate::media::{
@@ -14,7 +15,6 @@ use crate::media::{
     policy::MAX_PARALLEL,
     range::{header, media_validator, validate_media_range},
 };
-use futures::StreamExt;
 use std::{
     sync::{Arc, atomic::Ordering},
     time::Duration,
@@ -150,40 +150,23 @@ impl Session {
             };
             let mut retry_after = None;
             let result = async {
-                let mut response = response?;
+                let response = response?;
                 retry_after = header(&response.headers, "retry-after").map(str::to_owned);
-                if response.status != 206 {
-                    return Err(if response.status == 200 {
-                        MediaError::Representation("Media representation changed")
-                    } else {
-                        MediaError::Status(response.status)
-                    });
-                }
-                validate_media_range(&response.headers, expected_start, end, total)?;
                 let found = media_validator(&response.headers);
+                let mut partial =
+                    Partial::accept(response, expected_start, end, total, self.stall_timeout)?;
                 self.check_validator(found.as_deref(), generation);
                 if received > 0 && overlap.bytes() == 0 && found != served {
                     return Err(UNCOMPARED);
                 }
-                loop {
-                    let next = tokio::time::timeout(self.stall_timeout, response.body.next())
-                        .await
-                        .map_err(|_| MediaError::Timeout)?;
-                    let Some(part) = next else {
-                        break;
-                    };
-                    let mut part = part?;
-                    let read = part.len();
-                    self.received(read);
+                while let Some(mut part) = partial.next().await? {
+                    self.received(part.len());
                     overlap.compare(&mut part)?;
                     if part.is_empty() {
                         continue;
                     }
                     let added = {
                         let mut data = lock(&chunk.data);
-                        if part.len() as u64 > length - data.data.len() as u64 {
-                            return Err(MediaError::Representation("Overlong media range"));
-                        }
                         let before = data.data.len();
                         data.data.extend_from_slice(&part);
                         Added::new(index, before, &data.data)
@@ -194,10 +177,6 @@ impl Session {
                     served.clone_from(&found);
                     trouble.clear();
                     chunk.notify.notify_waiters();
-                    self.paced(read).await;
-                }
-                if lock(&chunk.data).data.len() as u64 != length {
-                    return Err(MediaError::Transport);
                 }
                 lock(&self.state).cooldown = self.base_cooldown;
                 Ok(())
@@ -225,7 +204,6 @@ impl Session {
                 self.fail(failure.clone());
                 return Err(failure);
             }
-            self.lift_for_trouble();
             let progressed = lock(&chunk.data).data.len() as u64 > received;
             let throttled = self.backs_off(&error, progressed);
             if progressed {
@@ -292,9 +270,10 @@ impl Session {
             }
             drop(active);
             if ended {
-                self.wait_out(attempt, generation, Some(chunk.stop.subscribe()))
+                self.wait_out(attempt, generation, chunk.stop.subscribe())
                     .await?;
-            } else if !throttled {
+            } else if !throttled && !(progressed && attempt == 0) {
+                // A transfer that was moving resumes at once.
                 tokio::time::sleep(Duration::from_millis(500 * 2_u64.pow(attempt.min(3)))).await;
             }
             attempt = attempt.saturating_add(1);

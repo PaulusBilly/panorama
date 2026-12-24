@@ -193,7 +193,6 @@ async fn forty_mib_faulted_upstream_sequential_reads_three_seeks_and_budgets() {
     options.cache.max_memory_bytes = 24 * 1_048_576;
     options.cache.max_disk_bytes = 16 * 1_048_576;
     options.cache.reserve_free_bytes = 0;
-    options.adaptive = false;
     let session = Arc::new(Mutex::new(None));
     let fetch = Arc::new(CheckedFetch {
         transport: HttpMediaFetch::for_test(origin.address).unwrap(),

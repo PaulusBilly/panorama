@@ -1,7 +1,7 @@
 //! Chunk scheduling and readers.
 
 use super::{
-    CHUNK_BYTES, HttpTransfer,
+    CHUNK_BYTES,
     download::Active,
     session::{Chunk, ChunkState, Reader, Session, cancelled},
 };
@@ -143,9 +143,6 @@ impl Session {
         }
     }
     pub fn schedule(self: &Arc<Self>) {
-        if self.transfer == HttpTransfer::Adaptive {
-            return self.schedule_adaptive();
-        }
         if self.stopped() {
             return;
         }
@@ -286,10 +283,6 @@ impl Session {
             },
         );
         state.ever_served = true;
-        self.lift_for_reader(&mut state);
-        if self.transfer == HttpTransfer::Adaptive {
-            self.adaptive_reader(&mut state, id, start);
-        }
         Ok(ReadGuard {
             session: self.clone(),
             id,
@@ -307,9 +300,6 @@ pub(super) struct ReadGuard {
 }
 impl ReadGuard {
     pub async fn read(&mut self, end: u64) -> Result<Option<Bytes>, MediaError> {
-        if self.session.transfer == HttpTransfer::Adaptive {
-            return self.read_adaptive(end).await;
-        }
         if self.position > end {
             return Ok(None);
         }
@@ -389,15 +379,8 @@ impl Drop for ReadGuard {
                 .readers
                 .remove(&self.id)
                 .is_some_and(|reader| reader.foreground);
-            // The adaptive transfer follows the newest reader: the player's latest seek.
-            let next = if self.session.transfer == HttpTransfer::Adaptive {
-                state.adaptive.closed(self.position);
-                state.readers.keys().max().copied()
-            } else {
-                state.readers.keys().min().copied()
-            };
             if foreground
-                && let Some(id) = next
+                && let Some(id) = state.readers.keys().min().copied()
                 && let Some(reader) = state.readers.get_mut(&id)
             {
                 reader.foreground = true;

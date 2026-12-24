@@ -4,11 +4,11 @@
 //! Every trial runs in a fresh child process, which holds the film's server, the simulated
 //! link (`panorama-core/tests/support/link.rs`), a 60 Hz request-and-answer stream shaped like
 //! a game's, a real party endpoint and an iroh echo at the far end, real reqwest downloads admitted by
-//! `panorama_core::net`, and a null-output libmpv reading through the real media proxy, or
-//! directly. Nothing leaves this computer.
+//! `panorama_core::net`, and a null-output libmpv reading through the real media proxy.
+//! Nothing leaves this computer.
 //!
-//! A variant is `<path>:<download>:<scheduler>`: `chunked` (Standard), `adaptive` (Efficiency)
-//! or `direct`; `uncapped`, `one` (a single connection) or `paced`; scheduler `on` or `off`.
+//! A variant is `<download>:<scheduler>`: `uncapped` or `one` (a single connection); scheduler
+//! `on` or `off`.
 //! `idle` is the link with no film and nothing else on it.
 //!
 //! macOS only. Run from the repository root:
@@ -42,10 +42,10 @@ mod bench {
     use futures::{StreamExt, future::BoxFuture};
     use panorama_core::{
         media::{
-            MediaError, direct,
+            MediaError,
             fetch::{FetchRequest, FetchResponse, MediaFetch, MediaSource},
             policy::BufferingSample,
-            proxy::{HttpTransfer, MediaProxy, ProxyOptions},
+            proxy::{MediaProxy, ProxyOptions},
         },
         net::{Class, Need, Network, Play, Priority},
         party::transport::{self, PartyEndpoint, PartySecret},
@@ -85,7 +85,7 @@ mod bench {
     const END: f64 = 80.0;
     /// In the `dip` scenario the link falls to 2 Mbps for these seconds.
     const DIP: (f64, f64) = (40.0, 65.0);
-    const VARIANTS: &str = "idle,chunked:uncapped:off,chunked:uncapped:on,chunked:one:on,chunked:paced:on,adaptive:uncapped:off,adaptive:uncapped:on,adaptive:one:on,adaptive:paced:on,direct:uncapped:off,direct:uncapped:on";
+    const VARIANTS: &str = "idle,uncapped:off,uncapped:on,one:on";
 
     pub fn main() {
         let args: Vec<String> = std::env::args().skip(1).collect();
@@ -514,8 +514,7 @@ mod bench {
     /// `--child <variant> <scenario> <mbps> <queue ms> <cache dir>`.
     fn child(args: &[String]) {
         let mut variant = args[0].split(':');
-        let path = variant.next().unwrap();
-        let download = variant.next().unwrap_or("uncapped");
+        let download = variant.next().unwrap();
         let scheduled = variant.next() == Some("on");
         let dip = args[1] == "dip";
         let mbps: f64 = args[2].parse().unwrap();
@@ -540,7 +539,7 @@ mod bench {
         });
         let (games, parties) = (Trips::default(), Trips::default());
         let settled = Arc::new(Mutex::new(String::new()));
-        let library = (path != "idle").then(|| {
+        let library = (download != "idle").then(|| {
             Mpv::load_library(Some(Path::new(
                 &std::env::var_os("PANORAMA_LIBMPV_DIR").unwrap(),
             )))
@@ -560,9 +559,9 @@ mod bench {
         std::thread::sleep(began.saturating_duration_since(Instant::now()));
 
         let network = Network::default();
-        let playing: Option<Play> = (scheduled && path != "idle").then(|| network.play());
+        let playing: Option<Play> = (scheduled && download != "idle").then(|| network.play());
         let bursts = Arc::new(Mutex::new(vec![None::<[f64; 3]>; BURSTS.len()]));
-        if path != "idle" && !dip {
+        if download != "idle" && !dip {
             for (index, at) in BURSTS.into_iter().enumerate() {
                 let (network, bursts, client) = (network.clone(), bursts.clone(), client(port));
                 app.spawn(async move {
@@ -586,33 +585,19 @@ mod bench {
         if let Some(library) = library {
             let source = MediaSource::new(&format!("http://localhost:{port}/film.y4m")).unwrap();
             let fetch = LocalFetch(client(port));
-            let mut proxy = None;
-            let (url, session) = if path == "direct" {
-                let direct = app.block_on(direct::probe(&fetch, source)).unwrap();
-                (direct.source.as_str().to_owned(), None)
-            } else {
-                let mut options = ProxyOptions::default().with_transfer(match path {
-                    "adaptive" => HttpTransfer::Adaptive,
-                    "chunked" => HttpTransfer::Chunked,
-                    other => panic!("unknown path {other}"),
-                });
-                options.cache.directory = PathBuf::from(&args[4]);
-                options.paced = false;
-                match download {
-                    "uncapped" => {}
-                    "one" => options.connections = 1,
-                    "paced" => options.paced = true,
-                    other => panic!("unknown download {other}"),
-                }
-                let proxy = proxy.insert(
-                    app.block_on(MediaProxy::with_fetch(options, Arc::new(fetch), None))
-                        .unwrap(),
-                );
-                let session = app.block_on(proxy.create_session(source)).unwrap();
-                (session.url.clone(), Some(session))
-            };
+            let mut options = ProxyOptions::default();
+            options.cache.directory = PathBuf::from(&args[4]);
+            match download {
+                "uncapped" => {}
+                "one" => options.connections = 1,
+                other => panic!("unknown download {other}"),
+            }
+            let mut proxy = app
+                .block_on(MediaProxy::with_fetch(options, Arc::new(fetch), None))
+                .unwrap();
+            let session = app.block_on(proxy.create_session(source)).unwrap();
             // As `Device::mpv` sets them, with the default 60 s cache.
-            let mut extra: Vec<(String, String)> = [
+            let extra: Vec<(String, String)> = [
                 ("vo", "null"),
                 ("ao", "null"),
                 ("cache-secs", "60"),
@@ -620,16 +605,9 @@ mod bench {
             ]
             .map(|(name, value)| (name.into(), value.into()))
             .into();
-            if path == "direct" {
-                extra.extend(
-                    panorama_mpv::DIRECT_HTTP_OPTIONS
-                        .iter()
-                        .map(|&(name, value)| (name.to_owned(), value.to_owned())),
-                );
-            }
             let mut player = library.create(PlayerOptions { wid: None, extra }).unwrap();
             let events = player.events().unwrap();
-            player.load(&url).unwrap();
+            player.load(&session.url).unwrap();
             let mut plan = vec![];
             if !dip {
                 plan = vec![
@@ -688,20 +666,18 @@ mod bench {
                         if let Some(playing) = &playing {
                             playing.report(need(&cache));
                         }
-                        if let Some(session) = &session {
-                            let stats = session.stats();
-                            session.set_read_ahead(BufferingSample {
-                                now_ms: (now * 1000.0) as u64,
-                                buffered_seconds: cache.buffered_seconds,
-                                source_mbps: Some(size as f64 * 8.0 / SECONDS / 1e6),
-                                download_mbps: stats.download_mbps,
-                                transfer_demanded: stats.transfer_demanded,
-                                buffering: cache.buffering,
-                                paused: cache.paused,
-                                playback_speed: cache.playback_speed,
-                                throttled: stats.parallel == 0,
-                            });
-                        }
+                        let stats = session.stats();
+                        session.set_read_ahead(BufferingSample {
+                            now_ms: (now * 1000.0) as u64,
+                            buffered_seconds: cache.buffered_seconds,
+                            source_mbps: Some(size as f64 * 8.0 / SECONDS / 1e6),
+                            download_mbps: stats.download_mbps,
+                            transfer_demanded: stats.transfer_demanded,
+                            buffering: cache.buffering,
+                            paused: cache.paused,
+                            playback_speed: cache.playback_speed,
+                            throttled: stats.parallel == 0,
+                        });
                     }
                     PlayerEvent::EndFile { reason, .. } => panic!("ended early: {reason:?}"),
                     PlayerEvent::Error(error) => panic!("player error: {error:?}"),
@@ -719,12 +695,8 @@ mod bench {
             result["film_requests"] = json!(requests.load(Ordering::SeqCst));
             let done = player.close();
             let _ = done.recv_timeout(Duration::from_secs(5));
-            if let Some(session) = session {
-                app.block_on(session.close());
-            }
-            if let Some(mut proxy) = proxy {
-                app.block_on(proxy.close());
-            }
+            app.block_on(session.close());
+            app.block_on(proxy.close());
         } else {
             std::thread::sleep(Duration::from_secs(15));
         }
@@ -741,7 +713,7 @@ mod bench {
         result["link_dropped_mb"] = json!(dropped as f64 / 1e6);
         result["party_path"] = json!(*settled.lock().unwrap());
         // Seconds since the film was opened.
-        let windows: &[(&str, &[(f64, f64)])] = if path == "idle" {
+        let windows: &[(&str, &[(f64, f64)])] = if download == "idle" {
             &[("all", &[(0.0, 14.0)])]
         } else if dip {
             &[("all", &[(0.0, 79.0)]), ("steady", &[(20.0, 40.0)])]

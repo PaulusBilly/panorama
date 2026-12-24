@@ -10,7 +10,7 @@
 | `media::cache::{mod,disk}` | `media-cache.ts` | Reservations, pins, LRU, disk admission and owner cleanup |
 | `media::fetch` | `media-fetch.ts` | Injectable streaming transport; rustls and manual redirects |
 | `media::proxy::{mod,server}` | `media-proxy.ts`, `loopback-port.ts` | Sessions, ephemeral IPv4 listener, tracked connections and bounded shutdown |
-| `media::proxy::{session,probe,scheduler,download,events}` | `media-proxy.ts` | Streaming chunks, warm-up, retries, refresh, measurements and sanitized events |
+| `media::proxy::{session,probe,scheduler,download,partial,events}` | `media-proxy.ts` | Streaming chunks, warm-up, retries, refresh, measurements and sanitized events |
 
 ## Test mapping
 
@@ -69,14 +69,13 @@ current policy (refresh probes are separate), with one-connection and urgent tes
 
 ## Preserved behavior and changes
 
-- Ranged playback starts with three concurrent requests. With less than 20
-  seconds buffered and throughput below 1.2 times demand, the policy can try
-  a fourth for five seconds. It keeps the extra request only for a gain of at
-  least 10%. At 30 seconds buffered it drops to one request and three chunks
-  ahead. If that cannot keep up, a second request helps refill to 50 seconds.
-  Below 20 seconds it resumes normal demand. Paused playback uses a single
-  request once 20 seconds are buffered. Both policies cap new background requests at two and
-  read at most three chunks ahead while another window has focus. Each burst
+- Ranged playback starts with one request at a time. With less than 20
+  seconds buffered and throughput below 1.2 times demand, the policy tries
+  another for five seconds. It keeps the extra request only for a gain of at
+  least 10%. At 30 seconds buffered it drops to one request. If that cannot
+  keep up, a second request helps refill to 50 seconds. This always applies:
+  there is no switch back to fixed thresholds. New background requests are
+  capped at two, and at most three chunks are read ahead then. Each burst
   of throttled responses counts once, honoring the longest Retry-After.
 - Preserved 2 MiB chunks, up to 48 chunks ahead in the foreground,
   eight readers, seven total
@@ -90,8 +89,7 @@ current policy (refresh probes are separate), with one-connection and urgent tes
 - Requested native changes: exclusive owner lock instead of PID probing; safe
   fs4 allocation/free-space queries; strict Host and loopback-peer checks returning
   404; caller resolver and refresh budget; redacted source/session diagnostics;
-  URL-free structured events; fully tracked connection shutdown. Adaptive mode
-  is on by default. Set `PANORAMA_ADAPTIVE_BUFFERING=0` to use fixed thresholds.
+  URL-free structured events; fully tracked connection shutdown.
 - Demonstrated TS bug fixed: exhausted prefetch chunks can be re-created by
   `schedule()`, restarting their retry budget. Rust makes exhausted transfer
   errors terminal. Regression:
@@ -114,6 +112,9 @@ current policy (refresh probes are separate), with one-connection and urgent tes
   rejects them: [RFC 9110 section 13.1.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.5)
   requires an entity tag or HTTP-date. Standard and obsolete HTTP dates remain
   supported by httpdate.
+- A transfer cut while bytes were flowing resumes at once, the first time. One
+  that got nothing, or is cut again, waits 500 ms or longer. Playback and the
+  subtitle index check a response the same way, in `media/proxy/partial.rs`.
 - Final bytes wait for upstream EOF/validation, as in TS. A complete chunk whose
   body then stalls asks for its last byte again, with 4 KiB before it to compare; TS
   fetched the whole chunk again.

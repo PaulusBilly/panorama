@@ -8,7 +8,9 @@ $appDir = Join-Path $repo 'crates/panorama-app'
 $pkgDir = Join-Path $repo 'target/package'
 $version = (Select-String -Path (Join-Path $appDir 'Cargo.toml') -Pattern '^\s*version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
 $zip = Join-Path $pkgDir "panorama-$version-windows-x64.zip"
-$noticesDir = Join-Path $repo ((Get-Content -Raw (Join-Path $repo 'libmpv/windows.json') | ConvertFrom-Json).noticesDirectory)
+$manifest = Get-Content -Raw (Join-Path $repo 'libmpv/windows.json') | ConvertFrom-Json
+if ($manifest.source.url -match 'x86_64-v[234]') { throw "FAIL: libmpv must be the baseline x86_64 build: $($manifest.source.url)" }
+$noticesDir = Join-Path $repo $manifest.noticesDirectory
 
 # Same stage lookup as package-windows.ps1 (this checkout, else the main checkout of a worktree).
 $stageRel = '.cache/panorama/windows-libmpv/current'
