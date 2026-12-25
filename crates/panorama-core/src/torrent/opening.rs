@@ -238,8 +238,11 @@ pub(super) async fn open(
         .map_err(|_| TorrentError::NoPeers)??;
     let mut first = [0; 1];
     let result = timeout_at(payload_deadline, reader.inner.read_exact(&mut first)).await;
-    if result.as_ref().is_ok_and(|read| read.is_ok()) && lock(&entry.anchor).is_none() {
-        let mut anchor: std::pin::Pin<Box<dyn super::stream::MediaRead>> = Box::pin(
+    let anchored = lock(&entry.anchor).as_ref().map(|anchor| anchor.index);
+    if result.as_ref().is_ok_and(|read| read.is_ok()) && anchored != Some(index) {
+        // It gives its stream permit back before the next one is asked for.
+        lock(&entry.anchor).take();
+        let mut stream: std::pin::Pin<Box<dyn super::stream::MediaRead>> = Box::pin(
             entry
                 .torrent
                 .clone()
@@ -248,10 +251,13 @@ pub(super) async fn open(
                 .map_err(|_| TorrentError::Engine)?,
         );
         // At byte 0 it only repeated what the player asks for anyway.
-        let _ = anchor
+        let _ = stream
             .seek(std::io::SeekFrom::Start(tail_start(size)))
             .await;
-        lock(&entry.anchor).get_or_insert(anchor);
+        *lock(&entry.anchor) = Some(super::stream::Anchor {
+            index,
+            _stream: stream,
+        });
     }
     drop(reader);
     entry.monitor(shared.options.no_peers_timeout).await;

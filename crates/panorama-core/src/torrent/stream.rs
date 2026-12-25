@@ -89,8 +89,9 @@ pub(super) struct Entry {
     /// stream open and no file selected, librqbit treats the torrent as
     /// finished and disconnects every peer, dropping pieces mid-transfer;
     /// the gap between two player requests is enough to trigger that.
+    /// It is on the file opened last: on one that has arrived, it holds no peer.
     /// It takes one of librqbit's stream permits, hence `MAX_READERS`.
-    pub anchor: Mutex<Option<std::pin::Pin<Box<dyn MediaRead>>>>,
+    pub anchor: Mutex<Option<Anchor>>,
     read_files: Mutex<HashMap<usize, usize>>,
     /// Since when each of the player's reads under way has waited for bytes.
     pub waits: Mutex<HashMap<u64, Instant>>,
@@ -413,6 +414,11 @@ impl Drop for Waiting<'_> {
 
 pub(super) trait MediaRead: tokio::io::AsyncRead + tokio::io::AsyncSeek + Send {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncSeek + Send> MediaRead for T {}
+
+pub(super) struct Anchor {
+    pub index: usize,
+    pub _stream: std::pin::Pin<Box<dyn MediaRead>>,
+}
 
 pub(super) struct Reader {
     pub inner: std::pin::Pin<Box<dyn MediaRead>>,

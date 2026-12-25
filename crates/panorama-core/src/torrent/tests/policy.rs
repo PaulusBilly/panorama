@@ -263,6 +263,27 @@ async fn largest_video_only_and_multiple_files_share_a_torrent() {
     swarm.seeder.stop().await;
 }
 
+/// Between the opening probe and the player's first read no reader is open, and librqbit leaves its
+/// peers as soon as no stream is on an unfinished file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_file_keeps_its_peers_until_the_player_reads_it() {
+    let swarm = Swarm::new().await;
+    let (source, data, small) = swarm.bundle().await;
+    let engine = swarm.engine(swarm.dir.path().join("cache"), 16 * 1024 * 1024);
+    let first = TorrentSource::from_stream(source.info_hash(), Some(small as u32), &[]).unwrap();
+    let first = engine.open(first, CancellationToken::new()).await.unwrap();
+    assert_eq!(get(&first.url, None, None).await.2.len(), 512 * 1024);
+    let second = engine.open(source, CancellationToken::new()).await.unwrap();
+    assert_eq!(second.file_name, "large.MKV");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let peers = second.stats().peers_live;
+    let progress = second.playback.entry.torrent.stats().file_progress;
+    // Once the whole file is there, its peer may go.
+    assert!(peers > 0 || progress[second.playback.index] == second.file_size);
+    assert!(get(&second.url, None, None).await.2 == data);
+    engine.shutdown().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dropping_a_pending_open_releases_its_operation_and_idle_session() {
     let dir = tempfile::tempdir().unwrap();
