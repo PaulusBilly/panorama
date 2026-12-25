@@ -1,6 +1,7 @@
 use super::{
+    facts::{Facts, GroupFacts, Reading, read, read_group},
     source_prefs::own_rank,
-    torrent_ui::{is_torrent, seeders},
+    torrent_ui::is_torrent,
     traits::Traits,
 };
 use crate::{
@@ -8,7 +9,7 @@ use crate::{
     performance::{Profile, Taste},
 };
 use panorama_core::addons::{FilmDetails, StreamGroup, StreamSource, StreamState};
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, slice, sync::Arc};
 use url::Url;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -268,18 +269,18 @@ impl LastSource {
     /// file's name and size, then by label, as debrid links change on every lookup while these
     /// hold. Of several offers of one file, the one under the same label is the one that played.
     pub fn find(&self, groups: &[StreamGroup]) -> Option<SourceRef> {
-        let ranked = ranked(groups);
-        let candidates = || {
-            ranked.iter().filter_map(|&at| {
-                let group = groups.get(at.group)?;
-                let StreamState::Ready(streams) = &group.state else {
-                    return None;
-                };
-                (group.addon.as_str() == self.addon).then(|| (at, streams.get(at.stream)))
+        // Another addon's sources can't change the order of this one's, so they go unread.
+        let facts: Vec<_> = (groups.iter())
+            .map(|group| match group.addon.as_str() == self.addon {
+                true => read_group(group),
+                false => GroupFacts::default(),
             })
-        };
-        let offered: Vec<_> = candidates()
-            .filter_map(|(at, source)| Some((at, Self::from_stream(&self.addon, source?))))
+            .collect();
+        let offered: Vec<_> = (reliable(groups, &facts).into_iter())
+            .filter_map(|at| {
+                let source = source_at(groups, at)?;
+                Some((at, Self::from_stream(&self.addon, source)))
+            })
             .collect();
         let first = |same: &dyn Fn(&Self) -> bool| {
             offered
@@ -335,19 +336,24 @@ pub fn first_source(groups: &[StreamGroup]) -> Option<SourceRef> {
 /// a direct link that exceeds the recent budget and nobody set an order for its addon. A source
 /// whose bitrate is neither printed nor known from its size and length is not demoted.
 pub fn automatic(groups: &[StreamGroup], taste: &Taste) -> Option<SourceRef> {
-    let choices = recommended(groups, taste);
+    automatic_of(groups, &read(groups), taste)
+}
+
+fn automatic_of(groups: &[StreamGroup], facts: &[GroupFacts], taste: &Taste) -> Option<SourceRef> {
+    let choices = recommended_of(groups, facts, taste);
     let sorted = |at: &SourceRef| {
         taste.sources.order_of(&groups[at.group]) != super::source_prefs::Order::Recommended
     };
     let budget = (taste.budget).filter(|_| !choices.first().is_some_and(sorted));
     match budget {
-        Some(limit) => within_budget(groups, choices, limit, taste.seconds),
+        Some(limit) => fitting(groups, facts, choices, limit, taste.seconds),
         None => choices.first().copied(),
     }
 }
 
-fn within_budget(
+fn fitting(
     groups: &[StreamGroup],
+    facts: &[GroupFacts],
     choices: Vec<SourceRef>,
     limit: f64,
     seconds: Option<f64>,
@@ -355,26 +361,15 @@ fn within_budget(
     let mut choices = choices.into_iter();
     let best = choices.next()?;
     let bitrate = |at: SourceRef| {
-        let StreamState::Ready(streams) = &groups[at.group].state else {
-            return None;
-        };
-        let source = &streams[at.stream];
-        if !matches!(
-            super::source::resolve(source),
-            Ok(super::source::ResolvedSource::Http(_))
-        ) {
-            return None;
-        }
+        let source = source_at(groups, at)?;
+        let facts = facts_at(facts, at).filter(|facts| facts.direct)?;
         [&source.description, &source.title, &source.name]
             .into_iter()
             .flatten()
             .find_map(|label| label_mbps(label))
-            .or_else(|| Some(mbps(super::source_prefs::size_gb(source)?.into(), seconds?)))
+            .or_else(|| Some(mbps(facts.size_gb?.into(), seconds?)))
     };
-    let waits = |at: SourceRef| match &groups[at.group].state {
-        StreamState::Ready(streams) => ready(&streams[at.stream]) == Some(false),
-        _ => true,
-    };
+    let waits = |at| facts_at(facts, at).is_none_or(|facts| facts.ready == Some(false));
     let may_wait = waits(best);
     let mut fallback = best;
     if let Some(mut lowest) = bitrate(best)
@@ -427,6 +422,30 @@ pub fn binge_source(groups: &[StreamGroup], group: &str, taste: &Taste) -> Optio
     binge_sources(groups, group, taste).next()
 }
 
+fn of_binge_group(
+    groups: &[StreamGroup],
+    facts: &[GroupFacts],
+    group: &str,
+    taste: &Taste,
+) -> Vec<SourceRef> {
+    let mut order = kept(groups, facts, taste);
+    order.retain(|at| source_at(groups, *at).is_some_and(|item| in_binge_group(item, group)));
+    order
+}
+
+fn in_binge_group(source: &StreamSource, group: &str) -> bool {
+    source.stream.behavior_hints.binge_group.as_deref() == Some(group)
+}
+
+/// Whether any source is in the binge group, playable or not. Asked before ranking, since an
+/// episode waits for its release through many answers that lack it.
+fn offers_binge_group(groups: &[StreamGroup], group: &str) -> bool {
+    groups.iter().any(|item| match &item.state {
+        StreamState::Ready(streams) => streams.iter().any(|item| in_binge_group(item, group)),
+        _ => false,
+    })
+}
+
 /// Every stream in an addon's binge group, best first. A copy the user has hidden as another
 /// addon's duplicate still counts, or the release would seem gone.
 pub fn binge_sources<'a>(
@@ -434,14 +453,11 @@ pub fn binge_sources<'a>(
     group: &'a str,
     taste: &Taste,
 ) -> impl Iterator<Item = SourceRef> + 'a {
-    kept(groups, taste).into_iter().filter(move |source| {
-        match groups.get(source.group).map(|item| &item.state) {
-            Some(StreamState::Ready(streams)) => streams.get(source.stream).is_some_and(|item| {
-                item.stream.behavior_hints.binge_group.as_deref() == Some(group)
-            }),
-            _ => false,
-        }
-    })
+    let order = match offers_binge_group(groups, group) {
+        true => of_binge_group(groups, &read(groups), group, taste),
+        false => vec![],
+    };
+    order.into_iter()
 }
 
 /// Every playable stream, most reliable first: direct links the provider has ready, then
@@ -449,9 +465,26 @@ pub fn binge_sources<'a>(
 /// 1080p ahead of 4K unless the 4K stream is healthy, heavy files pushed down and dead
 /// torrents last. Ties keep the account's addon order.
 pub fn ranked(groups: &[StreamGroup]) -> Vec<SourceRef> {
-    ordered(groups, |source, direct| {
-        Some(score(source, Traits::of(source), direct, None, None))
-    })
+    reliable(groups, &read(groups))
+}
+
+fn reliable(groups: &[StreamGroup], facts: &[GroupFacts]) -> Vec<SourceRef> {
+    ordered(groups, facts, |_, facts| Some(score(facts, None, None)))
+}
+
+/// Whether [`ranked`] lists anything, without ranking it.
+pub fn any_playable(groups: &[StreamGroup]) -> bool {
+    groups.iter().any(playable)
+}
+
+/// Whether `group` has a source Panorama can play.
+pub fn playable(group: &StreamGroup) -> bool {
+    match &group.state {
+        StreamState::Ready(streams) => {
+            (streams.iter()).any(|source| super::source::resolve(source).is_ok())
+        }
+        _ => false,
+    }
 }
 
 /// `new` with every group and stream `old` has kept in its old place, so a [`SourceRef`] into
@@ -510,11 +543,36 @@ fn merge_group(old: &StreamGroup, new: &StreamGroup) -> StreamGroup {
 /// one whose colours come out wrong here never takes the place of one whose don't. When the user
 /// hides duplicates, a file comes once.
 pub fn recommended(groups: &[StreamGroup], taste: &Taste) -> Vec<SourceRef> {
-    let order = kept(groups, taste);
+    recommended_of(groups, &read(groups), taste)
+}
+
+fn recommended_of(groups: &[StreamGroup], facts: &[GroupFacts], taste: &Taste) -> Vec<SourceRef> {
+    let order = kept(groups, facts, taste);
     if taste.sources.dedupe {
-        distinct(groups, order)
+        distinct(groups, facts, order)
     } else {
         order
+    }
+}
+
+/// The choices above, for a lookup already read.
+impl Reading {
+    pub fn recommended(&self, taste: &Taste) -> Vec<SourceRef> {
+        recommended_of(&self.groups, &self.facts, taste)
+    }
+
+    pub fn automatic(&self, taste: &Taste) -> Option<SourceRef> {
+        automatic_of(&self.groups, &self.facts, taste)
+    }
+
+    pub fn binge_source(&self, group: &str, taste: &Taste) -> Option<SourceRef> {
+        let order = of_binge_group(&self.groups, &self.facts, group, taste);
+        order.first().copied()
+    }
+
+    /// Whether [`ranked`] lists `at`.
+    pub fn plays(&self, at: SourceRef) -> bool {
+        facts_at(&self.facts, at).is_some()
     }
 }
 
@@ -562,13 +620,17 @@ fn source_at(groups: &[StreamGroup], at: SourceRef) -> Option<&StreamSource> {
     }
 }
 
+fn facts_at(facts: &[GroupFacts], at: SourceRef) -> Option<&Facts> {
+    facts.get(at.group)?.get(at.stream)?.as_ref()
+}
+
 /// How soon a copy can start: one the provider has, one that doesn't say, one still to be
 /// fetched, then a torrent nobody seeds.
-fn readiness(source: &StreamSource) -> u8 {
-    match ready(source) {
+fn readiness(source: &StreamSource, facts: &Facts) -> u8 {
+    match facts.ready {
         Some(true) => 3,
         Some(false) => 1,
-        None if is_torrent(source) && dead(source) => 0,
+        None if is_torrent(source) && facts.dead => 0,
         None => 2,
     }
 }
@@ -582,12 +644,12 @@ struct Copies {
 
 /// `order` by file. A copy that shares identities with several groups shows they are one file, so
 /// they join at the earliest of their places.
-fn copies(groups: &[StreamGroup], order: Vec<SourceRef>) -> Vec<Copies> {
+fn copies(groups: &[StreamGroup], facts: &[GroupFacts], order: Vec<SourceRef>) -> Vec<Copies> {
     let mut places: HashMap<FileId, usize> = HashMap::new();
     // A group that joined an earlier one leaves a gap, so the places of the rest hold.
     let mut copies: Vec<Option<Copies>> = vec![];
     for at in order {
-        let Some(source) = source_at(groups, at) else {
+        let (Some(source), Some(facts)) = (source_at(groups, at), facts_at(facts, at)) else {
             continue;
         };
         let ids: Vec<FileId> = file_ids(source).collect();
@@ -597,7 +659,7 @@ fn copies(groups: &[StreamGroup], order: Vec<SourceRef>) -> Vec<Copies> {
             .collect();
         matched.sort_unstable();
         matched.dedup();
-        let readiness = readiness(source);
+        let readiness = readiness(source, facts);
         let place = matched.first().copied().unwrap_or(copies.len());
         let mut file = match copies.get_mut(place).and_then(Option::take) {
             Some(file) => file,
@@ -637,8 +699,8 @@ fn copies(groups: &[StreamGroup], order: Vec<SourceRef>) -> Vec<Copies> {
 
 /// `order` with each file once, at its first copy's place: that copy, unless a later one can
 /// start sooner. Only the order loses entries, so every [`SourceRef`] still names its source.
-fn distinct(groups: &[StreamGroup], order: Vec<SourceRef>) -> Vec<SourceRef> {
-    let copies = copies(groups, order);
+fn distinct(groups: &[StreamGroup], facts: &[GroupFacts], order: Vec<SourceRef>) -> Vec<SourceRef> {
+    let copies = copies(groups, facts, order);
     copies.into_iter().map(|file| file.at).collect()
 }
 
@@ -649,7 +711,8 @@ pub fn show_chosen_copy(groups: &[StreamGroup], shown: &mut [SourceRef], chosen:
     };
     let ids: Vec<FileId> = file_ids(source).collect();
     // The listed copy may share nothing with `chosen` but through a third.
-    let Some(file) = copies(groups, ranked(groups))
+    let facts = read(groups);
+    let Some(file) = copies(groups, &facts, reliable(groups, &facts))
         .into_iter()
         .find(|file| file.ids.iter().any(|id| ids.contains(id)))
     else {
@@ -669,39 +732,40 @@ pub fn show_chosen_copy(groups: &[StreamGroup], shown: &mut [SourceRef], chosen:
 const SPOKEN: i32 = 250;
 
 /// [`recommended`], with every copy of a file.
-fn kept(groups: &[StreamGroup], taste: &Taste) -> Vec<SourceRef> {
+fn kept(groups: &[StreamGroup], facts: &[GroupFacts], taste: &Taste) -> Vec<SourceRef> {
     let prefs = &taste.sources;
     let language = prefs.spoken();
-    let points = |source: &StreamSource, direct| {
-        let video = Traits::of(source);
+    let points = |source: &StreamSource, facts: &Facts| {
         // Wrong colours cost more than the right language is worth.
-        let spoken = !off_colour(video, taste)
-            && language.is_some_and(|language| language.spoken_in(source));
-        score(source, video, direct, taste.seconds, taste.budget)
-            + preference(video, taste)
+        let spoken = !off_colour(facts.video, taste)
+            && language.is_some_and(|language| facts.spoken_in(language, source));
+        score(facts, taste.seconds, taste.budget)
+            + preference(facts.video, taste)
             + if spoken { SPOKEN } else { 0 }
     };
-    let off = |source: &StreamSource| off_colour(Traits::of(source), taste);
-    let mut order = ordered(groups, |source, direct| {
+    let off = |facts: &Facts| off_colour(facts.video, taste);
+    let mut order = ordered(groups, facts, |source, facts| {
         prefs
-            .keeps(source)
-            .then(|| prefs.rank(source, direct, off(source), points(source, direct)))
+            .allows(source, facts)
+            .then(|| prefs.rank(facts, off(facts), points(source, facts)))
     });
     for (index, group) in groups.iter().enumerate() {
         let Some(own) = prefs.own_order(group) else {
             continue;
         };
-        let StreamState::Ready(streams) = &group.state else {
-            continue;
-        };
+        let read = &facts[index];
         for wrong in [false, true] {
-            let kept = ordered(std::slice::from_ref(group), |source, direct| {
-                (prefs.keeps(source) && off(source) == wrong)
-                    .then(|| own_rank(own, source, direct, wrong, points(source, direct)))
-            });
+            let kept = ordered(
+                slice::from_ref(group),
+                slice::from_ref(read),
+                |source, facts| {
+                    (prefs.allows(source, facts) && off(facts) == wrong)
+                        .then(|| own_rank(own, facts, wrong, points(source, facts)))
+                },
+            );
             let places = order
                 .iter_mut()
-                .filter(|at| at.group == index && off(&streams[at.stream]) == wrong);
+                .filter(|at| at.group == index && read[at.stream].as_ref().map(off) == Some(wrong));
             for (place, at) in places.zip(kept) {
                 place.stream = at.stream;
             }
@@ -753,30 +817,26 @@ fn preference(video: Traits, taste: &Taste) -> i32 {
     points.max(-500)
 }
 
-/// Every playable source `rank` keeps, highest first. It is given whether the source is a
-/// direct link.
+/// Every playable source `rank` keeps, highest first.
 fn ordered<R: Ord>(
     groups: &[StreamGroup],
-    rank: impl Fn(&StreamSource, bool) -> Option<R>,
+    facts: &[GroupFacts],
+    rank: impl Fn(&StreamSource, &Facts) -> Option<R>,
 ) -> Vec<SourceRef> {
     let rank = &rank;
     let mut scored = groups
         .iter()
+        .zip(facts)
         .enumerate()
-        .filter_map(|(group, item)| match &item.state {
-            StreamState::Ready(streams) => Some((group, streams)),
+        .filter_map(|(group, (item, facts))| match &item.state {
+            StreamState::Ready(streams) => Some((group, streams.iter().zip(facts.iter()))),
             _ => None,
         })
-        .flat_map(|(group, streams)| {
-            streams
-                .iter()
-                .enumerate()
-                .filter_map(move |(stream, source)| {
-                    let resolved = super::source::resolve(source).ok()?;
-                    let direct = matches!(resolved, super::source::ResolvedSource::Http(_));
-                    let rank = rank(source, direct)?;
-                    Some((rank, SourceRef { group, stream }))
-                })
+        .flat_map(|(group, sources)| {
+            (sources.enumerate()).filter_map(move |(stream, (source, facts))| {
+                let rank = rank(source, facts.as_ref()?)?;
+                Some((rank, SourceRef { group, stream }))
+            })
         })
         .collect::<Vec<_>>();
     scored.sort_by(|(a, _), (b, _)| b.cmp(a));
@@ -794,29 +854,22 @@ const HEAVY_4K_MBPS: f64 = 35.8;
 /// heavy is its bitrate: `seconds` is how long it plays, two hours when unknown. A direct link
 /// within `budget`, the Mbps the connection was measured to sustain, is not marked down for it,
 /// short of the heaviest.
-fn score(
-    source: &StreamSource,
-    video: Traits,
-    direct: bool,
-    seconds: Option<f64>,
-    budget: Option<f64>,
-) -> i32 {
-    let seeders = seeders(source);
-    let rate =
-        super::source_prefs::size_gb(source).map(|gb| mbps(gb.into(), seconds.unwrap_or(7200.0)));
+fn score(facts: &Facts, seconds: Option<f64>, budget: Option<f64>) -> i32 {
+    let (direct, seeders) = (facts.direct, facts.seeders);
+    let rate = (facts.size_gb).map(|gb| mbps(gb.into(), seconds.unwrap_or(7200.0)));
     let fits = direct
         && rate
             .zip(budget)
             .is_some_and(|(rate, budget)| rate <= budget.min(HEAVIEST_MBPS));
     let transport = match (direct, seeders) {
-        (true, _) if ready(source) == Some(false) => 0,
+        (true, _) if facts.ready == Some(false) => 0,
         (true, _) => 1000,
         (false, Some(0)) => -10_000,
         (false, Some(seeders)) => seeders.min(200) as i32 * 2,
         (false, None) => 60,
     };
     let healthy = direct || seeders.is_some_and(|seeders| seeders >= 100);
-    let resolution = match video.height {
+    let resolution = match facts.video.height {
         Some(2160..) if healthy && (fits || rate.is_none_or(|rate| rate <= HEAVY_4K_MBPS)) => 350,
         Some(2160..) => 120,
         Some(1080..) => 300,
@@ -880,10 +933,23 @@ pub(super) fn dead(source: &StreamSource) -> bool {
 mod property_tests;
 
 #[cfg(test)]
+#[path = "selection_reading_tests.rs"]
+mod reading_tests;
+
+#[cfg(test)]
 mod ranking {
     use super::*;
     use crate::performance::Decoders;
     use panorama_core::addons::AddonKey;
+
+    fn within_budget(
+        groups: &[StreamGroup],
+        choices: Vec<SourceRef>,
+        limit: f64,
+        seconds: Option<f64>,
+    ) -> Option<SourceRef> {
+        fitting(groups, &read(groups), choices, limit, seconds)
+    }
 
     #[test]
     fn automatic_quality_preserves_the_best_viable_direct_release() {

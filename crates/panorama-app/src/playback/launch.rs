@@ -1,8 +1,8 @@
 //! Play straight from Home: the player opens at once, and its loader covers the source and
 //! subtitle lookups the film page used to run before handing over.
 use super::selection::{
-    LastSource, PlaybackSelection, SourceRef, StartMode, SubtitleBatch, SubtitleLookup, automatic,
-    binge_source, binge_sources, keep_places, ranked,
+    LastSource, PlaybackSelection, SourceRef, StartMode, SubtitleBatch, SubtitleLookup,
+    any_playable, automatic, binge_source, binge_sources, keep_places,
 };
 use crate::{
     app_state::AppState,
@@ -568,7 +568,7 @@ impl AppState {
                             fallback = Some(source);
                         }
                         cx.notify();
-                        let playable = !ranked(latest).is_empty();
+                        let playable = any_playable(latest);
                         if fallback.is_none() && !playable {
                             if let Some(launch) =
                                 state.playback.launch.as_mut().filter(|l| l.id == id)
@@ -683,7 +683,7 @@ impl AppState {
                             if source.is_none()
                                 && wait_until.is_none()
                                 && let Some(patience) = pick.holds_out()
-                                && !ranked(&groups).is_empty()
+                                && any_playable(&groups)
                             {
                                 wait_until = Some(Instant::now() + patience);
                             }
@@ -710,7 +710,7 @@ impl AppState {
                                     .host_source()
                                     .is_some_and(|source| source.lent.is_some())
                             });
-                            let settles = !ranked(&latest).is_empty() || host.is_some() && lent;
+                            let settles = any_playable(&latest) || host.is_some() && lent;
                             if let Some(launch) =
                                 state.playback.launch.as_mut().filter(|l| l.id == id)
                             {

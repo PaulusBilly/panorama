@@ -247,6 +247,7 @@ impl Film {
         self.sources_loading = true;
         self.sources_error = false;
         self.groups = Arc::default();
+        self.reading = Default::default();
         self.selected = None;
         self.playable = 0;
         let kind = self.kind;
@@ -278,7 +279,8 @@ impl Film {
         if !seen {
             self.sources_seen = Some(lookup.groups.clone());
             self.groups = lookup.groups.clone();
-            self.playable = crate::playback::selection::ranked(&self.groups).len();
+            self.reading.follow(&self.groups);
+            self.playable = self.reading.playable();
             self.taste = crate::performance::Taste {
                 sources: state.sources.prefs.clone(),
                 ..state.taste(seconds)
@@ -293,15 +295,11 @@ impl Film {
             let same_release = || {
                 self.target_episode()?;
                 let habits = state.services.as_ref()?.series_habits(&self.id);
-                crate::playback::selection::binge_source(
-                    &self.groups,
-                    &habits.binge_group?,
-                    &self.taste,
-                )
+                (self.reading).binge_source(&habits.binge_group?, &self.taste)
             };
             self.selected = last
                 .or_else(same_release)
-                .or_else(|| crate::playback::selection::automatic(&self.groups, &self.taste));
+                .or_else(|| self.reading.automatic(&self.taste));
         }
         self.sources_error = lookup.failed
             || self

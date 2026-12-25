@@ -133,6 +133,8 @@ pub struct Film {
     images: Entity<ImageCache>,
     details_task: Option<Task<()>>,
     sources_seen: Option<Arc<Vec<panorama_core::addons::StreamGroup>>>,
+    /// `groups`, with what their labels say.
+    reading: crate::playback::facts::Reading,
     /// What `selected` was picked by, the user's preferences with it.
     taste: crate::performance::Taste,
     /// How many of `groups`' sources Panorama can play, whatever the preferences hide.
@@ -278,6 +280,7 @@ impl Film {
             start_over: cx.focus_handle(),
             taste: Default::default(),
             playable: 0,
+            reading: Default::default(),
             sources_button: cx.focus_handle(),
             retry_details: cx.focus_handle(),
             launched: Instant::now(),

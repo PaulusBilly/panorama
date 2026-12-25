@@ -1,6 +1,6 @@
 //! How the user wants sources picked: which to play first, and which to leave out.
 use super::{
-    selection::ready,
+    facts::Facts,
     traits::{DynamicRange, Language, Traits},
 };
 use panorama_core::addons::{StreamGroup, StreamSource};
@@ -62,12 +62,12 @@ impl HdrFilter {
         }
     }
 
-    /// Whether it lets `source` through; one that doesn't name its range always is.
-    fn keeps(self, source: &StreamSource) -> bool {
+    /// Whether it lets `video` through; one that doesn't name its range always is.
+    fn keeps(self, video: Traits) -> bool {
         match self {
             Self::Any => true,
-            Self::SdrOnly => Traits::of(source).hdr() != Some(true),
-            Self::NoDolbyVision => Traits::of(source).range != Some(DynamicRange::DolbyVision),
+            Self::SdrOnly => video.hdr() != Some(true),
+            Self::NoDolbyVision => video.range != Some(DynamicRange::DolbyVision),
         }
     }
 }
@@ -135,10 +135,10 @@ impl SourcePrefs {
     }
 
     /// Whether the filters keep `source`. One that doesn't say its size or state is kept.
-    pub fn keeps(&self, source: &StreamSource) -> bool {
-        let too_big = self.max_gb > 0 && size_gb(source).is_some_and(|gb| gb > self.max_gb as f32);
-        !(too_big || self.hide_unready && ready(source) == Some(false))
-            && self.hdr.keeps(source)
+    pub(super) fn allows(&self, source: &StreamSource, facts: &Facts) -> bool {
+        let too_big = self.max_gb > 0 && facts.size_gb.is_some_and(|gb| gb > self.max_gb as f32);
+        !(too_big || self.hide_unready && facts.ready == Some(false))
+            && self.hdr.keeps(facts.video)
             && self.resumes(source)
     }
 
@@ -156,22 +156,16 @@ impl SourcePrefs {
     /// Where a source stands, higher first. A source that can't start yet never leads one that
     /// can, unless every addon's own order was asked for. Even then one whose colours come out
     /// wrong here (`off_colour`) waits behind the others. `score` settles the rest.
-    pub(super) fn rank(
-        &self,
-        source: &StreamSource,
-        direct: bool,
-        off_colour: bool,
-        score: i32,
-    ) -> Rank {
-        let starts = starts(source, direct);
-        let height = || Traits::of(source).height;
+    pub(super) fn rank(&self, facts: &Facts, off_colour: bool, score: i32) -> Rank {
+        let starts = starts(facts);
+        let height = facts.video.height;
         match self.order {
             Order::Recommended => (0, Reverse(0), score),
             Order::Addon => (0, Reverse(u32::from(off_colour)), 0),
-            Order::FullHd => (starts, Reverse(u32::from(height() != Some(1080))), score),
-            Order::UltraHd => (starts, Reverse(u32::from(height() != Some(2160))), score),
+            Order::FullHd => (starts, Reverse(u32::from(height != Some(1080))), score),
+            Order::UltraHd => (starts, Reverse(u32::from(height != Some(2160))), score),
             Order::Smallest => {
-                let megabytes = size_gb(source).map_or(u32::MAX, |gb| (gb * 1024.0) as u32);
+                let megabytes = facts.size_gb.map_or(u32::MAX, |gb| (gb * 1024.0) as u32);
                 (starts, Reverse(megabytes), score)
             }
         }
@@ -180,29 +174,23 @@ impl SourcePrefs {
 
 /// Where a source stands among its own addon's, in the order that addon keeps. Even as the
 /// addon lists them, what can't start yet waits behind what can, and dead torrents come last.
-pub(super) fn own_rank(
-    order: Order,
-    source: &StreamSource,
-    direct: bool,
-    off_colour: bool,
-    score: i32,
-) -> Rank {
+pub(super) fn own_rank(order: Order, facts: &Facts, off_colour: bool, score: i32) -> Rank {
     let prefs = SourcePrefs {
         order,
         ..Default::default()
     };
-    let (tier, by, score) = prefs.rank(source, direct, off_colour, score);
+    let (tier, by, score) = prefs.rank(facts, off_colour, score);
     match order {
-        Order::Addon => (starts(source, direct), by, score),
+        Order::Addon => (starts(facts), by, score),
         _ => (tier, by, score),
     }
 }
 
 /// Two for a source that can start, one for a link the provider has yet to fetch, none for a
 /// torrent nobody seeds.
-fn starts(source: &StreamSource, direct: bool) -> i8 {
-    match ready(source) {
-        _ if !direct => i8::from(!super::selection::dead(source)) * 2,
+fn starts(facts: &Facts) -> i8 {
+    match facts.ready {
+        _ if !facts.direct => i8::from(!facts.dead) * 2,
         Some(false) => 1,
         _ => 2,
     }
@@ -261,6 +249,12 @@ mod tests {
         playback::selection::{SourceRef, automatic, recommended},
     };
     use panorama_core::addons::{StreamGroup, StreamState};
+
+    impl SourcePrefs {
+        fn keeps(&self, source: &StreamSource) -> bool {
+            self.allows(source, &Facts::read(source).unwrap())
+        }
+    }
 
     fn source(stream: serde_json::Value, name: &str, title: &str) -> StreamSource {
         StreamSource {
