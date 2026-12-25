@@ -33,12 +33,15 @@ const UNDER: f32 = space::px(space::MD) + BAR;
 /// Where a label's line of text centres down a tab, so the paging buttons sit level with it.
 const LABEL_MIDDLE: f32 = ROW - UNDER - HEADING.size * HEADING.line_height / 2.0;
 
+type Spans = Rc<RefCell<Vec<(f32, f32, String)>>>;
+
 /// Where a strip's tabs sat last frame, so the bar can slide from the old tab to a new one.
 #[derive(Default)]
 pub struct Slide {
-    /// Each label's left edge in the window and its width, by tab.
-    spans: Rc<RefCell<Vec<(f32, f32)>>>,
-    shown: Cell<Option<usize>>,
+    /// Each label's left edge in the window, its width and its text, by tab.
+    spans: Spans,
+    /// The selected tab's place and label: a changed list can put another one in its place.
+    shown: RefCell<Option<(usize, String)>>,
     /// The span the bar is sliding from, kept until the next pick.
     from: Cell<Option<(f32, f32)>>,
     /// The strip's sideways scroll, for a row longer than the column.
@@ -50,13 +53,23 @@ pub struct Slide {
 }
 
 impl Slide {
-    /// Tab `index` is selected this frame: where its bar slides from, if it just was picked.
-    fn select(&self, index: usize) -> Option<(f32, f32)> {
-        if self.shown.get() != Some(index) {
-            let previous = self.shown.get();
-            self.from
-                .set(previous.and_then(|i| self.spans.borrow().get(i).copied()));
-            self.shown.set(Some(index));
+    /// Where tab `index` sat last frame.
+    fn span(&self, index: usize) -> Option<(f32, f32)> {
+        self.spans.borrow().get(index).map(|&(x, w, _)| (x, w))
+    }
+
+    /// Tab `index`, labelled `label`, is selected this frame: where its bar slides from, if it
+    /// just was picked.
+    fn select(&self, index: usize, label: &str) -> Option<(f32, f32)> {
+        let same = matches!(&*self.shown.borrow(), Some((i, had)) if *i == index && had == label);
+        if !same {
+            let previous = self.shown.replace(Some((index, label.to_owned())));
+            self.from.set(previous.and_then(|(i, _)| self.span(i)));
+            // Measurements of another list would reveal the wrong place, so wait for new ones.
+            let stale = self.spans.borrow().get(index).is_some_and(|s| s.2 != label);
+            if stale {
+                self.spans.borrow_mut().clear();
+            }
             // A picked tab, or the one a page opens on, is brought into view, and no paging
             // glide may carry it back out.
             self.reveal.set(true);
@@ -67,15 +80,17 @@ impl Slide {
 }
 
 /// Notes where item `index` sits, for the row to bring it into view and the bar to slide from.
-fn span(slide: &Slide, index: usize) -> impl IntoElement + use<> {
+fn span(slide: &Slide, index: usize, label: &str) -> impl IntoElement + use<> {
     let spans = slide.spans.clone();
+    let label = label.to_owned();
     canvas(
         move |bounds, _, _| {
             let mut spans = spans.borrow_mut();
             if spans.len() <= index {
-                spans.resize(index + 1, (0.0, 0.0));
+                spans.resize(index + 1, (0.0, 0.0, String::new()));
             }
-            spans[index] = (f32::from(bounds.origin.x), f32::from(bounds.size.width));
+            let (x, w) = (f32::from(bounds.origin.x), f32::from(bounds.size.width));
+            spans[index] = (x, w, label.clone());
         },
         |_, _, _, _| {},
     )
@@ -104,8 +119,8 @@ pub fn tab(
             .h(px(BAR))
             .w_full()
             .bg(theme.ink);
-        let here = slide.spans.borrow().get(index).copied();
-        match (slide.select(index), here) {
+        let here = slide.span(index);
+        match (slide.select(index, label), here) {
             // From the old tab's place and width to this one's, as one bar moving along.
             (Some((from_x, from_w)), Some((x, w))) if !view.reduced && w > 0.0 => bar
                 .with_animation(
@@ -140,7 +155,7 @@ pub fn tab(
                     .relative()
                     .pb(px(UNDER))
                     .child(label.to_string())
-                    .child(span(slide, index)),
+                    .child(span(slide, index, label)),
             )
             .children(bar),
         focus,
@@ -165,7 +180,7 @@ pub fn pill(
     window: &Window,
 ) -> Stateful<Div> {
     if selected {
-        slide.select(index);
+        slide.select(index, label);
     }
     let element = div()
         .id(id)
@@ -173,7 +188,7 @@ pub fn pill(
         .aria_selected(selected)
         .aria_label(label.to_owned());
     focus_ring(
-        crate::ui::pill::pill(element, label.to_owned(), selected).child(span(slide, index)),
+        crate::ui::pill::pill(element, label.to_owned(), selected).child(span(slide, index, label)),
         focus,
         view.theme,
         view.active,
@@ -252,12 +267,16 @@ fn scroller(
     // GPUI drops a reveal asked for before the row has laid out, so the strip places it itself
     // once it knows where the tabs sat, and only then lets the request go.
     if slide.reveal.get()
-        && let Some(index) = slide.shown.get()
-        && let Some(offset) = revealing(&slide.spans.borrow(), index, width, &scroll)
+        && let Some(index) = slide.shown.borrow().as_ref().map(|(index, _)| *index)
     {
-        scroll.set_offset(point(px(offset), scroll.offset().y));
-        slide.reveal.set(false);
-        window.request_animation_frame();
+        if let Some(offset) = revealing(&slide.spans.borrow(), index, width, &scroll) {
+            scroll.set_offset(point(px(offset), scroll.offset().y));
+            slide.reveal.set(false);
+            window.request_animation_frame();
+        } else if slide.spans.borrow().is_empty() {
+            // Nothing measured yet: look again once the row has laid out.
+            window.request_animation_frame();
+        }
     }
     if let Some(tween) = glide.get() {
         let now = Instant::now();
@@ -380,9 +399,14 @@ fn scroller(
 
 /// The scroll offset that brings tab `index` wholly into a row `width` wide, from the labels'
 /// window positions last frame; `None` until the row has laid out.
-fn revealing(spans: &[(f32, f32)], index: usize, width: f32, scroll: &ScrollHandle) -> Option<f32> {
+fn revealing(
+    spans: &[(f32, f32, String)],
+    index: usize,
+    width: f32,
+    scroll: &ScrollHandle,
+) -> Option<f32> {
     let max = f32::from(scroll.max_offset().x);
-    let (&(first, _), &(x, w)) = (spans.first()?, spans.get(index)?);
+    let (&(first, ..), &(x, w, _)) = (spans.first()?, spans.get(index)?);
     if max <= 0.0 || w <= 0.0 {
         return None;
     }
@@ -428,18 +452,33 @@ mod tests {
     fn the_bar_slides_from_the_tab_picked_before() {
         let slide = Slide::default();
         assert_eq!(
-            slide.select(0),
+            slide.select(0, "a"),
             None,
             "the first tab shown has nowhere to come from"
         );
-        *slide.spans.borrow_mut() = vec![(100.0, 80.0), (216.0, 90.0)];
-        assert_eq!(slide.select(0), None, "staying put does not slide");
-        assert_eq!(slide.select(1), Some((100.0, 80.0)));
+        *slide.spans.borrow_mut() = measured(&[(100.0, 80.0, "a"), (216.0, 90.0, "b")]);
+        assert_eq!(slide.select(0, "a"), None, "staying put does not slide");
+        assert_eq!(slide.select(1, "b"), Some((100.0, 80.0)));
         assert_eq!(
-            slide.select(1),
+            slide.select(1, "b"),
             Some((100.0, 80.0)),
             "the slide holds through its frames"
         );
-        assert_eq!(slide.select(0), Some((216.0, 90.0)));
+        assert_eq!(slide.select(0, "a"), Some((216.0, 90.0)));
+    }
+
+    #[test]
+    fn another_pill_at_the_same_place_is_revealed_once_measured() {
+        let slide = Slide::default();
+        slide.select(1, "Custom");
+        *slide.spans.borrow_mut() = measured(&[(0.0, 40.0, "All"), (48.0, 90.0, "Custom")]);
+        slide.reveal.set(false);
+        slide.select(1, "Action");
+        assert!(slide.reveal.get());
+        assert!(slide.spans.borrow().is_empty(), "the old list's places");
+    }
+
+    fn measured(spans: &[(f32, f32, &str)]) -> Vec<(f32, f32, String)> {
+        spans.iter().map(|&(x, w, l)| (x, w, l.into())).collect()
     }
 }

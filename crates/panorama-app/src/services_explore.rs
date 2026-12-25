@@ -1,9 +1,22 @@
 use super::*;
-use panorama_core::{addons::Genres, store::Key, tmdb::PersonProfile, tmdb::TmdbAccess};
+use panorama_core::{
+    addons::Genres,
+    store::{Entry, Key},
+    tmdb::{PersonProfile, TmdbAccess, TmdbError},
+};
 use std::time::Duration;
 
 /// How long opening a film found on TMDB waits for the id addons know it by.
 const ID_DEADLINE: Duration = Duration::from_secs(4);
+/// How long a saved TMDB person page stands before TMDB is asked again.
+const PERSON_TTL_MS: i64 = 14 * 24 * 60 * 60 * 1000;
+
+/// The saved answer about a person, while it is recent enough to show.
+fn saved_person(entry: Entry, now: i64) -> Option<Option<PersonProfile>> {
+    (now.saturating_sub(entry.updated_at) < PERSON_TTL_MS)
+        .then(|| serde_json::from_slice(&entry.value).ok())
+        .flatten()
+}
 
 impl Services {
     /// What the installed catalogs can be browsed by. Reads their manifests only.
@@ -102,8 +115,8 @@ impl Services {
                 let saved = stored
                     .store
                     .as_ref()
-                    .and_then(|store| store.get(&key).ok().flatten())
-                    .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+                    .and_then(|store| store.get_entry(&key).ok().flatten())
+                    .and_then(|entry| saved_person(entry, now_ms()));
                 (saved, stored.tmdb_access())
             })
             .await
@@ -128,20 +141,24 @@ impl Services {
         }))
     }
 
-    /// The IMDb id of a TMDB title; `None` when it has none or TMDB is slow to say.
-    pub fn imdb_id(self: &Arc<Self>, kind: Kind, tmdb_id: u64) -> Job<Option<String>> {
+    /// The IMDb id of a TMDB title: `Ok(None)` when it has none, an error when TMDB could not
+    /// be asked or was slow to say.
+    pub fn imdb_id(
+        self: &Arc<Self>,
+        kind: Kind,
+        tmdb_id: u64,
+    ) -> Job<Result<Option<String>, TmdbError>> {
         let services = self.clone();
         let class = self.network.class(Priority::Visible);
         Job(self.runtime.spawn(async move {
-            let tmdb = services.tmdb.as_ref()?.at(class);
+            let tmdb = services.tmdb.as_ref().ok_or(TmdbError::Network)?.at(class);
             let stored = services.clone();
             let access = tokio::task::spawn_blocking(move || stored.tmdb_access())
                 .await
-                .ok()?;
+                .map_err(|_| TmdbError::Network)?;
             tokio::time::timeout(ID_DEADLINE, tmdb.imdb_id(&access, kind, tmdb_id))
                 .await
-                .ok()?
-                .ok()?
+                .map_err(|_| TmdbError::Network)?
         }))
     }
 }
@@ -162,5 +179,21 @@ fn fixture_page(catalog: &CatalogRef, genre: Option<&str>) -> CatalogPage {
         source: Some(catalog.clone()),
         skip: 0,
         has_more: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_person_expires_after_two_weeks() {
+        let entry = || Entry {
+            value: b"null".to_vec(),
+            updated_at: 1_000,
+        };
+        assert_eq!(saved_person(entry(), 1_000), Some(None));
+        assert_eq!(saved_person(entry(), 999 + PERSON_TTL_MS), Some(None));
+        assert_eq!(saved_person(entry(), 1_000 + PERSON_TTL_MS), None);
     }
 }

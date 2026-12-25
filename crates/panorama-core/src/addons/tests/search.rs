@@ -375,3 +375,32 @@ async fn search_each_delivers_the_fastest_catalog_first() {
     assert_eq!(second[0].name, "Slow");
     assert!(stream.next().await.is_none());
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_person_search_fetches_the_cast_a_complete_card_lacks() {
+    let fake = Fake::default();
+    let client = client(&fake).await;
+    let addons = [search_addon("search.test")];
+    fake.set(
+        "search.test",
+        "catalog",
+        "find",
+        Reply::json(json!({"metas":[complete("custom:one", "Aftersun")]})),
+    );
+    let mut details = complete("custom:one", "Aftersun");
+    details["cast"] = json!(["Paul Mescal"]);
+    fake.set(
+        "search.test",
+        "meta",
+        "custom:one",
+        Reply::json(json!({"meta":details})),
+    );
+    let cast = |events: Vec<ResourceEvent<Vec<FilmDetails>>>| match events.last() {
+        Some(ResourceEvent::Fresh(films)) => films[0].cast.clone(),
+        other => panic!("{other:?}"),
+    };
+    let plain = client.search(&addons, "Paul Mescal").collect().await;
+    assert!(cast(plain).is_empty());
+    let person = client.search_person(&addons, "Paul Mescal").collect().await;
+    assert_eq!(cast(person), ["Paul Mescal"]);
+}

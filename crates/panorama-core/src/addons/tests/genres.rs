@@ -144,3 +144,64 @@ async fn a_later_genre_page_skips_and_leaves_the_cache_alone() {
         .await;
     assert_eq!(first, [ResourceEvent::Failed(FailureKind::Offline)]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_saved_film_keeps_the_credits_of_every_listing() {
+    let fake = Fake::default();
+    let addons = [browsing()];
+    fake.set("genres.test", "catalog", "top", page("tt1", "Dune"));
+    let client = client(&fake).await;
+    let films = client.catalog_genres(&addons).catalogs[0].catalog.clone();
+    // The whole catalog is read back before its genres, and its listing is the sparse one.
+    client
+        .catalog_genre(&addons, &films, None, 0)
+        .collect::<Vec<_>>()
+        .await;
+    let mut rich = movie("tt1", "Dune");
+    rich["director"] = json!(["Denis Villeneuve"]);
+    rich["cast"] = json!(["Zendaya"]);
+    fake.set(
+        "genres.test",
+        "catalog",
+        "top",
+        Reply::json(json!({"metas":[rich]})),
+    );
+    client
+        .catalog_genre(&addons, &films, Some("Drama"), 0)
+        .collect::<Vec<_>>()
+        .await;
+    let saved = client.cached_films(&addons).await;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].director, ["Denis Villeneuve"]);
+    assert_eq!(saved[0].cast, ["Zendaya"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_empty_first_page_replaces_the_saved_one() {
+    let fake = Fake::default();
+    let addons = [browsing()];
+    fake.set("genres.test", "catalog", "top", page("tt1", "Dune"));
+    let client = client(&fake).await;
+    let films = client.catalog_genres(&addons).catalogs[0].catalog.clone();
+    let ask = || {
+        client
+            .catalog_genre(&addons, &films, Some("Drama"), 0)
+            .collect::<Vec<_>>()
+    };
+    ask().await;
+    fake.set(
+        "genres.test",
+        "catalog",
+        "top",
+        Reply::json(json!({"metas":[]})),
+    );
+    assert!(fresh_page(&ask().await).items.is_empty());
+    fake.set(
+        "genres.test",
+        "catalog",
+        "top",
+        Reply::error(FailureKind::Offline),
+    );
+    assert_eq!(ask().await, [ResourceEvent::Failed(FailureKind::Offline)]);
+    assert!(client.cached_films(&addons).await.is_empty());
+}

@@ -120,11 +120,18 @@ impl Addons {
             Provider::MdbList => services.set_mdblist_key(value),
             Provider::Tmdb => services.set_tmdb_key(value),
         };
+        let state = self.state.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = (&mut job.0).await.unwrap_or(Err(TmdbError::Invalid));
             // The screen may have closed, but the key still changed.
             if provider == Provider::MdbList && result.is_ok() {
                 crate::ratings::forget();
+            }
+            if provider == Provider::Tmdb && result.is_ok() {
+                state.update(cx, |state, cx| {
+                    state.tmdb_revision += 1;
+                    cx.notify();
+                });
             }
             let _ = this.update_in(cx, |this, window, cx| {
                 let saved = this.key(provider);

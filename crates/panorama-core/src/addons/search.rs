@@ -67,6 +67,16 @@ impl AddonClient {
     /// concurrently, merging in account order. Enriches thin cards among the first 20 results, four at a time.
     /// Queries are trimmed and capped at 100 characters; empty queries do no I/O.
     pub fn search(&self, addons: &[Descriptor], query: &str) -> SearchStream {
+        self.search_merged(addons, query, false)
+    }
+
+    /// [`Self::search`] for someone's name: cards that credit nobody in front of the camera are
+    /// enriched too, since those credits decide whether a title is theirs.
+    pub fn search_person(&self, addons: &[Descriptor], name: &str) -> SearchStream {
+        self.search_merged(addons, name, true)
+    }
+
+    fn search_merged(&self, addons: &[Descriptor], query: &str, person: bool) -> SearchStream {
         let client = self.for_request();
         let addons = addons.to_vec();
         let query = sanitize::text(query.trim(), 100);
@@ -140,9 +150,11 @@ impl AddonClient {
                 let searched = items.clone();
                 let thin = items
                     .iter()
-                    .take(20)
                     .enumerate()
-                    .filter(|(_, film)| thin(film))
+                    .filter(|(index, film)| {
+                        (*index < 20 && thin(film)) || (person && uncredited(film))
+                    })
+                    .take(20)
                     .map(|(index, film)| (index, film.kind, film.id.clone()))
                     .collect::<Vec<_>>();
                 let fill = thin.into_iter().map(|(index, kind, id)| {
@@ -190,6 +202,11 @@ fn thin(film: &FilmDetails) -> bool {
         || film.director.is_empty()
         || film.origin_country.is_none()
         || film.release_info.is_none()
+}
+
+/// Whether a card names no cast and no crew.
+fn uncredited(film: &FilmDetails) -> bool {
+    film.cast.is_empty() && film.people.is_empty()
 }
 
 /// Copy into `film` only the fields it is missing, keeping what the search result had.

@@ -11,13 +11,26 @@ const MENU: f32 = 260.0;
 /// What a row of the menu does.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Pick {
-    Catalog(String),
+    Catalog(Vec<CatalogRef>),
     Kind(Option<Kind>),
     Sort(DirectorSort),
 }
 
 /// One group of rows: its name, then each row's label, whether it is in force, and its pick.
 type Group = (&'static str, Vec<(String, bool, Pick)>);
+
+/// The panel child holding row `active`: every group up to its own puts a name above its rows.
+fn child_of(groups: &[usize], active: usize) -> usize {
+    let mut end = 0;
+    let names = groups
+        .iter()
+        .position(|rows| {
+            end += rows;
+            active < end
+        })
+        .map_or(groups.len(), |group| group + 1);
+    active + names
+}
 
 fn sort_label(sort: DirectorSort) -> &'static str {
     match sort {
@@ -39,7 +52,7 @@ impl Explore {
             .into_iter()
             .map(|choice| {
                 let selected = shown.as_ref() == Some(&choice.label);
-                (choice.label.clone(), selected, Pick::Catalog(choice.label))
+                (choice.label, selected, Pick::Catalog(choice.catalogs))
             })
             .collect::<Vec<_>>();
         let kinds = [
@@ -58,8 +71,8 @@ impl Explore {
         self.menu.set_open(false);
         self.menu.trigger.focus(window, cx);
         match pick {
-            Pick::Catalog(label) => {
-                self.catalog = Some(label);
+            Pick::Catalog(catalogs) => {
+                self.catalog = catalogs;
                 self.load(cx);
             }
             Pick::Kind(kind) => {
@@ -76,6 +89,17 @@ impl Explore {
         cx.notify();
     }
 
+    /// Scrolls the menu to the row the arrow keys are on.
+    fn show_active_row(&self) {
+        let groups = self
+            .menu_groups()
+            .iter()
+            .map(|(_, rows)| rows.len())
+            .collect::<Vec<_>>();
+        self.menu_scroll
+            .scroll_to_item(child_of(&groups, self.menu.active));
+    }
+
     fn toggle_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu.toggle();
         if self.menu.open {
@@ -85,6 +109,7 @@ impl Explore {
                 .flat_map(|(_, rows)| rows)
                 .position(|(_, selected, _)| *selected)
                 .unwrap_or(0);
+            self.show_active_row();
             self.menu.menu.focus(window, cx);
         }
         cx.notify();
@@ -180,6 +205,7 @@ impl Explore {
             .w(px(MENU))
             .max_h(px(420.0))
             .overflow_y_scroll()
+            .track_scroll(&self.menu_scroll)
             .opacity(progress)
             .track_focus(&self.menu.menu)
             .on_mouse_down_out(cx.listener(|explore, _, _, cx| {
@@ -198,8 +224,11 @@ impl Explore {
                         explore.menu.set_open(false);
                         explore.menu.trigger.focus(window, cx);
                     }
-                    "up" => explore.menu.active = step(rows.len(), active, -1),
-                    "down" => explore.menu.active = step(rows.len(), active, 1),
+                    "up" | "down" => {
+                        let delta = if event.keystroke.key == "up" { -1 } else { 1 };
+                        explore.menu.active = step(rows.len(), active, delta);
+                        explore.show_active_row();
+                    }
                     "enter" | "space" => {
                         if let Some((_, _, pick)) = rows.get(active).cloned() {
                             explore.pick(pick, window, cx);
@@ -228,5 +257,18 @@ impl Explore {
             }
         }
         panel
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::child_of;
+
+    #[test]
+    fn a_rows_child_counts_the_group_names_above_it() {
+        assert_eq!(child_of(&[20, 3], 0), 1);
+        assert_eq!(child_of(&[20, 3], 19), 20);
+        assert_eq!(child_of(&[20, 3], 20), 22);
+        assert_eq!(child_of(&[3], 2), 3);
     }
 }

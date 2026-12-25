@@ -18,7 +18,7 @@ use gpui::{
     Context, Div, Entity, FocusHandle, ScrollHandle, Subscription, Task, WeakEntity, Window, div,
     point, prelude::*, px,
 };
-use panorama_core::addons::FilmDetails;
+use panorama_core::addons::{FailureKind, FilmDetails};
 
 /// The portrait's side: a film card's width, less where the column holds only two.
 const PORTRAIT: (f32, f32) = (240.0, 360.0);
@@ -48,6 +48,21 @@ pub struct Person {
     _images: Subscription,
     _state: Subscription,
     _shell: Option<Subscription>,
+}
+
+/// What a page with no films says, and its way out: a search that failed proves nothing.
+fn no_films(name: &str, failure: Option<FailureKind>) -> (String, &'static str) {
+    let message = match failure {
+        None => return (format!("Your addons list nothing with {name}."), "Go back"),
+        Some(FailureKind::Offline) => {
+            format!("Can't search your addons for {name}. Check your connection.")
+        }
+        Some(FailureKind::Timeout) => {
+            format!("Searching your addons for {name} took too long. Try again.")
+        }
+        Some(_) => format!("Could not search your addons for {name}. Try again."),
+    };
+    (message, "Try again")
 }
 
 /// The roles a page lists: TMDB's, else the one the person was clicked in, as TMDB would word it.
@@ -92,9 +107,13 @@ impl Person {
             }),
             _images: cx.observe(&images, |_, _, cx| cx.notify()),
             _state: cx.observe(&state, |_, _, cx| cx.notify()),
-            _shell: shell
-                .upgrade()
-                .map(|shell| cx.observe(&shell, |_, _, cx| cx.notify())),
+            _shell: shell.upgrade().map(|shell| {
+                cx.observe(&shell, |person: &mut Self, shell, cx| {
+                    let current = shell.read(cx).is_current(person.id);
+                    filmography::cancel_if_left(&mut person.opening, current);
+                    cx.notify();
+                })
+            }),
             shell,
             state,
             id,
@@ -213,7 +232,8 @@ impl Person {
                     .shell
                     .upgrade()
                     .is_some_and(|shell| shell.read(cx).is_current(person.id));
-                if current {
+                cx.notify();
+                if filmography::resolved(&mut person.opening, current) {
                     then(person, film, window, cx);
                 }
             },
@@ -340,16 +360,21 @@ impl Render for Person {
                 cx,
             ));
         } else {
+            let failure = self.of.read(cx).failure;
+            let (message, label) = no_films(&self.name, failure);
             section = section.child(
                 EmptyState {
-                    message: format!("Your addons list nothing with {}.", self.name),
-                    label: "Go back",
+                    message,
+                    label,
                     theme,
                     focus: &self.retry,
                     active: view.active,
                     keyboard: view.keyboard,
                 }
-                .render(cx.listener(|person, _, window, cx| person.leave(window, cx))),
+                .render(cx.listener(move |person, _, window, cx| match failure {
+                    Some(_) => person.of.update(cx, |of, cx| of.retry(cx)),
+                    None => person.leave(window, cx),
+                })),
             );
         }
         if view.active {
@@ -387,7 +412,22 @@ impl Render for Person {
 
 #[cfg(test)]
 mod tests {
-    use super::roles;
+    use super::{FailureKind, no_films, roles};
+
+    #[test]
+    fn a_failed_search_is_not_an_empty_one() {
+        let (empty, leave) = no_films("Varda", None);
+        assert_eq!(leave, "Go back");
+        for kind in [
+            FailureKind::Offline,
+            FailureKind::Timeout,
+            FailureKind::Network,
+        ] {
+            let (message, retry) = no_films("Varda", Some(kind));
+            assert_eq!(retry, "Try again");
+            assert_ne!(message, empty);
+        }
+    }
 
     #[test]
     fn the_role_clicked_stands_in_until_tmdb_answers() {

@@ -250,6 +250,16 @@ impl Film {
                     .into_any_element()
             })
             .collect();
+        // A card reached from the keyboard glides into view.
+        if view.keyboard
+            && let Some(index) = focused_card(all.len(), |index| {
+                self.links
+                    .get(&("film-person", index))
+                    .is_some_and(|focus| focus.is_focused(window))
+            })
+        {
+            self.people_rail.follow(index, card + gap);
+        }
         let col = view.column();
         div()
             .flex()
@@ -590,9 +600,20 @@ impl Film {
     }
 }
 
+/// Which of `count` cards holds focus.
+fn focused_card(count: usize, focused: impl Fn(usize) -> bool) -> Option<usize> {
+    (0..count).find(|&index| focused(index))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_focused_person_card_is_found() {
+        assert_eq!(focused_card(9, |index| index == 7), Some(7));
+        assert_eq!(focused_card(9, |_| false), None);
+    }
 
     #[test]
     fn grids_and_groups() {

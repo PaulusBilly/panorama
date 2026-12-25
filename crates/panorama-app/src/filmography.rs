@@ -4,13 +4,14 @@ use crate::{app_state::AppState, routes::festival::release_year};
 use futures::StreamExt;
 use gpui::{Context, Entity, Subscription, Task, Window};
 use panorama_core::{
-    addons::{FilmDetails, Kind, ResourceEvent},
+    addons::{FailureKind, FilmDetails, Kind, ResourceEvent, merge_credits},
     credits::fold_name,
     net::Priority,
     stremio::Descriptor,
-    tmdb::PersonProfile,
+    tmdb::{PersonProfile, TmdbError},
 };
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     sync::{Arc, LazyLock, Mutex},
 };
@@ -37,9 +38,10 @@ pub fn directors(films: &[FilmDetails], sort: DirectorSort) -> Vec<Director> {
     let mut places: HashMap<String, usize> = HashMap::new();
     let mut found: Vec<Director> = vec![];
     for film in distinct(films) {
+        let mut counted = HashSet::new();
         for name in &film.director {
             let key = fold_name(name);
-            if key.is_empty() {
+            if key.is_empty() || !counted.insert(key.clone()) {
                 continue;
             }
             let photo = film
@@ -85,19 +87,28 @@ fn same(a: &FilmDetails, b: &FilmDetails) -> bool {
                     .is_some_and(|(a, b)| (a - b).abs() <= 1)))
 }
 
-/// `films` without second listings of a title; the first wins.
-fn distinct<'a>(films: impl IntoIterator<Item = &'a FilmDetails>) -> Vec<&'a FilmDetails> {
-    let mut kept: Vec<&FilmDetails> = vec![];
+/// `films` without second listings of a title; the first wins, with any credits only a later
+/// one has.
+fn distinct<'a>(films: impl IntoIterator<Item = &'a FilmDetails>) -> Vec<Cow<'a, FilmDetails>> {
+    let mut kept: Vec<Cow<FilmDetails>> = vec![];
     // By name, so telling a few thousand films apart stays quick.
     let mut named: HashMap<String, Vec<usize>> = HashMap::new();
-    let mut ids = HashSet::new();
+    let mut ids = HashMap::new();
     for film in films {
         let places = named.entry(fold_name(&film.name)).or_default();
-        if !ids.insert((film.kind, &film.id)) || places.iter().any(|&at| same(kept[at], film)) {
-            continue;
+        let had = ids
+            .get(&(film.kind, &film.id))
+            .copied()
+            .or_else(|| places.iter().copied().find(|&at| same(&kept[at], film)));
+        let at = had.unwrap_or(kept.len());
+        ids.insert((film.kind, &film.id), at);
+        match had {
+            Some(at) => merge_credits(&mut kept[at], film),
+            None => {
+                places.push(at);
+                kept.push(Cow::Borrowed(film));
+            }
         }
-        places.push(kept.len());
-        kept.push(film);
     }
     kept
 }
@@ -135,7 +146,7 @@ pub fn films_of(
             .chain(&credited),
     )
     .into_iter()
-    .cloned()
+    .map(Cow::into_owned)
     .collect::<Vec<_>>();
     for film in films
         .iter_mut()
@@ -148,6 +159,14 @@ pub fn films_of(
     }
     films.sort_by_key(|film| std::cmp::Reverse(year(film)));
     films
+}
+
+/// What the films were last asked for: the installed addons, and which TMDB key.
+type Asked = (Arc<[Descriptor]>, u64);
+
+/// Whether what was asked then still stands for `addons` and the TMDB key in force now.
+fn current(asked: Option<&Asked>, addons: &Arc<[Descriptor]>, tmdb_revision: u64) -> bool {
+    asked.is_some_and(|(asked, revision)| Arc::ptr_eq(asked, addons) && *revision == tmdb_revision)
 }
 
 /// One person's films, gathered while the view that owns this shows them.
@@ -166,7 +185,9 @@ pub struct Filmography {
     pub profile_pending: bool,
     finding: bool,
     searching: bool,
-    asked: Option<Arc<[Descriptor]>>,
+    /// Why the addons could not be searched; an empty list then says nothing about them.
+    pub failure: Option<FailureKind>,
+    asked: Option<Asked>,
     tasks: Vec<Task<()>>,
     _state: Subscription,
 }
@@ -191,6 +212,7 @@ impl Filmography {
             profile_pending: true,
             finding: true,
             searching: true,
+            failure: None,
             asked: None,
             tasks: vec![],
             _state: observer,
@@ -204,21 +226,26 @@ impl Filmography {
         self.profile_pending || self.finding || self.searching
     }
 
-    /// Ask everywhere, again when the installed addons change.
+    /// Ask everywhere once more, after a search that failed.
+    pub fn retry(&mut self, cx: &mut Context<Self>) {
+        self.asked = None;
+        self.load(cx);
+        cx.notify();
+    }
+
+    /// Ask everywhere, again when the installed addons or the TMDB key change.
     fn load(&mut self, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
         let Some(services) = state.services.clone() else {
             return;
         };
         let addons = state.account.installed.clone();
-        if self
-            .asked
-            .as_ref()
-            .is_some_and(|asked| Arc::ptr_eq(asked, &addons))
-        {
+        let revision = state.tmdb_revision;
+        if current(self.asked.as_ref(), &addons, revision) {
             return;
         }
-        self.asked = Some(addons.clone());
+        self.asked = Some((addons.clone(), revision));
+        self.failure = None;
         // What Home has on screen counts too, saved or not.
         let home = state
             .catalog
@@ -229,7 +256,7 @@ impl Filmography {
         (self.profile_pending, self.finding, self.searching) = (true, true, true);
         let mut known = services.known_films(addons.clone());
         let mut person = services.person(Priority::Visible, self.name.clone());
-        let (search, mut results) = services.search(addons, self.name.clone());
+        let (search, mut results) = services.search_person(addons, self.name.clone());
         self.tasks = vec![
             cx.spawn(async move |this, cx| {
                 let mut found = (&mut known.0).await.unwrap_or_default();
@@ -253,13 +280,12 @@ impl Filmography {
             cx.spawn(async move |this, cx| {
                 let _search = search;
                 while let Some(event) = results.next().await {
-                    let (ResourceEvent::CacheHit(films) | ResourceEvent::Fresh(films)) = event
-                    else {
-                        continue;
-                    };
-                    let updated = this.update(cx, |this, cx| {
-                        this.searched = films;
-                        this.gather(cx);
+                    let updated = this.update(cx, |this, cx| match event {
+                        ResourceEvent::CacheHit(films) | ResourceEvent::Fresh(films) => {
+                            this.searched = films;
+                            this.gather(cx);
+                        }
+                        ResourceEvent::Failed(kind) => this.failure = Some(kind),
                     });
                     if updated.is_err() {
                         return;
@@ -301,6 +327,13 @@ impl Filmography {
 }
 
 type Ids = HashMap<(Kind, u64), Option<String>>;
+
+/// Keeps what TMDB said, that a title has no id included. A lookup that failed is asked again.
+fn remember(ids: &mut Ids, title: (Kind, u64), answer: &Result<Option<String>, TmdbError>) {
+    if let Ok(found) = answer {
+        ids.insert(title, found.clone());
+    }
+}
 /// IMDb ids found for TMDB's titles this session.
 static IDS: LazyLock<Mutex<Ids>> = LazyLock::new(Mutex::default);
 
@@ -326,8 +359,8 @@ pub fn warm(of: &Entity<Filmography>, index: usize, cx: &mut gpui::App) {
     }
     cx.spawn(async move |_| {
         let mut job = services.imdb_id(kind, id);
-        if let Ok(found) = (&mut job.0).await {
-            ids().insert((kind, id), found);
+        if let Ok(answer) = (&mut job.0).await {
+            remember(&mut ids(), (kind, id), &answer);
         }
     })
     .detach();
@@ -355,14 +388,27 @@ pub fn with_addon_id<V: 'static>(
     };
     Some(cx.spawn_in(window, async move |this, cx| {
         let mut job = services.imdb_id(film.kind, id);
-        if let Ok(found) = (&mut job.0).await {
-            ids().insert((film.kind, id), found.clone());
-            if let Some(found) = found {
+        if let Ok(answer) = (&mut job.0).await {
+            remember(&mut ids(), (film.kind, id), &answer);
+            if let Ok(Some(found)) = answer {
                 film.id = found;
             }
         }
         let _ = this.update_in(cx, |this, window, cx| then(this, film, window, cx));
     }))
+}
+
+/// A film's lookup is over, so nothing is pending; whether its page is still there to open it.
+pub fn resolved<T>(opening: &mut Option<T>, current: bool) -> bool {
+    *opening = None;
+    current
+}
+
+/// Leaving the page drops its pending lookup, so coming back can't set off a stale open.
+pub fn cancel_if_left<T>(opening: &mut Option<T>, current: bool) {
+    if !current {
+        *opening = None;
+    }
 }
 
 #[cfg(test)]
@@ -456,5 +502,66 @@ mod tests {
             films[1].background.is_some(),
             "TMDB's still fills a bare listing"
         );
+    }
+
+    #[test]
+    fn a_later_listing_supplies_the_director_the_first_lacks() {
+        let films = [
+            film("tt3", "Vagabond", "1985", &[]),
+            film("tt3", "Vagabond", "1985", &["Agnès Varda"]),
+            film("kitsu:1", "Vagabond", "1985", &["Agnes Varda"]),
+        ];
+        let found = directors(&films, DirectorSort::Titles);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].name.as_str(), found[0].titles),
+            ("Agnès Varda", 1)
+        );
+    }
+
+    #[test]
+    fn two_spellings_on_one_film_count_once() {
+        let films = [film(
+            "tt3",
+            "Vagabond",
+            "1985",
+            &["Agnès Varda", "Agnes Varda"],
+        )];
+        assert_eq!(directors(&films, DirectorSort::Titles)[0].titles, 1);
+    }
+
+    #[test]
+    fn a_failed_id_lookup_is_asked_again() {
+        let (mut ids, title) = (Ids::new(), (Kind::Movie, 1));
+        remember(&mut ids, title, &Err(TmdbError::Network));
+        assert!(!ids.contains_key(&title));
+        remember(&mut ids, title, &Ok(Some("tt1".into())));
+        assert_eq!(ids[&title].as_deref(), Some("tt1"));
+        remember(&mut ids, (Kind::Series, 2), &Ok(None));
+        assert_eq!(ids.get(&(Kind::Series, 2)), Some(&None), "it has none");
+    }
+
+    #[test]
+    fn a_new_tmdb_key_or_addon_set_asks_again() {
+        let addons: Arc<[Descriptor]> = Arc::from([]);
+        let asked = (addons.clone(), 0);
+        assert!(current(Some(&asked), &addons, 0));
+        assert!(!current(Some(&asked), &addons, 1));
+        assert!(!current(Some(&asked), &Arc::from(vec![]), 0));
+        assert!(!current(None, &addons, 0));
+    }
+
+    #[test]
+    fn a_pending_open_ends_when_resolved_or_left() {
+        let mut opening = Some(());
+        cancel_if_left(&mut opening, true);
+        assert!(opening.is_some());
+        cancel_if_left(&mut opening, false);
+        assert!(opening.is_none(), "back again, nothing is left to fire");
+        for current in [true, false] {
+            let mut opening = Some(());
+            assert_eq!(resolved(&mut opening, current), current);
+            assert!(opening.is_none());
+        }
     }
 }

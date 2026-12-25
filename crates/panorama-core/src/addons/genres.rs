@@ -1,12 +1,15 @@
 //! Browsing by genre: what the installed catalogs can filter by, and a filtered page.
-use std::collections::HashSet;
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 use futures::{FutureExt, SinkExt};
 use stremio_core::types::addon::{ExtraValue, ManifestCatalog, ResourcePath};
 
 use super::{
     AddonClient, CatalogRef, CatalogStream, FailureKind, FilmDetails, Installation, Kind, Page,
-    RESOURCE_SECONDS, ResourceEvent, catalog::page, delivery, sanitize,
+    RESOURCE_SECONDS, ResourceEvent, catalog::page, delivery, merge_credits, sanitize,
 };
 use crate::{store::Key, stremio::Descriptor};
 
@@ -56,6 +59,23 @@ const GENRES: usize = 60;
 /// Saved pages read, and films kept from them, to list who made what.
 const SAVED_PAGES: usize = 400;
 const SAVED_FILMS: usize = 4000;
+
+/// The first [`SAVED_FILMS`] titles of `films`, each with the credits of every listing of it.
+fn once_each(films: impl Iterator<Item = FilmDetails>) -> Vec<FilmDetails> {
+    let mut places = HashMap::new();
+    let mut kept: Vec<Cow<FilmDetails>> = vec![];
+    for film in films {
+        match places.get(&(film.kind, film.id.clone())) {
+            Some(&at) => merge_credits(&mut kept[at], &film),
+            None if kept.len() < SAVED_FILMS => {
+                places.insert((film.kind, film.id.clone()), kept.len());
+                kept.push(Cow::Owned(film));
+            }
+            None => {}
+        }
+    }
+    kept.into_iter().map(Cow::into_owned).collect()
+}
 
 /// One catalog that can be browsed, and the genres it filters by.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -261,14 +281,11 @@ impl AddonClient {
                 .collect::<Vec<_>>();
         let store = std::sync::Arc::clone(&self.store);
         tokio::task::spawn_blocking(move || {
-            let mut seen = HashSet::new();
-            keys.iter()
+            let pages = keys
+                .iter()
                 .filter_map(|key| store.get(key).ok().flatten())
-                .filter_map(|bytes| serde_json::from_slice::<Page>(&bytes).ok())
-                .flat_map(|page| page.items)
-                .filter(|film| seen.insert((film.kind, film.id.clone())))
-                .take(SAVED_FILMS)
-                .collect()
+                .filter_map(|bytes| serde_json::from_slice::<Page>(&bytes).ok());
+            once_each(pages.flat_map(|page| page.items))
         })
         .await
         .unwrap_or_default()
@@ -344,7 +361,8 @@ impl AddonClient {
                     .and_then(|response| page(response, &addon, catalog, skip));
                 let event = match result {
                     Ok(page) => {
-                        if let Some(key) = key.filter(|_| !page.items.is_empty()) {
+                        // An empty page replaces the saved one, or it would come back offline.
+                        if let Some(key) = key {
                             // The page is still good when it can't be saved.
                             let _ = client.write(key, &page).await;
                         }

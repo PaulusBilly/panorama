@@ -1,6 +1,6 @@
 //! Which catalogs Explore asks for a filter, and the one list their pages make.
 use panorama_core::addons::{CatalogRef, FilmDetails, Genres, Kind, genre_key};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// One entry of the catalog control: an addon's film and series catalogs of one name.
 #[derive(Clone, Debug, PartialEq)]
@@ -39,20 +39,41 @@ pub fn choices(genres: &Genres, genre: Option<&str>, kind: Option<Kind>) -> Vec<
             )),
         }
     }
-    // Two addons with a catalog of one name are told apart by the addon.
+    // Two addons with a catalog of one name are told apart by the addon, and one addon's two by
+    // their order.
     let labels = found
         .iter()
         .map(|(choice, _)| choice.label.clone())
         .collect::<Vec<_>>();
+    let mut seen = HashMap::new();
     found
         .into_iter()
         .map(|(mut choice, addon)| {
             if labels.iter().filter(|had| **had == choice.label).count() > 1 {
                 choice.label = format!("{} · {addon}", choice.label);
             }
+            let nth = seen.entry(choice.label.clone()).or_insert(0);
+            *nth += 1;
+            if *nth > 1 {
+                choice.label = format!("{} ({nth})", choice.label);
+            }
             choice
         })
         .collect()
+}
+
+/// Where the `picked` catalogs are among `choices`: the same catalog, else its other kind.
+pub fn position(choices: &[Choice], picked: &[CatalogRef]) -> Option<usize> {
+    let find = |same: fn(&CatalogRef, &CatalogRef) -> bool| {
+        choices.iter().position(|choice| {
+            choice
+                .catalogs
+                .iter()
+                .any(|had| picked.iter().any(|picked| same(had, picked)))
+        })
+    };
+    find(|a, b| a.addon == b.addon && a.catalog_id == b.catalog_id && a.kind == b.kind)
+        .or_else(|| find(|a, b| a.addon == b.addon && a.catalog_id == b.catalog_id))
 }
 
 /// Cinemeta's "Popular" and "Top" say what they sort by.
@@ -77,12 +98,20 @@ pub fn interleave(shown: &[FilmDetails], pages: &[Vec<FilmDetails>]) -> Vec<Film
 }
 
 /// The films of a genre no catalog filters by, out of the ones already here.
-pub fn of_genre(films: &[FilmDetails], genre: &str, kind: Option<Kind>) -> Vec<FilmDetails> {
-    let wanted = genre_key(genre);
+pub fn of_genre(
+    films: &[FilmDetails],
+    genre: Option<&str>,
+    kind: Option<Kind>,
+) -> Vec<FilmDetails> {
+    let wanted = genre.map(genre_key);
     films
         .iter()
         .filter(|film| kind.is_none_or(|kind| kind == film.kind))
-        .filter(|film| film.genres.iter().any(|genre| genre_key(genre) == wanted))
+        .filter(|film| {
+            wanted
+                .as_ref()
+                .is_none_or(|wanted| film.genres.iter().any(|genre| genre_key(genre) == *wanted))
+        })
         .cloned()
         .collect()
 }
@@ -152,5 +181,34 @@ mod tests {
             .map(|film| film.id)
             .collect::<Vec<_>>();
         assert_eq!(ids, ["a", "x", "c"]);
+    }
+
+    #[test]
+    fn catalogs_of_one_name_are_picked_apart() {
+        let mut twin = offered("Addon", "Popular", Kind::Movie, &[]);
+        twin.catalog.catalog_id = "other".into();
+        let genres = Genres {
+            names: vec![],
+            catalogs: vec![
+                offered("Addon", "Popular", Kind::Movie, &[]),
+                twin,
+                offered("Addon", "Popular", Kind::Series, &[]),
+            ],
+        };
+        let all = choices(&genres, None, None);
+        assert_ne!(all[0].label, all[1].label);
+        assert_eq!(position(&all, &all[1].catalogs), Some(1));
+        let series = choices(&genres, None, Some(Kind::Series));
+        assert_eq!(position(&all, &series[0].catalogs), Some(0));
+        let films = choices(&genres, None, Some(Kind::Movie));
+        assert_eq!(position(&films, &series[0].catalogs), Some(0), "its films");
+    }
+
+    #[test]
+    fn no_genre_keeps_every_genre_of_the_kind() {
+        let films = crate::fixtures::explore_films();
+        let movies = films.iter().filter(|film| film.kind == Kind::Movie).count();
+        assert_eq!(of_genre(&films, None, None).len(), films.len());
+        assert_eq!(of_genre(&films, None, Some(Kind::Movie)).len(), movies);
     }
 }
