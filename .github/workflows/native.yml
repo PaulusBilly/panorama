@@ -15,7 +15,8 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  # A run on main fills the caches every pull request reads, so the next merge waits for it.
+  # A cancelled run saves its caches half full, and nothing replaces them. Pull requests read main's,
+  # so on main the next merge waits instead.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
