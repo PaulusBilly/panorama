@@ -143,7 +143,8 @@ pub struct ImageLoaderOptions {
     pub max_disk_bytes: u64,
     /// Maximum encoded response bytes; default 8 MiB.
     pub max_body_bytes: u64,
-    /// Maximum simultaneous downloads; default six. Must be nonzero.
+    /// Maximum simultaneous downloads from one host; default six. Must be nonzero. All hosts
+    /// together get three times as many, so one that never answers leaves room for the others.
     pub max_concurrent: usize,
     /// Per-download timeout, including the streamed body; default 20 seconds.
     pub timeout: Duration,
