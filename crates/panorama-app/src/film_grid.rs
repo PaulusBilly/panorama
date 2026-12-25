@@ -331,10 +331,6 @@ impl FilmGrid {
                 .card_gap();
             for index in row * grid.columns..((row + 1) * grid.columns).min(count) {
                 let film = films.get(index);
-                if visible && let Some(film) = film {
-                    crate::series_directors::want(film, services, cx);
-                    crate::ratings::want(film, services, cx);
-                }
                 let (image, poster, unavailable) = film.map_or((None, false, false), |film| {
                     artwork(
                         images,
@@ -346,6 +342,10 @@ impl FilmGrid {
                         cx,
                     )
                 });
+                if visible && let Some(film) = film {
+                    crate::series_directors::want(film, services, cx);
+                    crate::ratings::want(film, services, cx);
+                }
                 tiles = tiles.child(film_card::render(
                     CardProps {
                         films: &films,
