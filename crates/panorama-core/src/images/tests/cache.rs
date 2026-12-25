@@ -214,6 +214,7 @@ async fn oversized_cache_entry_is_refetched_and_zero_budget_retains_nothing() {
     drop(loader);
     config.max_disk_bytes = 0;
     let loader = server.loader(config.clone());
+    loader.tidied();
     loader.load(load).await.unwrap();
     assert_eq!(total(&config.cache_dir), 0);
 }
