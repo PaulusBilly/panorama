@@ -3,6 +3,7 @@ use super::*;
 mod fixture;
 mod pacing;
 mod policy;
+mod seek;
 mod stall;
 mod subtitles;
 mod swarm;
