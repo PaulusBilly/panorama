@@ -4,6 +4,13 @@ description: Installs the pinned toolchain and restores compiled dependencies.
 runs:
   using: composite
   steps:
+    # Cargo unpacks about 700 crates before it can build. The drive that holds the checkout does
+    # that in half the time the system drive takes.
+    - if: runner.os == 'Windows'
+      run: |
+        "CARGO_HOME=${{ runner.workspace }}\cargo-home" >> $env:GITHUB_ENV
+        "RUSTUP_HOME=${{ runner.workspace }}\rustup-home" >> $env:GITHUB_ENV
+      shell: pwsh
     - run: rustup toolchain install
       shell: bash
     # Cargo rebuilds a crate in this repository whenever its files are newer than the last build,
