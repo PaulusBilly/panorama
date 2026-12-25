@@ -17,12 +17,7 @@ use gpui::{
     div, prelude::*, px,
 };
 use gpui_component::WindowExt;
-use std::{
-    collections::VecDeque,
-    rc::Rc,
-    sync::mpsc::Sender,
-    time::{Duration, Instant},
-};
+use std::{collections::VecDeque, rc::Rc, sync::mpsc::Sender, time::Instant};
 
 #[path = "app_controls.rs"]
 mod controls;
@@ -81,6 +76,7 @@ pub struct AppShell {
     launched: Instant,
     screenshot: Option<std::path::PathBuf>,
     capture_scheduled: bool,
+    settle: debug::settle::Settle,
     player_transparent: bool,
     outcome: Sender<Result<(), String>>,
     _party: gpui::Subscription,
@@ -182,6 +178,7 @@ impl AppShell {
             launched: Instant::now(),
             screenshot: args.screenshot.clone(),
             capture_scheduled: false,
+            settle: debug::settle::Settle::new(args.live),
             player_transparent: false,
             outcome,
             _party: party_observer,
