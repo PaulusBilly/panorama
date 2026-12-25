@@ -3,6 +3,7 @@
 pub mod frames;
 #[allow(unsafe_code)]
 pub mod screenshot;
+pub mod settle;
 
 /// Print diagnostics only after the UI loop has closed.
 pub fn report(error: &str) {

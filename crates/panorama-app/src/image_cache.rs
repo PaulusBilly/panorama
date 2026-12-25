@@ -436,6 +436,10 @@ impl ImageCache {
     pub fn moving(&self) -> bool {
         self.fading
     }
+    /// Whether a picture is still on its way.
+    pub fn loading(&self) -> bool {
+        !self.pending.is_empty()
+    }
     /// The window went out of sight, or came back.
     pub fn set_hidden(&mut self, hidden: bool) {
         self.hidden = hidden.then(|| self.hidden.unwrap_or_else(Instant::now));

@@ -1,4 +1,5 @@
 use super::*;
+use crate::debug::settle::{self, Step};
 
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -72,15 +73,37 @@ impl Render for AppShell {
                 ),
             ],
         );
-        if moving || capture_waiting || settling {
+        let loading = self.state.read(cx).images.read(cx).loading();
+        let least = if self.args.live {
+            settle::LIVE
+        } else if real_playback || testing {
+            settle::LIMIT
+        } else {
+            std::time::Duration::ZERO
+        };
+        let step = match capture_waiting {
+            true => self.settle.drawn(
+                now.duration_since(self.launched),
+                least,
+                playback_ready && !moving,
+                settling || loading,
+            ),
+            false => Step::Sleep,
+        };
+        if let Step::Look(after) = step {
+            self.settle.timer = Some(cx.spawn(async move |shell, cx| {
+                cx.background_executor().timer(after).await;
+                let _ = shell.update(cx, |shell, cx| {
+                    shell.settle.quiet();
+                    cx.notify();
+                });
+            }));
+        }
+        if moving || step == Step::Draw || settling {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
             window.request_animation_frame();
         }
-        if capture_waiting
-            && !moving
-            && playback_ready
-            && now.duration_since(self.launched)
-                >= Duration::from_millis(if self.args.live { 8000 } else { 1600 })
+        if step == Step::Capture
             && let Some(path) = self.screenshot.take()
         {
             self.capture_scheduled = true;
