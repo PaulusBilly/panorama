@@ -26,9 +26,15 @@ def out(data):
 
 
 verb = args[:2]
+opened = os.path.join(STATE, "pr_open")
+if verb[:1] == ["pr"] and verb != ["pr", "create"] and not os.path.exists(opened):
+    print("[]" if "--json" in args and verb[1:] == ["list"] else "no pull requests found", file=sys.stdout if verb[1:] == ["list"] else sys.stderr)
+    sys.exit(0 if verb[1:] == ["list"] else 1)
 as_json = "--json" in args
 status, conclusion = ("in_progress", "") if pending else ("completed", "failure")
 if verb == ["pr", "create"]:
+    open(opened, "w").close()
+    open(start, "w").write(str(time.time()))
     print(URL)
 elif verb == ["pr", "checks"]:
     if "--watch" in args:

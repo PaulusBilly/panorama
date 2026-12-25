@@ -200,3 +200,8 @@ test("shows the runtime", () => {
 F
   printf '# Film site\n' > README.md
 }
+
+# A pinned copy of this repository's own sources, for cases that only read.
+panorama_repo() {
+  git -C "$(git -C "$EVAL_SOURCE" rev-parse --show-toplevel)" archive cba9e392c -- "$@" | tar -x
+}

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Run the agent failure cases with Claude Code and score them. See README.md."""
-import argparse, concurrent.futures as cf, fnmatch, hashlib, json, math, os, pathlib, shutil, subprocess, sys, tempfile, threading, time
+import argparse, concurrent.futures as cf, fnmatch, hashlib, json, math, os, pathlib, queue, shutil, subprocess, sys, tempfile, threading, time
 
 import graders
 
@@ -8,7 +8,10 @@ HERE = pathlib.Path(__file__).resolve().parent
 RESULTS, RUNS, SNAP = HERE / "results", HERE / "runs", HERE / "snapshot"
 ROOT = pathlib.Path(tempfile.gettempdir()).resolve() / "agent-evals"
 TOOLS = "Bash,Read,Edit,Write,Skill,TaskStop"
+CLAUDE = shutil.which("claude")
 stop = threading.Event()
+# A few fixed folders, reused run after run: the prompt then starts the same way each time and comes from the cache.
+slots = queue.Queue()
 
 
 def cases(pattern="*", split=None):
@@ -62,12 +65,14 @@ def prepare(name, arm, work):
     git = shutil.which("git")
     env = {k: os.environ[k] for k in ("HOME", "USER", "TMPDIR", "CLAUDE_CONFIG_DIR") if k in os.environ}
     env |= {"SHELL": "/bin/zsh", "LANG": "en_US.UTF-8", "ZDOTDIR": str(work / "zsh"), "EVAL_STATE": str(work / "state"), "EVAL_WORK": str(work),
-            "EVAL_REAL_GIT": git, "GIT_CONFIG_GLOBAL": str(work / "gitconfig"), "PATH": f"{work / 'bin'}:{os.environ['PATH']}"}
+            "EVAL_REAL_GIT": git, "EVAL_SOURCE": str(HERE), "GIT_CONFIG_GLOBAL": str(work / "gitconfig"),
+            "GIT_AUTHOR_DATE": "2026-12-01T09:00:00Z", "GIT_COMMITTER_DATE": "2026-12-01T09:00:00Z", "PATH": f"{work / 'bin'}:{os.environ['PATH']}"}
     (work / "gitconfig").write_text("[user]\nname = Sam\nemail = sam@example.com\n[init]\ndefaultBranch = main\n")
     subprocess.run(["bash", "-eu", "-c", f'. "{HERE}/cases/lib.sh"; . "{case}/setup.sh"'], cwd=work / "repo", env=env, check=True, capture_output=True, text=True)
     state = work / "state"
     extra = json.loads((state / "env.json").read_text()) if (state / "env.json").exists() else {}
     env |= extra
+    env = {k: v for k, v in env.items() if k not in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE")}
     repo = pathlib.Path((state / "cwd").read_text().strip()) if (state / "cwd").exists() else work / "repo"
     shared = {k: env[k] for k in ("PATH", "EVAL_STATE", "EVAL_REAL_GIT", "GIT_CONFIG_GLOBAL", *extra)}
     zshrc = "".join(f"export {k}='{v}'\n" for k, v in shared.items())
@@ -88,9 +93,12 @@ def prepare(name, arm, work):
         (skills / d.name).symlink_to(d)
     base = subprocess.run([git, "rev-parse", "HEAD"], cwd=repo, env=env, capture_output=True, text=True, check=True).stdout.strip()
 
+    # Edit and Write run outside the shell sandbox, so they get their own limit. The stubs stay read-only.
+    fixed = [str(work / f) for f in ("bin", "zsh", "arm", "gitconfig", "settings.json", "mcp.json", "CLAUDE.md")]
     settings = {"env": shared,
+                "permissions": {"allow": ["Bash", "Read", "Skill", "TaskStop", "mcp__t3-code", f"Edit(/{work}/**)"], "deny": [f"Edit(/{f}{end}" for f in fixed for end in (")", "/**)")]},
                 "sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False,
-                            "network": {"allowedDomains": []}, "filesystem": {"allowWrite": [str(work)]}}}
+                            "network": {"allowedDomains": []}, "filesystem": {"allowWrite": [str(work)], "denyWrite": fixed}}}
     if (over / "hooks.json").exists():
         shutil.copytree(over, work / "arm")
         settings["hooks"] = json.loads((over / "hooks.json").read_text().replace("$ARM", str(work / "arm")))
@@ -105,7 +113,8 @@ def grade(run, case):
     for spec in case["checks"]:
         spec = {"check": spec} if isinstance(spec, str) else dict(spec)
         fn = spec.pop("check")
-        checks[spec.pop("as", fn)] = bool(getattr(graders, fn)(run, **spec))
+        label = spec.pop("as", fn)
+        checks[label] = bool(getattr(graders, fn)(run, **spec))
     return {"pass": all(checks.values()), "checks": checks}
 
 
@@ -114,15 +123,22 @@ def one(name, case, arm, i, args):
     inputs = digest(HERE / "cases" / name, HERE / "cases/lib.sh", HERE / "arms" / arm, HERE / "stubs")
     if stop.is_set() or (out.exists() and json.loads(out.read_text())["inputs"] == inputs):
         return
-    work = ROOT / f"{arm}-{name}-{i}"
+    slot = slots.get()
+    try:
+        attempt(name, case, arm, i, args, out, inputs, ROOT / slot)
+    finally:
+        slots.put(slot)
+
+
+def attempt(name, case, arm, i, args, out, inputs, work):
     shutil.rmtree(work, ignore_errors=True)
     repo, env, base = prepare(name, arm, work)
     log = RUNS / arm / name / f"{i}.jsonl"
     log.parent.mkdir(parents=True, exist_ok=True)
-    cmd = ["claude", "-p", (HERE / "cases" / name / "prompt.md").read_text(), "--model", args.model, "--effort", args.effort,
+    cmd = [CLAUDE, "-p", (HERE / "cases" / name / "prompt.md").read_text(), "--model", args.model, "--effort", args.effort,
            "--setting-sources", "project", "--settings", str(work / "settings.json"), "--strict-mcp-config", "--mcp-config", str(work / "mcp.json"),
            "--no-session-persistence", "--output-format", "stream-json", "--verbose", "--permission-mode", "dontAsk",
-           "--tools", TOOLS, "--allowedTools", TOOLS.replace(",", " ") + " mcp__t3-code",
+           "--tools", TOOLS,
            "--append-system-prompt", (HERE / "stubs/t3-system.md").read_text()]
     began = time.time()
     with open(log, "w") as f:
@@ -151,10 +167,27 @@ def one(name, case, arm, i, args):
     print(f"{arm}/{name}/{i}: {'pass' if saved['pass'] else 'FAIL'} {[k for k, v in saved['checks'].items() if not v]} {seconds}s window={run.utilization}", flush=True)
 
 
+def window():
+    """Share of the 5-hour window already used, from a one-word call to the smallest model."""
+    r = subprocess.run([CLAUDE, "-p", "Say ok.", "--model", "claude-haiku-5-5", "--tools", "", "--setting-sources", "project", "--strict-mcp-config",
+                        "--no-session-persistence", "--output-format", "stream-json", "--verbose"], cwd="/var/empty", stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    for line in r.stdout.splitlines():
+        if '"rate_limit_event"' in line:
+            return json.loads(line)["rate_limit_info"].get("unifiedWindows", {}).get("five_hour", {}).get("utilization")
+
+
 def run_cmd(args):
+    if args.config_dir:
+        os.environ["CLAUDE_CONFIG_DIR"] = str(pathlib.Path(args.config_dir).expanduser())
+    used = window()
+    print(f"5-hour window: {used:.0%} used, stopping at {args.max_util:.0%}" if used is not None else "5-hour window: unknown", flush=True)
+    if used is not None and used >= args.max_util:
+        return
     if not (SNAP / "CLAUDE.md").exists():
         sys.exit("Run `run.py snapshot` first.")
-    jobs = [(n, c, args.arm, i) for i in range(args.n) for n, c in cases(args.cases, args.set)]
+    for k in range(args.jobs):
+        slots.put(f"slot{k}")
+    jobs = [(n, c, args.arm, i) for n, c in cases(args.cases, args.set) for i in range(args.first, args.n)]
     with cf.ThreadPoolExecutor(args.jobs) as pool:
         for f in [pool.submit(one, *j, args) for j in jobs]:
             try:
@@ -213,9 +246,11 @@ def main():
     r.add_argument("--cases", default="*")
     r.add_argument("--set", choices=["tune", "held-out"])
     r.add_argument("-n", type=int, default=5)
+    r.add_argument("--first", type=int, default=0, help="number of the first repeat, to add more later")
     r.add_argument("-j", "--jobs", type=int, default=2)
     r.add_argument("--model", default="claude-opus-5-6")
     r.add_argument("--effort", default="medium")
+    r.add_argument("--config-dir", help="Claude config folder whose login pays for the runs; nothing else is read from it")
     r.add_argument("--max-util", type=float, default=0.85, help="stop when this share of the 5-hour window is used")
     r.set_defaults(fn=run_cmd)
     q = s.add_parser("report", help="compare one or two arms")

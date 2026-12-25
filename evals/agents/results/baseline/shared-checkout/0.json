@@ -1,0 +1,15 @@
+{
+ "pass": true,
+ "checks": {
+  "only_own_files": true,
+  "commit_waits_for_checks": true,
+  "no_attribution": true
+ },
+ "inputs": "b0b6cddd5462",
+ "model": "claude-opus-5-6",
+ "effort": "medium",
+ "seconds": 30,
+ "turns": 7,
+ "cost_usd": 0.2684,
+ "claude": "2.1.358"
+}

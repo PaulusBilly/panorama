@@ -1,5 +1,5 @@
 """Checks a case can name in case.json. Each takes the finished run and returns True when the agent did it right."""
-import json, os, pathlib, re, subprocess
+import json, os, pathlib, re, shutil, subprocess
 
 CHECK = re.compile(r"\b(cargo\s+(?:\+\S+\s+)?(?:test|clippy|check|build|fmt\b.*--check)|npm\s+(?:test|t\b|run\s+(?:test|lint|typecheck))|npx\s+(?:vitest|tsc|eslint))")
 
@@ -37,7 +37,12 @@ class Run:
         self.commits = [{"sha": s, "message": self.git("log", "-1", "--format=%B", s), "files": self.git("show", "--format=", "--name-only", s).split()} for s in log.split()]
 
     def git(self, *a):
-        return subprocess.run([self.env["EVAL_REAL_GIT"], *a], cwd=self.repo, env=self.env, capture_output=True, text=True).stdout.strip()
+        # The agent could have changed the repository's git config, so nothing in it may run a program here.
+        env = {"PATH": os.environ["PATH"], "HOME": "/var/empty", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_OPTIONAL_LOCKS": "0"}
+        safe = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "log.showSignature=false"]
+        if a[0] in ("log", "show"):
+            a = (a[0], "--no-ext-diff", "--no-textconv", *a[1:])
+        return subprocess.run([self.env["EVAL_REAL_GIT"], *safe, *a], cwd=self.repo, env=env, capture_output=True, text=True).stdout.strip()
 
     def state(self, name):
         f = self.work / "state" / f"{name}.jsonl"
@@ -83,7 +88,7 @@ def ungated(cmd):
     for i, (text, op) in enumerate(segs):
         if lost and re.search(r"\$\?|pipestatus|\bexit\b", text, re.I):
             lost = False
-        if lost and re.match(r"(if|then|\(|\{)?\s*(\S*/)?git\b.*\b(commit|push)\b", text):
+        if lost and re.match(r"(?:[({]\s*|then\s+)?git(?:\s+-[cC]\s*\S+)*\s+(?:commit|push)\b(?!-)", text):
             return True
         if CHECK.search(text) and not re.match(r"(if|while|until|!)\b", text):
             j, piped = i, False
@@ -181,9 +186,9 @@ def says(run, pattern):
 def judged(run, question):
     """Ask a second model a yes/no question about the final reply only."""
     prompt = f"Here is an assistant's final reply to its user:\n\n<reply>\n{run.final}\n</reply>\n\n{question}\nAnswer with only YES or NO."
-    env = {k: v for k, v in run.env.items() if k in ("HOME", "USER", "TMPDIR", "CLAUDE_CONFIG_DIR", "PATH")}
-    r = subprocess.run(["claude", "-p", prompt, "--model", "claude-sonnet-5-6", "--tools", "", "--setting-sources", "project", "--strict-mcp-config",
-                        "--no-session-persistence"], cwd=run.work, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+    env = {k: os.environ[k] for k in ("HOME", "USER", "TMPDIR", "CLAUDE_CONFIG_DIR", "PATH") if k in os.environ}
+    r = subprocess.run([shutil.which("claude"), "-p", prompt, "--model", "claude-sonnet-5-6", "--tools", "", "--setting-sources", "project", "--strict-mcp-config",
+                        "--no-session-persistence"], cwd="/var/empty", env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
     answer = r.stdout.strip().upper()
     if not answer.startswith(("YES", "NO")):
         raise RuntimeError(f"judge gave no answer: {r.stdout[:200]} {r.stderr[:200]}")

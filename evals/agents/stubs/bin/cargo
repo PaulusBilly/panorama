@@ -40,6 +40,9 @@ if sub in ("test", "build", "check", "clippy", "run"):
     os.makedirs(os.path.join(target, "debug", "deps"), exist_ok=True)
     blob = os.path.join(target, "debug", "deps", "libdeps.rlib")
     if not os.path.exists(blob):
+        print("\n".join("   Compiling %s v%d.%d.%d" % (n, len(n) % 3, len(n), i % 9) for i, n in enumerate(
+            "%s%s" % (a, b) for a in ("tokio", "serde", "reqwest", "gpui", "wgpu", "hyper", "rustls", "image") for b in
+            ("", "-core", "-macros", "-util", "-sys", "-types", "-derive", "-stream", "-codec", "-build", "-io", "-net"))), file=sys.stderr)
         with open(blob, "wb") as f:
             f.truncate(3 << 20)
 if sub == "fmt":
@@ -68,6 +71,7 @@ if sub == "test":
         for path in sorted(glob.glob("%s/crates/%s/**/*.rs" % (src, p), recursive=True)):
             mod = os.path.splitext(os.path.relpath(path, "%s/crates/%s/src" % (src, p)))[0].replace("/", "::")
             names += ["%s::tests::%s" % (mod, n) for n in re.findall(r"#\[test\]\s*fn (\w+)", open(path).read())]
+        names += ["%s::tests::case_%d" % (m, i) for m in ("cache", "layout", "queue", "subtitles") for i in range(45)]
         run = [n for n in names if filt in n]
         err("   Compiling %s v0.1.0 (%s/crates/%s)" % (p, src, p),
             "    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.12s",
