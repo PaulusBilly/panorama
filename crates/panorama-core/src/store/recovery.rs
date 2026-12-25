@@ -74,6 +74,43 @@ pub(super) fn restrict_siblings(path: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// What tells the database file as it is now from one changed since: its size and when it was
+/// last written.
+fn stamp(path: &Path) -> io::Result<String> {
+    let about = fs::metadata(path)?;
+    let written = about
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(io::Error::other)?;
+    Ok(format!("{} {}", about.len(), written.as_nanos()))
+}
+
+/// Notes in `<db>.clean` that everything written is in the database file as it is now.
+pub(super) fn mark_clean(path: &Path) -> io::Result<()> {
+    fs::write(sibling(path, ".clean"), stamp(path)?)
+}
+
+pub(super) fn unmark_clean(path: &Path) -> io::Result<()> {
+    match fs::remove_file(sibling(path, ".clean")) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+fn wal_empty(path: &Path) -> bool {
+    match fs::metadata(sibling(path, "-wal")) {
+        Ok(about) => about.len() == 0,
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    }
+}
+
+/// Whether the last run closed the database and nothing touched it since. The note is taken away,
+/// so a run that crashes leaves none.
+pub(super) fn take_clean(path: &Path) -> bool {
+    let noted = fs::read_to_string(sibling(path, ".clean")).ok();
+    unmark_clean(path).is_ok() && wal_empty(path) && noted.is_some() && noted == stamp(path).ok()
+}
+
 pub(super) fn prepare(path: &Path) -> Result<bool, StoreError> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);

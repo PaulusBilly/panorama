@@ -17,7 +17,7 @@ use std::{
 };
 use tokio::{
     runtime::{Builder, Handle},
-    sync::oneshot,
+    sync::{Notify, oneshot},
     task::JoinHandle,
     time::Instant,
 };
@@ -60,9 +60,33 @@ pub(super) struct Shared {
     pub host: String,
     pub operations: AtomicUsize,
     pub accepting: Mutex<bool>,
+    /// Something is about to be opened, so the next look can't wait for its turn.
+    pub wake: Notify,
+    #[cfg(test)]
+    pub looks: AtomicUsize,
 }
 
+/// How often streams are looked after while one is open or opening.
+const LIVELY: Duration = Duration::from_millis(50);
+/// The same once every torrent is paused and nothing but the idle stop is left to happen.
+const IDLE: Duration = Duration::from_secs(5);
+
 impl Shared {
+    /// How long until the streams need looking after again, unless [`Self::wake`] says sooner.
+    fn rest(&self) -> Duration {
+        if self.operations.load(Ordering::Acquire) > 0 || !lock(&self.routes).is_empty() {
+            return LIVELY;
+        }
+        let Ok(state) = self.state.try_lock() else {
+            return LIVELY;
+        };
+        if state.torrents.values().any(|entry| entry.lively()) {
+            return LIVELY;
+        }
+        let left = (self.options.idle_stop_after).saturating_sub(state.idle_since.elapsed());
+        left.clamp(LIVELY, IDLE)
+    }
+
     pub async fn release(&self, token: &str) {
         let playback = lock(&self.routes).remove(token);
         if let Some(playback) = playback {
@@ -166,6 +190,9 @@ impl Host {
                             host,
                             operations: AtomicUsize::new(0),
                             accepting: Mutex::new(true),
+                            wake: Notify::new(),
+                            #[cfg(test)]
+                            looks: AtomicUsize::new(0),
                         });
                         if sender
                             .take()
@@ -246,12 +273,20 @@ impl Drop for Startup {
 
 async fn run(listener: tokio::net::TcpListener, shared: Arc<Shared>) -> Result<(), TorrentError> {
     let mut server = tokio::spawn(server::accept(listener, shared.clone()));
-    let mut interval = tokio::time::interval(Duration::from_millis(50));
+    let mut pause = Duration::ZERO;
     loop {
+        let due = async {
+            tokio::select! {
+                () = tokio::time::sleep(pause) => {}
+                () = shared.wake.notified() => {}
+            }
+        };
         tokio::select! {
             biased;
             _ = shared.stop.cancelled() => break,
-            _ = interval.tick() => {
+            () = due => {
+                #[cfg(test)]
+                shared.looks.fetch_add(1, Ordering::Relaxed);
                 let expired: Vec<_> = lock(&shared.routes).iter().filter(|(_, stream)| stream.stop.is_cancelled()).map(|(token, _)| token.clone()).collect();
                 for token in expired { shared.release(&token).await; }
                 let entries: Vec<_> = lock(&shared.routes).values().map(|playback| playback.entry.clone()).collect();
@@ -267,6 +302,7 @@ async fn run(listener: tokio::net::TcpListener, shared: Arc<Shared>) -> Result<(
                         shared.stop.cancel();
                     }
                 }
+                pause = shared.rest();
             }
             _ = &mut server => { shared.stop.cancel(); break; }
         }

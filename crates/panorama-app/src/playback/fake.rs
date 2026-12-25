@@ -133,6 +133,12 @@ pub struct FakeBackend {
     /// Events a test hands the open player, delivered on its next poll.
     #[cfg(test)]
     pub feed: Arc<Mutex<Vec<PlayerEvent>>>,
+    /// Times an open player was asked for its events.
+    #[cfg(test)]
+    pub asked: Arc<std::sync::atomic::AtomicUsize>,
+    /// What the open player tells of new events, for a test that feeds it some.
+    #[cfg(test)]
+    pub wake: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
 }
 
 impl FakeBackend {
@@ -145,6 +151,10 @@ impl FakeBackend {
             hung: Default::default(),
             #[cfg(test)]
             feed: Arc::default(),
+            #[cfg(test)]
+            asked: Arc::default(),
+            #[cfg(test)]
+            wake: Arc::default(),
         }
     }
 }
@@ -291,6 +301,10 @@ impl Backend for FakeBackend {
                 log: self.log.clone(),
                 #[cfg(test)]
                 feed: self.feed.clone(),
+                #[cfg(test)]
+                asked: self.asked.clone(),
+                #[cfg(test)]
+                wake: self.wake.clone(),
             });
             Ok(playback)
         })
@@ -412,6 +426,10 @@ struct FakePlayback {
     log: Arc<Mutex<Vec<String>>>,
     #[cfg(test)]
     feed: Arc<Mutex<Vec<PlayerEvent>>>,
+    #[cfg(test)]
+    asked: Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(test)]
+    wake: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
 }
 
 impl Playback for FakePlayback {
@@ -492,7 +510,15 @@ impl Playback for FakePlayback {
         Ok(())
     }
 
+    // Its events are there when it opens; the host looks then, and after every command.
+    fn wake_with(&mut self, _wake: Arc<tokio::sync::Notify>) {
+        #[cfg(test)]
+        lock(&self.wake).replace(_wake);
+    }
+
     fn events(&mut self) -> Vec<PlayerEvent> {
+        #[cfg(test)]
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         #[cfg_attr(not(test), allow(unused_mut))]
         let mut events = std::mem::take(&mut self.events);
         #[cfg(test)]

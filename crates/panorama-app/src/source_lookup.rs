@@ -560,7 +560,7 @@ impl AppState {
 
 fn lookup_task(
     services: Arc<Services>,
-    addons: Vec<panorama_core::stremio::Descriptor>,
+    addons: Arc<[panorama_core::stremio::Descriptor]>,
     key: LookupKey,
     token: u64,
     fixture: FixtureSources,

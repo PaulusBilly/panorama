@@ -341,7 +341,7 @@ impl Launch {
 /// for the player after whoever started it has gone.
 pub fn subtitle_lookup(
     services: &Arc<Services>,
-    addons: Vec<Descriptor>,
+    addons: Arc<[Descriptor]>,
     kind: Kind,
     id: String,
 ) -> SubtitleLookup {

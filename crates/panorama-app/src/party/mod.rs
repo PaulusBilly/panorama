@@ -25,7 +25,7 @@ use panorama_core::{
     },
     store::{Key, Store},
 };
-use std::{fmt, time::Instant};
+use std::{collections::BTreeMap, fmt, time::Instant};
 
 const SYNC: &str = "party.sync";
 
@@ -195,11 +195,14 @@ pub struct RosterRow {
     /// How this person's connection runs: a member's to the host, or on a member's own
     /// screen, the host row shows its own connection to the host.
     pub path: Option<PathKind>,
-    /// Host: how this person's source keeps up, when they lately said.
-    pub health: Option<HeardHealth>,
     /// Host: whether this person streams the host's own file, while it plays one.
     pub stream: Option<Viewer>,
 }
+
+/// Host: how each person's source keeps up, by member id, when they lately said. Its own entity,
+/// because it changes every few seconds and only the player's People list shows it.
+#[derive(Debug, Default, PartialEq)]
+pub struct PartyHealth(pub BTreeMap<u32, HeardHealth>);
 
 /// How someone's source kept up at the moment they said so.
 #[derive(Clone, Copy, Debug, PartialEq)]

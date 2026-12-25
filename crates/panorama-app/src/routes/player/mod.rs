@@ -22,6 +22,7 @@ mod prefs_save;
 mod prefs_ui;
 mod range;
 mod range_view;
+mod samples;
 mod settings_view;
 mod skip;
 #[cfg(test)]
@@ -130,6 +131,9 @@ pub struct Player {
     /// The centre play/pause mark: whether it shows play, and when the toggle happened.
     flash: Option<(bool, Instant)>,
     party_ui: party_view::PartyUi,
+    people: Entity<party_view::People>,
+    /// This player told the artwork cache to make room for the film.
+    trims_artwork: bool,
     /// What the playback host last heard about which sources it may move to by itself.
     guarded: Option<panorama_core::party::PartyRelease>,
     pointer: pointer::Hider,
@@ -144,6 +148,9 @@ pub struct Player {
     groups: Arc<Vec<StreamGroup>>,
     sources: Option<SourcesCache>,
     health: Health,
+    samples: samples::Samples,
+    /// Draws a sample that came too soon after the last one.
+    sample_wake: Option<Task<()>>,
     dismissed: overlays::Dismissed,
     measures: Rc<Measures>,
     debug_ui_applied: bool,
@@ -252,7 +259,9 @@ impl Player {
         );
         model.apply(HostEvent::Resolving);
         let now = Instant::now();
+        let people = gpui::AppContext::new(cx, |cx| party_view::People::new(state.clone(), cx));
         Self {
+            people,
             shell,
             state,
             args,
@@ -264,6 +273,7 @@ impl Player {
             external: None,
             use_internal: false,
             opened: false,
+            trims_artwork: false,
             next: None,
             episode_line: None,
             controls: Default::default(),
@@ -307,6 +317,8 @@ impl Player {
                 .unwrap_or_default(),
             sources: None,
             health: Health::default(),
+            samples: Default::default(),
+            sample_wake: None,
             dismissed: Default::default(),
             measures: Rc::default(),
             debug_ui_applied: false,
@@ -455,24 +467,18 @@ impl Player {
     }
 
     fn handle_event(&mut self, event: HostEvent, cx: &mut Context<Self>) {
-        let quiet_sample = !self.shown.bottom
-            && self.panels.active().is_none()
-            && self.model.status == crate::playback::model::Status::Ready
-            && !self.model.seeking()
-            && self.model.advancing()
-            && match &event {
-                HostEvent::Mpv(
-                    PlayerEvent::DemuxerCacheState(_)
+        let sample = matches!(
+            &event,
+            HostEvent::Mpv(
+                PlayerEvent::DemuxerCacheState(_)
                     | PlayerEvent::Sound { .. }
                     | PlayerEvent::FrameRate(_)
-                    | PlayerEvent::FramesDropped(_),
-                ) => true,
-                HostEvent::Mpv(PlayerEvent::TimePos(Some(time))) => self
-                    .model
-                    .time
-                    .is_some_and(|previous| previous.floor() == time.floor()),
-                _ => false,
-            };
+                    | PlayerEvent::FramesDropped(_)
+                    | PlayerEvent::TimePos(Some(_))
+            )
+        );
+        let progress = |model: &PlaybackModel| (model.status, model.seeking(), model.advancing());
+        let before = progress(&self.model);
         let source_changed = matches!(
             event,
             HostEvent::Resolving | HostEvent::SourceChanged(_) | HostEvent::Closed
@@ -592,8 +598,50 @@ impl Player {
         self.heard(sound, cx);
         self.sync_shell(cx);
         self.sync_media(cx);
-        if !quiet_sample {
-            cx.notify();
+        // Anything but a sample of a film that carries on as it was shows at once.
+        let steady = before == progress(&self.model)
+            && self.model.status == crate::playback::model::Status::Ready
+            && !self.model.seeking();
+        if sample && steady {
+            self.draw_sample(cx);
+        } else {
+            self.redraw(cx);
+        }
+    }
+
+    fn look(&self) -> samples::Look {
+        let seek = self.measures.ranges[range::RangeId::Seek as usize].get();
+        let (played, buffered) = range::fractions(
+            self.model.duration,
+            self.model.time.unwrap_or(0.0),
+            self.model.buffered_until,
+        );
+        let end = |fraction: f32| (fraction * f32::from(seek.size.width)) as i32;
+        samples::Look {
+            second: self.model.time.map(|time| time as i64),
+            bar: [end(played), end(buffered)],
+            controls: self.shown.bottom,
+            panel: self.panels.active().is_some(),
+        }
+    }
+
+    fn redraw(&mut self, cx: &mut Context<Self>) {
+        self.samples.drawn(self.look(), Instant::now());
+        self.sample_wake = None;
+        cx.notify();
+    }
+
+    fn draw_sample(&mut self, cx: &mut Context<Self>) {
+        match self.samples.redraw(self.look(), Instant::now()) {
+            samples::Redraw::No => {}
+            samples::Redraw::Now => self.redraw(cx),
+            samples::Redraw::In(left) if self.sample_wake.is_none() => {
+                self.sample_wake = Some(cx.spawn(async move |player, cx| {
+                    cx.background_executor().timer(left).await;
+                    let _ = player.update(cx, |player, cx| player.redraw(cx));
+                }));
+            }
+            samples::Redraw::In(_) => {}
         }
     }
 
@@ -664,7 +712,8 @@ impl Player {
                 party_view::preview_sound(&mut view, sound);
             }
             let selection = self.selection(cx);
-            self.state.update(cx, |state, _| {
+            self.state.update(cx, |state, cx| {
+                state.show_party_health(party_view::preview_health(&view), cx);
                 view.sync = state.party_sync();
                 let guest = !view.is_host();
                 let mut party = crate::party::Party::preview(view);
@@ -732,6 +781,10 @@ impl Player {
         }
         self.mounted = true;
         self.opened = true;
+        if !std::mem::replace(&mut self.trims_artwork, true) {
+            let images = self.state.read(cx).images.clone();
+            images.update(cx, |images, cx| images.started(cx));
+        }
         // The host plays by this list, so the player's rows must point into the same one.
         self.groups = selection.groups.clone();
         self.model.title.clone_from(&selection.film.name);
@@ -1006,6 +1059,10 @@ impl Player {
                 state.source_lookups.release();
             }
         });
+        if std::mem::take(&mut self.trims_artwork) {
+            let images = self.state.read(cx).images.clone();
+            images.update(cx, |images, cx| images.stopped(cx));
+        }
         if !self.mounted {
             return;
         }
@@ -1022,6 +1079,7 @@ impl Player {
         }
         self.external = None;
         self.events = None;
+        self.sample_wake = None;
         self.chrome_wake = None;
         self.clock_wake = None;
         self.bounds = None;

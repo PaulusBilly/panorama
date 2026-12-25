@@ -164,6 +164,8 @@ pub(super) enum Input {
 /// To the GPUI side.
 pub(super) enum Event {
     View(PartyView),
+    /// Host: how everyone's source keeps up.
+    Health(BTreeMap<u32, HeardHealth>),
     /// Apply to the playback host as is: these never count as the user's actions.
     Player(Command),
     /// Member: open this media.
@@ -239,6 +241,8 @@ where
 struct Events {
     sender: gpui_mpsc::UnboundedSender<Event>,
     shown: Option<PartyView>,
+    /// The figures last sent.
+    heard: BTreeMap<u32, HeardHealth>,
     reports: Reports,
 }
 
@@ -248,6 +252,7 @@ impl Events {
             sender,
             reports,
             shown: None,
+            heard: BTreeMap::new(),
         }
     }
 
@@ -264,6 +269,13 @@ impl Events {
         if self.shown.as_ref() != Some(view) {
             self.shown = Some(view.clone());
             self.send(Event::View(view.clone()));
+        }
+    }
+
+    fn health(&mut self, heard: BTreeMap<u32, HeardHealth>) {
+        if self.heard != heard {
+            self.heard = heard.clone();
+            self.send(Event::Health(heard));
         }
     }
 }
@@ -925,7 +937,6 @@ impl Host {
             .map(|member| RosterRow {
                 member,
                 path: None,
-                health: None,
                 stream: None,
             })
             .collect();
@@ -956,7 +967,8 @@ impl Host {
         }
     }
 
-    /// What each row shows beside the roster itself: the connection's path and the health.
+    /// What each row shows beside the roster itself: the connection's path and the streaming. The
+    /// health goes out on its own, so a new figure doesn't redraw everything that shows the party.
     fn refresh_rows(&mut self) {
         let now = self.now();
         let heard = self
@@ -966,7 +978,8 @@ impl Host {
                 let at = self.origin + Duration::from_millis((now - age_ms).max(0) as u64);
                 (id, HeardHealth { health, at })
             })
-            .collect::<BTreeMap<_, _>>();
+            .collect();
+        self.events.health(heard);
         let viewers = self
             .files
             .on
@@ -975,7 +988,6 @@ impl Host {
             .map(HostMedia::viewers)
             .unwrap_or_default();
         for row in &mut self.view.roster {
-            row.health = heard.get(&row.member.member_id).copied();
             row.stream = viewers
                 .iter()
                 .find(|viewer| viewer.member_id == row.member.member_id)
@@ -1471,7 +1483,6 @@ impl Member {
                         .map(|member| RosterRow {
                             member,
                             path: None,
-                            health: None,
                             stream: None,
                         })
                         .collect();

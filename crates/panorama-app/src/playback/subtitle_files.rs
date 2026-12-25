@@ -90,6 +90,11 @@ impl Downloads {
         self.waiting.extend(files);
     }
 
+    /// Files are still on their way.
+    pub(super) fn busy(&self) -> bool {
+        !(self.waiting.is_empty() && self.running.is_empty())
+    }
+
     /// The files that arrived or failed since the last call, and starts the next ones. Must be
     /// called on the runtime. `known` finds one that is already here. Once the proxy could take
     /// no more, the rest are refused unasked.

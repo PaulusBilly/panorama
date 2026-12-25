@@ -55,7 +55,7 @@ pub struct Search {
     retry: FocusHandle,
     keyboard: bool,
     /// Inputs of the last request, so addon or account changes re-run it.
-    asked: (Vec<Descriptor>, Account),
+    asked: (Arc<[Descriptor]>, Account),
     _input: Subscription,
     _state: Subscription,
     _images: Subscription,
@@ -89,7 +89,8 @@ impl Search {
         let state_observer = cx.observe(&state, |search, state, cx| {
             let state = state.read(cx);
             if !search.query.is_empty()
-                && (search.asked.0 != state.installed || search.asked.1 != state.account)
+                && (!Arc::ptr_eq(&search.asked.0, &state.installed)
+                    || search.asked.1 != state.account)
             {
                 search.load(cx);
             }
@@ -120,7 +121,7 @@ impl Search {
             images,
             retry: cx.focus_handle(),
             keyboard: args.focus_first_card,
-            asked: (Vec::new(), Account::SignedOut),
+            asked: (Arc::default(), Account::SignedOut),
             _input: input_events,
             _state: state_observer,
             _images: image_observer,

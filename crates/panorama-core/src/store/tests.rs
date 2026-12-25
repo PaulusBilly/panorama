@@ -11,6 +11,11 @@ use tempfile::tempdir;
 
 use super::*;
 
+thread_local! {
+    /// Full checks this thread's opens have run.
+    pub(super) static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn memory(now: i64) -> (Store, Arc<AtomicI64>) {
     let time = Arc::new(AtomicI64::new(now));
     let clock = Arc::clone(&time);
@@ -375,6 +380,78 @@ fn quick_check_failure_is_quarantined() {
         outcome,
         OpenOutcome::RecoveredFromCorruption { .. }
     ));
+}
+
+#[test]
+fn only_a_database_that_was_not_closed_is_checked_in_full() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("closed.db");
+    let key = Key::pref("theme").unwrap();
+    let checked = |path: &Path| {
+        let before = CHECKS.get();
+        let (store, outcome) = Store::open(path).unwrap();
+        (store, outcome, CHECKS.get() - before)
+    };
+    let (store, outcome, checks) = checked(&path);
+    assert_eq!((outcome, checks), (OpenOutcome::Created, 0));
+    store.set(&key, b"dark").unwrap();
+    store.close().unwrap();
+    // Reading takes nothing back, and the connection's own closing changes nothing.
+    assert_eq!(store.get(&key).unwrap().unwrap(), b"dark");
+    drop(store);
+
+    let (store, outcome, checks) = checked(&path);
+    assert_eq!((outcome, checks), (OpenOutcome::Opened, 0));
+    assert_eq!(store.get(&key).unwrap().unwrap(), b"dark");
+    // Gone without closing, as in a crash.
+    drop(store);
+    let (store, _, checks) = checked(&path);
+    assert_eq!(checks, 1);
+
+    // Written to after it was closed.
+    store.close().unwrap();
+    store.set(&key, b"light").unwrap();
+    drop(store);
+    let (store, _, checks) = checked(&path);
+    assert_eq!(checks, 1);
+    // Closed again after that write.
+    store.close().unwrap();
+    store.set(&key, b"dark").unwrap();
+    store.close().unwrap();
+    drop(store);
+    assert_eq!(checked(&path).2, 0);
+}
+
+#[test]
+fn a_database_damaged_after_it_was_closed_is_checked_and_quarantined() {
+    let damaged = |keep_time: bool| {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("damaged.db");
+        let (store, _) = Store::open(&path).unwrap();
+        let key = Key::core("profile").unwrap();
+        store.set(&key, &vec![42; 20_000]).unwrap();
+        store.close().unwrap();
+        drop(store);
+        let written = fs::metadata(&path).unwrap().modified().unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        // Past the header, where only the schema's page notices.
+        bytes[100..2_000].fill(0xff);
+        fs::write(&path, &bytes).unwrap();
+        if keep_time {
+            let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.set_modified(written).unwrap();
+        }
+        let before = CHECKS.get();
+        let (_, outcome) = Store::open_with_clock(&path, || 1000).unwrap();
+        assert!(matches!(
+            outcome,
+            OpenOutcome::RecoveredFromCorruption { .. }
+        ));
+        CHECKS.get() - before
+    };
+    assert_eq!(damaged(false), 1, "it no longer looks as it was left");
+    // Nothing gives it away until it is opened, and then it is checked before it is replaced.
+    assert_eq!(damaged(true), 1);
 }
 
 #[test]

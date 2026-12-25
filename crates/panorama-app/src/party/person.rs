@@ -157,10 +157,12 @@ pub fn role(row: &RosterRow, view: &PartyView) -> Option<&'static str> {
 }
 
 /// A person's row: initial, name and role, a note when their copy differs, and their status.
-/// `watching` is `None` in the lobby, before the film opens.
+/// `health` is what this person's player last measured, for the host. `watching` is `None` in the
+/// lobby, before the film opens.
 pub fn row(
     row: &RosterRow,
     view: &PartyView,
+    health: Option<HeardHealth>,
     watching: Option<Watching>,
     theme: Theme,
     reduced: bool,
@@ -168,8 +170,7 @@ pub fn row(
     let playing = watching.is_some();
     let member = &row.member;
     let mine = view.me == Some(member.member_id) || (member.is_host && view.is_host());
-    let trouble = row
-        .health
+    let trouble = health
         .filter(|_| playing)
         .and_then(|heard| heard.health.trouble);
     let note = member
@@ -179,8 +180,7 @@ pub fn row(
         .or(member.aside.map(|aside| (aside_note(aside), false)))
         .or(row.stream.map(|viewer| (stream_note(viewer), false)))
         .or((!member.release_matched).then_some(("Different release", false)));
-    let figures = row
-        .health
+    let figures = health
         .filter(|_| watching.is_some_and(|watching| watching.figures))
         .map(|heard| streaming_line(heard, Instant::now()));
     let status = status(member.state, member.late, playing);

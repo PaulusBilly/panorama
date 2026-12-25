@@ -9,8 +9,23 @@ use std::{
 const FILE: &str = "party-invite";
 /// A link left by a launch whose window never picked it up is not acted on later.
 const FRESH: Duration = Duration::from_secs(60);
-/// How often the open window looks for a handed-off link.
-pub const POLL: Duration = Duration::from_secs(2);
+/// How often the open window looks for a link from a second launch, where that is how the system
+/// opens links.
+#[cfg(not(target_os = "macos"))]
+const POLL: Duration = Duration::from_secs(2);
+
+/// Told of each link macOS hands to the app that is already running.
+#[cfg(any(target_os = "macos", test))]
+static OPENED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Waits until a link may have been handed off. macOS says so, and nothing runs until then; a
+/// second launch from a terminal is looked for when the window is next used.
+pub async fn arrival(_timers: &gpui::BackgroundExecutor) {
+    #[cfg(target_os = "macos")]
+    OPENED.notified().await;
+    #[cfg(not(target_os = "macos"))]
+    _timers.timer(POLL).await;
+}
 
 pub(crate) fn same_party(a: &str, b: &str) -> bool {
     use panorama_core::party::transport::parse_join;
@@ -33,8 +48,10 @@ pub fn deliver_first_valid(dir: &Path, urls: &[String]) {
     if let Some(link) = urls
         .iter()
         .find(|url| crate::opened_link::OpenedLink::parse(url).is_some())
+        && deliver(dir, link).is_ok()
     {
-        let _ = deliver(dir, link);
+        #[cfg(any(target_os = "macos", test))]
+        OPENED.notify_one();
     }
 }
 
@@ -164,9 +181,14 @@ mod tests {
         let dir = dir("urls");
         let link = https_sample();
         let urls = ["panorama://party/nope?s=zz".to_owned(), link.clone()];
+        let told = || futures::FutureExt::now_or_never(OPENED.notified()).is_some();
+        assert!(!told());
         deliver_first_valid(&dir, &urls);
+        // Kept for a window that only starts to listen now.
+        assert!(told());
         assert_eq!(take(&dir, SystemTime::now()), Some(link));
         deliver_first_valid(&dir, &urls[..1]);
+        assert!(!told());
         assert_eq!(take(&dir, SystemTime::now()), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }

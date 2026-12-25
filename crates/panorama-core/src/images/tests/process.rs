@@ -18,6 +18,7 @@ fn clear_worker() {
         ..Default::default()
     })
     .unwrap();
+    loader.tidied();
     println!("PANORAMA_IMAGES_INITIALIZED");
     std::io::stdout().flush().unwrap();
     let (command_tx, command_rx) = mpsc::channel();

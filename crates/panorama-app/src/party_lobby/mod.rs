@@ -810,7 +810,6 @@ pub fn preview(host: bool) -> PartyView {
             problem: None,
         },
         path: None,
-        health: None,
         stream: None,
     };
     let mut view = crate::party::worst_case(PartyView {

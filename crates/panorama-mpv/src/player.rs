@@ -6,6 +6,7 @@ use crate::{
     ffi::{Api, Client, Wake},
     options::{AUDIO_LABEL, audio_filter},
     sound::{self, Tap},
+    updates::Updates,
 };
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
@@ -19,6 +20,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// How long the worker sleeps with nothing to do. Commands and mpv's events wake it at once; only
+/// what nobody announces, a window on another screen or a lost graphics device, waits for this.
+const IDLE: Duration = Duration::from_millis(500);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Reply userdata of the filter that listens, which the worker does not wait on.
 const SOUND_REPLY: u64 = 2;
@@ -71,7 +75,7 @@ enum Request {
 pub struct Player {
     commands: Sender<Request>,
     events: Option<Receiver<PlayerEvent>>,
-    updates: Sender<PlayerEvent>,
+    updates: Updates,
     stopping: Arc<AtomicBool>,
     wake: Arc<Wake>,
     done: Option<Receiver<Result<(), MpvError>>>,
@@ -105,6 +109,7 @@ impl MpvLibrary {
         }
         let (commands, incoming) = mpsc::channel();
         let (updates, events) = mpsc::channel();
+        let updates = Updates::from(updates);
         let (completed, done) = mpsc::channel();
         let stopping = Arc::new(AtomicBool::new(false));
         let wake = Arc::new(Wake::default());
@@ -166,6 +171,12 @@ impl Player {
     /// Takes the single event receiver. Repeated calls return `EventsTaken`.
     pub fn events(&mut self) -> Result<Receiver<PlayerEvent>, MpvError> {
         self.events.take().ok_or(MpvError::EventsTaken)
+    }
+
+    /// Calls `hook` after each event is queued, and once for any queued before, so the receiver
+    /// can sleep in between. It runs on the player's threads and must return at once.
+    pub fn on_event(&self, hook: impl Fn() + Send + Sync + 'static) {
+        self.updates.on_event(Box::new(hook));
     }
 
     /// Queues replacement playback. Input is never included in logs or errors.
@@ -570,7 +581,7 @@ impl Ear {
         }
     }
 
-    fn sync(&mut self, client: &Client, updates: &Sender<PlayerEvent>) {
+    fn sync(&mut self, client: &Client, updates: &Updates) {
         let wanted = self.wanted && self.playing && !self.passthrough && !self.refused;
         if wanted == self.on {
             return;
@@ -595,13 +606,13 @@ impl Ear {
         }
     }
 
-    fn refuse(&mut self, updates: &Sender<PlayerEvent>) {
+    fn refuse(&mut self, updates: &Updates) {
         self.on = false;
         self.refused = true;
         self.explain(updates);
     }
 
-    fn explain(&self, updates: &Sender<PlayerEvent>) {
+    fn explain(&self, updates: &Updates) {
         let problem = if self.passthrough {
             SoundProblem::Passthrough
         } else if self.refused {
@@ -619,7 +630,7 @@ fn run(
     api: Arc<Api>,
     options: PlayerOptions,
     incoming: Receiver<Request>,
-    updates: Sender<PlayerEvent>,
+    updates: Updates,
     stopping: Arc<AtomicBool>,
     wake: Arc<Wake>,
 ) -> Option<Arc<Client>> {
@@ -663,6 +674,8 @@ fn run(
             {
                 let _ = updates.send(PlayerEvent::DeviceLost);
             }
+            // A request mpv refused outright has no reply to wait for, and more may be queued.
+            let mut refused = false;
             if !pending {
                 let next = if let Some((name, value)) = batch.pop_front() {
                     Some(Request::Property(name, value))
@@ -737,12 +750,20 @@ fn run(
                 };
                 if let Some(result) = result {
                     pending = result.is_ok();
+                    refused = !pending;
                     if let Err(error) = result {
                         let _ = updates.send(PlayerEvent::Error(error));
                     }
                 }
             }
-            let received = client.receive(&mut properties);
+            let wait = if refused {
+                Duration::ZERO
+            } else {
+                chain.settles.map_or(IDLE, |at| {
+                    at.saturating_duration_since(Instant::now()).min(IDLE)
+                })
+            };
+            let received = client.receive(&mut properties, wait);
             let subtitle_reply = received
                 .tag
                 .checked_sub(SUBTITLE_REPLIES)
@@ -930,7 +951,7 @@ fn validate(value: &str) -> Result<(), MpvError> {
     }
 }
 
-fn shutdown_event(updates: &Sender<PlayerEvent>, terminal: &AtomicBool) {
+fn shutdown_event(updates: &Updates, terminal: &AtomicBool) {
     if !terminal.swap(true, Ordering::AcqRel) {
         let _ = updates.send(PlayerEvent::Shutdown);
     }

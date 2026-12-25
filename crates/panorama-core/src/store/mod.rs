@@ -25,7 +25,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Mutex, MutexGuard,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -58,6 +58,8 @@ pub struct Store {
     clock: Box<dyn Clock>,
     /// Database path for persistent stores; `None` in memory.
     path: Option<PathBuf>,
+    /// The database is noted as closed, which the next write takes back.
+    clean: AtomicBool,
     /// Exclusive `<db>.lock` handle; released when the store is dropped.
     _lock: Option<File>,
 }
@@ -108,9 +110,10 @@ impl Store {
         let lock = recovery::lock(path)?;
         recovery::restrict_siblings(path)?;
         let existing = path.try_exists()?;
-        let attempt: Result<(Connection, bool), StoreError> = (|| {
+        let clean = recovery::take_clean(path);
+        let attempt = |check: bool| -> Result<(Connection, bool), StoreError> {
             if existing {
-                preflight(path)?;
+                preflight(path, check)?;
             }
             let created = recovery::prepare(path)?;
             let mut connection = Connection::open(path)?;
@@ -118,7 +121,13 @@ impl Store {
             configure(&connection)?;
             migrations::migrate(&mut connection)?;
             Ok((connection, created))
-        })();
+        };
+        // Reading every page takes long on a large database, so it is done only when the last run
+        // didn't close it, or when it turns out to be damaged after all.
+        let attempt = match attempt(!clean) {
+            Err(error) if clean && existing && error.is_corruption() => attempt(true),
+            result => result,
+        };
         let (connection, outcome) = match attempt {
             Ok((connection, created)) => (
                 connection,
@@ -148,6 +157,7 @@ impl Store {
                 cache_generation: AtomicU64::new(0),
                 clock: Box::new(clock),
                 path: Some(path.to_path_buf()),
+                clean: AtomicBool::new(false),
                 _lock: Some(lock),
             },
             outcome,
@@ -169,6 +179,7 @@ impl Store {
             cache_generation: AtomicU64::new(0),
             clock: Box::new(clock),
             path: None,
+            clean: AtomicBool::new(false),
             _lock: None,
         })
     }
@@ -181,7 +192,7 @@ impl Store {
     /// Reads opaque bytes and the last-write Unix timestamp in milliseconds.
     pub fn get_entry(&self, key: &Key) -> Result<Option<Entry>, StoreError> {
         Ok(self
-            .lock()
+            .connection()
             .query_row(
                 "SELECT value, updated_at FROM kv WHERE key = ?1",
                 [key.as_str()],
@@ -350,7 +361,35 @@ impl Store {
         checkpoint(&self.lock())
     }
 
+    /// Notes that everything is saved, so the next open needn't check the whole database. For
+    /// when the app is about to exit. A write after this takes the note back.
+    pub fn close(&self) -> Result<(), StoreError> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        let connection = self.connection();
+        if !self.clean.load(Ordering::Acquire) {
+            checkpoint(&connection)?;
+            recovery::mark_clean(path)?;
+            self.clean.store(true, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    /// The connection, to write with.
     fn lock(&self) -> MutexGuard<'_, Connection> {
+        let connection = self.connection();
+        if self.clean.swap(false, Ordering::AcqRel)
+            && let Some(path) = &self.path
+        {
+            // Should it stay, it no longer matches the file once that is written to.
+            let _ = recovery::unmark_clean(path);
+        }
+        connection
+    }
+
+    /// The connection, to read with.
+    fn connection(&self) -> MutexGuard<'_, Connection> {
         match self.connection.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -382,7 +421,8 @@ fn default_path_from(get: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
     }
 }
 
-fn preflight(path: &Path) -> Result<(), StoreError> {
+/// Whether the file is a database this version reads and, with `check`, whether all of it is sound.
+fn preflight(path: &Path, check: bool) -> Result<(), StoreError> {
     let mut file = File::open(path)?;
     if file.metadata()?.len() == 0 {
         return Ok(());
@@ -400,6 +440,11 @@ fn preflight(path: &Path) -> Result<(), StoreError> {
     let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     connection.busy_timeout(Duration::from_millis(5000))?;
     migrations::version(&connection)?;
+    if !check {
+        return Ok(());
+    }
+    #[cfg(test)]
+    tests::CHECKS.set(tests::CHECKS.get() + 1);
     let mut statement = connection.prepare("PRAGMA quick_check")?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {

@@ -127,6 +127,7 @@ impl AppShell {
         // Back at the window is when a release published meanwhile matters.
         let activation = cx.observe_window_activation(window, |shell, window, cx| {
             if window.is_window_active() {
+                shell.take_handoff(window, cx);
                 shell.state.update(cx, |state, cx| {
                     state.check_updates(false, cx);
                     // Past midnight, another episode may be out.
@@ -137,9 +138,8 @@ impl AppShell {
         });
         let handoff = cx.spawn_in(window, async move |shell, cx| {
             loop {
-                cx.background_executor()
-                    .timer(crate::party::handoff::POLL)
-                    .await;
+                let timers = cx.background_executor().clone();
+                crate::party::handoff::arrival(&timers).await;
                 if shell
                     .update_in(cx, |shell, window, cx| shell.take_handoff(window, cx))
                     .is_err()

@@ -222,7 +222,7 @@ impl Wake {
     }
 
     pub(crate) fn signal(&self) {
-        if let Ok(value) = self.0.try_lock()
+        if let Ok(value) = self.0.lock()
             && let Some(client) = value.upgrade()
         {
             client.wakeup();

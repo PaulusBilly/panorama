@@ -28,7 +28,7 @@ use tokio::runtime::Handle;
 const PACKAGES: &str = "https://github.com/PaulusBilly/panorama/releases/latest/download";
 
 /// How often a running Panorama looks again. One small request each time.
-const EVERY: Duration = Duration::from_secs(10 * 60);
+const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 /// Coming back to the window looks again, but not more often than this.
 const AGAIN_AFTER: Duration = Duration::from_secs(60);
 /// How often the dialog's progress bar reads the download's progress.

@@ -16,6 +16,7 @@ mod player;
 mod sound;
 mod subtitle;
 mod types;
+mod updates;
 /// Windows surfaces.
 #[cfg(windows)]
 #[allow(unsafe_code)]

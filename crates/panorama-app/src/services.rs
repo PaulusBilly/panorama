@@ -102,6 +102,8 @@ pub struct Services {
     pub prefs_writer: Option<crate::playback::prefs::PrefsWriter>,
     /// Serializes settings read-modify-write updates across Settings and the Sources sheet.
     pub(crate) settings_lock: std::sync::Mutex<()>,
+    /// The saved settings as last loaded or written, so reading them never touches the store.
+    pub(crate) saved_settings: std::sync::RwLock<crate::settings_prefs::Settings>,
     /// Serializes what playback and the UI each remember about a show.
     pub(crate) habits_lock: std::sync::Mutex<()>,
     /// Remembered audio choices, kept in the order they were made.
@@ -216,6 +218,7 @@ impl ServicesHost {
                 error_reporting: crate::error_reporting::Reporting::preview(),
                 prefs_writer: None,
                 settings_lock: Default::default(),
+                saved_settings: Default::default(),
                 habits_lock: Default::default(),
                 habit_writes: Default::default(),
                 mark_writes: Default::default(),
@@ -348,6 +351,7 @@ impl ServicesHost {
                 crate::playback::prefs::PrefsWriter::spawn(&self.runtime, store.clone()).0,
             ),
             settings_lock: Default::default(),
+            saved_settings: std::sync::RwLock::new(settings),
             habits_lock: Default::default(),
             habit_writes: Default::default(),
             mark_writes: Default::default(),
@@ -431,7 +435,7 @@ impl Services {
     /// Bridge cache-first catalog events without polling core on GPUI.
     pub fn catalog(
         self: &Arc<Self>,
-        addons: Vec<Descriptor>,
+        addons: Arc<[Descriptor]>,
         remembered: Option<CatalogRef>,
         next: Option<(CatalogRef, usize)>,
         fixture_next: bool,

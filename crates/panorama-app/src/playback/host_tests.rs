@@ -1084,3 +1084,41 @@ async fn try_another_source_moves_on_from_where_playback_is() {
     assert!(lock(&backend.log).contains(&"load@42".to_string()));
     assert_eq!(runner.model.status, Status::Ready);
 }
+
+/// Lets the runner work until it has nothing left to do at this moment.
+async fn quiet() {
+    for _ in 0..32 {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_idle_player_is_left_alone_and_its_events_are_taken_at_once() {
+    use std::sync::atomic::Ordering;
+    let (runner, backend, _) = setup();
+    let (commands, incoming) = tokio::sync::mpsc::unbounded_channel();
+    let running = tokio::spawn(runner.run(incoming));
+    let send = |command| commands.send(command).ok().unwrap();
+    let (events, mut heard) = mpsc::unbounded();
+    send(Command::Attach(events));
+    send(Command::Headless(Box::new(selection())));
+    send(Command::SetPaused(true));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    // A minute of a paused film: once a second, where it was a hundred times.
+    let before = backend.asked.load(Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let asked = backend.asked.load(Ordering::SeqCst) - before;
+    assert!((55..=62).contains(&asked), "asked {asked} times");
+    // Between two of those, an event is taken as soon as the player tells of it.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    while heard.try_recv().is_ok() {}
+    lock(&backend.feed).push(PlayerEvent::TimePos(Some(9.0)));
+    lock(&backend.wake).as_ref().unwrap().notify_one();
+    tokio::time::sleep(LOOK_GAP).await;
+    quiet().await;
+    let took = std::iter::from_fn(|| heard.try_recv().ok())
+        .any(|event| event == HostEvent::Mpv(PlayerEvent::TimePos(Some(9.0))));
+    assert!(took);
+    drop(commands);
+    running.await.unwrap();
+}

@@ -106,6 +106,7 @@ impl TorrentEngine {
                     let accepting = lock(&host.shared.accepting);
                     if *accepting && !host.shared.stop.is_cancelled() {
                         host.shared.operations.fetch_add(1, Ordering::AcqRel);
+                        host.shared.wake.notify_one();
                         true
                     } else {
                         false

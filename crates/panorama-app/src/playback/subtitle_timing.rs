@@ -439,6 +439,11 @@ impl Timings {
         }
     }
 
+    /// A comparison runs, whose end nothing announces.
+    pub(super) fn checking(&self) -> bool {
+        (self.repairs.values()).any(|repair| matches!(repair, Repair::Checking { .. }))
+    }
+
     /// What changed since the last call; `None` for a subtitle back to how it came.
     pub(super) fn news(&mut self) -> Vec<(i64, Option<Timing>)> {
         std::mem::take(&mut self.news)

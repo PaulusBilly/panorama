@@ -50,6 +50,8 @@ pub(super) struct NativePlayback {
     pub(super) transport: Transport,
     pub(super) player: Option<Player>,
     pub(super) events: Option<mpsc::Receiver<PlayerEvent>>,
+    /// Told about each of those events.
+    pub(super) wake: Option<Arc<tokio::sync::Notify>>,
     pub(super) cancel: CancellationToken,
     pub(super) shutdown: bool,
     pub(super) diagnostics: bool,
@@ -212,8 +214,8 @@ impl NativePlayback {
         };
         let on_disk =
             matches!(&self.transport, Transport::Http(session) if session.stats().on_disk);
-        let (limit, behind) =
-            buffer_limits(services.performance.decision().video_buffer(), on_disk);
+        let full = services.performance.decision().video_buffer();
+        let (limit, behind) = buffer_limits(video_buffer(&self.transport, full), on_disk);
         if self.buffer_limits == Some((limit, behind))
             || player.set_buffer_limits(limit, behind).is_err()
         {
@@ -268,7 +270,7 @@ impl Playback for NativePlayback {
                     self.device.start_wait().to_string(),
                 )])
                 .chain(
-                    http_options(&self.transport)
+                    read_options(&self.transport)
                         .iter()
                         .map(|&(name, value)| (name.into(), value.into())),
                 )
@@ -276,6 +278,9 @@ impl Playback for NativePlayback {
             })
             .map_err(PlaybackError::from)?;
         self.events = Some(player.events().map_err(PlaybackError::from)?);
+        if let Some(wake) = self.wake.clone() {
+            player.on_event(move || wake.notify_one());
+        }
         player
             .set_volume(volume.min(100).into())
             .map_err(PlaybackError::from)?;
@@ -368,6 +373,14 @@ impl Playback for NativePlayback {
             _ => Ok(()),
         }
         .map_err(PlaybackError::from)
+    }
+
+    fn wake_with(&mut self, wake: Arc<tokio::sync::Notify>) {
+        self.wake = Some(wake);
+    }
+
+    fn busy(&self) -> bool {
+        self.recognising.is_some() || self.downloads.busy() || self.timings.checking()
     }
 
     fn events(&mut self) -> Vec<PlayerEvent> {
@@ -694,12 +707,22 @@ fn network_need(cache: &CacheState, held: f64, duration: Option<f64>) -> Need {
     }
 }
 
-/// How mpv reads the loopback proxy, which waits out an outage with the read held open.
-fn http_options(transport: &Transport) -> &'static [(&'static str, &'static str)] {
+/// The most mpv may read ahead into. A file on this computer's disk is always at hand, so more
+/// than a little of it would only be a second copy in memory.
+pub(super) fn video_buffer(transport: &Transport, full: u64) -> u64 {
+    match transport {
+        Transport::File => full.min(64 << 20),
+        Transport::Http(_) | Transport::Torrent(_) => full,
+    }
+}
+
+/// How mpv reads what plays: the loopback proxy waits out an outage with the read held open, and
+/// a local file needs no more than a few seconds ahead.
+fn read_options(transport: &Transport) -> &'static [(&'static str, &'static str)] {
     match transport {
         // Both wait out an outage behind an open read.
         Transport::Http(_) | Transport::Torrent(_) => panorama_mpv::LOOPBACK_HTTP_OPTIONS,
-        Transport::File => &[],
+        Transport::File => &[("cache-secs", "15")],
     }
 }
 
@@ -963,7 +986,15 @@ mod tests {
             assert!(panorama_mpv::EXTRA_OPTIONS.contains(name), "{name}");
             assert!(!value.contains('\0'));
         }
-        assert!(http_options(&Transport::File).is_empty());
+    }
+
+    #[test]
+    fn a_local_file_reads_little_ahead() {
+        assert_eq!(read_options(&Transport::File), [("cache-secs", "15")]);
+        assert!(panorama_mpv::EXTRA_OPTIONS.contains(&"cache-secs"));
+        for full in [64, 128, 256] {
+            assert_eq!(video_buffer(&Transport::File, full << 20), 64 << 20);
+        }
     }
 
     #[test]

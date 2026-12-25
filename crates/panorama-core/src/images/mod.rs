@@ -2,7 +2,7 @@
 //!
 //! Share a loader inside a Tokio runtime. Loads perform disk I/O, decoding, and
 //! resizing on blocking workers. Construct the loader off the UI thread too:
-//! construction rebuilds and prunes the disk index synchronously.
+//! construction touches the disk, though it indexes and prunes it in the background.
 //!
 //! Originals live at `<cache>/<first two SHA-256 hex digits>/<SHA-256 hex>`.
 //! A persistent sibling `<cache>.images.lock` coordinates cooperating processes.

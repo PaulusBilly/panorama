@@ -9,13 +9,15 @@ use crate::theme::space;
 use crate::{
     button::{Button, Icon},
     party::{
-        EndReason, GuestCopy, HeardHealth, Link, Party, PartySync, PartyView, Role, RosterRow,
-        person::Watching,
+        EndReason, GuestCopy, HeardHealth, Link, Party, PartyHealth, PartySync, PartyView, Role,
+        RosterRow, person::Watching,
     },
     playback::selection::{PlaybackSelection, SourceRef},
     theme::{Theme, Typography, focus_ring},
 };
-use gpui::{AnyElement, ClipboardItem, Div, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, ClipboardItem, Div, Entity, SharedString, Subscription, Window, div, prelude::*, px,
+};
 use panorama_core::party::{
     ByeReason, Gate, HostSettings, MAX_MEMBERS, MemberState, Notice, NoticeKind, PartyMedia,
     SoundMatch, SourceHealth, SourceTrouble, TimelineOffset, transport::PathKind,
@@ -60,6 +62,58 @@ pub(super) struct PartyUi {
     pub(super) ask: Option<(SourceRef, PartyMedia, panorama_core::party::ReleaseMetadata)>,
     /// Host: show each person's streaming figures under their name.
     pub(super) figures: bool,
+}
+
+/// How the rows of [`People`] are drawn, set by the panel around them.
+#[derive(Clone, Copy, Default)]
+struct Look {
+    theme: Theme,
+    watching: Watching,
+    compact: bool,
+    reduced: bool,
+}
+
+/// Everyone in the party. The one view that follows their figures, so a new one draws nothing
+/// while this list isn't on screen.
+pub(super) struct People {
+    state: Entity<crate::app_state::AppState>,
+    look: Look,
+    _health: Subscription,
+}
+
+impl People {
+    pub(super) fn new(
+        state: Entity<crate::app_state::AppState>,
+        cx: &mut gpui::Context<Self>,
+    ) -> Self {
+        let health = state.read(cx).party_health.clone();
+        Self {
+            _health: cx.observe(&health, |_, _, cx| cx.notify()),
+            state,
+            look: Look::default(),
+        }
+    }
+}
+
+impl Render for People {
+    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        let look = self.look;
+        let theme = look.theme;
+        let state = self.state.read(cx);
+        let health = &state.party_health.read(cx).0;
+        let view = state.party.as_ref().map(|party| &party.view);
+        let rows = view.into_iter().flat_map(|view| {
+            view.roster.iter().map(|person| {
+                let health = health.get(&person.member.member_id).copied();
+                let watching = Some(look.watching);
+                div().flex_none().px(INSET).child(
+                    crate::party::person::row(person, view, health, watching, theme, look.reduced)
+                        .when(look.compact, |row| row.min_h(px(37.)).py(space::XXS)),
+                )
+            })
+        });
+        div().flex_none().flex().flex_col().children(rows)
+    }
 }
 
 impl Player {
@@ -460,22 +514,21 @@ impl Player {
             .map(|(at, knock)| self.knock_row(at, knock, theme, keyboard, cx))
             .collect::<Vec<_>>();
         let door_rows = door.len();
-        let watching = Watching {
-            figures: host && self.party_ui.figures,
-        };
-        let mut people = body
-            .pb_0()
-            .children(door)
-            .children(view.roster.iter().map(|person| {
-                div().flex_none().px(INSET).child(
-                    crate::party::person::row(person, &view, Some(watching), theme, self.reduced)
-                        .when(compact, |row| row.min_h(px(37.)).py(space::XXS)),
-                )
-            }));
+        self.people.update(cx, |people, _| {
+            people.look = Look {
+                theme,
+                watching: Watching {
+                    figures: host && self.party_ui.figures,
+                },
+                compact,
+                reduced: self.reduced,
+            }
+        });
+        let mut people = body.pb_0().children(door).child(self.people.clone());
         // The controls scroll with the people: they can't all fit, and whoever the party waits
         // for must not be squeezed out by switches.
         let code = view.room_code().filter(|_| host);
-        let above = door_rows + view.roster.len();
+        let above = door_rows + 1;
         // The host's own file has no offset to set and nothing to match.
         let shared = (self.state.read(cx).party.as_ref()).is_some_and(Party::takes_file);
         let controls = if host {
@@ -1481,7 +1534,6 @@ pub(super) fn preview(kind: &str) -> PartyView {
             problem: None,
         },
         path,
-        health: None,
         stream: None,
     };
     let host = matches!(kind, "host" | "host-details" | "sharing");
@@ -1555,27 +1607,32 @@ pub(super) fn preview(kind: &str) -> PartyView {
         code: None,
         knocks: Vec::new(),
     });
-    if host {
-        let healths = [
-            SourceHealth::new(Some(212.0), None, Some(15.2), None),
-            SourceHealth::new(Some(48.0), Some(42.0), Some(15.2), None),
-            SourceHealth::new(
-                Some(0.0),
-                Some(3.1),
-                Some(15.2),
-                Some(SourceTrouble::Limited),
-            ),
-        ];
-        for (row, health) in view.roster.iter_mut().zip(healths) {
-            let at = Instant::now();
-            row.health = Some(HeardHealth { health, at });
-        }
-    }
     if kind == "sharing" {
         crate::party::share::preview_viewers(&mut view);
     }
     crate::party::preview_door(&mut view);
     view
+}
+
+/// What the people of a hosted [`preview`] measured.
+pub(super) fn preview_health(view: &PartyView) -> PartyHealth {
+    if !view.is_host() {
+        return PartyHealth::default();
+    }
+    let healths = [
+        SourceHealth::new(Some(212.0), None, Some(15.2), None),
+        SourceHealth::new(Some(48.0), Some(42.0), Some(15.2), None),
+        SourceHealth::new(
+            Some(0.0),
+            Some(3.1),
+            Some(15.2),
+            Some(SourceTrouble::Limited),
+        ),
+    ];
+    let at = Instant::now();
+    let ids = view.roster.iter().map(|row| row.member.member_id);
+    let heard = ids.zip(healths.map(|health| HeardHealth { health, at }));
+    PartyHealth(heard.collect())
 }
 
 /// Everything a guest can reach below the people.
