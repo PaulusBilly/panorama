@@ -149,10 +149,10 @@ async fn rejects_wrong_host_methods_query_tokens_and_explicitly_closed_sessions(
         client.post(&handle.url),
         client.get(format!("{}?token=extra", handle.url)),
     ] {
-        assert_eq!(drive(request.send()).await.unwrap().status(), 404);
+        assert_eq!(drive_real(request.send()).await.unwrap().status(), 404);
     }
     assert_eq!(
-        drive(client.head(&handle.url).send())
+        drive_real(client.head(&handle.url).send())
             .await
             .unwrap()
             .status(),
@@ -160,7 +160,7 @@ async fn rejects_wrong_host_methods_query_tokens_and_explicitly_closed_sessions(
     );
     drive(handle.close()).await;
     assert_eq!(
-        drive(client.get(&handle.url).send())
+        drive_real(client.get(&handle.url).send())
             .await
             .unwrap()
             .status(),
@@ -172,13 +172,13 @@ async fn rejects_wrong_host_methods_query_tokens_and_explicitly_closed_sessions(
 async fn client_that_stops_reading_mid_body_cannot_make_close_hang() {
     let fixture = Fixture::new();
     let (dir, mut proxy, handle) = drive(setup(&fixture)).await;
-    let response = drive(reqwest::get(&handle.url)).await.unwrap();
+    let response = drive_real(reqwest::get(&handle.url)).await.unwrap();
     let started = tokio::time::Instant::now();
     drive(proxy.close()).await;
     assert!(started.elapsed() <= Duration::from_secs(1));
     assert_eq!(proxy.cache_stats(), CacheStats::default());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
-    assert!(drive(reqwest::get(&handle.url)).await.is_err());
+    assert!(drive_real(reqwest::get(&handle.url)).await.is_err());
     drop(response);
 }
 #[tokio::test(start_paused = true)]
@@ -186,10 +186,10 @@ async fn dropping_proxy_cancels_listener_connections_and_pending_transfers() {
     let fixture = Fixture::new();
     lock(&fixture.0.faults).pending_all = true;
     let (dir, proxy, handle) = drive(setup(&fixture)).await;
-    let response = drive(reqwest::get(&handle.url)).await.unwrap();
+    let response = drive_real(reqwest::get(&handle.url)).await.unwrap();
     drop(proxy);
     until(|| fixture.0.open.load(Ordering::SeqCst) == 0).await;
-    assert!(drive(reqwest::get(&handle.url)).await.is_err());
+    assert!(drive_real(reqwest::get(&handle.url)).await.is_err());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     drop(response);
 }
@@ -199,7 +199,7 @@ async fn warm_up_expires_and_reservations_do_not_survive_close() {
     let (dir, mut proxy, _) = drive(setup(&fixture)).await;
     assert!(drive(proxy.warm(Fixture::source())).await.unwrap().ready);
     tokio::time::advance(Duration::from_secs(600)).await;
-    drive(async {
+    drive_real(async {
         if let Some(warm) = &proxy.warmed {
             until(|| warm.session.stopped()).await;
         }

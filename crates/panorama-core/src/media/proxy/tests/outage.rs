@@ -138,7 +138,7 @@ async fn a_session_that_has_played_waits_out_an_outage_and_resumes_when_the_host
     let mut world = world(0).await;
     let end = world.fixture.0.bytes.len() as u64 - 1;
     drive(world.handle.session.prepare()).await.unwrap();
-    drive(until(|| {
+    drive_real(until(|| {
         !lock(&world.handle.session.state).samples.is_empty()
     }))
     .await;
@@ -180,7 +180,7 @@ async fn a_fresh_link_is_asked_for_through_the_outage_and_carries_the_film_on() 
     let mut world = world(3).await;
     let end = world.fixture.0.bytes.len() as u64 - 1;
     drive(world.handle.session.prepare()).await.unwrap();
-    drive(until(|| {
+    drive_real(until(|| {
         !lock(&world.handle.session.state).samples.is_empty()
     }))
     .await;
@@ -204,7 +204,7 @@ async fn closing_the_session_ends_a_wait_and_the_pending_read() {
     let mut world = world(0).await;
     let end = world.fixture.0.bytes.len() as u64 - 1;
     drive(world.handle.session.prepare()).await.unwrap();
-    drive(until(|| {
+    drive_real(until(|| {
         !lock(&world.handle.session.state).samples.is_empty()
     }))
     .await;
@@ -534,9 +534,9 @@ async fn a_failed_chunk_nobody_waits_for_is_dropped_and_fetched_again_later() {
     let session = world.handle.session.clone();
     let mut reader = session.add_reader(0).unwrap();
     drive(reader.read(99)).await.unwrap();
-    drive(until(|| lock(&session.state).set_aside.contains_key(&1))).await;
+    drive_real(until(|| lock(&session.state).set_aside.contains_key(&1))).await;
     // Later chunks still arrive, and the bad one isn't asked for in a loop.
-    drive(until(|| session.cache.has(&session.key(2)))).await;
+    drive_real(until(|| session.cache.has(&session.key(2)))).await;
     for _ in 0..1000 {
         session.schedule();
         tokio::task::yield_now().await;

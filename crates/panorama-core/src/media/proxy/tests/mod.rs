@@ -27,7 +27,7 @@ async fn serves_exact_byte_ranges_assembled_from_parallel_upstream_requests() {
     let (_dir, mut proxy, handle) = drive(setup(&fixture)).await;
     demand(&handle, 3);
     assert_eq!(handle.stats().parallel, 3);
-    let whole = drive(async {
+    let whole = drive_real(async {
         reqwest::get(&handle.url)
             .await
             .unwrap()
@@ -37,7 +37,7 @@ async fn serves_exact_byte_ranges_assembled_from_parallel_upstream_requests() {
     })
     .await;
     assert_eq!(whole, fixture.0.bytes);
-    let middle = drive(
+    let middle = drive_real(
         reqwest::Client::new()
             .get(&handle.url)
             .header("Range", "bytes=4194000-6300000")
@@ -92,9 +92,9 @@ async fn recovers_a_throttled_probe_within_the_same_playback_request() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let recorder = events.clone();
     proxy.set_event_sink(Some(Arc::new(move |event| lock(&recorder).push(event))));
-    let response = drive(reqwest::get(&handle.url)).await.unwrap();
+    let response = drive_real(reqwest::get(&handle.url)).await.unwrap();
     assert_eq!(response.status(), 200);
-    assert_eq!(drive(response.bytes()).await.unwrap(), fixture.0.bytes);
+    assert_eq!(drive_real(response.bytes()).await.unwrap(), fixture.0.bytes);
     assert_eq!(fixture.0.opening.load(Ordering::SeqCst), 2);
     assert!(lock(&events).iter().any(|event| matches!(
         event,
@@ -512,7 +512,10 @@ async fn remembers_a_source_whose_server_refuses_connections_and_fails_fast() {
         .await
         .unwrap();
     assert_eq!(
-        drive(reqwest::get(&handle.url)).await.unwrap().status(),
+        drive_real(reqwest::get(&handle.url))
+            .await
+            .unwrap()
+            .status(),
         502
     );
     assert!(started.elapsed() < Duration::from_millis(500));
@@ -525,9 +528,9 @@ async fn passes_through_sources_that_do_not_support_range_requests() {
     let fixture = Fixture::new();
     lock(&fixture.0.faults).ranged = false;
     let (_dir, mut proxy, handle) = drive(setup(&fixture)).await;
-    let response = drive(reqwest::get(&handle.url)).await.unwrap();
+    let response = drive_real(reqwest::get(&handle.url)).await.unwrap();
     assert_eq!(response.status(), 200);
-    assert_eq!(drive(response.bytes()).await.unwrap(), fixture.0.bytes);
+    assert_eq!(drive_real(response.bytes()).await.unwrap(), fixture.0.bytes);
     assert_eq!(handle.stats().size_bytes, None);
     drive(proxy.close()).await;
 }
@@ -538,13 +541,19 @@ async fn rejects_unknown_and_replaced_sessions() {
     drive(proxy.create_session(Fixture::source()))
         .await
         .unwrap();
-    assert_eq!(drive(reqwest::get(&first.url)).await.unwrap().status(), 404);
+    assert_eq!(
+        drive_real(reqwest::get(&first.url)).await.unwrap().status(),
+        404
+    );
     let unknown = format!(
         "{}/{}",
         first.url.rsplit_once('/').unwrap().0,
         "0".repeat(32)
     );
-    assert_eq!(drive(reqwest::get(unknown)).await.unwrap().status(), 404);
+    assert_eq!(
+        drive_real(reqwest::get(unknown)).await.unwrap().status(),
+        404
+    );
     drive(proxy.close()).await;
 }
 

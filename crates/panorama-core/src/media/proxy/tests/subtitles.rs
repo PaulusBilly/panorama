@@ -252,7 +252,11 @@ async fn giving_up_on_the_index_lets_go_of_the_download() {
 const SRT: &[u8] = b"1\n00:00:01,000 --> 00:00:02,000\nHi\n";
 
 async fn status(url: &str) -> u16 {
-    drive(reqwest::get(url)).await.unwrap().status().as_u16()
+    drive_real(reqwest::get(url))
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
 }
 
 #[tokio::test(start_paused = true)]
@@ -266,21 +270,24 @@ async fn a_subtitle_is_served_only_at_its_own_address_and_only_while_it_is_neede
         (&url, SRT, "text/plain; charset=utf-8"),
         (&vtt, VTT, "text/vtt"),
     ] {
-        let answer = drive(reqwest::get(url.as_str())).await.unwrap();
+        let answer = drive_real(reqwest::get(url.as_str())).await.unwrap();
         assert_eq!(answer.status(), 200);
         assert_eq!(answer.headers()["content-type"], kind);
         let length = bytes.len().to_string();
         assert_eq!(answer.headers()["content-length"], length.as_str());
-        assert_eq!(drive(answer.bytes()).await.unwrap(), bytes);
+        assert_eq!(drive_real(answer.bytes()).await.unwrap(), bytes);
     }
     let client = reqwest::Client::new();
-    let head = drive(client.head(&url).send()).await.unwrap();
+    let head = drive_real(client.head(&url).send()).await.unwrap();
     assert_eq!(head.status(), 200);
     let length = SRT.len().to_string();
     assert_eq!(head.headers()["content-length"], length.as_str());
-    let elsewhere = drive(client.get(&url).header("host", "evil.test").send()).await;
+    let elsewhere = drive_real(client.get(&url).header("host", "evil.test").send()).await;
     assert_eq!(elsewhere.unwrap().status(), 404);
-    assert_eq!(drive(client.post(&url).send()).await.unwrap().status(), 404);
+    assert_eq!(
+        drive_real(client.post(&url).send()).await.unwrap().status(),
+        404
+    );
     assert_eq!(status(&format!("{url}?a=1")).await, 404);
     assert_eq!(status(&url.replace("/subtitle/", "/media/")).await, 404);
     assert_eq!(

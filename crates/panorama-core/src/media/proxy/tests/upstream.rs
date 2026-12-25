@@ -148,7 +148,7 @@ async fn manual_redirects_revalidate_each_hop_limit_ten_and_send_no_cookies() {
         method: http::Method::GET,
         headers,
     };
-    let result = drive(fetch.fetch(
+    let result = drive_real(fetch.fetch(
         MediaSource::new(&format!("{}/redirect", origin.source)).unwrap(),
         request.clone(),
     ))
@@ -165,7 +165,7 @@ async fn manual_redirects_revalidate_each_hop_limit_ten_and_send_no_cookies() {
         ("/mapped-loopback", MediaError::InvalidDestination),
         ("/metadata", MediaError::InvalidDestination),
     ] {
-        let result = drive(fetch.fetch(
+        let result = drive_real(fetch.fetch(
             MediaSource::new(&format!("{}{path}", origin.source)).unwrap(),
             request.clone(),
         ))
@@ -198,19 +198,19 @@ async fn forty_mib_faulted_upstream_sequential_reads_three_seeks_and_budgets() {
         transport: HttpMediaFetch::for_test(origin.address).unwrap(),
         session: session.clone(),
     });
-    let mut proxy = drive(MediaProxy::with_fetch(options, fetch, None))
+    let mut proxy = drive_real(MediaProxy::with_fetch(options, fetch, None))
         .await
         .unwrap();
-    let handle = drive(
+    let handle = drive_real(
         proxy.create_session(MediaSource::new(&format!("{}/resolve", origin.source)).unwrap()),
     )
     .await
     .unwrap();
     *lock(&session) = Some(Arc::downgrade(&handle.session));
     handle.set_read_ahead(sample(300.0, false));
-    let mut response = drive(reqwest::get(&handle.url)).await.unwrap();
+    let mut response = drive_real(reqwest::get(&handle.url)).await.unwrap();
     let mut position = 0;
-    while let Some(part) = drive(response.chunk()).await.unwrap() {
+    while let Some(part) = drive_real(response.chunk()).await.unwrap() {
         assert_eq!(part, bytes.slice(position..position + part.len()));
         position += part.len();
         let stats = proxy.cache_stats();
@@ -226,7 +226,7 @@ async fn forty_mib_faulted_upstream_sequential_reads_three_seeks_and_budgets() {
         (4194000, 6300000),
         (39 * 1_048_576, 40 * 1_048_576 - 1),
     ] {
-        let response = drive(
+        let response = drive_real(
             client
                 .get(&handle.url)
                 .header("range", format!("bytes={start}-{end}"))
@@ -236,7 +236,7 @@ async fn forty_mib_faulted_upstream_sequential_reads_three_seeks_and_budgets() {
         .unwrap();
         assert_eq!(response.status(), 206);
         assert_eq!(
-            drive(response.bytes()).await.unwrap(),
+            drive_real(response.bytes()).await.unwrap(),
             bytes.slice(start..=end)
         );
         let stats = proxy.cache_stats();
@@ -261,5 +261,5 @@ async fn forty_mib_faulted_upstream_sequential_reads_three_seeks_and_budgets() {
                 .any(|(start, _)| *start > 3 * CHUNK_BYTES && *start < 4 * CHUNK_BYTES)
         );
     }
-    drive(proxy.close()).await;
+    drive_real(proxy.close()).await;
 }

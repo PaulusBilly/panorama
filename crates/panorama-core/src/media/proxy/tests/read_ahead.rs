@@ -208,7 +208,7 @@ async fn a_single_connection_budget_holds() {
     let size = fixture.0.bytes.len() as u64;
     // The probe's response is the first chunk's, so it may overlap the next request.
     drive(read(&handle, 0, CHUNK_BYTES - 1)).await.unwrap();
-    drive(until(|| fixture.0.open.load(Ordering::SeqCst) <= 1)).await;
+    drive_real(until(|| fixture.0.open.load(Ordering::SeqCst) <= 1)).await;
     fixture.0.peak.store(0, Ordering::SeqCst);
     assert_eq!(
         drive(read(&handle, CHUNK_BYTES, size - 1)).await.unwrap(),

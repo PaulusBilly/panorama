@@ -411,7 +411,7 @@ async fn a_link_that_expires_before_the_opening_arrived_is_replaced_whatever_its
     let (_dir, mut proxy, handle) =
         drive(open(&fixture, Tag::PerLink, Cut::InsideOpening, false)).await;
     // The resume is refused, and after the refresh the 1000 bytes held are compared.
-    drive(until(|| fixture.ranges().len() >= 4)).await;
+    drive_real(until(|| fixture.ranges().len() >= 4)).await;
     assert_eq!(starts(&fixture), [0, 1000, 0, 0]);
     assert_eq!(refreshes(&fixture), 1);
     let bytes = drive(whole(&handle, &fixture)).await;
