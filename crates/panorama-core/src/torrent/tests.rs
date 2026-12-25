@@ -1,5 +1,6 @@
 use super::*;
 
+mod crowd;
 mod fixture;
 mod pacing;
 mod policy;

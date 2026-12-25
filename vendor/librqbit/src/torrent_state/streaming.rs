@@ -69,6 +69,15 @@ impl TorrentStreams {
             .is_some_and(|mut s| s.value_mut().waker.replace(waker).is_none())
     }
 
+    // Panorama: added. The pieces streams wait for right now.
+    pub(crate) fn awaited_pieces(&self, lengths: &Lengths) -> Vec<ValidPieceIndex> {
+        self.streams
+            .iter()
+            .filter(|s| s.waker.is_some())
+            .filter_map(|s| s.current_piece(lengths).map(|p| p.id))
+            .collect()
+    }
+
     // Interleave 1st, 2nd etc pieces from each active stream in turn until they get 1/10th of the file .
     pub(crate) fn iter_next_pieces<'a>(
         &'a self,
@@ -401,11 +410,23 @@ impl FileStream {
     }
 
     fn set_position(&mut self, new_pos: u64) {
-        self.position = new_pos;
+        let old_pos = std::mem::replace(&mut self.position, new_pos);
         let mut s = self.streams.streams.get_mut(&self.stream_id).unwrap();
         s.position = new_pos;
         // Panorama: whatever was waited for no longer is.
         s.waker = None;
+        drop(s);
+        // Panorama: the look-ahead reaches another piece, which peers that found nothing to
+        // request would otherwise learn of only after up to 5 seconds.
+        let piece = self.metadata.lengths().default_piece_length() as u64;
+        let last = |pos: u64| (self.file_torrent_abs_offset + pos + PER_STREAM_BUF_DEFAULT) / piece;
+        if last(old_pos) != last(new_pos) {
+            self.torrent.with_state(|s| {
+                if let crate::ManagedTorrentState::Live(l) = s {
+                    l.new_pieces_notify.notify_waiters();
+                }
+            });
+        }
     }
 
     pub fn len(&self) -> u64 {

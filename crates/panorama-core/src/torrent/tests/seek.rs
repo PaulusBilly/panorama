@@ -10,7 +10,7 @@ use librqbit::{
 use std::{net::SocketAddr, num::NonZeroU32, path::Path, sync::Arc, time::Instant};
 use tokio::time::timeout;
 
-const MIB: u64 = 1024 * 1024;
+pub const MIB: u64 = 1024 * 1024;
 
 /// How long librqbit's peers sleep when they find nothing to request.
 const PEER_SLEEP: Duration = Duration::from_secs(5);
@@ -45,10 +45,10 @@ async fn a_seek_wakes_peers_that_had_nothing_left_to_send() {
     engine.shutdown().await.unwrap();
 }
 
-/// A torrent of what is at `path`, in 256 KiB pieces.
-async fn torrent(path: &Path) -> (TorrentSource, Vec<u8>) {
+/// A torrent of what is at `path`, in pieces of so many bytes.
+pub async fn torrent(path: &Path, piece: u64) -> (TorrentSource, Vec<u8>) {
     let options = CreateTorrentOptions {
-        piece_length: Some(256 * 1024),
+        piece_length: Some(piece as u32),
         ..Default::default()
     };
     let meta = create_torrent(path, options, &BlockingSpawner::new(2))
@@ -60,7 +60,7 @@ async fn torrent(path: &Path) -> (TorrentSource, Vec<u8>) {
 }
 
 /// A peer with what `folder` holds of the torrent, that sends at most so much a second.
-async fn seeder(
+pub async fn seeder(
     folder: &Path,
     torrent: &[u8],
     bytes_per_second: u32,
@@ -102,7 +102,7 @@ async fn seeder(
     (session, address)
 }
 
-fn engine(cache_dir: std::path::PathBuf, peers: Vec<SocketAddr>) -> TorrentEngine {
+pub fn engine(cache_dir: std::path::PathBuf, peers: Vec<SocketAddr>) -> TorrentEngine {
     let options = TorrentOptions {
         cache_dir,
         max_cache_bytes: 256 * MIB,
@@ -120,7 +120,7 @@ async fn the_next_file_wakes_a_peer_that_a_complete_film_left_idle() {
     std::fs::write(season.join("one.mkv"), vec![1; 2 * MIB as usize]).unwrap();
     std::fs::write(season.join("three.mkv"), vec![3; MIB as usize]).unwrap();
     std::fs::write(season.join("two.mkv"), vec![2; MIB as usize]).unwrap();
-    let (source, bytes) = torrent(&season).await;
+    let (source, bytes) = torrent(&season, MIB / 4).await;
     std::fs::remove_file(season.join("three.mkv")).unwrap();
     let (_seeder, peer) = seeder(&season, &bytes, 32 << 20).await;
     let engine = engine(dir.path().join("cache"), vec![peer]);
@@ -156,7 +156,7 @@ async fn peers_send_nothing_twice_once_the_window_is_full() {
     let dir = tempfile::tempdir().unwrap();
     let film = dir.path().join("film.mkv");
     std::fs::write(&film, vec![7; 64 * MIB as usize]).unwrap();
-    let (source, bytes) = torrent(&film).await;
+    let (source, bytes) = torrent(&film, MIB / 4).await;
     let mut seeders = Vec::new();
     for _ in 0..8 {
         seeders.push(seeder(dir.path(), &bytes, 2 << 20).await);

@@ -1,8 +1,9 @@
 pub mod stats;
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, atomic::Ordering};
+use std::time::Instant;
 
 use librqbit_core::hash_id::Id20;
 use librqbit_core::lengths::{ChunkInfo, ValidPieceIndex};
@@ -267,7 +268,8 @@ pub(crate) struct LivePeerState {
     pub seeder: bool,
 
     // When the peer sends us data this is used to track if we asked for it.
-    inflight_requests: HashSet<InflightRequest>,
+    // Panorama: with when the request was sent.
+    inflight_requests: HashMap<InflightRequest, Option<Instant>>,
 
     // Bounded tolerance for chunks that arrive after we cancel requests.
     // This is intentionally approximate: we track a count instead of storing every
@@ -316,13 +318,20 @@ impl LivePeerState {
     }
 
     pub fn add_inflight_request(&mut self, chunk: ChunkInfo) -> bool {
-        self.inflight_requests.insert(chunk)
+        self.inflight_requests.insert(chunk, None).is_none()
+    }
+
+    // Panorama: added.
+    pub fn mark_request_sent(&mut self, chunk: &ChunkInfo) {
+        if let Some(sent) = self.inflight_requests.get_mut(chunk) {
+            *sent = Some(Instant::now());
+        }
     }
 
     pub fn remove_inflight_request(&mut self, chunk: &ChunkInfo) -> RemoveInflightRequestResult {
-        if self.inflight_requests.remove(chunk) {
+        if let Some(sent) = self.inflight_requests.remove(chunk) {
             self.request_slots_changed.notify_waiters();
-            return RemoveInflightRequestResult::Expected;
+            return RemoveInflightRequestResult::Expected { sent };
         }
 
         if self.late_cancelled_request_tolerance > 0 {
@@ -335,11 +344,26 @@ impl LivePeerState {
         }
     }
 
+    // Panorama: added.
+    pub fn cancel_inflight_request(&mut self, chunk: &ChunkInfo) {
+        if self.inflight_requests.remove(chunk).is_some() {
+            let _ = self
+                .tx
+                .send(WriterRequest::Message(Message::Cancel(Request {
+                    index: chunk.piece_index.get(),
+                    begin: chunk.offset,
+                    length: chunk.size,
+                })));
+            self.late_cancelled_request_tolerance += 1;
+            self.request_slots_changed.notify_waiters();
+        }
+    }
+
     pub fn cancel_inflight_requests_for_piece(&mut self, piece: ValidPieceIndex) {
         let tx = &self.tx;
         let late_cancelled_request_tolerance = &mut self.late_cancelled_request_tolerance;
         let before = self.inflight_requests.len();
-        self.inflight_requests.retain(|req| {
+        self.inflight_requests.retain(|req, _| {
             if req.piece_index == piece {
                 let _ = tx.send(WriterRequest::Message(Message::Cancel(Request {
                     index: piece.get(),
@@ -359,16 +383,16 @@ impl LivePeerState {
     }
 
     pub fn inflight_requests(&self) -> impl Iterator<Item = &InflightRequest> {
-        self.inflight_requests.iter()
+        self.inflight_requests.keys()
     }
 
-    pub fn inflight_requests_debug(&self) -> &HashSet<InflightRequest> {
+    pub fn inflight_requests_debug(&self) -> &HashMap<InflightRequest, Option<Instant>> {
         &self.inflight_requests
     }
 }
 
 pub(crate) enum RemoveInflightRequestResult {
-    Expected,
+    Expected { sent: Option<Instant> },
     LateCanceled,
     Unexpected,
 }

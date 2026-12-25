@@ -45,6 +45,8 @@ pub mod api;
 mod api_error;
 mod bitv;
 mod bitv_factory;
+// Panorama: added.
+mod chunk_claims;
 mod chunk_tracker;
 mod create_torrent_file;
 mod dht_utils;
