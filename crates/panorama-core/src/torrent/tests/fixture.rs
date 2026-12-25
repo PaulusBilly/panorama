@@ -163,10 +163,8 @@ impl Swarm {
 
 impl Drop for Swarm {
     fn drop(&mut self) {
-        let session = self.seeder.clone();
-        tokio::spawn(async move {
-            session.stop().await;
-        });
+        // Not `Session::stop`, which sleeps a second. Its tasks end with the test's runtime.
+        self.seeder.cancellation_token().cancel();
     }
 }
 

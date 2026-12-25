@@ -45,7 +45,6 @@ async fn stalled_payload_does_not_block_a_cached_torrent() {
     pending.abort();
     let _ = pending.await;
     engine.shutdown().await.unwrap();
-    swarm.seeder.stop().await;
     opened.unwrap().unwrap();
 }
 
@@ -74,5 +73,4 @@ async fn simultaneous_opens_share_one_initialization() {
         1
     );
     engine.shutdown().await.unwrap();
-    swarm.seeder.stop().await;
 }

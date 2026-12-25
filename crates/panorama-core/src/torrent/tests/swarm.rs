@@ -74,7 +74,6 @@ async fn local_swarm_full_ranges_seeks_reuse_security_and_shutdown() {
     assert!(host.completion.lock().await.is_none());
     assert!(stream.playback.entry.session.upgrade().is_none());
     drop(first);
-    swarm.seeder.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -150,7 +149,6 @@ async fn inactive_lru_eviction_protects_open_streams_and_removes_cache() {
     second.close().await.unwrap();
     engine.shutdown().await.unwrap();
     assert!(!cache.exists());
-    swarm.seeder.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -208,7 +206,6 @@ async fn bounded_download_scope_and_nonreading_client_shutdown() {
     assert!(start.elapsed() < Duration::from_secs(6));
     assert!(!cache.exists());
     drop(client);
-    swarm.seeder.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -255,5 +252,4 @@ async fn idle_stop_and_drop_close_listeners() {
     .await
     .unwrap();
     assert!(tokio::net::TcpStream::connect(address).await.is_err());
-    swarm.seeder.stop().await;
 }

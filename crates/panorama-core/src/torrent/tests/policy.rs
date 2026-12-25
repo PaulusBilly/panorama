@@ -100,7 +100,6 @@ async fn stream_queue_lookahead_and_no_reader_pause() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(stream.stats().verified_bytes, before);
     engine.shutdown().await.unwrap();
-    swarm.seeder.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -132,7 +131,6 @@ async fn nonreading_client_with_live_fetching_has_bounded_shutdown() {
     assert!(!cache.exists());
     assert!(stream.playback.entry.session.upgrade().is_none());
     drop(client);
-    swarm.seeder.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -171,7 +169,6 @@ async fn no_peers_after_metadata_is_reported_in_stats() {
     assert_eq!(stream.stats().peers_live, 0);
     assert_eq!(stream.stats().peers_connecting, 0);
     engine.shutdown().await.unwrap();
-    swarm.seeder.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -207,7 +204,6 @@ async fn invalid_file_index_no_video_and_free_space_failure() {
     );
     assert_eq!(get(&stream.url, Some("bytes=0-99"), None).await.0, 206);
     engine.shutdown().await.unwrap();
-    swarm.seeder.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -230,14 +226,22 @@ async fn cancellation_invalidates_the_returned_lease() {
     assert!(lock(&stream.playback.entry.anchor).is_none());
     engine.shutdown().await.unwrap();
     stream.close().await.unwrap();
-    swarm.seeder.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn largest_video_only_and_multiple_files_share_a_torrent() {
     let swarm = Swarm::new().await;
     let (source, data, small) = swarm.bundle().await;
-    let engine = swarm.engine(swarm.dir.path().join("cache"), 16 * 1024 * 1024);
+    // The app's own time without peers. After the first file, librqbit can keep a peer that sends
+    // nothing for ten seconds before it reconnects, which `Swarm::engine`'s five don't allow for.
+    let engine = TorrentEngine::offline(
+        TorrentOptions {
+            cache_dir: swarm.dir.path().join("cache"),
+            max_cache_bytes: 16 * 1024 * 1024,
+            ..Default::default()
+        },
+        vec![swarm.peer],
+    );
     let large = engine
         .open(source.clone(), CancellationToken::new())
         .await
@@ -260,7 +264,6 @@ async fn largest_video_only_and_multiple_files_share_a_torrent() {
     );
     small.close().await.unwrap();
     engine.shutdown().await.unwrap();
-    swarm.seeder.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -356,7 +359,6 @@ async fn closing_a_nonreading_lease_preserves_another_lease_and_releases_readers
     assert!(second.playback.entry.torrent.is_paused());
     engine.shutdown().await.unwrap();
     drop(client);
-    swarm.seeder.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -387,7 +389,6 @@ async fn low_free_space_evicts_inactive_torrents_but_protects_open_leases() {
     );
     assert!(!host.shared.directory.path.join(source.info_hash()).exists());
     engine.shutdown().await.unwrap();
-    swarm.seeder.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -413,7 +414,6 @@ async fn films_opened_one_after_another_keep_only_the_latest_paused() {
     assert!(!root.join(sources[0].info_hash()).exists());
     assert!(root.join(sources[3].info_hash()).exists());
     engine.shutdown().await.unwrap();
-    swarm.seeder.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -448,7 +448,6 @@ async fn metadata_deadline_includes_waiting_for_previous_runtime_teardown() {
     drop(completion);
     engine.shutdown().await.unwrap();
     stream.close().await.unwrap();
-    swarm.seeder.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -507,5 +506,4 @@ async fn a_closed_stream_leaves_the_engine_nearly_at_rest_until_the_next_opens()
     .await
     .expect("a dropped stream is let go at once");
     engine.shutdown().await.unwrap();
-    swarm.seeder.stop().await;
 }
