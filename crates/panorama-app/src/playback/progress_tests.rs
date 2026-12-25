@@ -122,6 +122,26 @@ async fn a_partys_copy_is_never_kept_as_the_last_source() {
     assert_eq!(store.get(&key).unwrap(), None);
 }
 
+#[tokio::test]
+async fn settings_are_read_from_memory_and_written_to_the_store() {
+    use crate::settings_prefs::Settings;
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let services = core_progress(store.clone(), None, Some(store.clone()))
+        .await
+        .services;
+    let before = services.settings();
+    let mut changed = before.clone();
+    changed.hardware = !before.hardware;
+    services.save_settings(&changed).unwrap();
+    assert!(services.settings() == changed);
+    assert!(Settings::load(&store) == changed);
+    // What the store holds is not looked at again.
+    let key = panorama_core::store::Key::pref("streamingSettings").unwrap();
+    assert!(store.get(&key).unwrap().is_some());
+    store.remove(&key).unwrap();
+    assert!(services.settings() == changed);
+}
+
 async fn core_progress(
     store: Arc<Store>,
     session: Option<Arc<tokio::sync::Mutex<CoreSession>>>,
@@ -150,6 +170,7 @@ async fn core_progress(
         error_reporting: Default::default(),
         prefs_writer: None,
         settings_lock: Default::default(),
+        saved_settings: Default::default(),
         habits_lock: Default::default(),
         habit_writes: Default::default(),
         mark_writes: Default::default(),

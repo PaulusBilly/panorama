@@ -11,6 +11,7 @@ pub fn begin_shutdown(state: &mut AppState) -> impl Future<Output = ()> + use<> 
         .filter(|_| first)
         .map(|host| host.shutdown());
     let test = state.test_host.take();
+    let services = state.services.clone();
     async move {
         futures::join!(
             async {
@@ -29,6 +30,12 @@ pub fn begin_shutdown(state: &mut AppState) -> impl Future<Output = ()> + use<> 
                 }
             }
         );
+        // Last, when nothing is left to save: the next launch then skips checking the database.
+        if let Some(services) = services
+            && let Some(store) = services.store.clone()
+        {
+            let _ = services.runtime.spawn_blocking(move || store.close()).await;
+        }
     }
 }
 

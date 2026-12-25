@@ -87,6 +87,9 @@ pub(crate) fn tracks(node: &Node) -> Vec<Track> {
 
 pub(crate) struct Properties {
     cache: CacheState,
+    /// The cache changed since it was last reported. mpv sends its parts one by one, so they are
+    /// gathered into one event.
+    cache_changed: bool,
     dropped: DroppedFrames,
     /// Channels in the film's decoded sound, and in what the output takes.
     pub(crate) source_channels: Option<i64>,
@@ -100,6 +103,7 @@ impl Default for Properties {
                 playback_speed: 1.0,
                 ..Default::default()
             },
+            cache_changed: false,
             dropped: DroppedFrames::default(),
             source_channels: None,
             output_channels: None,
@@ -112,19 +116,50 @@ fn count(value: &Node) -> Option<u64> {
 }
 
 impl Properties {
+    pub(crate) fn cache_changed(&self) -> bool {
+        self.cache_changed
+    }
+
+    /// The cache as it now is, if it changed since the last report.
+    pub(crate) fn cache_event(&mut self) -> Option<PlayerEvent> {
+        std::mem::take(&mut self.cache_changed)
+            .then(|| PlayerEvent::DemuxerCacheState(self.cache.clone()))
+    }
+
+    /// Takes one part of the cache; `false` for any other property.
+    fn cache_part(&mut self, name: &str, value: &Node) -> bool {
+        match name {
+            "demuxer-cache-duration" => self.cache.buffered_seconds = value.number(),
+            "demuxer-cache-time" => self.cache.cache_end_seconds = value.number(),
+            "demuxer-cache-state" => self.cache.forward_bytes = value.get("fw-bytes").integer(),
+            "cache-speed" => self.cache.input_bytes_per_second = value.number(),
+            "speed" => self.cache.playback_speed = value.number().unwrap_or(1.0),
+            _ => return false,
+        }
+        self.cache_changed = true;
+        true
+    }
+
+    /// What a property's new value means. A changed cache goes out before any other event, or
+    /// from [`cache_event`](Self::cache_event) once mpv has nothing more to say.
     pub(crate) fn event(&mut self, name: &str, value: Node) -> Vec<PlayerEvent> {
-        let mut events = Vec::new();
+        if self.cache_part(name, &value) {
+            return Vec::new();
+        }
+        let mut events = Vec::from_iter(self.cache_event());
         let event = match name {
             "time-pos" => PlayerEvent::TimePos(value.number()),
             "duration" => PlayerEvent::Duration(value.number()),
             "eof-reached" => PlayerEvent::EofReached(value.flag()),
             "pause" => {
                 self.cache.paused = value.flag();
+                events.clear();
                 events.push(PlayerEvent::DemuxerCacheState(self.cache.clone()));
                 PlayerEvent::Pause(value.flag())
             }
             "paused-for-cache" => {
                 self.cache.buffering = value.flag();
+                events.clear();
                 events.push(PlayerEvent::DemuxerCacheState(self.cache.clone()));
                 PlayerEvent::PausedForCache(value.flag())
             }
@@ -169,19 +204,7 @@ impl Properties {
             "sub-text/ass" => PlayerEvent::SubText(value.string().map(|text| cue_text(&text))),
             "sub-start/full" => PlayerEvent::SubStart(value.number()),
             "sub-end/full" => PlayerEvent::SubEnd(value.number()),
-            _ => {
-                match name {
-                    "demuxer-cache-duration" => self.cache.buffered_seconds = value.number(),
-                    "demuxer-cache-time" => self.cache.cache_end_seconds = value.number(),
-                    "demuxer-cache-state" => {
-                        self.cache.forward_bytes = value.get("fw-bytes").integer()
-                    }
-                    "cache-speed" => self.cache.input_bytes_per_second = value.number(),
-                    "speed" => self.cache.playback_speed = value.number().unwrap_or(1.0),
-                    _ => return events,
-                }
-                PlayerEvent::DemuxerCacheState(self.cache.clone())
-            }
+            _ => return events,
         };
         events.push(event);
         events
@@ -423,17 +446,56 @@ mod tests {
     }
 
     #[test]
+    fn the_parts_of_the_cache_arrive_as_one_event_ahead_of_whatever_follows() {
+        let parts = [
+            ("demuxer-cache-state", Node::None),
+            ("demuxer-cache-duration", Node::Double(3.0)),
+            ("demuxer-cache-time", Node::Double(45.0)),
+            ("cache-speed", Node::Double(1e6)),
+        ];
+        let mut properties = Properties::default();
+        for (name, value) in parts.clone() {
+            assert_eq!(properties.event(name, value), []);
+        }
+        let whole = CacheState {
+            buffered_seconds: Some(3.0),
+            cache_end_seconds: Some(45.0),
+            input_bytes_per_second: Some(1e6),
+            playback_speed: 1.0,
+            ..Default::default()
+        };
+        assert_eq!(
+            properties.event("time-pos", Node::Double(42.0)),
+            [
+                PlayerEvent::DemuxerCacheState(whole.clone()),
+                PlayerEvent::TimePos(Some(42.0))
+            ]
+        );
+        assert!(!properties.cache_changed());
+        assert_eq!(properties.cache_event(), None);
+        // With nothing after it, the last part still gets out.
+        properties.event("cache-speed", Node::Double(1e6));
+        assert!(properties.cache_changed());
+        assert_eq!(
+            properties.cache_event(),
+            Some(PlayerEvent::DemuxerCacheState(whole))
+        );
+    }
+
+    #[test]
     fn unavailable_cache_resets_measurements() {
         let mut properties = Properties::default();
         properties.event("demuxer-cache-duration", Node::Double(3.0));
-        let events = properties.event("demuxer-cache-duration", Node::None);
+        properties.event("demuxer-cache-duration", Node::None);
+        let event = properties.cache_event();
         assert!(
-            matches!(&events[0], PlayerEvent::DemuxerCacheState(s) if s.buffered_seconds.is_none() && s.playback_speed == 1.0)
+            matches!(&event, Some(PlayerEvent::DemuxerCacheState(s)) if s.buffered_seconds.is_none() && s.playback_speed == 1.0)
         );
         properties.event("pause", Node::Flag(true));
-        let events = properties.event("cache-speed", Node::Double(1_000_000.0));
+        properties.event("cache-speed", Node::Double(1_000_000.0));
+        let event = properties.cache_event();
         assert!(
-            matches!(&events[0], PlayerEvent::DemuxerCacheState(s) if s.paused && s.input_bytes_per_second == Some(1_000_000.0))
+            matches!(&event, Some(PlayerEvent::DemuxerCacheState(s)) if s.paused && s.input_bytes_per_second == Some(1_000_000.0))
         );
     }
 }

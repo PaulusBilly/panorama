@@ -100,7 +100,7 @@ pub struct Film {
     /// The Cast & Crew carousel.
     people_rail: crate::carousel::Carousel,
     account: Account,
-    installed: Vec<panorama_core::stremio::Descriptor>,
+    installed: Arc<[panorama_core::stremio::Descriptor]>,
     back: FocusHandle,
     primary: FocusHandle,
     watchlist: FocusHandle,
@@ -192,9 +192,12 @@ impl Film {
         let installed = current.installed.clone();
         let observer = cx.observe(&state, |film, state, cx| {
             let state = state.read(cx);
-            let changed = film.account != state.account || film.installed != state.installed;
-            film.account = state.account.clone();
-            film.installed = state.installed.clone();
+            let changed =
+                film.account != state.account || !Arc::ptr_eq(&film.installed, &state.installed);
+            if changed {
+                film.account = state.account.clone();
+                film.installed = state.installed.clone();
+            }
             film.sync_sources(state);
             if changed {
                 film.load_sources(false, cx);

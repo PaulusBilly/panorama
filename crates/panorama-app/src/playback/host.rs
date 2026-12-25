@@ -13,7 +13,7 @@ use futures::{StreamExt, channel::mpsc, future::BoxFuture, stream::FuturesUnorde
 use panorama_core::{party::PartyRelease, stremio::PlaybackSample, torrent::CancellationToken};
 use panorama_mpv::{PlayerEvent, RawWindow};
 use std::{path::PathBuf, sync::Arc, time::Duration};
-use tokio::time::Instant;
+use tokio::{sync::Notify, time::Instant};
 
 pub enum Command {
     External(
@@ -152,6 +152,11 @@ impl Drop for PlaybackHost {
     }
 }
 
+/// The player is looked at no more often than this, however many events it has.
+const LOOK_GAP: Duration = Duration::from_millis(10);
+/// How often it is looked at while work beside it runs that announces no end.
+const BUSY_EVERY: Duration = Duration::from_millis(50);
+
 type Opening = BoxFuture<'static, (u64, Result<Box<dyn Playback>, super::model::PlaybackError>)>;
 
 struct Runner {
@@ -161,6 +166,8 @@ struct Runner {
     selection: Option<PlaybackSelection>,
     window: Option<RawWindow>,
     active: Option<Box<dyn Playback>>,
+    /// Told by the player when it has events.
+    wake: Arc<Notify>,
     external: Option<tokio::task::JoinHandle<()>>,
     background: bool,
     pending: FuturesUnordered<Opening>,
@@ -239,6 +246,7 @@ impl Runner {
             selection: None,
             window: None,
             active: None,
+            wake: Arc::default(),
             external: None,
             background: false,
             pending: FuturesUnordered::new(),
@@ -410,6 +418,7 @@ impl Runner {
             Ok(mut active) => {
                 self.emit(HostEvent::Loading);
                 self.setup = Some(active.setup(self.recovery));
+                active.wake_with(self.wake.clone());
                 // mpv opens the file at the resume point: no reading the opening, then seeking.
                 let result = active.load(
                     self.window.clone(),
@@ -592,19 +601,43 @@ impl Runner {
     }
 
     async fn run(mut self, mut incoming: tokio::sync::mpsc::UnboundedReceiver<Command>) {
-        let mut poll = tokio::time::interval(Duration::from_millis(10));
+        // When the player is next looked at. Between events, commands and the second's round of
+        // statistics nothing runs.
+        let mut look: Option<Instant> = None;
+        let mut woken = false;
+        let mut looked = Instant::now();
         let mut stats = tokio::time::interval(Duration::from_secs(1));
-        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         stats.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 command = incoming.recv() => match command {
-                    Some(command) => self.control(command).await,
+                    Some(command) => {
+                        self.control(command).await;
+                        self.wake.notify_one();
+                    }
                     None => break,
                 },
-                Some((generation, result)) = self.pending.next(), if !self.pending.is_empty() => self.opened(generation, result).await,
-                _ = poll.tick(), if self.active.is_some() => self.tick().await,
-                _ = stats.tick(), if self.source_since.is_some() || self.active.is_some() => self.poll_stats(),
+                Some((generation, result)) = self.pending.next(), if !self.pending.is_empty() => {
+                    self.opened(generation, result).await;
+                    self.wake.notify_one();
+                }
+                () = self.wake.notified(), if !woken => {
+                    woken = true;
+                    look = Some(Instant::now().max(looked + LOOK_GAP));
+                }
+                () = tokio::time::sleep_until(look.unwrap_or(looked)), if look.is_some() => {
+                    if self.active.is_some() {
+                        self.tick().await;
+                    }
+                    (woken, looked) = (false, Instant::now());
+                    look = (self.active.as_ref())
+                        .is_some_and(|active| active.busy())
+                        .then(|| looked + BUSY_EVERY);
+                }
+                _ = stats.tick(), if self.source_since.is_some() || self.active.is_some() => {
+                    self.poll_stats();
+                    self.wake.notify_one();
+                }
             }
             if let Some(trouble) = self.trouble.take() {
                 self.recover(trouble).await;

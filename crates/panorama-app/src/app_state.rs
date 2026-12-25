@@ -41,8 +41,9 @@ pub fn account_error(kind: CoreErrorKind) -> &'static str {
 pub struct AppState {
     /// Current account state.
     pub account: Account,
-    /// Installed addons in account order.
-    pub installed: Vec<Descriptor>,
+    /// Installed addons in account order. Replaced only when they differ, so screens can tell a
+    /// change by the pointer alone.
+    pub installed: Arc<[Descriptor]>,
     /// The session has said who is signed in, so a signed-out account is not just unread.
     pub account_known: bool,
     /// An addon link opened from outside, for the Addons screen to preview when it opens.
@@ -70,6 +71,8 @@ pub struct AppState {
     /// The single renderer cache shared across retained Home entries.
     pub images: gpui::Entity<crate::image_cache::ImageCache>,
     pub continue_watching: gpui::Entity<crate::continue_watching::ContinueWatching>,
+    /// How everyone's source keeps up in the party this person hosts.
+    pub party_health: gpui::Entity<crate::party::PartyHealth>,
     /// Last selected card, shown while Film metadata arrives.
     pub film_preview: Option<FilmPreview>,
     /// A film whose page should host a watch party once it has a source: Home's Watch together.
@@ -187,7 +190,7 @@ impl AppState {
             while let Some((key, health)) = answered.next().await {
                 let current = state.update(cx, |state, cx| {
                     // The addons changed while this ran; their own check is on its way.
-                    if state.installed != addons {
+                    if !Arc::ptr_eq(&state.installed, &addons) {
                         return false;
                     }
                     state.addon_health.insert(key, health);
@@ -231,6 +234,7 @@ impl AppState {
         let mut state = Self {
             images,
             continue_watching,
+            party_health: cx.new(|_| Default::default()),
             film_preview: None,
             host_on_open: None,
             addon_health: Default::default(),
@@ -264,7 +268,7 @@ impl AppState {
             player: None,
             closing: false,
             account: Account::SignedOut,
-            installed: vec![],
+            installed: Arc::default(),
             account_known: false,
             addon_link: None,
             services,
@@ -429,11 +433,14 @@ impl AppState {
             while let Some((account, addons)) = receiver.next().await {
                 if entity
                     .update(cx, |state, cx| {
-                        let changed = state.installed != addons || state.account != account;
+                        let new_addons = *state.installed != *addons;
+                        let changed = new_addons || state.account != account;
                         if !matches!(state.account, Account::Authenticating | Account::Error(_)) {
                             state.account = account;
                         }
-                        state.installed = addons;
+                        if new_addons {
+                            state.installed = addons.into();
+                        }
                         state.tell_party_addons();
                         state.account_known = true;
                         if changed {
@@ -649,7 +656,9 @@ impl AppState {
                     match result {
                         Ok((email, addons)) => {
                             state.account = Account::SignedIn(email);
-                            state.installed = addons;
+                            if *state.installed != *addons {
+                                state.installed = addons.into();
+                            }
                             state.tell_party_addons();
                             state.forget_sources(cx);
                             state.load(false, cx);
@@ -678,7 +687,7 @@ impl AppState {
         self.request = None;
         self.catalog = None;
         self.remembered = None;
-        self.installed.clear();
+        self.installed = Arc::default();
         self.account = Account::SignedOut;
         self.forget_sources(cx);
         let Some(services) = self.services.clone() else {

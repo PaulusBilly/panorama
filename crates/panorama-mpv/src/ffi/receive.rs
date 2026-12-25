@@ -3,7 +3,12 @@ use crate::{
     EndReason, MpvError, PlayerEvent,
     events::{Node, Properties},
 };
-use std::ffi::{c_char, c_int, c_void};
+use std::{
+    ffi::{c_char, c_int, c_void},
+    time::Duration,
+};
+
+const PROPERTY_CHANGE: c_int = 22;
 
 const OBSERVED: &[&str] = &[
     "time-pos",
@@ -81,19 +86,28 @@ pub(crate) struct Received {
 }
 
 impl Client {
-    pub(crate) fn receive(&self, properties: &mut Properties) -> Received {
+    pub(crate) fn receive(&self, properties: &mut Properties, wait: Duration) -> Received {
         let mut result = Received {
             events: Vec::new(),
             reply: false,
             tag: 0,
             shutdown: false,
         };
+        // A changed cache is reported once mpv has nothing more to say about it right now.
+        let wait = if properties.cache_changed() {
+            0.0
+        } else {
+            wait.as_secs_f64()
+        };
         // SAFETY: Only the dedicated event thread waits on this live handle. Event
         // and nested payloads remain valid until its next wait and are copied here.
         unsafe {
-            let Some(event) = (self.api.wait)(self.handle as Handle, 0.05).as_ref() else {
+            let Some(event) = (self.api.wait)(self.handle as Handle, wait).as_ref() else {
                 return result;
             };
+            if event.id != PROPERTY_CHANGE {
+                result.events.extend(properties.cache_event());
+            }
             result.reply = matches!(event.id, 4 | 5);
             result.tag = event.userdata;
             result.shutdown = event.id == 1;
@@ -116,7 +130,7 @@ impl Client {
                     playlist_entry_id: end.playlist_entry_id,
                 });
             }
-            if event.id == 22
+            if event.id == PROPERTY_CHANGE
                 && let Some(property) = event.data.cast::<Property>().as_ref()
             {
                 let Some(name) = nodes::string(property.name) else {

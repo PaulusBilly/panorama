@@ -95,11 +95,40 @@ impl Cache {
             #[cfg(test)]
             blocked_lock: Mutex::new(None),
         };
-        cache.with_lock(|index, lock| {
-            cache.rescan(index, lock)?;
-            cache.prune(index, lock)
-        })?;
+        // Without this file nothing else works, so that is told here.
+        cache.lock_file()?;
         Ok(cache)
+    }
+
+    /// Counts what is on disk, removes what an interrupted download left and what is over the
+    /// budget. The directory walk runs unlocked so initial artwork reads do not wait behind it;
+    /// `.tmp-*` cleanup and pruning still run under the cache lock.
+    pub(super) fn tidy(&self) -> Result<(), ImageError> {
+        let before = self.with_lock(|index, lock| {
+            let revision = Shared::read(lock)?.revision;
+            Ok((index.revision != Some(revision)).then_some(revision))
+        })?;
+        let Some(before) = before else {
+            return self.with_lock(|index, lock| self.prune(index, lock));
+        };
+        let (entries, stale_temps) = scan_unlocked(&self.root)?;
+        self.with_lock(|index, lock| {
+            let current = Shared::read(lock)?.revision;
+            if current == before {
+                for temp in stale_temps {
+                    match fs::remove_file(temp) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                        Err(_) => return Err(ImageError::Cache),
+                    }
+                }
+                index.entries = entries;
+                index.revision = Some(current);
+            } else {
+                self.catch_up(index, lock)?;
+            }
+            self.prune(index, lock)
+        })
     }
 
     pub(super) fn key(url: &ImageUrl) -> String {
@@ -289,19 +318,23 @@ impl Cache {
         Ok(())
     }
 
+    fn lock_file(&self) -> Result<File, ImageError> {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&self.lock_path)
+            .map_err(|_| ImageError::Cache)
+    }
+
     /// Runs `action` holding the lock. The index may miss what other processes just changed.
     fn with_lock<T>(
         &self,
         action: impl FnOnce(&mut Index, &mut File) -> Result<T, ImageError>,
     ) -> Result<T, ImageError> {
         let mut index = self.index.lock().unwrap_or_else(|e| e.into_inner());
-        let mut lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&self.lock_path)
-            .map_err(|_| ImageError::Cache)?;
+        let mut lock = self.lock_file()?;
         #[cfg(test)]
         if let Some(hook) = self.blocked_lock.lock().unwrap().take() {
             match lock.try_lock() {
@@ -353,7 +386,20 @@ impl Cache {
 }
 
 fn scan(root: &Path) -> Result<HashMap<PathBuf, Entry>, ImageError> {
+    let (entries, stale_temps) = scan_unlocked(root)?;
+    for temp in stale_temps {
+        match fs::remove_file(temp) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(ImageError::Cache),
+        }
+    }
+    Ok(entries)
+}
+
+fn scan_unlocked(root: &Path) -> Result<(HashMap<PathBuf, Entry>, Vec<PathBuf>), ImageError> {
     let mut index = HashMap::new();
+    let mut stale_temps = Vec::new();
     for directory in fs::read_dir(root).map_err(|_| ImageError::Cache)? {
         let directory = directory.map_err(|_| ImageError::Cache)?;
         let prefix = directory.file_name().to_string_lossy().into_owned();
@@ -372,20 +418,25 @@ fn scan(root: &Path) -> Result<HashMap<PathBuf, Entry>, ImageError> {
             }
             let name = file.file_name().to_string_lossy().into_owned();
             if name.starts_with(".tmp-") {
-                fs::remove_file(file.path()).map_err(|_| ImageError::Cache)?;
+                stale_temps.push(file.path());
             } else if hex_name(&name, 64) && name.starts_with(&prefix) {
-                let metadata = file.metadata().map_err(|_| ImageError::Cache)?;
-                index.insert(
-                    file.path(),
-                    Entry {
-                        bytes: metadata.len(),
-                        modified: metadata.modified().map_err(|_| ImageError::Cache)?,
-                    },
-                );
+                match file.metadata() {
+                    Ok(metadata) => {
+                        index.insert(
+                            file.path(),
+                            Entry {
+                                bytes: metadata.len(),
+                                modified: metadata.modified().map_err(|_| ImageError::Cache)?,
+                            },
+                        );
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(_) => return Err(ImageError::Cache),
+                }
             }
         }
     }
-    Ok(index)
+    Ok((index, stale_temps))
 }
 
 fn hex_name(name: &str, length: usize) -> bool {

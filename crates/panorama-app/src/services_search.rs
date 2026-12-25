@@ -4,7 +4,7 @@ impl Services {
     /// Deliver merged search snapshots from a Tokio producer.
     pub fn search(
         self: &Arc<Self>,
-        addons: Vec<Descriptor>,
+        addons: Arc<[Descriptor]>,
         query: String,
     ) -> (
         Job<()>,
@@ -16,7 +16,7 @@ impl Services {
     /// Each addon's search results as it answers, for finding one film fast.
     pub fn search_each(
         self: &Arc<Self>,
-        addons: Vec<Descriptor>,
+        addons: Arc<[Descriptor]>,
         query: String,
     ) -> (
         Job<()>,
@@ -27,7 +27,7 @@ impl Services {
 
     fn search_with(
         self: &Arc<Self>,
-        addons: Vec<Descriptor>,
+        addons: Arc<[Descriptor]>,
         query: String,
         each: bool,
     ) -> (

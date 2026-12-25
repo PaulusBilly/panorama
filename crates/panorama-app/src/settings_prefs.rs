@@ -194,16 +194,21 @@ impl Services {
         }
     }
 
+    /// The saved settings, from memory: the UI thread asks on every party tick.
     pub fn settings(&self) -> Settings {
-        self.store
-            .as_deref()
-            .map(Settings::load)
-            .unwrap_or_default()
+        self.saved_settings
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     pub(crate) fn save_settings(&self, next: &Settings) -> Result<(), ()> {
         if let Some(store) = self.store.as_deref() {
             next.save(store)?;
+            *self
+                .saved_settings
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = next.clone();
             self.device.set(next.device);
         }
         self.performance.choose(next.performance, next.hardware);

@@ -80,7 +80,7 @@ async fn budget_evicts_lru_touches_reads_and_rebuilds_on_restart() {
     assert!(total(&config.cache_dir) <= config.max_disk_bytes * 9 / 10);
     drop(loader);
     config.max_disk_bytes = size;
-    let _loader = server.loader(config.clone());
+    server.loader(config.clone()).tidied();
     assert_eq!(total(&config.cache_dir), 0);
 }
 
@@ -224,8 +224,39 @@ fn restart_removes_abandoned_temporary_files() {
     let config = options(dir.path());
     fs::create_dir_all(config.cache_dir.join("ab")).unwrap();
     fs::write(config.cache_dir.join("ab/.tmp-1-1"), b"partial").unwrap();
-    let _loader = ImageLoader::new(config.clone()).unwrap();
+    ImageLoader::new(config.clone()).unwrap().tidied();
     assert_eq!(files(&config.cache_dir).len(), 0);
+}
+
+#[test]
+fn a_cache_works_before_it_has_counted_what_it_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = options(dir.path());
+    config.max_disk_bytes = 300;
+    let open = || super::super::cache::Cache::new(&config).unwrap();
+    let key = |name: &str| name.repeat(64);
+    let last = open();
+    for name in ["a", "b", "c"] {
+        last.insert(&key(name), &[0; 100], 0, 0).unwrap();
+    }
+    drop(last);
+    // Files added back to back are stamped a little ahead of the clock.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let cache = open();
+    assert_eq!(cache.read(&key("a")).unwrap().0, Some(vec![0; 100]));
+    // Files from the last run count toward the budget, and the one just read is the newest.
+    cache.insert(&key("d"), &[0; 100], 0, 0).unwrap();
+    assert_eq!(total(&config.cache_dir), 200);
+    assert!(cache.contains(&key("a")).unwrap());
+    assert!(cache.contains(&key("d")).unwrap());
+
+    // A smaller budget than the last run's is met without anything being added.
+    config.max_disk_bytes = 150;
+    let cache = super::super::cache::Cache::new(&config).unwrap();
+    assert_eq!(total(&config.cache_dir), 200);
+    cache.tidy().unwrap();
+    assert_eq!(total(&config.cache_dir), 100);
+    assert!(cache.contains(&key("d")).unwrap());
 }
 
 #[test]

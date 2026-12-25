@@ -8,7 +8,7 @@ fn fake() -> (Player, Receiver<Request>, Sender<Result<(), MpvError>>) {
         Player {
             commands,
             events: Some(events),
-            updates,
+            updates: updates.into(),
             done: Some(done),
             stopping: Arc::new(AtomicBool::new(false)),
             wake: Arc::new(Wake::default()),
@@ -65,6 +65,7 @@ fn scalars_and_convenience_arguments_are_validated() {
 #[test]
 fn shutdown_notification_is_idempotent() {
     let (send, recv) = mpsc::channel();
+    let send = Updates::from(send);
     let terminal = AtomicBool::new(false);
     shutdown_event(&send, &terminal);
     shutdown_event(&send, &terminal);
@@ -435,7 +436,12 @@ fn peak(api: &Arc<Api>, film: &Path, layout: &str, filter: Option<String>) -> f3
     let mut properties = Properties::default();
     let deadline = Instant::now() + Duration::from_secs(15);
     let ended = |event: &PlayerEvent| matches!(event, PlayerEvent::EndFile { .. });
-    while !client.receive(&mut properties).events.iter().any(ended) {
+    while !client
+        .receive(&mut properties, IDLE)
+        .events
+        .iter()
+        .any(ended)
+    {
         assert!(Instant::now() < deadline, "the film never ended");
     }
     drop(client);
@@ -533,7 +539,7 @@ fn a_boost_asked_for_before_surround_starts_never_clips() {
         let options = PlayerOptions { wid: None, extra };
         thread::spawn(move || {
             let wake = Arc::new(Wake::default());
-            drop(run(api, options, incoming, updates, stopping, wake));
+            drop(run(api, options, incoming, updates.into(), stopping, wake));
         })
     };
     let wait = |wanted: fn(&PlayerEvent) -> bool| {

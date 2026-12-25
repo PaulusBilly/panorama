@@ -472,3 +472,40 @@ async fn existing_cache_root_is_adopted_without_deleting_foreign_entries() {
     assert_eq!(std::fs::read(cache.join("sentinel")).unwrap(), b"keep");
     assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_stream_leaves_the_engine_nearly_at_rest_until_the_next_opens() {
+    use std::sync::atomic::Ordering;
+    let swarm = Swarm::new().await;
+    let (source, data) = swarm.video("rest.mp4", 512 * 1024).await;
+    let engine = swarm.engine(swarm.dir.path().join("cache"), 8 * 1024 * 1024);
+    let stream = engine
+        .open(source.clone(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(get(&stream.url, None, None).await.2, data);
+    stream.close().await.unwrap();
+    let shared = engine.host_for_test().await.shared.clone();
+    // Past the grace period, after which the torrent is paused.
+    tokio::time::sleep(stream::IDLE_PAUSE_AFTER + Duration::from_millis(1_500)).await;
+    let before = shared.looks.load(Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let looks = shared.looks.load(Ordering::Relaxed) - before;
+    assert!(looks <= 1, "{looks} looks in two idle seconds");
+
+    let again = engine.open(source, CancellationToken::new()).await.unwrap();
+    let before = shared.looks.load(Ordering::Relaxed);
+    assert_eq!(get(&again.url, None, None).await.2, data);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(shared.looks.load(Ordering::Relaxed) - before >= 3);
+    drop(again);
+    timeout(Duration::from_secs(1), async {
+        while !lock(&shared.routes).is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a dropped stream is let go at once");
+    engine.shutdown().await.unwrap();
+    swarm.seeder.stop().await;
+}

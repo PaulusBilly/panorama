@@ -187,22 +187,11 @@ impl SessionHandle {
         let session = self.session.clone();
         async move {
             let size = lock(&session.state).size.ok_or(Unreadable::NotHeld)?;
-            let (_wanted, dropped) = tokio::sync::oneshot::channel::<()>();
-            // A large index takes long enough to parse to hold up other downloads.
-            let runtime = tokio::runtime::Handle::current();
-            tokio::task::spawn_blocking(move || {
-                let left = AtomicUsize::new(INDEX_CHUNKS);
-                let read = embedded::read_index(size, |range| session.index(range, &left));
-                runtime.block_on(async {
-                    tokio::select! {
-                        tracks = read => tracks,
-                        _ = dropped => Err(Unreadable::NotHeld),
-                        _ = tokio::time::sleep(INDEX_WAIT) => Err(Unreadable::NotHeld),
-                    }
-                })
-            })
-            .await
-            .unwrap_or(Err(Unreadable::Malformed))
+            let left = AtomicUsize::new(INDEX_CHUNKS);
+            let read = embedded::read_index(size, |range| session.index(range, &left));
+            tokio::time::timeout(INDEX_WAIT, read)
+                .await
+                .unwrap_or(Err(Unreadable::NotHeld))
         }
     }
     /// Tells the film that plays from any other by its size and its first chunk, once the player

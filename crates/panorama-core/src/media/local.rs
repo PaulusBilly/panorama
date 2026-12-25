@@ -2,7 +2,7 @@
 use super::fingerprint;
 use crate::subtitle_sync::{
     Fingerprint,
-    embedded::{EmbeddedTrack, Unreadable, read_index},
+    embedded::{EmbeddedTrack, Unreadable, read_index_here},
 };
 use bytes::Bytes;
 use std::{
@@ -25,7 +25,6 @@ static INDEX_TURN: Semaphore = Semaphore::const_new(1);
 pub async fn own_subtitles(path: PathBuf) -> Result<Vec<EmbeddedTrack>, Unreadable> {
     let stop = CancellationToken::new();
     let _wanted = stop.clone().drop_guard();
-    let runtime = tokio::runtime::Handle::current();
     in_turn(&INDEX_TURN, INDEX_WAIT, move || {
         if stop.is_cancelled() {
             return Err(Unreadable::NotHeld);
@@ -36,10 +35,10 @@ pub async fn own_subtitles(path: PathBuf) -> Result<Vec<EmbeddedTrack>, Unreadab
             return Err(Unreadable::NotHeld);
         }
         let started = Instant::now();
-        runtime.block_on(read_index(about.len(), |range| {
+        read_index_here(about.len(), |range| {
             let late = stop.is_cancelled() || started.elapsed() > INDEX_WAIT;
-            std::future::ready(if late { None } else { read_at(&file, range) })
-        }))
+            if late { None } else { read_at(&file, range) }
+        })
     })
     .await
 }

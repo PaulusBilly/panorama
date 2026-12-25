@@ -47,10 +47,13 @@ struct Inner {
     options: ImageLoaderOptions,
     #[cfg(test)]
     before_read: Option<Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    tidying: Mutex<Option<std::thread::JoinHandle<Result<(), ImageError>>>>,
 }
 
 impl ImageLoader {
-    /// Opens/rebuilds the cache and constructs an HTTPS-only, rustls HTTP client.
+    /// Opens the cache and constructs an HTTPS-only, rustls HTTP client. What the cache holds is
+    /// counted on a thread of its own afterwards, so a large one doesn't hold up the caller.
     /// Call off the UI thread; subsequent `load` and `clear` operations are async.
     pub fn new(options: ImageLoaderOptions) -> Result<Self, ImageError> {
         let client = GuardedClient::new(client_builder).map_err(|_| ImageError::Network)?;
@@ -70,6 +73,13 @@ impl ImageLoader {
             return Err(ImageError::Cache);
         }
         let cache = Arc::new(Cache::new(&options)?);
+        let tidied = Arc::clone(&cache);
+        // Should it fail, the first picture added counts instead.
+        let tidying = std::thread::Builder::new()
+            .name("panorama-images".into())
+            .spawn(move || tidied.tidy());
+        #[cfg(not(test))]
+        drop(tidying);
         Ok(Self {
             inner: Arc::new(Inner {
                 cache,
@@ -79,6 +89,8 @@ impl ImageLoader {
                 options,
                 #[cfg(test)]
                 before_read: None,
+                #[cfg(test)]
+                tidying: Mutex::new(tidying.ok()),
             }),
             flights: Arc::new(Mutex::new(HashMap::new())),
             network: Network::default(),
@@ -94,6 +106,13 @@ impl ImageLoader {
     #[cfg(test)]
     pub(super) fn before_read(&mut self, hook: Arc<dyn Fn() + Send + Sync>) {
         Arc::get_mut(&mut self.inner).unwrap().before_read = Some(hook);
+    }
+
+    /// Waits for the count started by opening the cache.
+    #[cfg(test)]
+    pub(super) fn tidied(&self) {
+        let tidying = self.inner.tidying.lock().unwrap().take();
+        tidying.unwrap().join().unwrap().unwrap();
     }
 
     #[cfg(test)]

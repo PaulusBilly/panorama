@@ -14,9 +14,9 @@ fn index_of(
     held: impl Fn(u64) -> bool,
 ) -> (Result<Vec<EmbeddedTrack>, Unreadable>, u64) {
     let asked = Cell::new(0);
-    let read = read_index(size, |range: Range<u64>| {
+    let read = read_index_here(size, |range| {
         asked.set(asked.get() + range.end - range.start);
-        let bytes = held(range.start).then(|| {
+        held(range.start).then(|| {
             let mut bytes = vec![0; (range.end - range.start) as usize];
             let end = range.end.min(file.len() as u64);
             if range.start < end {
@@ -24,10 +24,42 @@ fn index_of(
                 bytes[..part.len()].copy_from_slice(part);
             }
             Bytes::from(bytes)
-        });
-        std::future::ready(bytes)
+        })
     });
-    (futures::executor::block_on(read), asked.get())
+    (read, asked.get())
+}
+
+/// More films at once than there are blocking threads, each needing one more to fetch its bytes.
+/// Reading that held a thread while it waited would never end.
+#[test]
+fn reading_many_films_at_once_never_waits_for_a_blocking_thread_it_holds() {
+    let film = matroska::Film::new(&[(2, 1_000, Some(400)), (2, 9_000, Some(400))]).write();
+    let film = Bytes::from(film);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let read = || {
+        let film = film.clone();
+        async move {
+            read_index(film.len() as u64, |range| {
+                let part = film.slice(range.start as usize..range.end as usize);
+                async { tokio::task::spawn_blocking(move || part).await.ok() }
+            })
+            .await
+        }
+    };
+    let films = runtime.block_on(async {
+        let reading = futures::future::join_all((0..8).map(|_| tokio::spawn(read())));
+        tokio::time::timeout(std::time::Duration::from_secs(20), reading).await
+    });
+    // Left behind rather than waited for, or a deadlock would hang here instead of failing.
+    runtime.shutdown_background();
+    for tracks in films.expect("deadlocked") {
+        assert_eq!(tracks.unwrap().unwrap()[0].cues.cues().len(), 2);
+    }
 }
 
 fn millis(track: &EmbeddedTrack) -> Vec<(i64, i64)> {

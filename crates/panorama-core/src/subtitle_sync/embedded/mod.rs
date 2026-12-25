@@ -151,25 +151,57 @@ impl IndexReader {
 }
 
 /// Reads the index of a film of `size` bytes through `bytes`, which answers `None` for what it
-/// would have to download.
+/// would have to download. A large index takes long enough to parse to hold up downloads, so that
+/// is done on Tokio's blocking threads. None of them ever waits for `bytes`, which may need one of
+/// them itself.
 pub async fn read_index<F, B>(size: u64, bytes: F) -> Result<Vec<EmbeddedTrack>, Unreadable>
 where
     F: Fn(Range<u64>) -> B,
     B: Future<Output = Option<Bytes>>,
 {
     let mut reader = IndexReader::new(size);
+    let mut arrived = None;
     for _ in 0..ROUNDS {
-        match reader.step()? {
+        let parsed = tokio::task::spawn_blocking(move || {
+            if let Some((start, bytes)) = arrived {
+                reader.give(start, &bytes);
+            }
+            let step = reader.step();
+            (reader, step)
+        });
+        let step;
+        (reader, step) = parsed.await.map_err(|_| Unreadable::Malformed)?;
+        match step? {
             Step::Done(tracks) => return Ok(tracks),
             Step::Need(range) => {
                 let start = range.start;
-                let len = range.end - range.start;
-                let bytes = bytes(range).await.filter(|got| got.len() as u64 == len);
-                reader.give(start, &bytes.ok_or(Unreadable::NotHeld)?);
+                arrived = Some((start, whole(&range, bytes(range.clone()).await)?));
             }
         }
     }
     Err(Unreadable::TooLarge)
+}
+
+/// The same on the calling thread, for bytes that are read there too.
+pub fn read_index_here(
+    size: u64,
+    mut bytes: impl FnMut(Range<u64>) -> Option<Bytes>,
+) -> Result<Vec<EmbeddedTrack>, Unreadable> {
+    let mut reader = IndexReader::new(size);
+    for _ in 0..ROUNDS {
+        match reader.step()? {
+            Step::Done(tracks) => return Ok(tracks),
+            Step::Need(range) => reader.give(range.start, &whole(&range, bytes(range.clone()))?),
+        }
+    }
+    Err(Unreadable::TooLarge)
+}
+
+/// What was read of `range`, if that is all of it.
+fn whole(range: &Range<u64>, bytes: Option<Bytes>) -> Result<Bytes, Unreadable> {
+    bytes
+        .filter(|got| got.len() as u64 == range.end - range.start)
+        .ok_or(Unreadable::NotHeld)
 }
 
 /// Why reading stopped: for more bytes, or for good.

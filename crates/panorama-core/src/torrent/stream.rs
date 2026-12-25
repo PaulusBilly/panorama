@@ -33,6 +33,9 @@ use tokio_util::sync::CancellationToken;
 /// never requests those pieces again, so the stream waits on them forever.
 pub(super) const IDLE_PAUSE_AFTER: Duration = Duration::from_secs(3);
 
+/// How long after that the pause may take, if something else holds the torrent just then.
+const PAUSING: Duration = Duration::from_secs(1);
+
 /// librqbit gives each open stream one of 8 permits; one goes to the anchor.
 const MAX_READERS: usize = 7;
 
@@ -207,6 +210,14 @@ impl Entry {
         };
         activity.snapshot = stats.clone();
         stats
+    }
+
+    /// Whether [`Self::monitor`] has something to notice soon: a reader that may run dry, or a
+    /// torrent whose last reader just closed and that is about to be paused.
+    pub fn lively(&self) -> bool {
+        self.readers.load(Ordering::Acquire) > 0
+            || (!self.torrent.is_paused()
+                && lock(&self.activity).readers_left.elapsed() < IDLE_PAUSE_AFTER + PAUSING)
     }
 
     pub fn fail(&self, error: TorrentError) {
@@ -542,19 +553,15 @@ impl TorrentStream {
             let runtime = runtime.ok_or(Unreadable::NotHeld)?;
             let stop = playback.stop.child_token();
             let _wanted = stop.clone().drop_guard();
-            let inside = runtime.clone();
-            // A large index takes long enough to parse to hold up the streams.
             runtime
-                .spawn_blocking(move || {
+                .spawn(async move {
                     let read = read_index(playback.size, |range| playback.beside(range));
-                    inside.block_on(async {
-                        tokio::select! {
-                            biased;
-                            _ = stop.cancelled() => Err(Unreadable::NotHeld),
-                            _ = tokio::time::sleep(INDEX_WAIT) => Err(Unreadable::NotHeld),
-                            tracks = read => tracks,
-                        }
-                    })
+                    tokio::select! {
+                        biased;
+                        _ = stop.cancelled() => Err(Unreadable::NotHeld),
+                        _ = tokio::time::sleep(INDEX_WAIT) => Err(Unreadable::NotHeld),
+                        tracks = read => tracks,
+                    }
                 })
                 .await
                 .unwrap_or(Err(Unreadable::Malformed))

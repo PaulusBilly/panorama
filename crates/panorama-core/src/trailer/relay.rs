@@ -20,7 +20,10 @@ use std::{
     collections::HashMap,
     convert::Infallible,
     net::Ipv4Addr,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::{net::TcpListener, task::AbortHandle};
@@ -30,6 +33,9 @@ use url::Url;
 const MAX_SEGMENT: usize = 16 * 1024 * 1024;
 /// Clips kept; a hover and its banner use two, and older ones are long finished.
 const KEEP_CLIPS: usize = 8;
+/// Most video held at once, over every clip. The one asked for longest ago goes first, and is
+/// downloaded again if libmpv does come back for it.
+const MAX_HELD: usize = 64 * 1024 * 1024;
 const SEGMENT_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_REDIRECTS: usize = 3;
 /// Segments kept behind the one asked for.
@@ -45,6 +51,18 @@ type Fetch = Shared<BoxFuture<'static, Option<Bytes>>>;
 struct Download {
     fetch: Fetch,
     task: AbortHandle,
+    /// When it was last asked for, by [`Relay::asked`].
+    used: u64,
+}
+
+impl Download {
+    /// The bytes it holds once it is done.
+    fn held(&self) -> usize {
+        self.fetch
+            .peek()
+            .and_then(Option::as_ref)
+            .map_or(0, Bytes::len)
+    }
 }
 
 impl Drop for Download {
@@ -83,6 +101,8 @@ pub(super) struct Relay {
     port: u16,
     http: reqwest::Client,
     clips: Mutex<HashMap<String, Arc<Clip>>>,
+    /// Counts the segments asked for, which orders them by use.
+    asked: AtomicU64,
     class: Class,
 }
 
@@ -108,6 +128,7 @@ impl Relay {
             port: listener.local_addr().ok()?.port(),
             http,
             clips: Mutex::new(HashMap::new()),
+            asked: AtomicU64::new(0),
             class,
         });
         let serving = Arc::downgrade(&relay);
@@ -192,7 +213,7 @@ impl Relay {
     /// let go: playback has moved on. A few stay, since libmpv's HLS reader goes back to the
     /// first segment after probing it to seek within it. Segments well ahead, left from before a
     /// seek back, are let go too.
-    fn fetch(&self, clip: &Clip, index: usize) -> Option<Fetch> {
+    fn fetch(self: &Arc<Self>, clip: &Clip, index: usize) -> Option<Fetch> {
         let url = clip.sources.get(index)?.clone();
         let mut fetches = lock(&clip.fetches);
         for (slot, fetch) in fetches.iter_mut().enumerate() {
@@ -201,11 +222,46 @@ impl Relay {
             }
         }
         let download = fetches[index].get_or_insert_with(|| self.download(url));
+        download.used = self.asked.fetch_add(1, Ordering::Relaxed);
         Some(download.fetch.clone())
     }
 
+    /// Lets go of the segments asked for longest ago until what is held fits [`MAX_HELD`]. A
+    /// response being sent keeps its own hold on the bytes.
+    fn trim(&self) {
+        let clips = lock(&self.clips);
+        let mut total: usize = (clips.values())
+            .filter_map(|clip| clip.init.as_ref())
+            .map(Download::held)
+            .sum();
+        let mut held = Vec::new();
+        for clip in clips.values() {
+            for (slot, download) in lock(&clip.fetches).iter().enumerate() {
+                if let Some(download) = download
+                    && download.held() > 0
+                {
+                    total += download.held();
+                    held.push((download.used, clip, slot, download.held()));
+                }
+            }
+        }
+        held.sort_unstable_by_key(|(used, ..)| *used);
+        for (used, clip, slot, bytes) in held {
+            if total <= MAX_HELD {
+                break;
+            }
+            // One asked for again meanwhile stays.
+            if (lock(&clip.fetches)[slot])
+                .take_if(|download| download.used == used)
+                .is_some()
+            {
+                total -= bytes;
+            }
+        }
+    }
+
     /// Downloads `url`, starting now rather than when first awaited.
-    fn download(&self, url: Url) -> Download {
+    fn download(self: &Arc<Self>, url: Url) -> Download {
         let (http, class) = (self.http.clone(), self.class.clone());
         let fetch = async move {
             let _permit = class.admit().await;
@@ -213,8 +269,18 @@ impl Relay {
         }
         .boxed()
         .shared();
-        let task = tokio::spawn(fetch.clone()).abort_handle();
-        Download { fetch, task }
+        let (done, relay) = (fetch.clone(), Arc::downgrade(self));
+        let task = tokio::spawn(async move {
+            done.await;
+            if let Some(relay) = relay.upgrade() {
+                relay.trim();
+            }
+        });
+        Download {
+            fetch,
+            task: task.abort_handle(),
+            used: 0,
+        }
     }
 
     async fn answer(self: Arc<Self>, request: Request<Incoming>) -> Response<Full<Bytes>> {
@@ -330,5 +396,45 @@ mod tests {
         assert_eq!(window(10), [7, 8, 9, 10, 11, 12]);
         // A seek back from segment 18 to 2 lets segment 18 and its read-ahead go.
         assert!(!window(2).contains(&18));
+    }
+
+    #[tokio::test]
+    async fn holds_64_mib_over_every_clip_and_lets_the_longest_unused_go() {
+        const SEGMENT: usize = 16 * 1024 * 1024;
+        let relay = Relay::start(Class::default()).await.unwrap();
+        let bytes = Bytes::from(vec![0; SEGMENT]);
+        let downloaded = async |used| {
+            let fetch = std::future::ready(Some(bytes.clone())).boxed().shared();
+            fetch.clone().await;
+            let task = tokio::spawn(async {}).abort_handle();
+            Some(Download { fetch, task, used })
+        };
+        let clip = async |used: [u64; 2]| {
+            Arc::new(Clip {
+                playlist: Bytes::new(),
+                init: None,
+                kind: "video/mp2t",
+                sources: vec![],
+                fetches: Mutex::new(vec![downloaded(used[0]).await, downloaded(used[1]).await]),
+                made: Instant::now(),
+            })
+        };
+        let there = |clip: &Clip| {
+            let fetches = lock(&clip.fetches);
+            [fetches[0].is_some(), fetches[1].is_some()]
+        };
+        let (first, second) = (clip([1, 4]).await, clip([2, 3]).await);
+        for (token, clip) in [("a", &first), ("b", &second)] {
+            lock(&relay.clips).insert(token.into(), clip.clone());
+        }
+        relay.trim();
+        assert_eq!((there(&first), there(&second)), ([true; 2], [true; 2]));
+
+        let third = clip([5, 6]).await;
+        lock(&relay.clips).insert("c".into(), third.clone());
+        relay.trim();
+        assert_eq!(there(&first), [false, true]);
+        assert_eq!(there(&second), [false, true]);
+        assert_eq!(there(&third), [true; 2]);
     }
 }

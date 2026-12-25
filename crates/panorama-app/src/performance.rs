@@ -149,6 +149,13 @@ pub struct Gpu {
     pub old: bool,
 }
 
+impl Gpu {
+    /// Whether it reports enough memory of its own to be more than an integrated GPU.
+    fn discrete(&self) -> bool {
+        self.dedicated.is_some_and(|bytes| bytes >= GIB)
+    }
+}
+
 /// Video formats the GPU says it decodes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Decoders {
@@ -344,6 +351,13 @@ fn decide(choice: Choice, device: &Device, pressure: Pressure, slow_draws: u8) -
         };
     }
     let (mut profile, mut reason) = rate(device);
+    // A trailer is copied through memory at 1080p for every frame. Windows integrated GPUs report
+    // under 1 GiB of dedicated memory and have the least to spare for it; Macs leave `dedicated`
+    // as `None` (unified memory with hardware decode) and keep trailers on.
+    let integrated_gpu = device
+        .gpu
+        .as_ref()
+        .is_some_and(|gpu| gpu.dedicated.is_some_and(|bytes| bytes < GIB));
     for _ in 0..slow_draws {
         if profile != Profile::Compatibility {
             (profile, reason) = (profile.lighter(), Reason::DroppedFrames);
@@ -356,7 +370,11 @@ fn decide(choice: Choice, device: &Device, pressure: Pressure, slow_draws: u8) -
             Pressure::Elevated => profile.lighter(),
             Pressure::Critical => Profile::Compatibility,
         },
-        trailers: profile != Profile::Compatibility && pressure != Pressure::Critical,
+        trailers: match profile {
+            Profile::Compatibility => false,
+            Profile::Balanced => !integrated_gpu && pressure != Pressure::Critical,
+            Profile::High => pressure != Pressure::Critical,
+        },
         reason,
     }
 }
@@ -540,8 +558,9 @@ impl Live {
     /// What drawing costs follows the graphics card, while buffers and artwork still follow the
     /// rest of the computer. Only Windows reports memory of the card's own.
     fn detail(&self, output: Video) -> Detail {
-        let dedicated = (self.device.gpu.as_ref()).and_then(|gpu| gpu.dedicated);
-        let discrete = dedicated.is_some_and(|bytes| bytes >= GIB);
+        let gpu = self.device.gpu.as_ref();
+        let dedicated = gpu.and_then(|gpu| gpu.dedicated);
+        let discrete = gpu.is_some_and(Gpu::discrete);
         match self.decision().profile {
             Profile::Compatibility => Detail::Fast,
             _ if self.choice == Choice::Automatic && dedicated.is_some() && !discrete => {

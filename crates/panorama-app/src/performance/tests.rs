@@ -393,3 +393,32 @@ fn asking_for_hardware_decoding_or_another_profile_tries_again() {
     assert_eq!(drawn(&next), USUAL);
     assert_eq!(next.unsaved_fallback().as_deref(), Some(&b"null"[..]));
 }
+
+#[test]
+fn automatic_plays_no_trailers_on_a_balanced_integrated_gpu_but_keeps_them_on_macs() {
+    let with = |dedicated| {
+        automatic(Device {
+            cores: Some(4),
+            gpu: Some(Gpu {
+                dedicated,
+                ..Default::default()
+            }),
+            ..capable()
+        })
+    };
+    // Integrated on Windows (< 1 GiB dedicated memory): trailers stay off on Automatic.
+    let integrated = with(Some(128 << 20));
+    assert_eq!(integrated.decision().profile, Profile::Balanced);
+    assert!(!integrated.decision().trailers);
+    // Asked for by name, Balanced plays them.
+    integrated.choose(Choice::Balanced, true);
+    assert!(integrated.decision().trailers);
+
+    // Unified-memory Macs report `dedicated: None` and keep trailers on in Balanced.
+    let mac = with(None);
+    assert_eq!(mac.decision().profile, Profile::Balanced);
+    assert!(mac.decision().trailers);
+
+    assert!(with(Some(8 * GB)).decision().trailers);
+    assert!(automatic(capable()).decision().trailers, "High keeps them");
+}

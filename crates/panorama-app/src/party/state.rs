@@ -1,6 +1,6 @@
 //! The party on `AppState`: start, join, leave, settings, and what the player feeds in.
 use super::{
-    EndReason, GuestCopy, PartySync, PartyView, Role, default_name, display_name,
+    EndReason, GuestCopy, PartyHealth, PartySync, PartyView, Role, default_name, display_name,
     service::{self, Event, Input},
     share::{self, Local, Receiving, ShareError},
 };
@@ -1226,6 +1226,7 @@ impl AppState {
         }
         self.drop_party_play();
         self.drop_friends_file();
+        self.show_party_health(PartyHealth::default(), cx);
         cx.notify();
     }
 
@@ -1938,12 +1939,29 @@ impl AppState {
         cx.notify();
     }
 
+    /// Shown by the player's People list alone, so nothing else is told of it.
+    pub(crate) fn show_party_health(&self, heard: PartyHealth, cx: &mut Context<Self>) {
+        self.party_health.update(cx, |health, cx| {
+            if *health != heard {
+                *health = heard;
+                cx.notify();
+            }
+        });
+    }
+
     fn party_event(&mut self, event: Event, cx: &mut Context<Self>) {
+        if let Event::Health(heard) = event {
+            if self.party.is_some() {
+                self.show_party_health(PartyHealth(heard), cx);
+            }
+            return;
+        }
         let uploads = self.uploads();
         let Some(party) = self.party.as_mut() else {
             return;
         };
         match event {
+            Event::Health(_) => {}
             Event::View(view) => {
                 let ended = view.ended().is_some();
                 if view.link == super::Link::Live {

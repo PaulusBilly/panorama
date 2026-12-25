@@ -2,7 +2,7 @@
 //! chain measures the loudness of eight speech-range bands every 50 ms and prints it, with the
 //! frame's media time, to a loopback connection only this process reads. The audio itself
 //! leaves the filter sample for sample as it came in, and is never written anywhere.
-use crate::{PlayerEvent, SOUND_BANDS, SoundLevel};
+use crate::{PlayerEvent, SOUND_BANDS, SoundLevel, updates::Updates};
 use std::{
     hash::{BuildHasher, RandomState},
     io::{self, Read},
@@ -10,7 +10,6 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::Sender,
     },
     thread,
     time::Duration,
@@ -36,7 +35,7 @@ pub(crate) struct Tap {
 }
 
 impl Tap {
-    pub(crate) fn start(updates: Sender<PlayerEvent>) -> io::Result<Self> {
+    pub(crate) fn start(updates: Updates) -> io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
@@ -80,7 +79,7 @@ struct Connection {
     fresh: bool,
 }
 
-fn listen(listener: &TcpListener, token: &str, stop: &AtomicBool, updates: &Sender<PlayerEvent>) {
+fn listen(listener: &TcpListener, token: &str, stop: &AtomicBool, updates: &Updates) {
     let mut open: Vec<Connection> = Vec::new();
     while !stop.load(Ordering::Acquire) {
         while let Ok((stream, _)) = listener.accept() {
@@ -240,7 +239,7 @@ mod tests {
     #[test]
     fn each_connection_starts_over_and_a_stranger_is_dropped() {
         let (updates, events) = mpsc::channel();
-        let tap = Tap::start(updates).unwrap();
+        let tap = Tap::start(updates.into()).unwrap();
         let connect = || TcpStream::connect((Ipv4Addr::LOCALHOST, tap.port)).unwrap();
         let mut stranger = connect();
         stranger

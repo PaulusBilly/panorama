@@ -17,6 +17,8 @@ const SWEEP: Duration = Duration::from_millis(250);
 /// How long the window stays out of sight before its own textures go too, so a quick switch
 /// between apps costs nothing.
 const AWAY: Duration = Duration::from_secs(10);
+/// The most kept while a film plays, whose own buffers need the memory more.
+const PLAYING: usize = 48 << 20;
 
 /// Round physical image bounds up to reusable 64-pixel steps.
 pub fn bucket(logical: f32, scale: f32) -> u32 {
@@ -341,6 +343,10 @@ impl Held {
 /// Byte-bounded pixel LRU and up to six cancellable visible image loads.
 pub struct ImageCache {
     lru: ByteLru<Key, Held>,
+    /// What the computer allows, in bytes, while nothing plays.
+    budget: usize,
+    /// Players open now.
+    playing: usize,
     /// Counts the frames that asked for pictures.
     frame: u64,
     swept: Instant,
@@ -364,8 +370,11 @@ pub struct ImageCache {
 
 impl Default for ImageCache {
     fn default() -> Self {
+        let budget = crate::performance::Current::default().decision().artwork();
         Self {
-            lru: ByteLru::new(crate::performance::Current::default().decision().artwork()),
+            lru: ByteLru::new(budget),
+            budget,
+            playing: 0,
             frame: 0,
             swept: Instant::now(),
             hidden: None,
@@ -394,15 +403,33 @@ impl ImageCache {
     }
     /// Hold at most `bytes` of pictures that are off screen.
     pub fn set_budget(&mut self, bytes: usize, cx: &mut gpui::App) {
+        self.budget = bytes;
+        self.fit(|held| cx.drop_image(held.entry.image, None));
+    }
+    /// A player opened. Every call is matched by one to [`Self::stopped`].
+    pub fn started(&mut self, cx: &mut gpui::App) {
+        self.playing += 1;
+        self.fit(|held| cx.drop_image(held.entry.image, None));
+    }
+    /// A player closed.
+    pub fn stopped(&mut self, cx: &mut gpui::App) {
+        self.playing = self.playing.saturating_sub(1);
+        self.fit(|held| cx.drop_image(held.entry.image, None));
+    }
+    fn ceiling(&self) -> usize {
+        match self.playing {
+            0 => self.budget,
+            _ => self.budget.min(PLAYING),
+        }
+    }
+    fn fit(&mut self, drop_image: impl FnMut(Held)) {
+        let bytes = self.ceiling();
         if self.lru.capacity == bytes {
             return;
         }
         let visible = &self.visible;
-        self.lru.resize(
-            bytes,
-            |key| visible.contains(key),
-            |held| cx.drop_image(held.entry.image, None),
-        );
+        self.lru
+            .resize(bytes, |key| visible.contains(key), drop_image);
     }
     /// Whether visible images are fading in. One that is still loading needs no frames: it
     /// notifies when it is there.
@@ -929,6 +956,27 @@ mod tests {
         cache.leave();
         assert_eq!(cache.unused_textures().len(), 5);
         assert_eq!(cache.residency(), (8 * MIB, 0));
+    }
+    #[test]
+    fn a_player_holds_artwork_to_48_mib_until_it_closes() {
+        const MIB: usize = 1 << 20;
+        let (mut cache, _) = holding(100);
+        let mut dropped = 0;
+        let mut fits = |cache: &mut ImageCache, budget, playing| {
+            (cache.budget, cache.playing) = (budget, playing);
+            cache.fit(|_| dropped += 1);
+            cache.lru.capacity
+        };
+        assert_eq!(fits(&mut cache, 128 * MIB, 0), 128 * MIB);
+        assert_eq!(cache.residency().0, 100 * MIB);
+        assert_eq!(fits(&mut cache, 128 * MIB, 1), 48 * MIB);
+        assert_eq!(cache.residency().0, 48 * MIB);
+        // The regular look at the computer's memory doesn't raise it meanwhile, nor does the
+        // last film's player closing after the next one opened.
+        assert_eq!(fits(&mut cache, 256 * MIB, 2), 48 * MIB);
+        assert_eq!(fits(&mut cache, 256 * MIB, 1), 48 * MIB);
+        assert_eq!(fits(&mut cache, 256 * MIB, 0), 256 * MIB);
+        assert_eq!(dropped, 52);
     }
     #[test]
     fn a_window_gives_its_textures_back_only_once_it_has_been_away() {

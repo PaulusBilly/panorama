@@ -81,6 +81,13 @@ pub trait Playback: Send {
     ) -> Result<(), PlaybackError>;
     fn command(&mut self, command: &Command) -> Result<(), PlaybackError>;
     fn events(&mut self) -> Vec<PlayerEvent>;
+    /// Calls for a look at `events` through `wake` whenever there are some, from `load` on.
+    fn wake_with(&mut self, wake: Arc<tokio::sync::Notify>);
+    /// Work beside the player runs, such as a subtitle's download, which announces no end:
+    /// `events` is to be asked now and then until it is over.
+    fn busy(&self) -> bool {
+        false
+    }
     fn cache(&self, cache: &CacheState, now_ms: u64, duration: Option<f64>) -> Option<LinkHealth>;
     fn error(&self) -> Option<PlaybackError>;
     /// The source stopped delivering and the proxy is asking again; the film waits.
@@ -382,7 +389,10 @@ impl NativeBackend {
                 },
                 detail,
                 compatible_video: settings.compatible_video,
-                video_buffer: services.performance.decision().video_buffer(),
+                video_buffer: playback::video_buffer(
+                    &transport,
+                    services.performance.decision().video_buffer(),
+                ),
                 buffer_limits: None,
                 opening: Default::default(),
                 services: self.services.clone(),
@@ -393,6 +403,7 @@ impl NativeBackend {
                 transport,
                 player: None,
                 events: None,
+                wake: None,
                 cancel,
                 shutdown: false,
                 diagnostics: self.diagnostics,
