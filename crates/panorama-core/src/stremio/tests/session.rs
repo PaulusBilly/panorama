@@ -570,15 +570,30 @@ fn signed_in_agrees_with_the_profile_in_every_state() {
         assert!(signed_in(&session));
 
         api.stall_login.store(true, Ordering::Relaxed);
-        let waited = Duration::from_millis(50);
-        let login = tokio::time::timeout(waited, sign_in(&mut session)).await;
-        assert!(login.is_err());
+        api.calls.lock().unwrap().clear();
+        // Left only once the API has the request: by then the old account is gone.
+        let asked = async {
+            while !api
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|path| path == "/api/login")
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            _ = sign_in(&mut session) => panic!("a stalled sign-in finished"),
+            _ = asked => {}
+        }
         assert!(!signed_in(&session), "a sign-in was left part way");
         api.stall_login.store(false, Ordering::Relaxed);
         sign_in(&mut session).await.unwrap();
         assert!(signed_in(&session));
 
         api.stall_logout.store(true, Ordering::Relaxed);
+        let waited = Duration::from_millis(50);
         let logout = tokio::time::timeout(waited, session.sign_out()).await;
         assert!(logout.is_err());
         assert!(!signed_in(&session), "a sign-out was left part way");
