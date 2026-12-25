@@ -1,13 +1,22 @@
-use std::collections::HashSet;
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    time::Duration,
+};
 
-use futures::{FutureExt, SinkExt, StreamExt, stream};
+use futures::{FutureExt, SinkExt, StreamExt, stream::FuturesUnordered};
 use stremio_core::types::addon::{ExtraValue, ResourcePath};
+use tokio::time::{Instant, sleep_until};
 
 use super::{
-    AddonClient, FailureKind, FilmDetails, Kind, RESOURCE_SECONDS, ResourceEvent, SearchStream,
-    delivery, sanitize,
+    AddonClient, DetailsStream, FailureKind, FilmDetails, Kind, RESOURCE_SECONDS, ResourceEvent,
+    SearchStream, delivery, sanitize,
 };
 use crate::{store::Key, stremio::Descriptor};
+
+/// How long after the first results thin cards wait for the catalogs still silent, whose
+/// answers can fill a card or push it out of the first 20. One that hangs holds details back
+/// no longer than this; one that answers later costs up to 20 more requests.
+const DETAILS_WAIT: Duration = Duration::from_secs(2);
 
 impl AddonClient {
     /// The same catalogs [`Self::search`] asks, but each one's results as soon as it answers,
@@ -37,7 +46,7 @@ impl AddonClient {
                             .and_then(|response| sanitize::films(response, true))
                     }
                 });
-                let mut responses = stream::iter(requests).buffer_unordered(4);
+                let mut responses = requests.collect::<FuturesUnordered<_>>();
                 let mut failure = None;
                 let mut answered = false;
                 while let Some(response) = responses.next().await {
@@ -63,8 +72,12 @@ impl AddonClient {
         })
     }
 
-    /// Searches up to four eligible movie catalogs, four of shows and four of other kinds
-    /// concurrently, merging in account order. Enriches thin cards among the first 20 results, four at a time.
+    /// Searches up to four eligible movie catalogs, four of shows and four of other kinds, all at
+    /// once. Each answer brings the results so far, merged in account order, so a later one can
+    /// put cards before those already sent. An empty list, or `Failed` when no catalog answered,
+    /// comes only once none is left to ask. Enriches thin cards among the first 20 results, four
+    /// at a time, when every catalog has answered or [`DETAILS_WAIT`] after the first results.
+    /// The stream ends when nothing more can change.
     /// Queries are trimmed and capped at 100 characters; empty queries do no I/O.
     pub fn search(&self, addons: &[Descriptor], query: &str) -> SearchStream {
         self.search_merged(addons, query, false)
@@ -95,103 +108,143 @@ impl AddonClient {
                     let _ = sender.send(ResourceEvent::Fresh(vec![])).await;
                     return;
                 }
-                let requests = plan.into_iter().map(|(addon, path)| {
+                let mut answers = vec![None; plan.len()];
+                let requests = plan.into_iter().enumerate().map(|(index, (addon, path))| {
                     let client = client.clone();
                     async move {
-                        client
+                        let answer = client
                             .request(&addon, path, RESOURCE_SECONDS)
                             .await
-                            .and_then(|response| sanitize::films(response, true))
+                            .and_then(|response| sanitize::films(response, true));
+                        (index, answer)
                     }
                 });
-                let responses = stream::iter(requests).buffered(4).collect::<Vec<_>>().await;
-                let mut seen = HashSet::new();
+                let mut requests = requests.collect::<FuturesUnordered<_>>();
                 let mut items = vec![];
-                let mut failure = None;
-                let mut successes = 0;
-                for response in responses {
-                    match response {
-                        Ok(results) => {
-                            successes += 1;
-                            items.extend(
-                                results
-                                    .into_iter()
-                                    .filter(|film| seen.insert(film.id.clone())),
-                            );
-                        }
-                        Err(kind) => {
-                            if failure != Some(FailureKind::Offline) {
-                                failure = Some(kind);
+                let mut sent = None;
+                // Details by card, those asked for, and the cards whose turn is still to come.
+                let mut details = HashMap::<Card, FilmDetails>::new();
+                let mut asked = HashSet::<Card>::new();
+                let mut thin = VecDeque::<Card>::new();
+                let mut fills = FuturesUnordered::new();
+                let mut enrich_at = None;
+                loop {
+                    let enriching = requests.is_empty()
+                        || enrich_at.is_some_and(|at: Instant| at <= Instant::now());
+                    while enriching
+                        && fills.len() < 4
+                        && let Some((kind, id)) = thin.pop_front()
+                    {
+                        let events = client.details(&addons, kind, &id, None);
+                        asked.insert((kind, id.clone()));
+                        fills.push(next_details((kind, id), events));
+                    }
+                    tokio::select! {
+                        biased;
+                        Some((index, answer)) = requests.next() => {
+                            answers[index] = Some(answer);
+                            // Those that came in together are shown together.
+                            while let Some(Some((index, answer))) = requests.next().now_or_never() {
+                                answers[index] = Some(answer);
+                            }
+                            items = merged(&answers);
+                            thin = wanting(&items, person)
+                                .filter(|card| !asked.contains(card))
+                                .collect();
+                            if !items.is_empty() {
+                                enrich_at.get_or_insert_with(|| Instant::now() + DETAILS_WAIT);
                             }
                         }
+                        // Results are already out: a card that can't be filled keeps what it
+                        // had, and no late failure replaces the results.
+                        Some((card, event, rest)) = fills.next() => {
+                            let Some(event) = event else { continue };
+                            fills.push(next_details(card.clone(), rest));
+                            let (ResourceEvent::Fresh(found) | ResourceEvent::CacheHit(found)) = event
+                            else {
+                                continue;
+                            };
+                            details.insert(card, found);
+                        }
+                        () = sleep_until(enrich_at.unwrap_or_else(Instant::now)),
+                            if !enriching && enrich_at.is_some() => continue,
+                        else => return,
                     }
-                }
-                if successes == 0 {
-                    let _ = sender
-                        .send(ResourceEvent::Failed(
-                            failure.unwrap_or(FailureKind::InvalidResponse),
-                        ))
-                        .await;
-                    return;
-                }
-                if sender
-                    .send(ResourceEvent::Fresh(
-                        items
-                            .iter()
-                            .filter(|film| !film.name.trim().is_empty())
-                            .cloned()
-                            .collect(),
-                    ))
-                    .await
-                    .is_err()
-                {
-                    return;
-                }
-                let searched = items.clone();
-                let thin = items
-                    .iter()
-                    .enumerate()
-                    .filter(|(index, film)| {
-                        (*index < 20 && thin(film)) || (person && uncredited(film))
-                    })
-                    .take(20)
-                    .map(|(index, film)| (index, film.kind, film.id.clone()))
-                    .collect::<Vec<_>>();
-                let fill = thin.into_iter().map(|(index, kind, id)| {
-                    client
-                        .details(&addons, kind, &id, None)
-                        .map(move |event| (index, event))
-                });
-                // Results are already out: a card that can't be filled keeps what it had, and
-                // no late failure replaces the results.
-                let mut fill = stream::iter(fill).flatten_unordered(4);
-                while let Some((index, event)) = fill.next().await {
-                    let (ResourceEvent::Fresh(details) | ResourceEvent::CacheHit(details)) = event
-                    else {
-                        continue;
-                    };
-                    // Fill from the card as searched, so fresh details replace cached ones.
-                    let mut film = searched[index].clone();
-                    fill_gaps(&mut film, details);
-                    items[index] = film;
-                    if sender
-                        .send(ResourceEvent::Fresh(
-                            items
-                                .iter()
-                                .filter(|film| !film.name.trim().is_empty())
-                                .cloned()
-                                .collect(),
-                        ))
-                        .await
-                        .is_err()
-                    {
+                    if requests.is_empty() && !answers.iter().flatten().any(Result::is_ok) {
+                        let _ = sender.send(ResourceEvent::Failed(failure(&answers))).await;
                         return;
                     }
+                    // Fill from the card as searched, so fresh details replace cached ones.
+                    let films = items
+                        .iter()
+                        .map(|film: &FilmDetails| {
+                            let mut film = film.clone();
+                            if let Some(details) = details.get(&(film.kind, film.id.clone())) {
+                                fill_gaps(&mut film, details.clone());
+                            }
+                            film
+                        })
+                        .filter(|film| !film.name.trim().is_empty())
+                        .collect::<Vec<_>>();
+                    // Nothing found yet is not nothing found while a catalog may still answer.
+                    if (films.is_empty() && !requests.is_empty()) || sent.as_ref() == Some(&films) {
+                        continue;
+                    }
+                    if sender.send(ResourceEvent::Fresh(films.clone())).await.is_err() {
+                        return;
+                    }
+                    sent = Some(films);
                 }
             }
             .boxed()
         })
     }
+}
+
+/// A card, by what its details are asked for with.
+type Card = (Kind, String);
+
+/// The next event of a card's details, and the rest of them.
+async fn next_details(
+    card: Card,
+    mut events: DetailsStream,
+) -> (Card, Option<ResourceEvent<FilmDetails>>, DetailsStream) {
+    let event = events.next().await;
+    (card, event, events)
+}
+
+/// What each catalog of the plan answered, in account order; `None` while it hasn't.
+type Answers = [Option<Result<Vec<FilmDetails>, FailureKind>>];
+
+/// The films found so far in account order, each where it is first listed.
+fn merged(answers: &Answers) -> Vec<FilmDetails> {
+    let mut seen = HashSet::new();
+    let found = answers.iter().flatten().flatten().flatten();
+    found
+        .filter(|film| seen.insert(film.id.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// Why no catalog answered: being offline before anything else.
+fn failure(answers: &Answers) -> FailureKind {
+    let kinds = || answers.iter().flatten().filter_map(|a| a.as_ref().err());
+    kinds()
+        .find(|kind| **kind == FailureKind::Offline)
+        .or_else(|| kinds().next_back())
+        .copied()
+        .unwrap_or(FailureKind::InvalidResponse)
+}
+
+/// The cards details are asked for: thin ones among the first 20 and, for a person, those that
+/// name nobody.
+fn wanting(items: &[FilmDetails], person: bool) -> impl Iterator<Item = Card> {
+    items
+        .iter()
+        .enumerate()
+        .filter(move |(index, film)| (*index < 20 && thin(film)) || (person && uncredited(film)))
+        .take(20)
+        .map(|(_, film)| (film.kind, film.id.clone()))
 }
 
 /// Whether a search card lacks what Home's cards show: title, artwork, credits or year.
