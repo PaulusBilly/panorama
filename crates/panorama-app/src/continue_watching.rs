@@ -171,10 +171,11 @@ impl ContinueWatching {
                     done |= settled;
                 }
                 if done {
-                    return;
+                    break;
                 }
             }
-            // The stub stays until the list next changes, which asks again.
+            // Only active requests stay in the map; completed or exhausted ones clear out so a
+            // later pointer to an episode absent from `details` can ask again.
             let _ = entity.update(cx, |this, _| this.requested.remove(&id));
         });
         self.requested.insert(key, task);

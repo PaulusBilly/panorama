@@ -584,6 +584,11 @@ fn marking_the_episode_in_progress_moves_continue_watching_on() {
             (item.standing, item.resume.offset_secs),
             (Standing::Ended, 0.0)
         );
+        // Unmarking that finale clears the ended state so Play offers it again instead of Caught up.
+        session
+            .mark_episode_watched(&show(), &episodes, &format!("{SHOW}:2:1"), false, TODAY)
+            .unwrap();
+        until(|| points_at("2:1", Standing::Cleared)).await;
     });
 }
 

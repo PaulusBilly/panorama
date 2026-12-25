@@ -115,6 +115,11 @@ impl Show {
                     item.state.time_offset = item.state.duration;
                 }
             }
+        } else if !watched
+            && let Some(at) = item.state.video_id.as_deref()
+            && ids.iter().any(|id| id == at)
+        {
+            item.state.time_offset = 0;
         }
         Some(item)
     }
