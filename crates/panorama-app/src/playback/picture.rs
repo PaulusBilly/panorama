@@ -22,6 +22,8 @@ pub enum Trouble {
     /// There is plenty to decode and still no first frame: the hardware decoder, or else the
     /// renderer, hangs.
     Stuck,
+    /// The graphics driver restarted. Nothing about how the film is drawn was at fault.
+    DeviceLost,
 }
 
 /// Changes this play has made to how it is drawn.
@@ -29,6 +31,11 @@ pub enum Trouble {
 pub struct Recovery {
     pub renderer: Option<Renderer>,
     pub software: bool,
+    /// Software decoding stands in for a hardware decoder that showed nothing at all, rather
+    /// than for one that couldn't read this film.
+    pub hung: bool,
+    /// A picture was up when the trouble came, so what drew it does work on this computer.
+    pub drew: bool,
     tries: u8,
 }
 
@@ -37,6 +44,9 @@ impl Recovery {
 
     /// The next change to try after `setup` failed; `None` when none is left.
     pub fn after(self, trouble: Trouble, setup: Setup) -> Option<Self> {
+        if trouble == Trouble::DeviceLost {
+            return Some(self);
+        }
         if self.tries >= Self::MAX {
             return None;
         }
@@ -45,12 +55,13 @@ impl Recovery {
         match trouble {
             Trouble::Renderer if self.renderer.is_none() => Some(Self {
                 renderer: swapped,
-                software: self.software,
                 tries,
+                ..self
             }),
             Trouble::Stuck if self.renderer.is_some() => None,
             Trouble::Decoder | Trouble::Stuck if setup.hardware && !self.software => Some(Self {
                 software: true,
+                hung: trouble == Trouble::Stuck,
                 tries,
                 ..self
             }),
@@ -58,9 +69,11 @@ impl Recovery {
             Trouble::Stuck => Some(Self {
                 renderer: swapped,
                 software: false,
+                hung: false,
                 tries,
+                ..self
             }),
-            Trouble::Renderer | Trouble::Decoder => None,
+            Trouble::Renderer | Trouble::Decoder | Trouble::DeviceLost => None,
         }
     }
 
@@ -105,6 +118,7 @@ impl Watch {
             }
             PlayerEvent::VideoOutput(output) => self.output |= output.is_some(),
             PlayerEvent::PlaybackRestart => self.started = true,
+            PlayerEvent::DeviceLost => return Some(Trouble::DeviceLost),
             PlayerEvent::PausedForCache(waiting) => {
                 self.waiting = *waiting;
                 self.fed_since = None;
@@ -284,6 +298,29 @@ mod tests {
             }
         );
         assert_eq!(last.after(Trouble::Renderer, setup), None);
+    }
+
+    #[test]
+    fn a_lost_device_changes_nothing_about_how_the_film_is_drawn() {
+        let now = Instant::now();
+        assert_eq!(
+            Watch::default().observe(&PlayerEvent::DeviceLost, now),
+            Some(Trouble::DeviceLost)
+        );
+        let mut recovery = Recovery::default();
+        for _ in 0..2 {
+            recovery = recovery.after(Trouble::Stuck, NEXT).unwrap();
+        }
+        // Every other change is used up, and the ones made are kept.
+        assert_eq!(recovery.after(Trouble::Stuck, NEXT), None);
+        assert_eq!(recovery.after(Trouble::DeviceLost, NEXT), Some(recovery));
+    }
+
+    #[test]
+    fn only_a_decoder_that_showed_nothing_counts_as_hung() {
+        let start = Recovery::default();
+        assert!(start.after(Trouble::Stuck, NEXT).unwrap().hung);
+        assert!(!start.after(Trouble::Decoder, NEXT).unwrap().hung);
     }
 
     #[test]

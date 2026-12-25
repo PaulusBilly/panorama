@@ -195,6 +195,10 @@ struct Runner {
     setup: Option<Setup>,
     /// The picture failed in a way another renderer or decoder may avoid; acted on by `recover`.
     trouble: Option<Trouble>,
+    /// When the graphics driver restarted under this play.
+    gpu_losses: Vec<Instant>,
+    /// The graphics driver restarted after the end: the player is replaced once it is wanted.
+    device_lost: bool,
     /// The stream ended long before the film does; acted on by `reopen`.
     ended_early: bool,
     /// When this play was reopened after such an end.
@@ -260,6 +264,8 @@ impl Runner {
             recovery: Recovery::default(),
             setup: None,
             trouble: None,
+            gpu_losses: Vec::new(),
+            device_lost: false,
             ended_early: false,
             reopened: Vec::new(),
             reopening: false,
@@ -299,6 +305,7 @@ impl Runner {
         self.watch = Watch::default();
         self.recovery = Recovery::default();
         self.trouble = None;
+        self.device_lost = false;
         self.ended_early = false;
         self.reopening = false;
         self.smoothness = Smoothness::default();
@@ -348,6 +355,7 @@ impl Runner {
             self.tried.clear();
             self.fallbacks = 0;
             self.reopened.clear();
+            self.gpu_losses.clear();
             self.forget_interruption();
             self.model = PlaybackModel::new(selection.film.name.clone(), selection.source);
             self.emit(HostEvent::Closed);

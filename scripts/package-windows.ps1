@@ -56,7 +56,22 @@ $zip = Join-Path $out "panorama-$version-windows-x64.zip"
 Remove-Item -Recurse -Force $stage, $zip, "$zip.sha256" -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force (Join-Path $stage 'licenses') | Out-Null
 
-Copy-Item $exe (Join-Path $stage 'panorama.exe')
+$stagedExe = Join-Path $stage 'panorama.exe'
+# GPUI embeds the exe's manifest and takes no additions, and a second one fails to link, so the
+# long-path setting is merged into the staged copy.
+$kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin'
+$mt = Get-ChildItem -Path (Join-Path $kits '10.*/x64/mt.exe') -ErrorAction SilentlyContinue |
+    Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
+if (-not $mt) { throw "Missing mt.exe from the Windows SDK under $kits" }
+$longPaths = Need (Join-Path $repo 'packaging/windows/long-paths.manifest') 'long path manifest'
+# Defender or the indexer may still hold the fresh copy (c101008d), so a failed merge starts over.
+for ($attempt = 1; ; $attempt++) {
+    Copy-Item $exe $stagedExe -Force
+    & $mt.FullName -nologo "-inputresource:$stagedExe;#1" -manifest $longPaths "-outputresource:$stagedExe;#1"
+    if ($LASTEXITCODE -eq 0) { break }
+    if ($attempt -eq 3) { throw "mt.exe failed ($LASTEXITCODE)" }
+    Start-Sleep -Milliseconds 500
+}
 Copy-Item $stagedDll (Join-Path $stage 'libmpv-2.dll')
 Copy-Item (Join-Path $stageDir 'vulkan-1.dll') (Join-Path $stage 'vulkan-1.dll')
 New-Item -ItemType Directory -Force (Join-Path $stage 'licenses/vulkan-loader') | Out-Null

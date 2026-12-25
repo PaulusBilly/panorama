@@ -32,6 +32,8 @@ pub(super) struct NativePlayback {
     pub(super) library: MpvLibrary,
     pub(super) setup: Setup,
     pub(super) detail: Detail,
+    /// Draw without the presentation some graphics drivers get wrong.
+    pub(super) compatible_video: bool,
     /// mpv's forward buffer limit, followed while the video plays.
     pub(super) video_buffer: u64,
     /// The forward and backward limits the player last took.
@@ -259,6 +261,7 @@ impl Playback for NativePlayback {
                 )
                 .into_iter()
                 .chain(draw_options(self.setup, self.detail, self.video_buffer))
+                .chain(flip_option(self.compatible_video, cfg!(windows)))
                 .chain(self.device.mpv())
                 .chain([(
                     "cache-pause-wait".to_owned(),
@@ -729,6 +732,13 @@ fn draw_options(setup: Setup, detail: Detail, video_buffer: u64) -> Vec<(String,
     .collect()
 }
 
+/// Windows can hand a flip-model picture straight to the screen as an overlay, which some AMD and
+/// NVIDIA drivers show black or flickering. Without the flip model it never does. mpv has the
+/// option only on Windows.
+fn flip_option(compatible: bool, windows: bool) -> Option<(String, String)> {
+    (compatible && windows).then(|| ("d3d11-flip".into(), "no".into()))
+}
+
 /// Init options, including the bundled faces libass loads before any subtitle renders and
 /// the shader cache, which libmpv leaves off without a folder of its own: a weak GPU
 /// otherwise compiles every shader again before each first frame.
@@ -965,6 +975,16 @@ mod tests {
                 .iter()
                 .any(|(name, _)| name == "hwdec")
         );
+    }
+
+    #[test]
+    fn compatible_video_output_turns_the_flip_model_off_on_windows_only() {
+        let (name, value) = flip_option(true, true).unwrap();
+        assert_eq!((name.as_str(), value.as_str()), ("d3d11-flip", "no"));
+        assert!(panorama_mpv::EXTRA_OPTIONS.contains(&name.as_str()));
+        for (compatible, windows) in [(false, true), (true, false), (false, false)] {
+            assert_eq!(flip_option(compatible, windows), None);
+        }
     }
 
     #[test]

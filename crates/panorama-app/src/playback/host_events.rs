@@ -13,6 +13,8 @@ pub(super) const HTTP_STUCK_AFTER: Duration = Duration::from_secs(70);
 /// Reopenings allowed within `REOPENS_KEPT` when a stream ends before its film does.
 pub(super) const MAX_REOPENS: usize = 2;
 const REOPENS_KEPT: Duration = Duration::from_secs(300);
+/// Reopenings allowed within `REOPENS_KEPT` when the graphics driver restarts.
+const MAX_GPU_LOSSES: usize = 3;
 /// An end this near where the last reopening went on from, in seconds, is the same end.
 const SAME_END: f64 = 5.0;
 
@@ -36,6 +38,25 @@ impl Runner {
             Command::SetSpeed(speed) => Command::SetSpeed(speed.clamp(0.9, 1.1)),
             command => command,
         };
+        // The player lost its picture after the end: open a new one where this one is wanted.
+        if self.device_lost && matches!(command, Command::Seek(_) | Command::SetPaused(false)) {
+            self.device_lost = false;
+            if let Command::Seek(seconds) = command {
+                self.position = seconds;
+            } else {
+                self.pause_wanted = false;
+                self.emit(HostEvent::Mpv(PlayerEvent::Pause(false)));
+            }
+            if let Some(selection) = &mut self.selection {
+                selection.start = if self.position > 0.0 {
+                    StartMode::Resume(self.position)
+                } else {
+                    StartMode::Restart
+                };
+            }
+            self.trouble = Some(Trouble::DeviceLost);
+            return;
+        }
         if let Some(active) = &mut self.active {
             if let Err(error) = active.command(&command) {
                 self.emit(HostEvent::Failed(error));
@@ -142,17 +163,32 @@ impl Runner {
             if let PlayerEvent::FrameRate(rate) = &event {
                 self.frame_rate = *rate;
             }
+            // With nothing playing there is nothing to bring back; Retry opens a new player.
+            if event == PlayerEvent::DeviceLost {
+                match self.model.status {
+                    // Replaced on the next seek or unpause.
+                    Status::Ended => {
+                        self.device_lost = true;
+                        continue;
+                    }
+                    Status::Error(_) | Status::NoPeers => continue,
+                    _ => {}
+                }
+            }
             let drawn = self.watch.drawn();
             if let Some(trouble) = self.watch.observe(&event, Instant::now()) {
                 // What follows, such as the player shutting down, is this failure's doing.
                 self.trouble = Some(trouble);
                 break;
             }
-            if !drawn
-                && self.watch.drawn()
-                && let (Some(_), Some(setup)) = (self.recovery.renderer, self.setup)
-            {
-                self.backend.renderer_failed(setup.renderer.other());
+            // What failed after drawing, or around a driver restart, isn't held against it later.
+            if !drawn && self.watch.drawn() && !self.recovery.drew && self.gpu_losses.is_empty() {
+                if let (Some(_), Some(setup)) = (self.recovery.renderer, self.setup) {
+                    self.backend.renderer_failed(setup.renderer.other());
+                }
+                if self.recovery.software && self.recovery.hung {
+                    self.backend.decoder_hung();
+                }
             }
             // Once playing, the position only creeps forward, and a seek sets it itself: a
             // leap is mpv calling a stream that died its end, and goes nowhere.
@@ -360,12 +396,23 @@ impl Runner {
         self.emit(HostEvent::FallingBack);
     }
 
-    /// Open the same source where it was with another renderer or decoder. When neither is left
-    /// to try, stop and say so rather than play sound over a black window.
+    /// Open the same source where it was with another renderer or decoder, or the same ones after
+    /// the graphics driver restarted. When neither is left to try, stop and say so rather than
+    /// play sound over a black window.
     pub(super) async fn recover(&mut self, trouble: Trouble) {
-        let next = self
+        let mut next = self
             .setup
             .and_then(|setup| self.recovery.after(trouble, setup));
+        if let Some(next) = &mut next {
+            next.drew |= self.watch.drawn();
+        }
+        if trouble == Trouble::DeviceLost {
+            self.gpu_losses.retain(|at| at.elapsed() < REOPENS_KEPT);
+            if self.gpu_losses.len() >= MAX_GPU_LOSSES {
+                next = None;
+            }
+            self.gpu_losses.push(Instant::now());
+        }
         crate::debug::log(format!("player trouble={trouble:?} next={next:?}"));
         let Some(mut selection) = self.selection.clone() else {
             return;
@@ -377,7 +424,7 @@ impl Runner {
             // Slowness is not proof of failure: keep waiting, as for any slow source.
             let error = match trouble {
                 Trouble::Stuck => return,
-                Trouble::Renderer => PlaybackError::VideoOutput,
+                Trouble::Renderer | Trouble::DeviceLost => PlaybackError::VideoOutput,
                 Trouble::Decoder => PlaybackError::Decode,
             };
             self.selection = Some(selection);

@@ -84,6 +84,7 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 #[derive(Clone)]
 enum Action {
     Hardware,
+    CompatibleVideo,
     Performance(Choice),
     Video(Video),
     Subtitle(Sub),
@@ -510,6 +511,7 @@ impl Page {
                 }
             }
             Action::Hardware => self.save(cx, |s| s.hardware = !s.hardware),
+            Action::CompatibleVideo => self.save(cx, |s| s.compatible_video = !s.compatible_video),
             Action::Performance(choice) => self.save(cx, move |s| s.performance = choice),
             Action::Cache(size) => self.save(cx, move |s| s.cache_gib = size),
             Action::Reset => self.save(cx, |s| s.cache_root = None),

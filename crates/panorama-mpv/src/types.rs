@@ -298,6 +298,9 @@ pub enum PlayerEvent {
     },
     /// Listening was asked for and can't be had. Sound arriving later means it can again.
     SoundUnavailable(SoundProblem),
+    /// The graphics driver restarted and took the picture with it. mpv doesn't recover: a new
+    /// player is needed. Told once, when the driver is back. Windows only.
+    DeviceLost,
     /// mpv refused a seek: playback stays where it was, and no restart follows.
     SeekRefused,
     /// mpv is destroyed; the retained child lease has been released.

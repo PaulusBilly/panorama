@@ -16,7 +16,9 @@ use windows::{
     },
     core::w,
 };
+mod device;
 mod preview;
+pub(crate) use device::WatchedDevice;
 pub use preview::PreviewWindow;
 
 const DESTROY_SURFACE: u32 = WM_APP + 31;

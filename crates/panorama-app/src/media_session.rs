@@ -5,12 +5,14 @@
 use futures::channel::mpsc::UnboundedSender;
 
 /// A media button the system pressed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Press {
     Play,
     Pause,
     Toggle,
     Next,
+    /// To this many seconds in.
+    Seek(f64),
 }
 
 /// What the system shows as playing.
@@ -25,6 +27,8 @@ pub struct NowPlaying {
     pub duration: Option<f64>,
     /// Whether a next episode can be asked for.
     pub can_next: bool,
+    /// The film's picture, at an `https` address the system loads itself.
+    pub artwork: Option<String>,
 }
 
 impl NowPlaying {
@@ -41,6 +45,7 @@ impl NowPlaying {
             || self.playing != shown.playing
             || self.duration != shown.duration
             || self.can_next != shown.can_next
+            || self.artwork != shown.artwork
             || (self.position - expected).abs() > 2.0
     }
 }
@@ -125,6 +130,12 @@ mod tests {
             ..along
         };
         assert!(paused.differs(&shown, Duration::from_secs(5)));
+        let pictured = NowPlaying {
+            artwork: Some("https://art.test/film.jpg".into()),
+            position: 15.0,
+            ..shown.clone()
+        };
+        assert!(pictured.differs(&shown, Duration::from_secs(5)));
         let still = NowPlaying {
             playing: false,
             ..shown.clone()

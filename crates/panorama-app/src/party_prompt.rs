@@ -515,7 +515,7 @@ impl AppShell {
             let shares = self.shares_file(cx);
             self.ask_party(Ask::Quit { restart, shares }, window, cx);
         } else {
-            self.finish_quit(restart, cx);
+            self.finish_quit(restart, window, cx);
         }
     }
 
@@ -573,7 +573,7 @@ impl AppShell {
                 }
                 self.leave_party_route(window, cx);
             }
-            Some(Ask::Quit { restart, .. }) => self.finish_quit(restart, cx),
+            Some(Ask::Quit { restart, .. }) => self.finish_quit(restart, window, cx),
             Some(Ask::ShareFile) => self.choose_party_file(cx),
             Some(Ask::PlayMagnet(magnet)) => self.play_magnet(&magnet, window, cx),
             Some(Ask::EndParty { .. }) => self.state.update(cx, |state, cx| state.leave_party(cx)),

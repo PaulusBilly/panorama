@@ -2,12 +2,14 @@
 use super::{NowPlaying, Press};
 use futures::channel::mpsc::UnboundedSender;
 use windows::{
-    Foundation::{TimeSpan, TypedEventHandler},
+    Foundation::{TimeSpan, TypedEventHandler, Uri},
     Media::{
-        MediaPlaybackStatus, MediaPlaybackType, SystemMediaTransportControls,
-        SystemMediaTransportControlsButton, SystemMediaTransportControlsButtonPressedEventArgs,
+        MediaPlaybackStatus, MediaPlaybackType, PlaybackPositionChangeRequestedEventArgs,
+        SystemMediaTransportControls, SystemMediaTransportControlsButton,
+        SystemMediaTransportControlsButtonPressedEventArgs,
         SystemMediaTransportControlsTimelineProperties,
     },
+    Storage::Streams::RandomAccessStreamReference,
     Win32::{Foundation::HWND, System::WinRT::ISystemMediaTransportControlsInterop},
     core::{HSTRING, Ref, factory},
 };
@@ -15,7 +17,12 @@ use windows::{
 pub struct Session {
     controls: SystemMediaTransportControls,
     token: i64,
+    seek: i64,
+    /// The picture last handed over, so it loads once.
+    artwork: Option<String>,
 }
+
+const TICKS: f64 = 10_000_000.0;
 
 impl Session {
     pub fn new(window: &gpui::Window, presses: UnboundedSender<Press>) -> Result<Self, String> {
@@ -38,6 +45,7 @@ impl Session {
         controls.SetIsPlayEnabled(true)?;
         controls.SetIsPauseEnabled(true)?;
         controls.SetIsNextEnabled(false)?;
+        let seeks = presses.clone();
         let token = controls.ButtonPressed(&TypedEventHandler::new(
             move |_: Ref<SystemMediaTransportControls>,
                   args: Ref<SystemMediaTransportControlsButtonPressedEventArgs>| {
@@ -51,7 +59,20 @@ impl Session {
                 Ok(())
             },
         ))?;
-        Ok(Self { controls, token })
+        let seek = controls.PlaybackPositionChangeRequested(&TypedEventHandler::new(
+            move |_: Ref<SystemMediaTransportControls>,
+                  args: Ref<PlaybackPositionChangeRequestedEventArgs>| {
+                let ticks = args.ok()?.RequestedPlaybackPosition()?.Duration;
+                let _ = seeks.unbounded_send(Press::Seek(ticks as f64 / TICKS));
+                Ok(())
+            },
+        ))?;
+        Ok(Self {
+            controls,
+            token,
+            seek,
+            artwork: None,
+        })
     }
 
     pub fn show(&mut self, now: &NowPlaying) -> windows::core::Result<()> {
@@ -67,10 +88,18 @@ impl Session {
         let video = display.VideoProperties()?;
         video.SetTitle(&HSTRING::from(now.title.as_str()))?;
         video.SetSubtitle(&HSTRING::from(now.subtitle.as_deref().unwrap_or("")))?;
+        if self.artwork != now.artwork {
+            // A picture that can't be used leaves the title and buttons working.
+            let picture = (now.artwork.as_deref())
+                .and_then(|url| Uri::CreateUri(&HSTRING::from(url)).ok())
+                .and_then(|uri| RandomAccessStreamReference::CreateFromUri(&uri).ok());
+            let _ = display.SetThumbnail(picture.as_ref());
+            self.artwork = now.artwork.clone();
+        }
         display.Update()?;
         let timeline = SystemMediaTransportControlsTimelineProperties::new()?;
         let ticks = |seconds: f64| TimeSpan {
-            Duration: (seconds.max(0.0) * 10_000_000.0) as i64,
+            Duration: (seconds.max(0.0) * TICKS) as i64,
         };
         let end = now.duration.unwrap_or(now.position);
         timeline.SetStartTime(ticks(0.0))?;
@@ -85,6 +114,9 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.controls.RemoveButtonPressed(self.token);
+        let _ = self
+            .controls
+            .RemovePlaybackPositionChangeRequested(self.seek);
         if let Ok(display) = self.controls.DisplayUpdater() {
             let _ = display.ClearAll();
             let _ = display.Update();
