@@ -30,7 +30,13 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install
+      # GitHub keeps 10 GB of caches and one set of these is about 4 GB. Saves from pull requests
+      # nobody else can read pushed main's out, so only main saves; a failed test still saves its
+      # dependencies.
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
@@ -43,6 +49,9 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
       - run: cargo test --workspace --locked
       - run: pwsh scripts/stage-windows-libmpv.ps1
         id: stage
@@ -87,6 +96,9 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
       - name: Ensure Metal toolchain is installed
         run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -122,5 +134,8 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
       - run: cargo build -p panorama-app --release --locked
       - run: pwsh scripts/stage-windows-libmpv.ps1
