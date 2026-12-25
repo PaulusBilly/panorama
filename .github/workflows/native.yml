@@ -22,7 +22,36 @@ env:
   CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
+  # Main often receives exactly the files its pull request already passed with. Those merges are not
+  # checked again, unless they change what the build caches depend on, which only main's own run
+  # saves. Anything unexpected here leaves `same` unset, and every check runs.
+  tested:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      same: ${{ steps.compare.outputs.same }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(git rev-parse --quiet --verify 'HEAD^2') || exit 0
+          git diff --quiet "$head" HEAD || exit 0
+          git diff --quiet 'HEAD^1' HEAD -- Cargo.lock '*Cargo.toml' rust-toolchain.toml .cargo .github || exit 0
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/native.yml/runs?head_sha=$head&event=pull_request&status=success" --jq .total_count) || exit 0
+          if [ "$passed" -gt 0 ]; then
+            echo "same=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::These files passed as $head, so only the release build runs."
+          fi
+
   lint:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.same != 'true' }}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -35,6 +64,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.same != 'true' }}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -79,6 +110,8 @@ jobs:
             Select-Object -First 4 -ExpandProperty Message
 
   macos:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.same != 'true' }}
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -93,6 +126,8 @@ jobs:
       - run: cargo test --workspace --locked
 
   invites:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.same != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
