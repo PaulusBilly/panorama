@@ -28,7 +28,7 @@ use gpui::{
 };
 use panorama_core::{
     addons::{FilmDetails, Kind, ResourceEvent},
-    credits::AwardResult,
+    credits::{AwardResult, fold_name as fold},
     mubi::{Festival as Event, FestivalFilm},
 };
 use std::{collections::HashMap, sync::Arc};
@@ -494,32 +494,6 @@ fn same_film(film: &FestivalFilm, results: Vec<FilmDetails>) -> Option<FilmDetai
     })
 }
 
-/// Letters, digits and nothing else, lowercased and without accents, so "Křik" is "Krik".
-fn fold(text: &str) -> String {
-    text.chars()
-        .map(unaccent)
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
-/// The bare letter under a Latin accented one, from U+00C0 to U+017F; others pass through.
-fn unaccent(c: char) -> char {
-    /// U+00C0 to U+00FF; a space stands for × and ÷, which fold then drops.
-    const LATIN_1: &str = "AAAAAAACEEEEIIIIDNOOOOO OUUUUYTsaaaaaaaceeeeiiiidnooooo ouuuuyty";
-    /// U+0100 to U+017F, Latin Extended-A.
-    const EXTENDED_A: &str = "AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIiJjJjKkkLlLlLlLlLlNnNnNnnNnOoOoOoOoRrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs";
-    let (table, start) = match c {
-        '\u{00C0}'..='\u{00FF}' => (LATIN_1, 0xC0),
-        '\u{0100}'..='\u{017F}' => (EXTENDED_A, 0x100),
-        _ => return c,
-    };
-    table
-        .as_bytes()
-        .get(c as usize - start)
-        .map_or(c, |&base| char::from(base))
-}
-
 /// The year a release line starts with: "2022", "2022-2023" or "2022-10-07".
 pub(crate) fn release_year(info: &str) -> Option<i32> {
     info.trim().get(..4)?.parse().ok()
@@ -628,6 +602,11 @@ impl GridHost for Festival {
         if let Some(index) = card_index(&film) {
             self.resolve(index, false, Some(card), window, cx);
         }
+    }
+    fn follow(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self
+            .shell
+            .update(cx, |shell, cx| shell.navigate(route, window, cx));
     }
     fn play_film(&mut self, film: FilmDetails, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = card_index(&film) {
@@ -945,14 +924,6 @@ mod tests {
         let mut accent = film("Amelie", Some(2001));
         accent.original_title = Some("Amélie".into());
         assert_eq!(titles(&accent), ["Amelie"]);
-    }
-
-    #[test]
-    fn folding_drops_accents_case_and_punctuation() {
-        assert_eq!(fold("Křik"), "krik");
-        assert_eq!(fold("Věra Chytilová"), "verachytilova");
-        assert_eq!(fold("Ø × Ÿ: Ł!"), "oyl");
-        assert_eq!(fold("東京物語"), "東京物語");
     }
 
     #[test]

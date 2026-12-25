@@ -6,18 +6,26 @@ use panorama_core::addons::Kind;
 pub enum Destination {
     Search,
     Home,
+    Explore,
     Addons,
     Settings,
 }
 
 impl Destination {
     /// The single ordered list: sidebar items, focus handles and key bindings derive from it.
-    pub const ALL: [Self; 4] = [Self::Search, Self::Home, Self::Addons, Self::Settings];
+    pub const ALL: [Self; 5] = [
+        Self::Search,
+        Self::Home,
+        Self::Explore,
+        Self::Addons,
+        Self::Settings,
+    ];
     /// Accessible name of the sidebar item.
     pub fn label(self) -> &'static str {
         match self {
             Self::Search => "Search",
             Self::Home => "Home",
+            Self::Explore => "Explore",
             Self::Addons => "Addons",
             Self::Settings => "Settings",
         }
@@ -26,6 +34,7 @@ impl Destination {
         match self {
             Self::Search => Icon::Search,
             Self::Home => Icon::Home,
+            Self::Explore => Icon::Explore,
             Self::Addons => Icon::Addons,
             Self::Settings => Icon::Settings,
         }
@@ -37,6 +46,11 @@ impl Destination {
                 query: String::new(),
             },
             Self::Home => Route::Home,
+            Self::Explore => Route::Explore {
+                tab: ExploreTab::FilmsAndSeries,
+                genre: None,
+                director: None,
+            },
             Self::Addons => Route::Addons,
             Self::Settings => Route::Settings(SettingsTab::Playback),
         }
@@ -52,6 +66,13 @@ pub enum SettingsTab {
     Diagnostics,
 }
 
+/// Explore's two ways in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExploreTab {
+    FilmsAndSeries,
+    Directors,
+}
+
 /// A native destination; identifiers remain opaque.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -61,6 +82,20 @@ pub enum Route {
     Search {
         /// Initial search text.
         query: String,
+    },
+    /// Every title the addons list, by genre or by director.
+    Explore {
+        tab: ExploreTab,
+        /// The genre picked, as any addon spells it, or [`Route::SERIES`]; `None` shows all.
+        genre: Option<String>,
+        /// The director whose films show in place of the directors' portraits.
+        director: Option<String>,
+    },
+    /// Someone's portrait, biography and films.
+    Person {
+        name: String,
+        /// The role they were clicked in, shown until TMDB says what they are known for.
+        role: Option<String>,
     },
     /// A film detail page.
     Film {
@@ -89,6 +124,25 @@ pub enum Route {
 }
 
 impl Route {
+    /// The genre that stands for every series, whatever its genre.
+    pub const SERIES: &str = "Series";
+
+    /// Explore, filtered to `genre`.
+    pub fn genre(genre: &str) -> Self {
+        Self::Explore {
+            tab: ExploreTab::FilmsAndSeries,
+            genre: Some(genre.into()),
+            director: None,
+        }
+    }
+
+    pub fn person(name: &str, role: &str) -> Self {
+        Self::Person {
+            name: name.into(),
+            role: Some(role.into()),
+        }
+    }
+
     /// Parse a screenshot destination without interpreting identifiers.
     pub fn parse(value: &str) -> Result<Self, String> {
         let (name, argument) = value
@@ -105,6 +159,24 @@ impl Route {
             ("components", None) => Ok(Self::Components),
             ("search", query) => Ok(Self::Search {
                 query: query.unwrap_or_default().into(),
+            }),
+            ("explore", None) => Ok(Destination::Explore.route()),
+            ("explore", Some(filter)) if !filter.is_empty() => Ok(match filter.split_once(':') {
+                None if filter == "directors" => Self::Explore {
+                    tab: ExploreTab::Directors,
+                    genre: None,
+                    director: None,
+                },
+                Some(("directors", name)) => Self::Explore {
+                    tab: ExploreTab::Directors,
+                    genre: None,
+                    director: Some(decoded(name)?),
+                },
+                _ => Self::genre(&decoded(filter)?),
+            }),
+            ("person", Some(name)) => Ok(Self::Person {
+                name: decoded(name)?,
+                role: None,
             }),
             ("film", Some(id)) if !id.is_empty() => Ok(Self::Film {
                 id: id.into(),
@@ -146,16 +218,19 @@ impl Route {
             _ => Err(format!("Invalid screenshot route: {value}")),
         }
     }
-    /// The sidebar item this route highlights; Film, Festival and Player highlight nothing.
+    /// The sidebar item this route highlights; Film, Person, Festival and Player highlight nothing.
     pub fn destination(&self) -> Option<Destination> {
         match self {
             Self::Home => Some(Destination::Home),
             Self::Search { .. } => Some(Destination::Search),
             Self::Addons => Some(Destination::Addons),
             Self::Settings(_) => Some(Destination::Settings),
-            Self::Film { .. } | Self::Festival { .. } | Self::Player { .. } | Self::Components => {
-                None
-            }
+            Self::Explore { .. } => Some(Destination::Explore),
+            Self::Film { .. }
+            | Self::Person { .. }
+            | Self::Festival { .. }
+            | Self::Player { .. }
+            | Self::Components => None,
         }
     }
     /// The browsing routes draw the sidebar; the film page and the player are full bleed
@@ -163,6 +238,16 @@ impl Route {
     pub fn has_sidebar(&self) -> bool {
         !matches!(self, Self::Film { .. } | Self::Player { .. })
     }
+}
+
+/// A name from a debug route, with `%20` and the like read as the characters they stand for.
+fn decoded(value: &str) -> Result<String, String> {
+    let kept = value.replace('+', "%2B").replace('&', "%26");
+    url::form_urlencoded::parse(format!("v={kept}").as_bytes())
+        .next()
+        .map(|(_, name)| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| format!("Invalid name: {value}"))
 }
 
 /// A bounded browser history with stable identities for view caching.
@@ -385,6 +470,54 @@ mod tests {
         let player = Route::Player { id: "a:b".into() };
         assert_eq!(player.destination(), None);
         assert!(!player.has_sidebar());
+    }
+
+    #[test]
+    fn explore_and_person_routes_parse() {
+        let explore = |tab, genre: Option<&str>, director: Option<&str>| Route::Explore {
+            tab,
+            genre: genre.map(Into::into),
+            director: director.map(Into::into),
+        };
+        use ExploreTab::{Directors, FilmsAndSeries};
+        for (text, route) in [
+            ("explore", explore(FilmsAndSeries, None, None)),
+            (
+                "explore:drama",
+                explore(FilmsAndSeries, Some("drama"), None),
+            ),
+            (
+                "explore:Sci-Fi%20&%20Fantasy",
+                explore(FilmsAndSeries, Some("Sci-Fi & Fantasy"), None),
+            ),
+            ("explore:directors", explore(Directors, None, None)),
+            (
+                "explore:directors:Wim%20Wenders",
+                explore(Directors, None, Some("Wim Wenders")),
+            ),
+        ] {
+            assert_eq!(Route::parse(text), Ok(route.clone()), "{text}");
+            assert_eq!(route.destination(), Some(Destination::Explore));
+        }
+        let person = Route::Person {
+            name: "Agnès Varda".into(),
+            role: None,
+        };
+        assert_eq!(
+            Route::parse("person:Agn%C3%A8s%20Varda"),
+            Ok(person.clone())
+        );
+        assert_eq!(person.destination(), None);
+        assert!(person.has_sidebar());
+        for bad in [
+            "person",
+            "person:",
+            "person:%20",
+            "explore:",
+            "explore:directors:",
+        ] {
+            assert!(Route::parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

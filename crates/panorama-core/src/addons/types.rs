@@ -1,5 +1,6 @@
+use crate::credits::fold_name;
 use chrono::{Datelike, Utc};
-use std::{fmt, pin::Pin, sync::Arc};
+use std::{borrow::Cow, fmt, pin::Pin, sync::Arc};
 
 use futures::Stream;
 use serde::{Deserialize, Serialize};
@@ -221,6 +222,45 @@ pub struct FilmDetails {
     /// Episodes in watch order, specials last. Only details fetches fill this.
     #[serde(default)]
     pub episodes: Vec<Episode>,
+}
+
+/// Adds to `film` the credits `other`, a second listing of the same title, has and it lacks.
+/// `film` is only copied when there is something to add.
+pub fn merge_credits(film: &mut Cow<'_, FilmDetails>, other: &FilmDetails) {
+    for (at, name) in other.director.iter().enumerate() {
+        if !has_name(&film.director, name) && !has_name(&other.director[..at], name) {
+            film.to_mut().director.push(name.clone());
+        }
+    }
+    for name in &other.cast {
+        if !has_name(&film.cast, name) {
+            film.to_mut().cast.push(name.clone());
+        }
+    }
+    for person in &other.people {
+        let key = fold_name(&person.name);
+        let had = film
+            .people
+            .iter()
+            .position(|had| had.role == person.role && fold_name(&had.name) == key);
+        match had {
+            Some(at) if film.people[at].photo.is_none() && person.photo.is_some() => {
+                film.to_mut().people[at].photo.clone_from(&person.photo);
+            }
+            Some(_) => {}
+            None => film.to_mut().people.push(person.clone()),
+        }
+    }
+    for link in &other.links {
+        if !film.links.contains(link) {
+            film.to_mut().links.push(link.clone());
+        }
+    }
+}
+
+fn has_name(names: &[String], name: &str) -> bool {
+    let key = fold_name(name);
+    names.iter().any(|had| fold_name(had) == key)
 }
 
 impl FilmDetails {

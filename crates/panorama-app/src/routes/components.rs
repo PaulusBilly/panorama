@@ -13,7 +13,9 @@ use crate::{
         badge::badge,
         choice_row,
         empty_state::EmptyState,
-        menu, progress, section_header, segmented,
+        menu, pill,
+        portrait::{Photo, portrait},
+        progress, section_header, segmented,
         status::{Tone, dot, status},
         switch,
     },
@@ -535,6 +537,63 @@ impl Components {
         )
     }
 
+    /// Explore's filters, the links in a film's credits, and the portraits of who made it.
+    fn browsing(&self) -> Div {
+        let genre = self.pick("Drama", "Science Fiction & Fantasy for the whole family");
+        let name = self.pick(
+            "Wim Wenders",
+            "Florian Henckel von Donnersmarck the Younger",
+        );
+        let filters = specimens()
+            .child(specimen(
+                "Selected",
+                pill::pill(div().id("pill-on"), genre, true),
+            ))
+            .child(specimen(
+                "Rest",
+                pill::pill(div().id("pill-off"), genre, false),
+            ))
+            .child(specimen(
+                "Chip",
+                div()
+                    .w(px(CARD))
+                    .flex()
+                    .child(pill::chip(div().id("chip"), ui::browse_title(name))),
+            ))
+            .child(specimen(
+                "Text link",
+                div().body().child(ui::text_link("text-link", name, name)),
+            ));
+        let size = (CARD * 0.6, CARD * 0.6);
+        let title = crate::theme::typography::TITLE;
+        let portraits = specimens()
+            .child(specimen(
+                "No photo",
+                portrait(name, Photo::None, size, title),
+            ))
+            .child(specimen(
+                "Loading",
+                portrait(name, Photo::Coming, size, title),
+            ));
+        div()
+            .flex()
+            .flex_col()
+            .child(section(
+                "Filters and links",
+                "ui/pill.rs, ui/link.rs",
+                "One pill of a row is selected. A chip names the filter in force and removes it.",
+                filters,
+                None,
+            ))
+            .child(section(
+                "Portrait",
+                "ui/portrait.rs",
+                "Black and white, square on Explore and a person's page.",
+                portraits,
+                None,
+            ))
+    }
+
     fn small_parts(&self, theme: Theme) -> Div {
         let quality = self.pick("HD", "HDR10+ · Dolby Vision · Atmos");
         let badges = specimens()
@@ -844,6 +903,7 @@ impl Render for Components {
             .child(self.setting_rows(view, window, cx))
             .child(self.menus(view, window, cx))
             .child(self.empty_states(view, cx))
+            .child(self.browsing())
             .child(self.small_parts(theme))
             .child(self.artwork_parts(theme));
         div()

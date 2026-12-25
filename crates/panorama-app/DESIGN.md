@@ -117,7 +117,7 @@ that. The 600 and 700 faces are bundled for subtitles only.
 
 | Role | Size | Weight | Line height | Use |
 | --- | --- | --- | --- | --- |
-| `display` | 32–44 (3.2% of width) | 500 | 1.0 | Film titles over artwork. **Nothing else.** |
+| `display` | 32–44 (3.2% of width) | 500 | 1.0 | Film titles over artwork, Explore's title and a person's name. **Nothing else.** |
 | `title` | 24 | 500 | 1.2 | Page titles (Settings, Addons) |
 | `card_title` | 22 | 500 | 1.1 | Film titles on cards |
 | `heading` | 18 | 500 | 1.3 | Section headings, dialog and sheet titles |
@@ -145,12 +145,14 @@ Rules:
 
 ## Case and punctuation
 
-Decided 16 December 2026; card credits added 21 December 2026.
+Decided 16 December 2026; card credits added 21 December 2026, Explore and people 25 December 2026.
 
-- **Uppercase is for film titles, the director, country and year on film cards, and the hover
-  ticket's field labels.** It's applied by `ui::film_title` (hero `display`, `card_title`),
-  `ui::film_credit` (`card_credits`) and `ui::ticket_label` (`caption`). Page titles, section headings, tabs, overlines, a card's note and buttons
-  use **sentence case**.
+- **Uppercase is for film titles, the director, country and year on film cards, the hover
+  ticket's field labels, and what Explore and a person's page browse by:** Explore's title and
+  tabs, a director under their portrait, a person's name, roles and film list. It's applied by
+  `ui::film_title` (hero `display`, `card_title`), `ui::film_credit` (`card_credits`),
+  `ui::ticket_label` (`caption`) and `ui::browse_title`. Other page titles, section headings and
+  tabs, and all pills, overlines, card notes and buttons, use **sentence case**.
 - **Buttons are sentence case:** "Check status", "Pick another film", "Turn away". Proper nouns
   and acronyms keep their own case: "Sign in with Stremio", "TMDB", "HD".
 - Store strings in natural case. Never rewrite copy to change how it looks. Case belongs to the
@@ -499,7 +501,25 @@ The film page shows the same ratings in one line (`ui::rating::row`) between the
 quality badges, each logo beside its value and a sixth larger. The page waits for them before it
 reveals, within its usual limit, so they never move the title.
 
-**`ui::film_title(name)`**, **`ui::film_credit(text)`** and **`ui::ticket_label(text)`**. The only sources of capitals in the
+**`ui::pill`**. Filters over a grid.
+
+| | |
+| --- | --- |
+| `pill(el, label, selected)` | 32 high, `LG` padding, full radius, `label` text in natural case. Selected: `selected_solid` fill, `on_selected_solid` text. Others: 1px `input_border` edge, `hover` wash |
+| `chip(el, label)` | The one filter in force, square and solid, ending in a cross. The whole chip removes it |
+| Row | `tab_strip::pills` scrolls and pages a row longer than its room; leave `PAGER_ROOM` beside it |
+| Caller owns | Id, role, focus ring, click. No hover on the element: the pill sets it |
+
+**`ui::text_link(id, text, label)`**. A director, genre or person inside running text that opens
+its page. Takes the type and colour around it; underlined in `ink` on hover, pointer cursor. On a
+lifted card it stops its click, since the rest of the ticket opens the film.
+
+**`ui::portrait(name, photo, size, style)`**. A person, in black and white. No photo: initials in
+`ink_muted` on `surface_strong`. On its way: the blank frame, so initials never flash first.
+Explore, the person page and Cast & Crew use it.
+
+**`ui::film_title(name)`**, **`ui::film_credit(text)`**, **`ui::ticket_label(text)`** and
+**`ui::browse_title(text)`**. The only sources of capitals in the
 interface. Style a title with `display` (hero) or `card_title` (cards), a credit with
 `card_credits`.
 
@@ -521,7 +541,7 @@ counts its violations outside `theme/` against a **ceiling** checked into the te
 | Raw spacing | `px(..)` passed to padding, margin or gap, unless the value is a constant defined from `space::` or carrying a note | 0 |
 | Custom radius | `rounded(px(..))` | 0 |
 | Title case | `title_case(` | 0 |
-| Uppercase on screen | `.child(..to_uppercase()..)`; only `ui::film_title`, `ui::film_credit` and `ui::ticket_label` set capitals | 0 |
+| Uppercase on screen | `.child(..to_uppercase()..)`; only `ui::film_title`, `ui::film_credit`, `ui::ticket_label` and `ui::browse_title` set capitals | 0 |
 
 A value that is data rather than design is an audited exception. Examples are a colour picker's
 gradient and the user's own subtitle-box radius. Mark it with a comment on the line above:

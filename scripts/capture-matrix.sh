@@ -58,6 +58,16 @@ film-no-sources|--no-sources --screenshot $FILM
 search|--screenshot search
 search-results|--screenshot search:after
 search-empty|--screenshot search:zzzz
+explore|--screenshot explore
+explore-genre|--screenshot explore:drama
+explore-series|--screenshot explore:series
+explore-hover-card|--hover-first-card --screenshot explore
+explore-directors|--screenshot explore:directors
+explore-director|--screenshot explore:directors:Wim%20Wenders
+explore-director-none|--screenshot explore:directors:Nobody
+person|--screenshot person:Wim%20Wenders
+person-no-portrait|--screenshot person:Bong%20Joon%20Ho
+film-credits|--scroll 700 --screenshot $FILM
 addons|--screenshot addons
 addons-scrolled|--scroll end --screenshot addons
 addons-preview|--addons-preview --screenshot addons

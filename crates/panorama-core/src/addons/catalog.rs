@@ -204,7 +204,7 @@ fn catalog_key(catalog: &CatalogRef) -> Result<Key, crate::store::StoreError> {
     )
 }
 
-fn page(
+pub(super) fn page(
     response: sanitize::Response,
     addon: &Installation,
     catalog: CatalogRef,

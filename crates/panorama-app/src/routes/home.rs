@@ -376,6 +376,11 @@ impl GridHost for Home {
     ) {
         zoom_film(&self.state, &self.shell, film, card, window, cx);
     }
+    fn follow(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self
+            .shell
+            .update(cx, |shell, cx| shell.navigate(route, window, cx));
+    }
     fn play_film(&mut self, film: FilmDetails, window: &mut Window, cx: &mut Context<Self>) {
         self.play(film, None, window, cx);
     }

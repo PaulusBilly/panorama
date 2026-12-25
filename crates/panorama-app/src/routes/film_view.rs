@@ -5,8 +5,9 @@ use crate::{
     film_card,
     film_display::{self, Quality},
     hero,
+    router::Route,
     theme::{
-        DURATION_STANDARD, EASE_EDITORIAL, Typography,
+        DURATION_STANDARD, EASE_EDITORIAL, Typography, focus_ring,
         scrim::{Edge, scrim},
         typography::{BODY, LABEL, PROSE, TypeStyle},
     },
@@ -92,13 +93,22 @@ impl Film {
             .flex_col()
             .text_color(theme.ink)
             .children(inline)
-            .child(hero::byline(meta))
+            .child(hero::byline(
+                meta,
+                self.director_links(meta, view, window, cx),
+            ))
             .when(!meta.genres.is_empty(), |column| {
                 column.child(
-                    BODY.apply(div())
-                        .mt(GENRE_GAP)
-                        .text_color(theme.ink_muted)
-                        .child(meta.genres.join(", ")),
+                    BODY.apply(self.links(
+                        "film-genre",
+                        &meta.genres,
+                        Route::genre,
+                        view,
+                        window,
+                        cx,
+                    ))
+                    .mt(GENRE_GAP)
+                    .text_color(theme.ink_muted),
                 )
             });
         let ratings = crate::ratings::shown(meta);
@@ -167,6 +177,72 @@ impl Film {
                 .child(synopsis.flex_1().min_w_0().max_w(px(SYNOPSIS_WIDTH))),
         )
     }
+    /// The focus target of the link `id`, which outlives a render.
+    pub(super) fn link_focus(
+        &mut self,
+        id: (&'static str, usize),
+        cx: &mut Context<Self>,
+    ) -> gpui::FocusHandle {
+        self.links
+            .entry(id)
+            .or_insert_with(|| cx.focus_handle())
+            .clone()
+    }
+
+    /// `names` as a list with commas, each opening the page `to` gives it.
+    fn links(
+        &mut self,
+        row: &'static str,
+        names: &[String],
+        to: impl Fn(&str) -> Route,
+        view: ViewSettings,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let last = names.len().saturating_sub(1);
+        let links = names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let (route, focus) = (to(name), self.link_focus((row, index), cx));
+                let link = crate::ui::text_link((row, index), name.clone(), name.clone()).on_click(
+                    cx.listener(move |film, _, window, cx| film.follow(route.clone(), window, cx)),
+                );
+                div()
+                    .flex()
+                    .child(focus_ring(
+                        link,
+                        &focus,
+                        view.theme,
+                        view.active,
+                        view.keyboard,
+                        0.0,
+                        window,
+                    ))
+                    .when(index < last, |item| item.child(","))
+            })
+            .collect::<Vec<_>>();
+        div().flex().flex_wrap().gap_x(space::XS).children(links)
+    }
+
+    fn director_links(
+        &mut self,
+        meta: &FilmDetails,
+        view: ViewSettings,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let names = crate::series_directors::names(meta)?;
+        let to = |name: &str| Route::person(name, "Director");
+        Some(self.links("film-director", &names, to, view, window, cx))
+    }
+
+    pub(super) fn follow(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self
+            .shell
+            .update(cx, |shell, cx| shell.navigate(route, window, cx));
+    }
+
     fn finish_column(
         &mut self,
         mut column: Div,

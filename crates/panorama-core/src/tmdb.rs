@@ -1,6 +1,9 @@
 //! A film's English and foreign titles from TMDB. Addons send one localized name and rarely the
 //! original, so the film page asks TMDB for both: through the invite service, which adds
 //! Panorama's key, or straight to TMDB with a key the user saved.
+mod person;
+pub use person::{PersonCredit, PersonProfile};
+
 use crate::{
     addons::{Episode, Kind},
     credits::text,

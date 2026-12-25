@@ -71,8 +71,8 @@ pub const TITLE: TypeStyle = TypeStyle {
     weight: 500.0,
     line_height: 1.2,
 };
-/// Film titles over artwork, nothing else, at its largest. Its size follows the window: see
-/// [`display`].
+/// Film titles over artwork, Explore's title and a person's name, nothing else, at its largest.
+/// Its size follows the window: see [`display`].
 pub const DISPLAY: TypeStyle = TypeStyle {
     size: 44.0,
     weight: 500.0,

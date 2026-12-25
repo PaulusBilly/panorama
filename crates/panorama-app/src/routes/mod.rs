@@ -1,8 +1,10 @@
 //! Independent retained route entities.
 pub mod components;
+pub mod explore;
 pub mod festival;
 pub mod film;
 pub mod home;
+pub mod person;
 pub mod player;
 pub mod search;
 mod settings;
@@ -26,6 +28,19 @@ pub fn create(
             .into(),
         Route::Search { query } => cx
             .new(|cx| search::Search::new(shell, state, args, id, query.clone(), window, cx))
+            .into(),
+        Route::Explore {
+            tab,
+            genre,
+            director,
+        } => cx
+            .new(|cx| {
+                let opened = (*tab, genre.clone(), director.clone());
+                explore::Explore::new(shell, state, args, id, opened, cx)
+            })
+            .into(),
+        Route::Person { name, role } => cx
+            .new(|cx| person::Person::new(shell, state, args, id, name.clone(), role.clone(), cx))
             .into(),
         Route::Film { id: film_id, kind } => cx
             .new(|cx| film::Film::new(film_id.clone(), *kind, id, shell, state, args, cx))

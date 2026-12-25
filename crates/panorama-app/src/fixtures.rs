@@ -101,6 +101,183 @@ pub fn ratings() -> impl Iterator<Item = (crate::ratings::RatingKey, Scores)> {
     })
 }
 
+/// What Explore lists in fixture runs: enough directors, genres and shows to fill its grids.
+pub fn explore_films() -> Vec<FilmDetails> {
+    const LISTED: [(&str, u32, &str, &[&str]); 26] = [
+        ("Perfect Days", 2023, "Wim Wenders", &["Drama"]),
+        ("Paris, Texas", 1984, "Wim Wenders", &["Drama"]),
+        (
+            "Wings of Desire",
+            1987,
+            "Wim Wenders",
+            &["Drama", "Fantasy", "Romance"],
+        ),
+        ("Alice in the Cities", 1974, "Wim Wenders", &["Drama"]),
+        (
+            "The American Friend",
+            1977,
+            "Wim Wenders",
+            &["Crime", "Thriller"],
+        ),
+        ("Aftersun", 2022, "Charlotte Wells", &["Drama"]),
+        ("Past Lives", 2023, "Celine Song", &["Drama", "Romance"]),
+        ("Materialists", 2025, "Celine Song", &["Comedy", "Romance"]),
+        ("Cléo from 5 to 7", 1962, "Agnès Varda", &["Drama"]),
+        ("Vagabond", 1985, "Agnès Varda", &["Drama", "Mystery"]),
+        ("The Gleaners and I", 2000, "Agnès Varda", &["Documentary"]),
+        (
+            "In the Mood for Love",
+            2000,
+            "Wong Kar-wai",
+            &["Drama", "Romance"],
+        ),
+        (
+            "Chungking Express",
+            1994,
+            "Wong Kar-wai",
+            &["Comedy", "Romance"],
+        ),
+        (
+            "Portrait of a Lady on Fire",
+            2019,
+            "Céline Sciamma",
+            &["Drama", "Romance"],
+        ),
+        (
+            "Petite Maman",
+            2021,
+            "Céline Sciamma",
+            &["Drama", "Fantasy"],
+        ),
+        ("Drive My Car", 2021, "Ryusuke Hamaguchi", &["Drama"]),
+        ("Evil Does Not Exist", 2023, "Ryusuke Hamaguchi", &["Drama"]),
+        (
+            "The Lives of Others",
+            2006,
+            "Florian Henckel von Donnersmarck",
+            &["Drama", "Thriller"],
+        ),
+        ("Mustang", 2015, "Deniz Gamze Ergüven", &["Drama"]),
+        ("Parasite", 2019, "Bong Joon Ho", &["Comedy", "Thriller"]),
+        (
+            "Memories of Murder",
+            2003,
+            "Bong Joon Ho",
+            &["Crime", "Mystery"],
+        ),
+        (
+            "Close-Up",
+            1990,
+            "Abbas Kiarostami",
+            &["Documentary", "Crime"],
+        ),
+        ("Stalker", 1979, "Andrei Tarkovsky", &["Sci-Fi", "Drama"]),
+        ("Solaris", 1972, "Andrei Tarkovsky", &["Sci-Fi", "Mystery"]),
+        ("The Night Office", 2024, "", &["Drama", "Crime"]),
+        ("Signal Hill", 2025, "", &["Sci-Fi", "Mystery"]),
+    ];
+    let still =
+        |index: usize| url::Url::parse(&format!("fixture://{}", STILLS[index * 2 % 5 % 3].0)).ok();
+    LISTED
+        .iter()
+        .enumerate()
+        .map(|(index, (name, year, director, genres))| FilmDetails {
+            id: format!("tmdb:{}", 300 + index),
+            // The shows are the two whose addon names no director, as Cinemeta's don't.
+            kind: if director.is_empty() {
+                Kind::Series
+            } else {
+                Kind::Movie
+            },
+            name: (*name).into(),
+            original_name: None,
+            origin_country: None,
+            release_info: Some(year.to_string()),
+            director: (!director.is_empty())
+                .then(|| (*director).into())
+                .into_iter()
+                .collect(),
+            genres: genres.iter().map(|genre| (*genre).into()).collect(),
+            background: still(index),
+            ..films().remove(0)
+        })
+        .collect()
+}
+
+/// The genres and catalogs behind [`explore_films`].
+pub fn genres() -> panorama_core::addons::Genres {
+    use panorama_core::addons::{CatalogRef, GenreCatalog, Genres};
+    let names = [
+        "Action",
+        "Adventure",
+        "Animation",
+        "Comedy",
+        "Crime",
+        "Documentary",
+        "Drama",
+        "Family",
+        "Fantasy",
+        "History",
+        "Horror",
+        "Mystery",
+        "Romance",
+        "Sci-Fi",
+        "Thriller",
+        "War",
+        "Western",
+    ]
+    .map(String::from)
+    .to_vec();
+    let Ok(addon) = serde_json::from_value::<AddonKey>("com.linvo.cinemeta#fixture".into()) else {
+        return Genres::default();
+    };
+    let catalogs = ["Popular", "Featured"]
+        .into_iter()
+        .flat_map(|name| [(name, Kind::Movie), (name, Kind::Series)])
+        .map(|(name, kind)| GenreCatalog {
+            catalog: CatalogRef {
+                addon: addon.clone(),
+                catalog_id: name.to_lowercase(),
+                name: name.into(),
+                kind,
+            },
+            addon_name: "Cinemeta".into(),
+            genres: names.clone(),
+            unfiltered: true,
+        })
+        .collect();
+    Genres { names, catalogs }
+}
+
+/// TMDB's page for the few people fixture runs know; the rest show what a run without a key does.
+pub fn person(name: &str) -> Option<panorama_core::tmdb::PersonProfile> {
+    let (roles, still, biography): (&[&str], _, _) = match name {
+        "Wim Wenders" => (
+            &["Director", "Screenwriter", "Producer", "Actor"],
+            Some(0),
+            Some(
+                "A central figure of the New German Cinema, Wim Wenders makes films about people \
+                 on the move: drifters, angels and strangers who find each other on the road. He \
+                 has worked between Germany, the United States and Japan since the 1970s, in \
+                 fiction and in documentary, and is a photographer as well as a filmmaker.",
+            ),
+        ),
+        "Agnès Varda" => (&["Director", "Screenwriter"], Some(1), None),
+        "Celine Song" => (&["Director", "Screenwriter"], Some(2), None),
+        "Paul Mescal" => (&["Actor"], Some(1), None),
+        _ => return None,
+    };
+    Some(panorama_core::tmdb::PersonProfile {
+        name: name.into(),
+        portrait: still.and_then(|index: usize| {
+            url::Url::parse(&format!("fixture://{}", STILLS[index].0)).ok()
+        }),
+        roles: roles.iter().map(|role| (*role).into()).collect(),
+        biography: biography.map(Into::into),
+        credits: vec![],
+    })
+}
+
 /// Match by name containment or complete director equality.
 pub fn search(query: &str) -> Vec<FilmDetails> {
     let query = query.to_lowercase();
@@ -120,6 +297,9 @@ pub fn search(query: &str) -> Vec<FilmDetails> {
 pub fn details(id: &str) -> Option<FilmDetails> {
     if id == SHOW {
         return Some(show());
+    }
+    if let Some(film) = explore_films().into_iter().find(|film| film.id == id) {
+        return Some(film);
     }
     let mut film = films().into_iter().find(|film| film.id == id)?;
     // The first film stands in for a TMDB-backed metadata addon; the rest for Cinemeta.

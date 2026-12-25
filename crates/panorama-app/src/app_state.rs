@@ -174,6 +174,8 @@ pub struct AppState {
     pub runtime_error: Option<String>,
     /// Panorama is shutting down.
     pub closing: bool,
+    /// Counts TMDB keys saved or removed, so what was asked with the old one is asked again.
+    pub tmdb_revision: u64,
     host: Arc<ServicesHost>,
     reload: Option<Task<()>>,
     device: Option<Task<()>>,
@@ -304,6 +306,7 @@ impl AppState {
             services,
             runtime_error,
             closing: false,
+            tmdb_revision: 0,
             host,
             reload: None,
             device: None,

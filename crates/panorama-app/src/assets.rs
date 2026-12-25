@@ -72,6 +72,7 @@ impl AssetSource for Assets {
             "settings.svg" => Some(include_bytes!("../assets/icons/settings.svg")),
             "arrow-left.svg" => Some(include_bytes!("../assets/icons/arrow-left.svg")),
             "home.svg" => Some(include_bytes!("../assets/icons/home.svg")),
+            "compass.svg" => Some(include_bytes!("../assets/icons/compass.svg")),
             "addons.svg" => Some(include_bytes!("../assets/icons/addons.svg")),
             "person.svg" => Some(include_bytes!("../assets/icons/person.svg")),
             "refresh.svg" => Some(include_bytes!("../assets/icons/refresh.svg")),

@@ -4,12 +4,14 @@
 
 mod catalog;
 mod details;
+mod genres;
 pub mod manage;
 mod sanitize;
 mod search;
 mod transport;
 mod types;
 
+pub use genres::{GenreCatalog, Genres, genre_key};
 /// The core's parsed stream target, for matching on what a stream plays from.
 pub use stremio_core::types::resource::StreamSource as CoreSource;
 pub use transport::{AddonTransport, CoreAddonTransport, TransportResponse};

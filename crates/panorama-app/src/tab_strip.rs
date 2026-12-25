@@ -3,7 +3,8 @@ use crate::theme::space;
 use crate::{
     home_layout::ViewSettings,
     theme::{
-        DURATION_DELIBERATE, DURATION_STANDARD, EASE_EDITORIAL, focus_ring, typography::HEADING,
+        DURATION_DELIBERATE, DURATION_STANDARD, EASE_EDITORIAL, RING_ROOM, focus_ring,
+        typography::HEADING,
     },
     transition::{Tween, bezier},
 };
@@ -25,17 +26,22 @@ const BAR: f32 = 3.0;
 const PAGER: f32 = 28.0;
 /// Between the column's edge and a paging button in the margin.
 const PAGER_GAP: f32 = 16.0;
+/// Room a [`pills`] row needs beside it for a paging button, before whatever follows.
+pub const PAGER_ROOM: f32 = 2.0 * PAGER_GAP + PAGER;
 /// Under a label: the space down to its bar, then the bar.
 const UNDER: f32 = space::px(space::MD) + BAR;
 /// Where a label's line of text centres down a tab, so the paging buttons sit level with it.
 const LABEL_MIDDLE: f32 = ROW - UNDER - HEADING.size * HEADING.line_height / 2.0;
 
+type Spans = Rc<RefCell<Vec<(f32, f32, String)>>>;
+
 /// Where a strip's tabs sat last frame, so the bar can slide from the old tab to a new one.
 #[derive(Default)]
 pub struct Slide {
-    /// Each label's left edge in the window and its width, by tab.
-    spans: Rc<RefCell<Vec<(f32, f32)>>>,
-    shown: Cell<Option<usize>>,
+    /// Each label's left edge in the window, its width and its text, by tab.
+    spans: Spans,
+    /// The selected tab's place and label: a changed list can put another one in its place.
+    shown: RefCell<Option<(usize, String)>>,
     /// The span the bar is sliding from, kept until the next pick.
     from: Cell<Option<(f32, f32)>>,
     /// The strip's sideways scroll, for a row longer than the column.
@@ -47,13 +53,23 @@ pub struct Slide {
 }
 
 impl Slide {
-    /// Tab `index` is selected this frame: where its bar slides from, if it just was picked.
-    fn select(&self, index: usize) -> Option<(f32, f32)> {
-        if self.shown.get() != Some(index) {
-            let previous = self.shown.get();
-            self.from
-                .set(previous.and_then(|i| self.spans.borrow().get(i).copied()));
-            self.shown.set(Some(index));
+    /// Where tab `index` sat last frame.
+    fn span(&self, index: usize) -> Option<(f32, f32)> {
+        self.spans.borrow().get(index).map(|&(x, w, _)| (x, w))
+    }
+
+    /// Tab `index`, labelled `label`, is selected this frame: where its bar slides from, if it
+    /// just was picked.
+    fn select(&self, index: usize, label: &str) -> Option<(f32, f32)> {
+        let same = matches!(&*self.shown.borrow(), Some((i, had)) if *i == index && had == label);
+        if !same {
+            let previous = self.shown.replace(Some((index, label.to_owned())));
+            self.from.set(previous.and_then(|(i, _)| self.span(i)));
+            // Measurements of another list would reveal the wrong place, so wait for new ones.
+            let stale = self.spans.borrow().get(index).is_some_and(|s| s.2 != label);
+            if stale {
+                self.spans.borrow_mut().clear();
+            }
             // A picked tab, or the one a page opens on, is brought into view, and no paging
             // glide may carry it back out.
             self.reveal.set(true);
@@ -61,6 +77,25 @@ impl Slide {
         }
         self.from.get()
     }
+}
+
+/// Notes where item `index` sits, for the row to bring it into view and the bar to slide from.
+fn span(slide: &Slide, index: usize, label: &str) -> impl IntoElement + use<> {
+    let spans = slide.spans.clone();
+    let label = label.to_owned();
+    canvas(
+        move |bounds, _, _| {
+            let mut spans = spans.borrow_mut();
+            if spans.len() <= index {
+                spans.resize(index + 1, (0.0, 0.0, String::new()));
+            }
+            let (x, w) = (f32::from(bounds.origin.x), f32::from(bounds.size.width));
+            spans[index] = (x, w, label.clone());
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// A tab, its label set in capitals like a section heading.
@@ -76,19 +111,6 @@ pub fn tab(
     window: &Window,
 ) -> Stateful<Div> {
     let theme = view.theme;
-    let spans = slide.spans.clone();
-    let measure = canvas(
-        move |bounds, _, _| {
-            let mut spans = spans.borrow_mut();
-            if spans.len() <= index {
-                spans.resize(index + 1, (0.0, 0.0));
-            }
-            spans[index] = (f32::from(bounds.origin.x), f32::from(bounds.size.width));
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .inset_0();
     let bar = selected.then(|| {
         let bar = div()
             .absolute()
@@ -97,8 +119,8 @@ pub fn tab(
             .h(px(BAR))
             .w_full()
             .bg(theme.ink);
-        let here = slide.spans.borrow().get(index).copied();
-        match (slide.select(index), here) {
+        let here = slide.span(index);
+        match (slide.select(index, label), here) {
             // From the old tab's place and width to this one's, as one bar moving along.
             (Some((from_x, from_w)), Some((x, w))) if !view.reduced && w > 0.0 => bar
                 .with_animation(
@@ -133,7 +155,7 @@ pub fn tab(
                     .relative()
                     .pb(px(UNDER))
                     .child(label.to_string())
-                    .child(measure),
+                    .child(span(slide, index, label)),
             )
             .children(bar),
         focus,
@@ -143,6 +165,66 @@ pub fn tab(
         0.0,
         window,
     )
+}
+
+/// One filter in a [`pills`] row.
+#[allow(clippy::too_many_arguments)]
+pub fn pill(
+    id: impl Into<ElementId>,
+    index: usize,
+    label: &str,
+    selected: bool,
+    slide: &Slide,
+    focus: &FocusHandle,
+    view: ViewSettings,
+    window: &Window,
+) -> Stateful<Div> {
+    if selected {
+        slide.select(index, label);
+    }
+    let element = div()
+        .id(id)
+        .role(gpui::Role::Tab)
+        .aria_selected(selected)
+        .aria_label(label.to_owned());
+    focus_ring(
+        crate::ui::pill::pill(element, label.to_owned(), selected).child(span(slide, index, label)),
+        focus,
+        view.theme,
+        view.active,
+        view.keyboard,
+        crate::ui::pill::HEIGHT / 2.0,
+        window,
+    )
+}
+
+/// Filters in a row `width` wide that scrolls and pages as [`strip`] does, without its rule.
+/// Leave [`PAGER_ROOM`] beside it for the paging button.
+pub fn pills(
+    id: &'static str,
+    label: &'static str,
+    width: f32,
+    view: ViewSettings,
+    slide: &Slide,
+    window: &Window,
+    pills: impl IntoIterator<Item = Stateful<Div>>,
+) -> Div {
+    let height = crate::ui::pill::HEIGHT + 2.0 * RING_ROOM;
+    let shape = Shape {
+        height,
+        gap: space::SM,
+        middle: height / 2.0,
+    };
+    // design-system: gives back the room the clipping row keeps for the focus ring
+    scroller(id, label, width, shape, view, slide, window, pills).my(px(-RING_ROOM))
+}
+
+/// Where a scrolling row's items sit in it.
+struct Shape {
+    height: f32,
+    gap: gpui::Rems,
+    /// Where the paging buttons centre down the row.
+    middle: f32,
 }
 
 /// The tabs in a row across `width`, over a hairline the selected tab's bar rests on. A row
@@ -158,18 +240,43 @@ pub fn strip(
     window: &Window,
     tabs: impl IntoIterator<Item = Stateful<Div>>,
 ) -> Div {
+    let shape = Shape {
+        height: ROW,
+        gap: space::XXL,
+        middle: LABEL_MIDDLE,
+    };
+    scroller(id, label, width, shape, view, slide, window, tabs)
+        .border_b_1()
+        .border_color(view.theme.rule)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scroller(
+    id: &'static str,
+    label: &'static str,
+    width: f32,
+    shape: Shape,
+    view: ViewSettings,
+    slide: &Slide,
+    window: &Window,
+    tabs: impl IntoIterator<Item = Stateful<Div>>,
+) -> Div {
     let theme = view.theme;
     let scroll = slide.scroll.clone();
     let glide = slide.glide.clone();
     // GPUI drops a reveal asked for before the row has laid out, so the strip places it itself
     // once it knows where the tabs sat, and only then lets the request go.
     if slide.reveal.get()
-        && let Some(index) = slide.shown.get()
-        && let Some(offset) = revealing(&slide.spans.borrow(), index, width, &scroll)
+        && let Some(index) = slide.shown.borrow().as_ref().map(|(index, _)| *index)
     {
-        scroll.set_offset(point(px(offset), scroll.offset().y));
-        slide.reveal.set(false);
-        window.request_animation_frame();
+        if let Some(offset) = revealing(&slide.spans.borrow(), index, width, &scroll) {
+            scroll.set_offset(point(px(offset), scroll.offset().y));
+            slide.reveal.set(false);
+            window.request_animation_frame();
+        } else if slide.spans.borrow().is_empty() {
+            // Nothing measured yet: look again once the row has laid out.
+            window.request_animation_frame();
+        }
     }
     if let Some(tween) = glide.get() {
         let now = Instant::now();
@@ -192,11 +299,12 @@ pub fn strip(
         .aria_label(label)
         .w(px(width))
         // A scroll container takes no height from its row; this is one tab.
-        .h(px(ROW))
+        .h(px(shape.height))
         .overflow_x_scroll()
         .track_scroll(&scroll)
         .flex()
-        .gap(space::XXL)
+        .items_center()
+        .gap(shape.gap)
         // Only sideways gestures move the row, so scrolling down over it moves the page.
         .restrict_scroll_to_axis()
         .on_scroll(move |_: &ScrollEvent, window, _| {
@@ -271,7 +379,7 @@ pub fn strip(
     let pager_at = |forward: bool| {
         div()
             .absolute()
-            .top(px(LABEL_MIDDLE - PAGER / 2.0))
+            .top(px(shape.middle - PAGER / 2.0))
             .map(|slot| {
                 if forward {
                     slot.left(px(width + PAGER_GAP))
@@ -284,8 +392,6 @@ pub fn strip(
     div()
         .relative()
         .w(px(width))
-        .border_b_1()
-        .border_color(theme.rule)
         .child(row)
         .when(position > 1.0, |strip| strip.child(pager_at(false)))
         .when(position < max - 1.0, |strip| strip.child(pager_at(true)))
@@ -293,9 +399,14 @@ pub fn strip(
 
 /// The scroll offset that brings tab `index` wholly into a row `width` wide, from the labels'
 /// window positions last frame; `None` until the row has laid out.
-fn revealing(spans: &[(f32, f32)], index: usize, width: f32, scroll: &ScrollHandle) -> Option<f32> {
+fn revealing(
+    spans: &[(f32, f32, String)],
+    index: usize,
+    width: f32,
+    scroll: &ScrollHandle,
+) -> Option<f32> {
     let max = f32::from(scroll.max_offset().x);
-    let (&(first, _), &(x, w)) = (spans.first()?, spans.get(index)?);
+    let (&(first, ..), &(x, w, _)) = (spans.first()?, spans.get(index)?);
     if max <= 0.0 || w <= 0.0 {
         return None;
     }
@@ -341,18 +452,33 @@ mod tests {
     fn the_bar_slides_from_the_tab_picked_before() {
         let slide = Slide::default();
         assert_eq!(
-            slide.select(0),
+            slide.select(0, "a"),
             None,
             "the first tab shown has nowhere to come from"
         );
-        *slide.spans.borrow_mut() = vec![(100.0, 80.0), (216.0, 90.0)];
-        assert_eq!(slide.select(0), None, "staying put does not slide");
-        assert_eq!(slide.select(1), Some((100.0, 80.0)));
+        *slide.spans.borrow_mut() = measured(&[(100.0, 80.0, "a"), (216.0, 90.0, "b")]);
+        assert_eq!(slide.select(0, "a"), None, "staying put does not slide");
+        assert_eq!(slide.select(1, "b"), Some((100.0, 80.0)));
         assert_eq!(
-            slide.select(1),
+            slide.select(1, "b"),
             Some((100.0, 80.0)),
             "the slide holds through its frames"
         );
-        assert_eq!(slide.select(0), Some((216.0, 90.0)));
+        assert_eq!(slide.select(0, "a"), Some((216.0, 90.0)));
+    }
+
+    #[test]
+    fn another_pill_at_the_same_place_is_revealed_once_measured() {
+        let slide = Slide::default();
+        slide.select(1, "Custom");
+        *slide.spans.borrow_mut() = measured(&[(0.0, 40.0, "All"), (48.0, 90.0, "Custom")]);
+        slide.reveal.set(false);
+        slide.select(1, "Action");
+        assert!(slide.reveal.get());
+        assert!(slide.spans.borrow().is_empty(), "the old list's places");
+    }
+
+    fn measured(spans: &[(f32, f32, &str)]) -> Vec<(f32, f32, String)> {
+        spans.iter().map(|&(x, w, l)| (x, w, l.into())).collect()
     }
 }

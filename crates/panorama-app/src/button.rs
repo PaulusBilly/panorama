@@ -20,7 +20,7 @@ pub enum Size {
     Compact,
 }
 impl Size {
-    pub fn height(self) -> f32 {
+    pub const fn height(self) -> f32 {
         match self {
             Self::Regular => 40.0,
             Self::Compact => 32.0,
@@ -38,6 +38,7 @@ pub enum Icon {
     ArrowDown,
     Search,
     Home,
+    Explore,
     Addons,
     Settings,
     Person,
@@ -59,6 +60,7 @@ impl Icon {
             Self::ArrowDown => "arrow-down.svg",
             Self::Search => "search.svg",
             Self::Home => "home.svg",
+            Self::Explore => "compass.svg",
             Self::Addons => "addons.svg",
             Self::Settings => "settings.svg",
             Self::Person => "person.svg",
@@ -307,6 +309,7 @@ mod tests {
             Icon::ArrowDown,
             Icon::Search,
             Icon::Home,
+            Icon::Explore,
             Icon::Addons,
             Icon::Settings,
             Icon::Person,
