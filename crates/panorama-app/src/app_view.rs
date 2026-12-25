@@ -3,6 +3,8 @@ use crate::debug::settle::{self, Step};
 
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::artwork::next_frame();
+        crate::series_directors::next_frame();
         let testing = self.test.is_some();
         // Video is drawn under the window's content, so nothing may be painted over it.
         let player = testing || matches!(self.history.current(), Route::Player { .. });
