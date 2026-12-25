@@ -114,6 +114,8 @@ pub struct Player {
     /// Whether this source's audio was already put in the language the show is watched in.
     audio_restored: bool,
     up_next: up_next::UpNext,
+    /// When the intro, recap and credits play, as other viewers timed them.
+    online: skip::Online,
     streak: up_next::Streak,
     party: party::PartyTap,
     surface_shown: bool,
@@ -295,6 +297,7 @@ impl Player {
             audio_delay_ms: 0,
             audio_restored: false,
             up_next: Default::default(),
+            online: Default::default(),
             streak: Default::default(),
             party: Default::default(),
             surface_shown: false,
@@ -1094,6 +1097,7 @@ impl Player {
             let images = self.state.read(cx).images.clone();
             images.update(cx, |images, cx| images.stopped(cx));
         }
+        self.online = Default::default();
         if !self.mounted {
             return;
         }

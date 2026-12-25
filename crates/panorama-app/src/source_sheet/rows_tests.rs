@@ -151,6 +151,32 @@ fn hidden_sources_are_counted_and_come_last_when_shown() {
 }
 
 #[test]
+fn a_duplicate_is_hidden_and_the_chosen_copy_is_the_one_shown() {
+    let mut copy = link("[TB⚡] 1080p", "Film 1080p", Some("Film.mkv"));
+    copy.stream.behavior_hints.video_size = Some(900);
+    let mut group = fixtures::player_groups().remove(0);
+    group.state = StreamState::Ready(vec![copy]);
+    let prefs = SourcePrefs {
+        dedupe: true,
+        ..Default::default()
+    };
+    let mut listed = listed(vec![group.clone(), group], prefs);
+    let sources = |listed: &Listed, all| {
+        let (rows, hidden) = rows(listed, all);
+        let groups: Vec<_> = rows.iter().map(|row| row.source.group).collect();
+        (groups, hidden)
+    };
+    assert_eq!(sources(&listed, false), (vec![0], 1));
+    let second = SourceRef {
+        group: 1,
+        stream: 0,
+    };
+    listed.selected = Some(second);
+    assert_eq!(sources(&listed, false), (vec![1], 1));
+    assert_eq!(sources(&listed, true), (vec![1, 0], 1));
+}
+
+#[test]
 fn the_summary_names_an_addon_that_keeps_its_own_order() {
     let named = |id: &str, name: &str| StreamGroup {
         addon: serde_json::from_value(format!("{id}#0").into()).unwrap(),

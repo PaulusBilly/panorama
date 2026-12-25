@@ -14,6 +14,7 @@ mod metadata_http;
 pub mod mubi;
 pub mod net;
 pub mod party;
+pub mod skip;
 pub mod store;
 pub mod stremio;
 pub mod subtitle_sync;

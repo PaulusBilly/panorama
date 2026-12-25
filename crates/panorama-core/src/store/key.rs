@@ -146,6 +146,14 @@ impl Key {
         Ok(Self(format!("meta:resumes|{}", &meta["meta:".len()..])))
     }
 
+    /// Identifies when a title's intro, recap and credits play, under `meta:` so it ages out with
+    /// the cache. `id` says which service was asked and for what.
+    pub fn skips(id: &str) -> Result<Self, StoreError> {
+        let Self(meta) = Self::meta(id)?;
+        // `skips1` is the format; a new one leaves the older entries to age out.
+        Ok(Self(format!("meta:skips1|{}", &meta["meta:".len()..])))
+    }
+
     /// Identifies a preference by name.
     pub fn pref(name: &str) -> Result<Self, StoreError> {
         Self::single("pref", name)

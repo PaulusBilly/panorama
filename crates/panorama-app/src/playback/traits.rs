@@ -158,6 +158,244 @@ impl Traits {
     }
 }
 
+/// A language sources can be asked for in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Language {
+    English,
+    Indonesian,
+    Japanese,
+    Spanish,
+    French,
+    German,
+    Italian,
+    Portuguese,
+    Korean,
+    Chinese,
+    Hindi,
+    Arabic,
+}
+
+impl Language {
+    pub const ALL: [Self; 12] = [
+        Self::English,
+        Self::Indonesian,
+        Self::Japanese,
+        Self::Spanish,
+        Self::French,
+        Self::German,
+        Self::Italian,
+        Self::Portuguese,
+        Self::Korean,
+        Self::Chinese,
+        Self::Hindi,
+        Self::Arabic,
+    ];
+
+    pub fn label(self) -> &'static str {
+        self.names().1
+    }
+
+    /// Its ISO 639-1 code, which settings keep.
+    pub fn code(self) -> &'static str {
+        self.names().0
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|it| it.code() == code)
+    }
+
+    /// Its code, its name, the words releases tag it with, and the countries whose flag stands
+    /// for it. Two-letter tags are left out: "ES", "IT" and "DE" are words in titles.
+    fn names(
+        self,
+    ) -> (
+        &'static str,
+        &'static str,
+        &'static [&'static str],
+        &'static [&'static str],
+    ) {
+        match self {
+            Self::English => ("en", "English", &["ENGLISH", "ENG"], &["GB", "US"]),
+            Self::Indonesian => (
+                "id",
+                "Indonesian",
+                &["INDONESIAN", "INDONESIA", "INDO", "IND"],
+                &["ID"],
+            ),
+            Self::Japanese => ("ja", "Japanese", &["JAPANESE", "JPN", "JAP"], &["JP"]),
+            Self::Spanish => (
+                "es",
+                "Spanish",
+                &[
+                    "SPANISH",
+                    "ESP",
+                    "SPA",
+                    "LAT",
+                    "LATINO",
+                    "CASTELLANO",
+                    "ESPAÑOL",
+                    "ESPANOL",
+                ],
+                &["ES", "MX"],
+            ),
+            Self::French => (
+                "fr",
+                "French",
+                &[
+                    "FRENCH",
+                    "TRUEFRENCH",
+                    "FRE",
+                    "FRA",
+                    "VF",
+                    "VFF",
+                    "VFQ",
+                    "VFI",
+                    "VF2",
+                ],
+                &["FR"],
+            ),
+            Self::German => (
+                "de",
+                "German",
+                &["GERMAN", "GER", "DEU", "DEUTSCH"],
+                &["DE"],
+            ),
+            Self::Italian => ("it", "Italian", &["ITALIAN", "ITALIANO", "ITA"], &["IT"]),
+            Self::Portuguese => (
+                "pt",
+                "Portuguese",
+                &[
+                    "PORTUGUESE",
+                    "PORTUGUÊS",
+                    "PORTUGUES",
+                    "POR",
+                    "PTBR",
+                    "DUBLADO",
+                ],
+                &["PT", "BR"],
+            ),
+            Self::Korean => ("ko", "Korean", &["KOREAN", "KOR"], &["KR"]),
+            Self::Chinese => (
+                "zh",
+                "Chinese",
+                &["CHINESE", "CHI", "ZHO", "CHN", "MANDARIN", "CANTONESE"],
+                &["CN", "TW", "HK"],
+            ),
+            Self::Hindi => ("hi", "Hindi", &["HINDI", "HIN"], &["IN"]),
+            Self::Arabic => ("ar", "Arabic", &["ARABIC", "ARA"], &["SA"]),
+        }
+    }
+
+    /// Whether `source` says it has sound in this language. One that names none isn't known to
+    /// lack it.
+    pub fn spoken_in(self, source: &StreamSource) -> bool {
+        self.named_in(&printed(source))
+    }
+
+    fn named_in(self, label: &str) -> bool {
+        let named = named_languages(label);
+        // Anime's "Dual Audio" is Japanese beside English; elsewhere the label says which two.
+        let dual = named
+            .iter()
+            .all(|it| matches!(it, Self::English | Self::Japanese));
+        named.contains(&self)
+            || dual
+                && matches!(self, Self::English | Self::Japanese)
+                && label.lines().any(|line| {
+                    let line = line.to_uppercase();
+                    let words: Vec<&str> = words(&line).collect();
+                    words.contains(&"DUALAUDIO")
+                        || words.windows(2).any(|pair| pair == ["DUAL", "AUDIO"])
+                })
+    }
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+}
+
+/// The languages `label` names for its sound. Those it lists for subtitles don't count.
+fn named_languages(label: &str) -> Vec<Language> {
+    let mut found = vec![];
+    for line in label.lines() {
+        let line = line.to_uppercase();
+        let spoken = ["📝", "💬", "SUBTITLES:", "SUBS:"]
+            .iter()
+            .filter_map(|mark| line.find(mark))
+            .min()
+            .map_or(line.as_str(), |at| &line[..at]);
+        let flags = sound_flags(spoken);
+        let words: Vec<&str> = words(spoken).collect();
+        let spoken_word = |at: usize| {
+            !words
+                .get(at + 1)
+                .is_some_and(|next| SUB_WORDS.contains(next))
+        };
+        for language in Language::ALL {
+            let (_, _, tags, countries) = language.names();
+            let tagged = (0..words.len()).any(|at| tags.contains(&words[at]) && spoken_word(at));
+            let flagged = flags.iter().any(|flag| countries.contains(&flag.as_str()));
+            if tagged || flagged {
+                found.push(language);
+            }
+        }
+    }
+    found
+}
+
+const SUB_WORDS: [&str; 5] = ["SUB", "SUBS", "SUBBED", "SUBTITLE", "SUBTITLES"];
+
+/// The flags in an upper-case `line` that stand for sound: all but a row written right beside a
+/// word for subtitles, as in "🇰🇷 Korean Subs". A "/" or "|" between them parts the two.
+fn sound_flags(line: &str) -> Vec<String> {
+    let regional = |c: char| ('\u{1F1E6}'..='\u{1F1FF}').contains(&c);
+    let bare = |word: &str| word.trim_matches(|c: char| !c.is_alphanumeric()).to_owned();
+    let language = |word: &str| {
+        word == "MULTI" || (Language::ALL.iter()).any(|it| it.names().2.contains(&word))
+    };
+    let mut found = vec![];
+    let mut rest = line;
+    while let Some(start) = rest.find(regional) {
+        let (before, from) = rest.split_at(start);
+        let end = from
+            .find(|c: char| !regional(c) && !c.is_whitespace())
+            .unwrap_or(from.len());
+        let (row, after) = from.split_at(end);
+        let led =
+            (before.split_whitespace().next_back()).is_some_and(|word| SUB_WORDS.contains(&word));
+        let followed = (after.split_whitespace().map(bare))
+            .find(|word| !language(word))
+            .is_some_and(|word| SUB_WORDS.contains(&word.as_str()));
+        if !led && !followed {
+            found.extend(flags(row));
+        }
+        rest = after;
+    }
+    found
+}
+
+/// The countries of the flags in `text`. A flag is a pair of letters, so a row of them is read
+/// two by two: "🇬🇧🇮🇹" holds no "BI".
+fn flags(text: &str) -> Vec<String> {
+    let mut flags = vec![];
+    let mut half = None;
+    for c in text.chars() {
+        let letter = (u32::from(c).checked_sub(0x1F1E6))
+            .filter(|at| *at < 26)
+            .and_then(|at| char::from_u32(u32::from('A') + at));
+        half = match (half, letter) {
+            (Some(first), Some(second)) => {
+                flags.push(String::from_iter([first, second]));
+                None
+            }
+            (None, letter) => letter,
+            (Some(_), None) => None,
+        };
+    }
+    flags
+}
+
 /// Lines of picture. A number decides before a word: a 1080p encode of a UHD disc prints both.
 fn height(words: &[&str]) -> Option<u16> {
     const NUMBERS: [(u16, &[&str]); 5] = [
@@ -310,6 +548,56 @@ mod tests {
             ("Film HD-Rip", None),
         ] {
             assert_eq!(Traits::parse(label).quality(), quality, "{label}");
+        }
+    }
+
+    #[test]
+    fn languages_are_read_from_tags_names_and_flags() {
+        use Language::*;
+        for (label, spoken) in [
+            ("Film 1080p ENG", vec![English]),
+            ("Film.2022.iTA-ENG.1080p", vec![English, Italian]),
+            ("Film 1080p JPN", vec![Japanese]),
+            ("[Group] Show - 01 [Dual Audio]", vec![English, Japanese]),
+            ("Film Dual-Audio Hindi English", vec![English, Hindi]),
+            ("Film INDONESIAN", vec![Indonesian]),
+            ("Film 720p IND", vec![Indonesian]),
+            ("Film ESP", vec![Spanish]),
+            ("Film.LAT.1080p", vec![Spanish]),
+            ("Film.TRUEFRENCH.1080p", vec![French]),
+            ("Film VFF 1080p", vec![French]),
+            ("Film GERMAN DL", vec![German]),
+            ("Film Dublado", vec![Portuguese]),
+            ("Film KOR", vec![Korean]),
+            ("Film Mandarin", vec![Chinese]),
+            ("Film HIN", vec![Hindi]),
+            ("Film ARABIC", vec![Arabic]),
+            ("🎧 5.1 🇬🇧 / 🇫🇷", vec![English, French]),
+            ("🇬🇧🇮🇹", vec![English, Italian]),
+            ("Film 🇧🇷", vec![Portuguese]),
+            // What the subtitles are in is not what is spoken.
+            ("🌎 English 📝 French", vec![English]),
+            ("Languages: English | Subtitles: German", vec![English]),
+            ("Film 1080p Korean Subs", vec![]),
+            ("Film 1080p 🇰🇷 Korean Subs", vec![]),
+            ("Film 1080p Subs 🇰🇷", vec![]),
+            ("🎧 🇬🇧 / 🇫🇷", vec![English, French]),
+            ("🎧 🇬🇧 / 🇰🇷 Subs", vec![English]),
+            ("Multi Subs / 🇬🇧 / 🇫🇷", vec![English, French]),
+            ("Film.VOSTFR.1080p", vec![]),
+            // Words that only contain a tag, and two letters that may be one.
+            ("England Indiana Spartan es it de", vec![]),
+            ("Film 1080p MULTi", vec![]),
+            ("Film 1080p", vec![]),
+        ] {
+            let found: Vec<_> = Language::ALL
+                .into_iter()
+                .filter(|language| language.named_in(label))
+                .collect();
+            assert_eq!(found, spoken, "{label}");
+        }
+        for language in Language::ALL {
+            assert_eq!(Language::from_code(language.code()), Some(language));
         }
     }
 
