@@ -4,7 +4,7 @@ This workspace is the foundation for Panorama's Rust and GPUI desktop app.
 `panorama-core` contains shared logic without UI dependencies.
 `panorama-app` provides the native shell, navigation and shared theme.
 
-Install rustup; this workspace selects Rust 1.99.0 with rustfmt and Clippy.
+Install rustup; this workspace selects Rust 1.100.1 with rustfmt and Clippy.
 On Windows, install the MSVC Build Tools with Desktop development with C++
 and a Windows SDK for the `x86_64-pc-windows-msvc` target.
 
@@ -283,9 +283,9 @@ columns to the content column.
 loads, and cancels futures that leave the viewport. Its shared 160 MiB pixel LRU
 calls `cx.drop_image` on replacement, eviction, and teardown. Disk originals use
 `<store directory>/cache/images` with a 512 MiB budget. RGBA pixels are converted
-to **straight BGRA8**, retaining alpha: GPUI 0.3.8 `src/assets.rs:42` documents
-BGRA and `src/elements/img.rs:678-681` swaps R/B without premultiplication;
-`gpui-pre-windows-0.3.8/src/directx_renderer.rs:1500-1502` uses SRC_ALPHA blending.
+to **straight BGRA8**, retaining alpha: GPUI 0.3.0 `src/assets.rs:42` documents
+BGRA and `src/platform.rs:3614` swaps R/B without premultiplication;
+`vendor/gpui_renderer_d3d11/src/directx_renderer.rs:1560-1563` uses SRC_ALPHA blending.
 Scrims over artwork are GPUI linear gradients (`theme/scrim`). Bundled
 `fixture://` stills resolve only in fixture runs. Poster saturation is omitted
 because GPUI has no saturation filter. Explicit `--reduced-motion` disables

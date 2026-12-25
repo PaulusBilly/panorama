@@ -93,7 +93,7 @@ impl ContinueRow {
             // Only sideways gestures move the row, so scrolling down over it moves the page.
             .restrict_scroll_to_axis()
             .track_scroll(&self.rail.scroll)
-            .on_scroll_wheel(cx.listener(|home, _, _, cx| {
+            .on_scroll(cx.listener(|home, _, _, cx| {
                 home.row.wheel();
                 cx.notify();
             }))

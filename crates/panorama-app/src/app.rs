@@ -88,6 +88,8 @@ pub struct AppShell {
     _handoff: Task<()>,
     _visibility: gpui::Subscription,
     _activation: gpui::Subscription,
+    #[cfg(windows)]
+    _fullscreen: [gpui::Subscription; 2],
 }
 
 impl AppShell {
@@ -187,6 +189,8 @@ impl AppShell {
             _handoff: handoff,
             _visibility: visibility,
             _activation: activation,
+            #[cfg(windows)]
+            _fullscreen: crate::window_controls::fullscreen::keep_fitted(window, cx),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {

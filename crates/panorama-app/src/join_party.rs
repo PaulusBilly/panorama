@@ -11,7 +11,7 @@ use crate::{
     ui,
 };
 use gpui::{
-    Context, Div, Entity, FocusHandle, Focusable, FontWeight, MouseDownEvent, ScrollWheelEvent,
+    Context, Div, Entity, FocusHandle, Focusable, FontWeight, MouseDownEvent, ScrollEvent,
     Stateful, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -183,7 +183,7 @@ impl AppShell {
                 shell.join.set_open(false);
                 cx.notify();
             }))
-            .on_scroll_wheel(cx.listener(|shell, _: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|shell, _: &ScrollEvent, _, cx| {
                 shell.join.dismiss();
                 cx.notify();
             }))
