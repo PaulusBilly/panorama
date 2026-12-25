@@ -478,10 +478,10 @@ impl AppShell {
         let Some(party) = state.party.as_ref() else {
             return;
         };
-        if party.view.is_host() && (party.lobby_selection.is_some() || party.media().is_none()) {
+        if party.view.is_host() && (party.lobby_selection().is_some() || party.media().is_none()) {
             let selection = self
                 .state
-                .update(cx, |state, _| state.party.as_mut()?.lobby_selection.take());
+                .update(cx, |state, _| state.party.as_mut()?.take_lobby_selection());
             self.open_party_lobby(
                 selection.map_or(Side::HostIdle, Side::Host),
                 None,
@@ -716,7 +716,7 @@ impl AppShell {
             self.invite_written =
                 crate::party::handoff::write_private(&path, invite.as_str()).is_ok();
         }
-        self.state.update(cx, |state, _| state.sync_party_blocked());
+        self.state.update(cx, |state, _| state.tell_party());
         if self
             .prompt
             .as_ref()

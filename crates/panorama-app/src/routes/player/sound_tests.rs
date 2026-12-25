@@ -92,7 +92,13 @@ fn matched(
             }
         }
     };
-    pump(0, To::Host(HostInput::Connected { conn: GUEST }));
+    pump(
+        0,
+        To::Host(HostInput::Connected {
+            conn: GUEST,
+            remote: "guest".into(),
+        }),
+    );
     pump(0, To::Guest(MemberInput::Start));
     pump(
         0,

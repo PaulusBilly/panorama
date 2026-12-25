@@ -202,6 +202,13 @@ pub(super) fn refresh(
     selection: &super::selection::PlaybackSelection,
 ) -> Option<Arc<dyn MediaResolver>> {
     let from = selection.groups.get(selection.source.group)?;
+    if (from.addon.as_str()).ends_with(crate::party::copies::LENT_LINK) {
+        return Some(Arc::new(crate::party::lent::LentResolver {
+            services: Arc::downgrade(services),
+            film_id: selection.film.id.clone(),
+            video_id: selection.video_id.clone(),
+        }));
+    }
     Some(Arc::new(Refresher(Arc::new(Refresh {
         services: Arc::downgrade(services),
         // Only which addon it is: its other streams are of no use here.

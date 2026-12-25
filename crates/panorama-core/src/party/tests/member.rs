@@ -89,6 +89,9 @@ fn hello_then_pings_on_start() {
                 version: PROTOCOL_VERSION,
                 secret: secret(),
             }),
+            MemberOutput::Send(Up::Supports {
+                support: Support::HERE,
+            }),
             MemberOutput::Send(Up::Ping { id: 0, sent_ms: 0 }),
         ]
     );

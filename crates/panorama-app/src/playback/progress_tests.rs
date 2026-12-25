@@ -175,6 +175,7 @@ async fn core_progress(
         habit_writes: Default::default(),
         mark_writes: Default::default(),
         shared: Default::default(),
+        lender: Default::default(),
         fixture_file: None,
         credits: None,
         mubi: None,

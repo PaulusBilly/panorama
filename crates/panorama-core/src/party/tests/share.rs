@@ -39,7 +39,10 @@ impl Room {
     }
 
     fn join(&mut self) {
-        self.host_gets(HostInput::Connected { conn: SAM });
+        self.host_gets(HostInput::Connected {
+            conn: SAM,
+            remote: remote(SAM),
+        });
         self.member_gets(MemberInput::Start);
     }
 
@@ -80,8 +83,9 @@ impl Room {
     fn resolved(&mut self, link: &str, lent: &str) {
         let link = HostLink::new(url(link), url(ADDON)).unwrap();
         self.host_gets(HostInput::Lendable {
+            conn: SAM,
             link,
-            lent: Hidden(url(lent)),
+            lent: Some(Hidden(url(lent))),
         });
     }
 
@@ -192,8 +196,9 @@ fn a_lending_host_lends_to_whoever_joins() {
     };
     let mut room = Room::empty(lend, friend(), &[]);
     room.play(LINK);
-    room.resolved(LINK, CDN);
     room.join();
+    assert!(room.links().is_empty(), "one is found for them first");
+    room.resolved(LINK, CDN);
     assert_eq!(room.links().len(), 1);
     assert!(room.links()[0].borrowed);
     assert_eq!(room.links()[0].url.as_str(), CDN);

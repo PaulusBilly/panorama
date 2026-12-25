@@ -9,6 +9,7 @@ mod knock;
 mod member;
 mod protocol;
 mod release;
+mod resilience;
 mod sequences;
 mod share;
 mod sound;
@@ -18,6 +19,11 @@ const SECRET: &str = "0123456789abcdef0123456789abcdef";
 
 fn secret() -> transport::PartySecret {
     transport::PartySecret::from_hex(SECRET).unwrap()
+}
+
+/// The endpoint behind `conn`: another one for each.
+fn remote(conn: ConnId) -> String {
+    format!("endpoint-{}", conn.0)
 }
 
 fn media() -> PartyMedia {

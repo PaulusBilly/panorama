@@ -13,7 +13,13 @@ fn host() -> HostSession {
 }
 
 fn hello(host: &mut HostSession, now: i64, conn: ConnId, secret: &str) -> Vec<HostOutput> {
-    host.handle(now, HostInput::Connected { conn });
+    host.handle(
+        now,
+        HostInput::Connected {
+            conn,
+            remote: remote(conn),
+        },
+    );
     host.handle(
         now,
         HostInput::Message {
@@ -28,7 +34,18 @@ fn hello(host: &mut HostSession, now: i64, conn: ConnId, secret: &str) -> Vec<Ho
 }
 
 fn join(host: &mut HostSession, now: i64, conn: ConnId, name: &str) -> Vec<HostOutput> {
-    host.handle(now, HostInput::Connected { conn });
+    join_from(host, now, conn, name, remote(conn))
+}
+
+/// As `join`, from the endpoint given: the same one is the same person back.
+fn join_from(
+    host: &mut HostSession,
+    now: i64,
+    conn: ConnId,
+    name: &str,
+    remote: String,
+) -> Vec<HostOutput> {
+    host.handle(now, HostInput::Connected { conn, remote });
     host.handle(
         now,
         HostInput::Message {
@@ -204,14 +221,20 @@ fn wrong_secret_gets_bye_and_drop() {
 #[test]
 fn version_mismatch_gets_bye() {
     let mut host = host();
-    host.handle(0, HostInput::Connected { conn: SAM });
+    host.handle(
+        0,
+        HostInput::Connected {
+            conn: SAM,
+            remote: remote(SAM),
+        },
+    );
     let out = host.handle(
         0,
         HostInput::Message {
             conn: SAM,
             msg: Up::Hello {
                 name: "Sam".into(),
-                version: PROTOCOL_VERSION + 1,
+                version: MIN_PROTOCOL_VERSION - 1,
                 secret: secret(),
             },
         },
@@ -246,7 +269,13 @@ fn ninth_member_gets_bye_full() {
 #[test]
 fn first_message_must_be_hello() {
     let mut host = host();
-    host.handle(0, HostInput::Connected { conn: SAM });
+    host.handle(
+        0,
+        HostInput::Connected {
+            conn: SAM,
+            remote: remote(SAM),
+        },
+    );
     let out = host.handle(
         0,
         HostInput::Message {
@@ -261,7 +290,13 @@ fn first_message_must_be_hello() {
 #[test]
 fn silent_connection_is_dropped_after_10s() {
     let mut host = host();
-    host.handle(0, HostInput::Connected { conn: SAM });
+    host.handle(
+        0,
+        HostInput::Connected {
+            conn: SAM,
+            remote: remote(SAM),
+        },
+    );
     assert!(!dropped(&tick(&mut host, 10_000), SAM));
     assert!(dropped(&tick(&mut host, 10_001), SAM));
 }
@@ -940,7 +975,13 @@ fn state_names_the_member_the_party_waits_for() {
 #[test]
 fn a_version_1_member_gets_version_mismatch() {
     let mut host = host();
-    host.handle(0, HostInput::Connected { conn: SAM });
+    host.handle(
+        0,
+        HostInput::Connected {
+            conn: SAM,
+            remote: remote(SAM),
+        },
+    );
     let hello =
         r#"{"t":"hello","name":"Sam","version":1,"secret":"0123456789abcdef0123456789abcdef"}"#;
     let out = host.handle(
@@ -1482,7 +1523,7 @@ fn rejoining_earns_no_fresh_waits() {
                 },
             );
         }
-        join(&mut host, now, conn, "Sam");
+        join_from(&mut host, now, conn, "Sam", remote(SAM));
         let here = host.position(now + 100);
         local_at(&mut host, now + 100, here);
         let here = in_step(&mut host, now + 200, conn, 10);
@@ -1654,7 +1695,7 @@ mod properties {
                         };
                         let conn = ConnId(number as u32 + 1);
                         here.push(conn);
-                        host.handle(now, HostInput::Connected { conn });
+                        host.handle(now, HostInput::Connected { conn, remote: remote(conn) });
                         host.handle(now, HostInput::Message { conn, msg })
                     }
                     Step::Leave(at) if !here.is_empty() => {
@@ -1906,14 +1947,21 @@ fn one_stall_pauses_a_big_party_unless_the_host_chose_otherwise() {
 }
 
 #[test]
-fn playing_through_one_stall_keeps_small_parties_and_the_host_waiting() {
-    let mut small = big_party(2, through_one());
-    report(&mut small, 500, SAM, MemberState::Buffering);
-    tick(&mut small, 2_500);
-    assert!(!small.playing());
+fn playing_through_one_stall_works_for_two_and_three_people() {
+    for friends in [1, 2] {
+        let mut small = big_party(friends, through_one());
+        report(&mut small, 500, SAM, MemberState::Buffering);
+        tick(&mut small, 2_500);
+        assert!(small.playing(), "{friends} friends: one stall is theirs");
+    }
+}
 
-    let mut big = big_party(4, through_one());
-    local(&mut big, 500, MemberState::Buffering);
-    tick(&mut big, 2_500);
-    assert_eq!(big.gate(), Gate::Waiting(0));
+#[test]
+fn playing_through_one_stall_keeps_the_host_waiting() {
+    for friends in [1, 4] {
+        let mut host = big_party(friends, through_one());
+        local(&mut host, 500, MemberState::Buffering);
+        tick(&mut host, 2_500);
+        assert_eq!(host.gate(), Gate::Waiting(0));
+    }
 }

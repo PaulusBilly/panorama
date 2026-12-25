@@ -11,6 +11,7 @@ use super::{
     share::{self, SharedLink},
     sound::SoundPrint,
     transport::PartySecret,
+    version::Support,
 };
 use crate::addons::{Kind, valid_id};
 
@@ -82,6 +83,14 @@ pub enum Up {
     Media {
         msg: MediaUp,
     },
+    /// Right after `Hello` or `Knock`: every version this member speaks, and what it can do.
+    Supports {
+        support: Support,
+    },
+    /// The link lent for `revision` ran out. Only to a host that can renew one.
+    Renew {
+        revision: u64,
+    },
 }
 
 /// Host to member.
@@ -138,6 +147,16 @@ pub enum Down {
     /// About streaming the file the host shares.
     Media {
         msg: MediaDown,
+    },
+    /// The answer to a member's `Supports`, so never to one that sent none.
+    Supports {
+        support: Support,
+    },
+    /// No lent link for `revision`. Only to a member that can renew one.
+    NotLent {
+        revision: u64,
+        /// Asking again after a while may work. Otherwise the host lends nothing now.
+        later: bool,
     },
     Bye {
         reason: ByeReason,
@@ -435,7 +454,10 @@ impl Up {
                 check(msg.fits(), "media")?;
                 self
             }
-            Self::Request { .. } | Self::Listen { .. } => self,
+            Self::Request { .. }
+            | Self::Listen { .. }
+            | Self::Supports { .. }
+            | Self::Renew { .. } => self,
         })
     }
 }
@@ -476,6 +498,8 @@ impl Down {
             | Self::Knocked
             | Self::Pass { .. }
             | Self::Stop { .. }
+            | Self::Supports { .. }
+            | Self::NotLent { .. }
             | Self::Bye { .. } => {}
         }
         Ok(self)

@@ -40,6 +40,8 @@ pub(super) struct NativePlayback {
     pub(super) buffer_limits: Option<(u64, u64)>,
     /// Whether the longer wait after a stall applies yet.
     pub(super) opening: super::super::opening::Opening,
+    /// How long that wait is.
+    pub(super) refill: std::cell::Cell<super::super::refill::Refill>,
     pub(super) services: std::sync::Weak<crate::services::Services>,
     pub(super) device: crate::device::Device,
     /// Directory holding the Aspekta faces for libass; `None` falls back to system fonts.
@@ -206,6 +208,16 @@ impl NativePlayback {
         }
     }
 
+    /// Has mpv hold what the source needs before it plays on after a stall.
+    fn give_refill(&self) {
+        let mut refill = self.refill.get();
+        let due = refill.due(self.device.resume_wait());
+        self.refill.set(refill);
+        if let (Some(player), Some(wait)) = (&self.player, due) {
+            let _ = player.set_property("cache-pause-wait", wait);
+        }
+    }
+
     /// Low memory, or its return, changes how much the player may hold, and so does the proxy
     /// keeping the film on disk.
     fn follow_buffer(&mut self) {
@@ -310,6 +322,10 @@ impl Playback for NativePlayback {
             self.opening.restart();
             // Queued ahead of the seek, which mpv then waits less after.
             let _ = player.set_property("cache-pause-wait", self.device.start_wait());
+            self.refill.update(|mut refill| {
+                refill.overruled();
+                refill
+            });
         }
         if seeks && let Some(network) = &self.network {
             network.report(Need::Urgent);
@@ -329,6 +345,13 @@ impl Playback for NativePlayback {
         }
         let desk = desk(player, &self.transport, &self.served);
         match command {
+            Command::InParty(on) => {
+                self.refill.update(|mut refill| {
+                    refill.set_in_party(*on);
+                    refill
+                });
+                Ok(())
+            }
             Command::Background(background) => {
                 if let Transport::Http(session) = &self.transport {
                     session.set_background(*background);
@@ -432,10 +455,8 @@ impl Playback for NativePlayback {
             self.follow_buffer();
         }
         for event in &events {
-            if self.opening.under_way(event)
-                && let Some(player) = &self.player
-            {
-                let _ = player.set_property("cache-pause-wait", self.device.resume_wait());
+            if self.opening.under_way(event) {
+                self.give_refill();
             }
             if *event == PlayerEvent::Shutdown {
                 self.shutdown = true;
@@ -539,6 +560,12 @@ impl Playback for NativePlayback {
             playback_speed: cache.playback_speed,
             throttled: stats.parallel == 0,
         });
+        let mut refill = self.refill.get();
+        refill.measured(download_mbps, source_mbps, stats.transfer_demanded);
+        self.refill.set(refill);
+        if !self.opening.starting() {
+            self.give_refill();
+        }
         // Asked for after the sample, which measures it. Until a seek lands it may still be
         // what followed the old position.
         let held_seconds = source_mbps
@@ -558,7 +585,7 @@ impl Playback for NativePlayback {
             wait_for: Some(if self.opening.starting() {
                 self.device.start_wait()
             } else {
-                self.device.resume_wait()
+                refill.wait(self.device.resume_wait())
             }),
         };
         if let Some(log) = &self.stats

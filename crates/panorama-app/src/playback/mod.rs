@@ -17,6 +17,7 @@ pub mod output;
 pub mod picture;
 pub mod prefs;
 pub mod progress;
+mod refill;
 pub mod report;
 pub mod runtime;
 pub mod selection;

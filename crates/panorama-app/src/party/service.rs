@@ -24,7 +24,7 @@ use panorama_core::{
         },
         transport::{
             Join, PartyConn, PartyEndpoint, PartyPath, PartyReceiver, PartySecret, PartySender,
-            TransportError, invite_link, parse_ticket,
+            PathKind, TransportError, invite_link, parse_ticket,
         },
     },
     store::{Key, Store},
@@ -33,7 +33,7 @@ use std::{
     collections::BTreeMap,
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -87,10 +87,11 @@ pub(super) enum Input {
         at: f64,
         link: Option<HostLink>,
     },
-    /// Host: the file link the host's own link redirects to, which is all it ever lends.
-    Lendable {
-        link: HostLink,
-        lent: Hidden<url::Url>,
+    /// Member: the lent link `film`'s player opened ran out. `answer` gets another, or `None`
+    /// when there is none to have.
+    Renew {
+        film: (String, String),
+        answer: UnboundedSender<Option<SharedLink>>,
     },
     /// Member: this install's addon links, to answer the host's offer with.
     Addons(Hidden<Vec<url::Url>>),
@@ -117,6 +118,12 @@ pub(super) enum Input {
     Problem(Option<Problem>),
     /// Member: the player opened a new file.
     Reopened,
+    /// Member: back in the party with the host's film still open, here.
+    Resumed {
+        state: MemberState,
+        position: f64,
+        duration: Option<f64>,
+    },
     Settings(HostSettings),
     /// Host: the local player's audio and subtitle tracks.
     Tracks(TrackChoice),
@@ -174,6 +181,8 @@ pub(super) enum Event {
     Claimed,
     /// Member: the host's link to what plays.
     Link(SharedLink),
+    /// Member: the host lends nothing any more.
+    NotLent,
     /// Member: the host's track choice.
     Tracks(TrackChoice),
     /// Member: the host closed the film.
@@ -448,6 +457,8 @@ struct Peer {
     member: Option<u32>,
     reader: JoinHandle<()>,
     writer: JoinHandle<()>,
+    /// Gone with the peer, so work queued for them is left undone.
+    here: Arc<()>,
     _slot: OwnedSemaphorePermit,
 }
 
@@ -486,6 +497,47 @@ impl Files {
     }
 }
 
+/// How long someone's connection must stay on a relay before anyone hears of it: most start
+/// there and find a direct way within seconds.
+const RELAYED_AFTER: Duration = Duration::from_secs(8);
+/// Addon links the host resolves at once for friends to borrow.
+const MINTS: usize = 2;
+
+/// Whose connections have stayed on a relay, by roster id.
+#[derive(Debug, Default)]
+struct Relayed(BTreeMap<u32, Instant>);
+
+impl Relayed {
+    /// Takes in how everyone is connected now. Someone not named is gone.
+    fn look(&mut self, now: Instant, paths: impl Iterator<Item = (u32, PathKind)>) -> Vec<u32> {
+        let on_relay = paths
+            .filter(|(_, kind)| *kind == PathKind::Relayed)
+            .map(|(id, _)| (id, self.0.get(&id).copied().unwrap_or(now)))
+            .collect();
+        self.0 = on_relay;
+        (self.0.iter())
+            .filter(|(_, since)| now.duration_since(**since) >= RELAYED_AFTER)
+            .map(|(&id, _)| id)
+            .collect()
+    }
+}
+
+/// A file link found for one friend, or `None` when the host's link led to none.
+type Minted = (ConnId, HostLink, Option<url::Url>);
+
+/// Waits for a turn, then does `work` only if whoever it is for is still connected.
+async fn in_turn<T>(
+    turns: Arc<Semaphore>,
+    here: Weak<()>,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    let _turn = turns.acquire_owned().await;
+    if here.strong_count() == 0 {
+        return None;
+    }
+    Some(work.await)
+}
+
 struct Host {
     session: HostSession,
     codes: Codes,
@@ -510,6 +562,9 @@ struct Host {
     share_ask: u64,
     started: UnboundedSender<(u64, Result<HostMedia, ShareError>)>,
     downs: UnboundedSender<(ConnId, MediaDown)>,
+    minted: UnboundedSender<Minted>,
+    minting: Arc<Semaphore>,
+    relayed: Relayed,
 }
 
 impl Host {
@@ -555,6 +610,7 @@ impl Host {
         let (issued, mut issues) = unbounded_channel();
         let (started, mut files) = unbounded_channel();
         let (downs, mut downloads) = unbounded_channel();
+        let (minted, mut mints) = unbounded_channel();
         let mut host = Host {
             session: HostSession::new(name, secret, settings),
             codes: Codes::new(endpoint.clone(), issued),
@@ -572,6 +628,9 @@ impl Host {
             share_ask: 0,
             started,
             downs,
+            minted,
+            minting: Arc::new(Semaphore::new(MINTS)),
+            relayed: Relayed::default(),
         };
         host.new_code();
         host.events.view(&host.view);
@@ -600,8 +659,8 @@ impl Host {
                     let (out, writer) = writer(&runtime, sender);
                     let limit = Some(RateLimit::new(Instant::now()));
                     let reader = reader(&runtime, receiver, id, limit, lines.clone());
-                    host.peers.insert(id, Peer { remote, out, path, member: None, reader, writer, _slot: slot });
-                    host.handle(HostInput::Connected { conn: id });
+                    host.peers.insert(id, Peer { remote: remote.clone(), out, path, member: None, reader, writer, here: Arc::default(), _slot: slot });
+                    host.handle(HostInput::Connected { conn: id, remote });
                 }
                 Some((conn, line)) = incoming.recv() => match line.map(|line| decode_up(&line)) {
                     Some(Ok(msg)) => {
@@ -628,6 +687,11 @@ impl Host {
                 },
                 Some((epoch, issued)) = issues.recv() => host.issued(epoch, issued),
                 Some((ask, started)) = files.recv() => host.shared(ask, started),
+                Some((conn, link, lent)) = mints.recv() => {
+                    trace(|| format!("host found a link to lend conn={} ok={}", conn.0, lent.is_some()));
+                    let lent = lent.map(Hidden);
+                    host.handle(HostInput::Lendable { conn, link, lent });
+                }
                 Some((conn, msg)) = downloads.recv() => {
                     if host.send(conn, &Down::Media { msg }).is_err() {
                         host.drop_peer(conn);
@@ -758,10 +822,6 @@ impl Host {
                 trace(|| format!("host turns away conn={}", conn.0));
                 self.handle(HostInput::TurnAway { conn });
             }
-            Input::Lendable { link, lent } => {
-                trace(|| "host found the file link to lend".into());
-                self.handle(HostInput::Lendable { link, lent });
-            }
             Input::NewCode => {
                 trace(|| "host new code".into());
                 self.codes.retire();
@@ -778,6 +838,8 @@ impl Host {
             | Input::Problem(_)
             | Input::Take { .. }
             | Input::Resume(_)
+            | Input::Renew { .. }
+            | Input::Resumed { .. }
             | Input::Reopened => {}
         }
     }
@@ -849,6 +911,7 @@ impl Host {
                     }
                 }
                 HostOutput::Drop { conn } => self.drop_peer(conn),
+                HostOutput::Mint { conn, link } => self.mint(conn, link),
                 HostOutput::Apply(playback) => self.apply(now, playback),
                 HostOutput::Roster(members) => self.roster(members),
                 HostOutput::Notice(notice) => {
@@ -867,12 +930,28 @@ impl Host {
         self.view.wants_sound = self.session.wants_sound();
         self.view.resumes = self.session.resumes_by_itself(now);
         self.view.can_play_on = self.session.can_play_on(now);
+        self.view.waits_for_slow = self.session.waits_for_slow();
         for conn in stalled_peers {
             if self.peers.contains_key(&conn) {
                 self.drop_peer(conn);
                 self.handle(HostInput::Disconnected { conn });
             }
         }
+    }
+
+    /// Follows the host's own link to the file link behind it, one for `conn` alone.
+    fn mint(&self, conn: ConnId, link: HostLink) {
+        let Some(peer) = self.peers.get(&conn) else {
+            return;
+        };
+        let here = Arc::downgrade(&peer.here);
+        let (minted, minting) = (self.minted.clone(), Arc::clone(&self.minting));
+        tokio::spawn(async move {
+            let lookup = panorama_core::party::lendable(&link);
+            if let Some(lent) = in_turn(minting, here, lookup).await {
+                let _ = minted.send((conn, link, lent));
+            }
+        });
     }
 
     /// Whether `remote` was turned away at the door too recently to knock again.
@@ -999,6 +1078,10 @@ impl Host {
                 .and_then(|peer| peer.path.get())
                 .map(|status| status.kind);
         }
+        let paths = (self.view.roster.iter())
+            .filter_map(|row| Some((row.member.member_id, row.path?)))
+            .collect::<Vec<_>>();
+        self.view.relayed = self.relayed.look(Instant::now(), paths.into_iter());
     }
 
     fn drop_peer(&mut self, conn: ConnId) {
@@ -1192,6 +1275,9 @@ async fn run_member(
         wanted: None,
         taken,
         reach: None,
+        film: None,
+        renewing: Vec::new(),
+        relayed: Relayed::default(),
     };
     member.handle(MemberInput::Start);
     for input in early {
@@ -1226,6 +1312,7 @@ async fn run_member(
                 for row in &mut member.view.roster {
                     row.path = if row.member.is_host { kind } else { None };
                 }
+                member.look_at_paths();
                 member.events.reports.party(report::Party {
                     drift: member.session.drift(),
                     ..report::Party::new(false, [kind])
@@ -1266,9 +1353,48 @@ struct Member {
     /// Whether the file could be reached, was refused, and had no way here from the start, when
     /// the interface last heard.
     reach: Option<(bool, bool, bool)>,
+    /// The film and video the host plays, as this person was last told to open them.
+    film: Option<(String, String)>,
+    /// Who waits for another lent link to it.
+    renewing: Vec<UnboundedSender<Option<SharedLink>>>,
+    relayed: Relayed,
 }
 
 impl Member {
+    fn look_at_paths(&mut self) {
+        let paths = (self.view.roster.iter())
+            .filter_map(|row| Some((row.member.member_id, row.path?)))
+            .collect::<Vec<_>>();
+        self.view.relayed = self.relayed.look(Instant::now(), paths.into_iter());
+    }
+
+    /// Asks the host for another link to `film`, once for all who wait for one. A player still
+    /// on the film before gets none: a link to this one is no use to it.
+    fn renew(&mut self, film: (String, String), answer: UnboundedSender<Option<SharedLink>>) {
+        if self.film.as_ref() != Some(&film) {
+            let _ = answer.send(None);
+            return;
+        }
+        self.renewing.retain(|waiting| !waiting.is_closed());
+        self.renewing.push(answer);
+        if self.renewing.len() == 1 {
+            trace(|| "member asks for another link".into());
+            self.handle(MemberInput::Renew);
+        }
+    }
+
+    fn renewed(&mut self, link: Option<&SharedLink>) {
+        for waiting in self.renewing.drain(..) {
+            let _ = waiting.send(link.cloned());
+        }
+    }
+
+    /// The host moved on, so nobody waits for a link to the film before.
+    fn moves_to(&mut self, film: Option<(String, String)>) {
+        self.film = film;
+        self.renewed(None);
+    }
+
     fn take(&mut self, info: SharedInfo, uploads: Uploads) {
         let Some(me) = self.view.me else {
             self.agreed = Some((info, uploads));
@@ -1388,6 +1514,19 @@ impl Member {
                 trace(|| "member reopened".into());
                 self.handle(MemberInput::Reopened);
             }
+            Input::Resumed {
+                state,
+                position,
+                duration,
+            } => {
+                trace(|| format!("member resumes state={state:?} pos={position:.3}"));
+                self.handle(MemberInput::Resumed {
+                    state,
+                    position,
+                    duration,
+                });
+            }
+            Input::Renew { film, answer } => self.renew(film, answer),
             Input::Sync(sync) => self.view.sync = sync,
             Input::Take { info, uploads } => self.take(info, uploads),
             Input::Resume(receiving) => self.receiving = Some(receiving),
@@ -1396,7 +1535,6 @@ impl Member {
             | Input::ShareLimit(_)
             | Input::Unshare(_)
             | Input::AllowStream { .. }
-            | Input::Lendable { .. }
             | Input::Settings(_)
             | Input::Tracks(_)
             | Input::Start
@@ -1449,6 +1587,7 @@ impl Member {
                     });
                     self.view.different_length = false;
                     self.keep_file(media.shared);
+                    self.moves_to(Some((media.film_id.clone(), media.video_id.clone())));
                     self.events.send(Event::Load(media));
                 }
                 MemberOutput::Claimed => {
@@ -1457,7 +1596,17 @@ impl Member {
                 }
                 MemberOutput::Link(link) => {
                     trace(|| format!("member link borrowed={}", link.borrowed));
+                    if link.borrowed {
+                        self.renewed(Some(&link));
+                    }
                     self.events.send(Event::Link(link));
+                }
+                MemberOutput::NotLent { later } => {
+                    trace(|| format!("member borrows no link later={later}"));
+                    self.renewed(None);
+                    if !later {
+                        self.events.send(Event::NotLent);
+                    }
                 }
                 MemberOutput::SetPaused(paused) => self.events.player(Command::SetPaused(paused)),
                 MemberOutput::Seek(to) => self.events.player(Command::Seek(to)),
@@ -1501,6 +1650,7 @@ impl Member {
                 MemberOutput::Stop => {
                     trace(|| "member stop".into());
                     self.keep_file(None);
+                    self.moves_to(None);
                     self.events.send(Event::Stop);
                 }
                 MemberOutput::Ended(reason) => {
@@ -1511,6 +1661,7 @@ impl Member {
         }
         self.view.resumes = self.session.resumes_by_itself();
         self.view.no_wait = self.session.no_wait();
+        self.view.behind = self.session.behind(now);
     }
 
     /// The first ending sticks: the host's goodbye, then the stream closing, is a goodbye.
@@ -1599,6 +1750,9 @@ mod tests {
             wanted: None,
             taken,
             reach: None,
+            film: None,
+            renewing: Vec::new(),
+            relayed: Relayed::default(),
         };
         member.handle(MemberInput::Start);
         (member, events, (lines, files))
@@ -1611,6 +1765,27 @@ mod tests {
         HostMedia::start(file, MediaNetwork::Loopback, Permissions::default(), downs)
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_link_queued_for_someone_who_left_is_never_looked_up() {
+        let turns = Arc::new(Semaphore::new(1));
+        let busy = Arc::clone(&turns).acquire_owned().await.unwrap();
+        let (stays, leaves) = (Arc::new(()), Arc::new(()));
+        let queued = |here: &Arc<()>, found| {
+            let (turns, here) = (Arc::clone(&turns), Arc::downgrade(here));
+            tokio::spawn(in_turn(turns, here, async move { found }))
+        };
+        let gone = tokio::spawn(in_turn(
+            Arc::clone(&turns),
+            Arc::downgrade(&leaves),
+            async { panic!("looked up for nobody") },
+        ));
+        let kept = queued(&stays, 2);
+        drop(leaves);
+        drop(busy);
+        assert_eq!(gone.await.unwrap(), None::<u8>);
+        assert_eq!(kept.await.unwrap(), Some(2));
     }
 
     #[tokio::test]
@@ -1635,6 +1810,95 @@ mod tests {
         assert_eq!(on(&files), Some(next));
         files.let_go(next);
         assert_eq!(on(&files), None);
+    }
+
+    /// A friend in the party, told to open the shared film 1 by a host that renews links.
+    fn borrowing() -> (Member, gpui_mpsc::UnboundedReceiver<Event>, impl Sized) {
+        let (mut member, events, open) = joining();
+        member.handle(MemberInput::Down(Down::Welcome { member_id: 4 }));
+        let support = panorama_core::party::Support::HERE;
+        member.handle(MemberInput::Down(Down::Supports { support }));
+        member.handle(plays(info(1), 1));
+        (member, events, open)
+    }
+
+    fn film() -> (String, String) {
+        ("file".into(), "file".into())
+    }
+
+    fn lends(url: &str) -> MemberInput {
+        let line = format!(r#"{{"t":"link","revision":1,"url":"{url}","borrowed":true}}"#);
+        MemberInput::Down(decode_down(&line).unwrap())
+    }
+
+    #[tokio::test]
+    async fn everyone_waiting_for_a_lent_link_gets_the_next_one() {
+        let (mut member, _events, _open) = borrowing();
+        let (first, mut one) = unbounded_channel();
+        let (second, mut two) = unbounded_channel();
+        for answer in [first, second] {
+            let film = film();
+            member.input(Input::Renew { film, answer });
+        }
+        assert!(one.try_recv().is_err(), "the host has yet to answer");
+        member.handle(lends("https://cdn.example/next.mkv"));
+        for answers in [&mut one, &mut two] {
+            let link = answers.recv().await.flatten().unwrap();
+            assert_eq!(link.url.as_str(), "https://cdn.example/next.mkv");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_or_outdated_renewal_fails_at_once() {
+        let refused = |later| MemberInput::Down(Down::NotLent { revision: 1, later });
+        for (answer_to, gone) in [
+            (refused(true), false),
+            (refused(false), true),
+            (plays(info(2), 2), false),
+        ] {
+            let (mut member, mut events, _open) = borrowing();
+            let (answer, mut answers) = unbounded_channel();
+            let film = film();
+            member.input(Input::Renew { film, answer });
+            // Loads less than two seconds apart wait for each other.
+            member.origin -= Duration::from_secs(3);
+            member.handle(answer_to);
+            assert!(matches!(answers.try_recv(), Ok(None)));
+            drop(member);
+            let mut told = false;
+            while let Some(event) = events.next().await {
+                told |= matches!(event, Event::NotLent);
+            }
+            assert_eq!(told, gone);
+        }
+        let (mut member, _events, _open) = borrowing();
+        let (answer, mut answers) = unbounded_channel();
+        let film = ("tt1".into(), "tt1".into());
+        member.input(Input::Renew { film, answer });
+        assert!(
+            matches!(answers.try_recv(), Ok(None)),
+            "another film's player"
+        );
+    }
+
+    #[test]
+    fn a_relay_is_worth_a_word_only_once_the_connection_stays_on_it() {
+        let start = Instant::now();
+        let mut relayed = Relayed::default();
+        let mut look = |after: u64, kinds: &[(u32, PathKind)]| {
+            relayed.look(start + Duration::from_secs(after), kinds.iter().copied())
+        };
+        use PathKind::{Direct, Relayed as Relay};
+        assert!(look(0, &[(1, Relay), (2, Relay)]).is_empty());
+        assert!(look(5, &[(1, Relay), (2, Direct)]).is_empty());
+        assert_eq!(look(8, &[(1, Relay), (2, Relay)]), [1]);
+        assert_eq!(
+            look(13, &[(1, Relay), (2, Relay)]),
+            [1],
+            "2 found a way first"
+        );
+        assert!(look(14, &[(1, Direct)]).is_empty());
+        assert!(look(20, &[(1, Relay)]).is_empty(), "counted afresh");
     }
 
     #[tokio::test]

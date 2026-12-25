@@ -67,7 +67,10 @@ impl<H: Fn(f64) -> Bands, G: Fn(f64) -> Bands> Pair<H, G> {
             found: SoundMatch::Off,
             prints: Vec::new(),
         };
-        pair.host(HostInput::Connected { conn: SAM });
+        pair.host(HostInput::Connected {
+            conn: SAM,
+            remote: remote(SAM),
+        });
         pair.guest(MemberInput::Start);
         pair.host(HostInput::SetMedia {
             link: None,
@@ -462,7 +465,13 @@ fn prints_go_only_to_those_who_listen() {
     for listens in [false, true] {
         let mut host = HostSession::new("Alex".into(), secret(), HostSettings::default());
         for conn in [SAM, ConnId(2)] {
-            host.handle(0, HostInput::Connected { conn });
+            host.handle(
+                0,
+                HostInput::Connected {
+                    conn,
+                    remote: remote(conn),
+                },
+            );
             host.handle(
                 0,
                 HostInput::Message {

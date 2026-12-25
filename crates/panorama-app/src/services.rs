@@ -112,6 +112,8 @@ pub struct Services {
     pub(crate) mark_writes: InOrder,
     /// The file shared in this window's watch party, for the player to open.
     pub shared: std::sync::Mutex<Option<crate::party::share::Local>>,
+    /// The watch party whose host lends what plays, to ask for another link when one runs out.
+    pub(crate) lender: std::sync::Mutex<Option<crate::party::lent::Lender>>,
     /// The fixture presence's opt-in file, removed with the services.
     pub fixture_file: Option<FixtureFile>,
     /// Wikidata awards for the film page; absent in fixture mode.
@@ -223,6 +225,7 @@ impl ServicesHost {
                 habit_writes: Default::default(),
                 mark_writes: Default::default(),
                 shared: Default::default(),
+                lender: Default::default(),
                 fixture_file: Some(fixture_file),
                 credits: None,
                 mubi: None,
@@ -360,6 +363,7 @@ impl ServicesHost {
                 .storage_reset
                 .load(std::sync::atomic::Ordering::Relaxed),
             shared: Default::default(),
+            lender: Default::default(),
             fixture_file: None,
             credits: panorama_core::credits::CreditsClient::new()
                 .ok()

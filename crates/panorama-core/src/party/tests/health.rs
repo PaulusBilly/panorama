@@ -16,7 +16,13 @@ fn party() -> (HostSession, u64) {
     let mut host = HostSession::new("Alex".into(), secret(), HostSettings::default());
     let mut revision = 0;
     for (conn, name) in [(SAM, "Sam"), (KIM, "Kim")] {
-        host.handle(0, HostInput::Connected { conn });
+        host.handle(
+            0,
+            HostInput::Connected {
+                conn,
+                remote: remote(conn),
+            },
+        );
         host.handle(
             0,
             HostInput::Message {
@@ -162,7 +168,13 @@ fn health_from_another_film_or_a_stranger_counts_for_nothing() {
     say(&mut host, 1_100, SAM, told(u64::MAX, loaded(48.0)));
     assert!(known(&host, 1_100).is_empty(), "a film yet to come");
     let stranger = ConnId(9);
-    host.handle(1_200, HostInput::Connected { conn: stranger });
+    host.handle(
+        1_200,
+        HostInput::Connected {
+            conn: stranger,
+            remote: remote(stranger),
+        },
+    );
     say(&mut host, 1_200, stranger, told(revision, loaded(1.0)));
     assert!(known(&host, 1_200).is_empty());
 }

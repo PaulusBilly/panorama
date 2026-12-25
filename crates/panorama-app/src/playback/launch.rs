@@ -6,7 +6,7 @@ use super::selection::{
 };
 use crate::{
     app_state::AppState,
-    party::copies::{HOST_COPY, OWN_TORBOX, PARTY_LINK},
+    party::copies::{HOST_COPY, LENT_LINK, OWN_TORBOX, PARTY_LINK},
     performance::Taste,
     services::{Job, Services},
 };
@@ -183,8 +183,8 @@ fn host_copy(release: &PartyRelease) -> Option<StreamGroup> {
 }
 
 /// A link to the host's file as a source of its own, read as the host's release so it counts
-/// as the host's copy.
-fn link_group(host: &PartyRelease, name: &str, url: &url::Url) -> Option<StreamGroup> {
+/// as the host's copy. `mark` tells which kind of link it is.
+fn link_group(host: &PartyRelease, name: &str, mark: &str, url: &url::Url) -> Option<StreamGroup> {
     let stream = serde_json::json!({
         "url": url.as_str(),
         "behaviorHints": {
@@ -195,8 +195,7 @@ fn link_group(host: &PartyRelease, name: &str, url: &url::Url) -> Option<StreamG
     });
     let mut label = host.label.splitn(3, '\n').map(str::to_owned);
     Some(StreamGroup {
-        addon: serde_json::from_value::<AddonKey>(format!("{}{PARTY_LINK}", host.addon).into())
-            .ok()?,
+        addon: serde_json::from_value::<AddonKey>(format!("{}{mark}", host.addon).into()).ok()?,
         name: name.into(),
         embedded: false,
         state: StreamState::Ready(vec![StreamSource {
@@ -238,13 +237,11 @@ async fn host_source(
     let deadline = Instant::now() + LINK_WAIT;
     loop {
         let shared = state
-            .read_with(cx, |state, _| {
-                state.party.as_ref().map(|party| party.host_source.clone())
-            })
+            .read_with(cx, |state, _| state.party.as_ref()?.host_source().cloned())
             .ok()
             .flatten()?;
         if let Some(own) = shared.own {
-            return link_group(host, "Host's link", &own.url);
+            return link_group(host, "Host's link", PARTY_LINK, &own.url);
         }
         if !shared.expected || Instant::now() >= deadline {
             break;
@@ -536,8 +533,9 @@ impl AppState {
                             && let Some(lent) = state
                                 .party
                                 .as_ref()
-                                .and_then(|party| party.host_source.lent.clone())
-                            && let Some(group) = link_group(host, "Host's link (lent)", &lent.url)
+                                .and_then(|party| party.host_source()?.lent.clone())
+                            && let Some(group) =
+                                link_group(host, "Host's link (lent)", LENT_LINK, &lent.url)
                         {
                             Arc::make_mut(latest).push(group);
                             fallback = Some(SourceRef {
@@ -694,8 +692,11 @@ impl AppState {
                             let waiting = film.is_some();
                             // The addons left to answer are late. Whatever can play has waited
                             // enough; with nothing, say so and start a late answer if one comes.
-                            let lent = (state.party.as_ref())
-                                .is_some_and(|party| party.host_source.lent.is_some());
+                            let lent = (state.party.as_ref()).is_some_and(|party| {
+                                party
+                                    .host_source()
+                                    .is_some_and(|source| source.lent.is_some())
+                            });
                             let settles = !ranked(&latest).is_empty() || host.is_some() && lent;
                             if let Some(launch) = state.launch.as_mut().filter(|l| l.id == id) {
                                 launch.failed = waiting && slow && !settles;
@@ -816,7 +817,7 @@ mod tests {
     fn the_hosts_link_counts_as_the_hosts_own_file() {
         let url =
             url::Url::parse("https://aio.example/api/v1/debrid/playback/a/-/f/tt1/x").unwrap();
-        let group = link_group(&host(), "Host's link", &url).expect("a group");
+        let group = link_group(&host(), "Host's link", PARTY_LINK, &url).expect("a group");
         let mine = ReleaseMetadata::of(&group, source(&group));
         let theirs = ReleaseMetadata::from(&host());
         assert!(mine.against(&theirs).is_same_release());
@@ -839,7 +840,8 @@ mod tests {
         };
         let groups = [
             host_copy(&release),
-            link_group(&release, "Host's link", &url),
+            link_group(&release, "Host's link", PARTY_LINK, &url),
+            link_group(&release, "Host's link (lent)", LENT_LINK, &url),
             torbox_group("The.Film.2160p.mkv", 1, &url),
         ];
         for group in groups {

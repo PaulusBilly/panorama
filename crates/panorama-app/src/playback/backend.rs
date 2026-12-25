@@ -395,6 +395,7 @@ impl NativeBackend {
                 ),
                 buffer_limits: None,
                 opening: Default::default(),
+                refill: Default::default(),
                 services: self.services.clone(),
                 device: settings.device,
                 fonts,

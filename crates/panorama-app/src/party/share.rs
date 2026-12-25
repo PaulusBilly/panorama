@@ -31,6 +31,33 @@ const FILM: &str = "party-file-";
 const NO_WAY: Duration = Duration::from_secs(20);
 const MAX_NAME: usize = 200;
 
+/// What to say in the lobby of a shared file while a connection runs through a relay: files
+/// never do, so a friend who only gets through that way likely can't stream.
+pub fn relay_warning(view: &super::PartyView) -> Option<String> {
+    let names = (view.roster.iter())
+        .filter(|row| view.relayed.contains(&row.member.member_id))
+        .filter(|row| row.member.is_host != view.is_host())
+        .map(|row| row.member.name.as_str())
+        .collect::<Vec<_>>();
+    if !view.is_host() {
+        return (!names.is_empty()).then(|| {
+            "You\u{2019}re connected to the host through a relay. Their video needs a direct \
+             connection, so it may not reach you on this network."
+                .into()
+        });
+    }
+    let who = match names.as_slice() {
+        [] => return None,
+        [one] => format!("{one} is"),
+        [one, two] => format!("{one} and {two} are"),
+        many => format!("{} friends are", many.len()),
+    };
+    Some(format!(
+        "{who} connected through a relay. Your video needs a direct connection, so it may not \
+         reach them."
+    ))
+}
+
 /// What this machine plays when asked for a shared file.
 pub enum Local {
     /// The host opens its own file, so its film plays on after the party ends.
@@ -286,6 +313,28 @@ mod tests {
             crate::playback::source::resolve(friend.selected().unwrap()),
             Ok(crate::playback::source::ResolvedSource::Shared(source)) if source == info().source()
         ));
+    }
+
+    #[test]
+    fn the_lobby_warns_only_of_connections_that_matter_here() {
+        let mut host = crate::party_lobby::preview(true);
+        let friends = (host.roster.iter())
+            .filter(|row| !row.member.is_host)
+            .map(|row| (row.member.member_id, row.member.name.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(relay_warning(&host), None);
+        host.relayed = vec![friends[0].0];
+        let one = relay_warning(&host).unwrap();
+        assert!(one.starts_with(&format!("{} is connected", friends[0].1)));
+        host.relayed = friends.iter().map(|(id, _)| *id).collect();
+        assert!(relay_warning(&host).unwrap().contains("friends are"));
+
+        let mut friend = crate::party_lobby::preview(false);
+        friend.relayed = vec![friends[1].0];
+        assert_eq!(relay_warning(&friend), None, "not this person's");
+        let id = |row: &&crate::party::RosterRow| row.member.is_host;
+        friend.relayed = vec![friend.roster.iter().find(id).unwrap().member.member_id];
+        assert!(relay_warning(&friend).unwrap().contains("the host"));
     }
 
     #[test]

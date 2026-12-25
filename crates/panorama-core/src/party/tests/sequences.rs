@@ -590,7 +590,10 @@ impl Sim {
         (friend.offered, friend.last_load) = (None, None);
         (friend.looking, friend.reports) = (None, Reports::default());
         friend.heard.clear();
-        self.host(HostInput::Connected { conn });
+        self.host(HostInput::Connected {
+            conn,
+            remote: remote(conn),
+        });
         self.friend(index, MemberInput::Start);
     }
 

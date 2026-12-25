@@ -4,7 +4,9 @@
 pub mod copies;
 pub mod follow;
 pub mod handoff;
+pub(crate) mod lent;
 pub mod person;
+mod seat;
 mod service;
 pub mod share;
 mod state;
@@ -88,6 +90,14 @@ pub struct PartyView {
     pub resumes: bool,
     /// Host: only friends hold the party, so it could play on without them.
     pub can_play_on: bool,
+    /// The people whose connection to the host has stayed on a relay for a while. On a friend's
+    /// own screen, the host.
+    pub relayed: Vec<u32>,
+    /// Host: the friend the party waits for, when waiting won't help them for long because their
+    /// source is slower than the film.
+    pub waits_for_slow: Option<u32>,
+    /// Member: this person's source keeps running dry because it is slower than the film.
+    pub behind: bool,
     /// Member: the party goes on without this person for the rest of the film.
     pub no_wait: bool,
     /// Host: the room code friends can type instead of the full invite.
@@ -274,6 +284,9 @@ impl PartyView {
             wants_sound: false,
             resumes: false,
             can_play_on: false,
+            relayed: Vec::new(),
+            waits_for_slow: None,
+            behind: false,
             no_wait: false,
             code: None,
             knocks: Vec::new(),
