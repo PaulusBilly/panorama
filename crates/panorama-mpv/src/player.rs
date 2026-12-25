@@ -649,11 +649,20 @@ fn run(
         let mut chain = Chain::default();
         #[cfg(target_os = "macos")]
         let mut screen = Screen::new(&options);
+        #[cfg(windows)]
+        let mut gpu = (options.wid.as_ref())
+            .map(|_| crate::gpu_watch::GpuWatch::<crate::win32::WatchedDevice>::Idle);
         // The file behind each `sub-add` so far, by its reply number.
         let mut subtitles = Vec::new();
         while !stopping.load(Ordering::Acquire) {
             #[cfg(target_os = "macos")]
             batch.extend(screen.moved(low_headroom(&options)));
+            #[cfg(windows)]
+            if let Some(gpu) = &mut gpu
+                && gpu.poll(Instant::now())
+            {
+                let _ = updates.send(PlayerEvent::DeviceLost);
+            }
             if !pending {
                 let next = if let Some((name, value)) = batch.pop_front() {
                     Some(Request::Property(name, value))
@@ -755,6 +764,20 @@ fn run(
                     ear.sync(&client, &updates);
                     chain.sync(&client, &ear);
                 }
+                #[cfg(windows)]
+                if let Some(gpu) = &mut gpu {
+                    match &event {
+                        PlayerEvent::VideoOutput(Some(_)) => gpu.opened(),
+                        // A restarting driver, not this renderer, failed: the loss is told
+                        // instead, so no fallback is saved for it.
+                        PlayerEvent::Error(_)
+                        | PlayerEvent::EndFile {
+                            reason: crate::EndReason::Error(_),
+                            ..
+                        } if subtitle_reply.is_none() && gpu.interrupted(now) => continue,
+                        _ => {}
+                    }
+                }
                 if let (PlayerEvent::Error(_), Some(source)) = (&event, subtitle_reply) {
                     let _ = updates.send(PlayerEvent::SubtitleFailed { source });
                     continue;
@@ -800,6 +823,7 @@ pub const EXTRA_OPTIONS: &[&str] = &[
     "cache-pause-wait",
     "correct-downscaling",
     "cscale",
+    "d3d11-flip",
     "deband",
     "deinterlace",
     "demuxer-max-bytes",

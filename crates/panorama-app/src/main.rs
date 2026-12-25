@@ -8,6 +8,7 @@ use panorama_app::{
     assets::{self, Assets},
     debug, party,
     services::{self, ServicesHost, StartupError},
+    startup_alert,
     theme::Theme,
 };
 use std::{process::ExitCode, sync::mpsc, time::Duration};
@@ -26,6 +27,11 @@ fn main() -> ExitCode {
         panorama_app::error_reporting::mark_synthetic();
     }
     panorama_app::error_reporting::watch_panics();
+    let quiet = args.screenshot.is_some() || std::env::var_os("CI").is_some();
+    startup_alert::install(quiet, args.data_dir.clone());
+    if startup_alert::unsupported() {
+        return ExitCode::FAILURE;
+    }
     let runtime = match services::runtime() {
         Ok(runtime) => runtime,
         Err(StartupError::Failed(message)) => {
@@ -108,6 +114,7 @@ fn main() -> ExitCode {
             ),
         ]);
         if let Err(error) = assets::register_fonts(cx) {
+            startup_alert::failed(&error);
             let _ = startup_outcome.send(Err(error));
             cx.quit();
             return;
@@ -199,7 +206,9 @@ fn main() -> ExitCode {
                 }
             }
             Err(error) => {
-                let _ = startup_outcome.send(Err(format!("Cannot open Panorama window: {error}")));
+                let error = format!("Cannot open Panorama window: {error}");
+                startup_alert::failed(&error);
+                let _ = startup_outcome.send(Err(error));
                 cx.quit();
             }
         }

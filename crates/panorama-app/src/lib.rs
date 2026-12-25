@@ -65,4 +65,6 @@ pub mod updater;
 pub mod window_controls;
 pub mod zoom;
 
+#[allow(unsafe_code)]
+pub mod startup_alert;
 pub mod startup_error;

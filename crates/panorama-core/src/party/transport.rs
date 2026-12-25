@@ -1,9 +1,11 @@
 use std::error::Error;
 use std::fmt;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use iroh::endpoint::{Connection, Incoming, PortmapperConfig, RecvStream, SendStream, presets};
+use iroh::tls::CaTlsConfig;
 use iroh::{Endpoint, EndpointAddr, SecretKey};
 use iroh_tickets::endpoint::EndpointTicket;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -21,6 +23,17 @@ const MAX_INVITE: usize = 2048;
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How the relays' certificates are checked: like every other connection, with what the operating
+/// system trusts, so a party connects where an antivirus or a network inspects HTTPS. The bundled
+/// roots stand in when the system's verifier can't start. Friends' own connections don't use
+/// certificates; each end proves its key.
+fn relay_tls() -> CaTlsConfig {
+    CaTlsConfig::custom_server_cert_verifier(Arc::new(|provider| {
+        crate::http::system_verifier(provider.clone())
+            .or_else(|_| CaTlsConfig::embedded().server_cert_verifier(provider))
+    }))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Network {
@@ -315,6 +328,7 @@ impl PartyEndpoint {
         let endpoint = builder
             .secret_key(key)
             .alpns(vec![ALPN.to_vec()])
+            .ca_tls_config(relay_tls())
             .bind()
             .await
             .map_err(|_| TransportError::Bind)?;

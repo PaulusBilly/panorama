@@ -184,6 +184,19 @@ impl Controls<'_, '_> {
                 &speed(s.share_mbps),
                 [10, 20, 50, 100, 0].map(|mbps| (speed(mbps), Action::ShareLimit(mbps))),
             ))
+            .when(cfg!(windows), |section| {
+                section.child(
+                    div()
+                        .mt(space::LG)
+                        .body()
+                        .text_color(view.theme.ink_muted)
+                        .max_w(px(670.))
+                        .child(
+                            "Windows Firewall may ask once whether Panorama can use your network. \
+                             Allow it so friends can connect to you directly.",
+                        ),
+                )
+            })
     }
 
     /// Which source Play starts with, and which ones it leaves out.

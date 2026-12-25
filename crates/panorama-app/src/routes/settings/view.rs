@@ -593,6 +593,25 @@ impl Controls<'_, '_> {
             settings.hardware,
             Action::Hardware,
         );
+        let hardware_hint = if settings.hardware && performance.is_some_and(|view| view.software) {
+            "Panorama decodes in software because hardware decoding stopped responding here. \
+             Turn this off and on to try it again."
+        } else {
+            "Use the GPU when available. Changes apply to the next video."
+        };
+        let compatible = cfg!(windows).then(|| {
+            row(
+                view,
+                "Compatible video output",
+                "Try this if the picture is black or flickers. Applies to the next video.",
+                self.switch(
+                    "compatible-video",
+                    "Compatible video output",
+                    settings.compatible_video,
+                    Action::CompatibleVideo,
+                ),
+            )
+        });
         let profiles = Choice::ALL.map(|choice| {
             (
                 match choice {
@@ -646,13 +665,9 @@ impl Controls<'_, '_> {
                 performance_text(settings.performance, performance),
                 self.options(profiles),
             ))
-            .child(row(
-                view,
-                "Hardware decoding",
-                "Use the GPU when available. Changes apply to the next video.",
-                hardware,
-            ))
+            .child(row(view, "Hardware decoding", hardware_hint, hardware))
             .child(row(view, "Video output", hint, self.options(modes)))
+            .children(compatible)
             .child(section("Audio"))
             .child(primary);
         if d.primary != Audio::Auto {

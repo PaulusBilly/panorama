@@ -21,6 +21,8 @@ const GIB: u64 = 1 << 30;
 pub struct Settings {
     pub device: crate::device::Device,
     pub hardware: bool,
+    /// Works around graphics drivers that show a black or flickering picture. Windows only.
+    pub compatible_video: bool,
     /// How much this computer is asked to do; never synced.
     pub performance: crate::performance::Choice,
     /// Parent chosen by the user. Neither engine ever owns that directory.
@@ -42,6 +44,7 @@ impl Default for Settings {
         Self {
             device: Default::default(),
             hardware: true,
+            compatible_video: false,
             performance: Default::default(),
             cache_root: None,
             cache_gib: options.cache.max_disk_bytes / GIB,
@@ -181,6 +184,16 @@ fn prepare_cache(root: &Path) -> io::Result<()> {
 }
 
 impl Services {
+    /// Saves what the graphics driver is known to fail at, or that it no longer is, when that
+    /// changed since it was last saved.
+    pub(crate) fn keep_fallback(&self) {
+        if let Some(writer) = &self.prefs_writer
+            && let Some(bytes) = self.performance.unsaved_fallback()
+        {
+            writer.save(crate::performance::FALLBACK_KEY, bytes);
+        }
+    }
+
     pub fn settings(&self) -> Settings {
         self.store
             .as_deref()
@@ -194,6 +207,7 @@ impl Services {
             self.device.set(next.device);
         }
         self.performance.choose(next.performance, next.hardware);
+        self.keep_fallback();
         Ok(())
     }
 
@@ -227,6 +241,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let saved = Settings {
             hardware: false,
+            compatible_video: true,
             cache_gib: 16,
             torrent_cache_gib: 50,
             torrent_profile: TorrentProfile::Fast,
@@ -279,6 +294,7 @@ mod tests {
         assert_eq!(old.torrent_cache_gib, 10);
         assert_eq!(old.torrent_profile, TorrentProfile::Default);
         assert_eq!(old.performance, Choice::Automatic);
+        assert!(!old.compatible_video);
     }
 
     #[test]

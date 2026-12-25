@@ -20,6 +20,9 @@ use std::{
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
 
+/// Where what the graphics driver fails at is saved.
+pub const FALLBACK_KEY: &str = "hardwareFallback";
+
 /// How often memory is read.
 pub const SAMPLE_EVERY: Duration = Duration::from_secs(5);
 
@@ -486,6 +489,18 @@ impl Smoothness {
     }
 }
 
+/// What failed on this graphics card with this driver, kept so the next launch doesn't fail the
+/// same way first. Another card or driver may do better, so it counts for these alone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Fallback {
+    adapter: String,
+    driver: String,
+    /// GPU Next couldn't draw.
+    renderer: bool,
+    /// The hardware decoder showed nothing.
+    software: bool,
+}
+
 /// What Settings shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
@@ -497,6 +512,8 @@ pub struct View {
     pub hdr: Option<bool>,
     /// The renderer that failed and was replaced.
     pub replaced: Option<Renderer>,
+    /// Hardware decoding failed here and software stands in for it.
+    pub software: bool,
 }
 
 struct Live {
@@ -508,6 +525,11 @@ struct Live {
     slow_draws: u8,
     strained: Vec<Traits>,
     failed: Option<Renderer>,
+    software: bool,
+    /// The graphics card and its driver, once known.
+    adapter: Option<(String, String)>,
+    /// The fallback as last saved.
+    saved: Option<Fallback>,
 }
 
 impl Live {
@@ -561,6 +583,9 @@ impl Current {
             slow_draws: 0,
             strained: vec![],
             failed: None,
+            software: false,
+            adapter: None,
+            saved: None,
         })))
     }
 
@@ -582,12 +607,67 @@ impl Current {
             live.slow_draws = 0;
             live.strained.clear();
             live.failed = None;
+            live.software = false;
+        }
+        // Turning hardware decoding off and on again asks for another try.
+        if live.hardware != hardware {
+            live.software = false;
         }
         live.hardware = hardware;
     }
 
-    pub fn detected(&self, device: Device) {
-        self.live().device = device;
+    /// Applies what was saved until `detected` tells whether it is about this computer as it is
+    /// now, so a film started right away already draws.
+    pub fn restore_fallback(&self, bytes: Option<&[u8]>) {
+        let saved: Option<Fallback> = bytes
+            .and_then(|bytes| serde_json::from_slice(bytes).ok())
+            .flatten();
+        let mut live = self.live();
+        if let Some(saved) = &saved {
+            live.failed = saved.renderer.then_some(Renderer::GpuNext);
+            live.software = saved.software;
+        }
+        live.saved = saved;
+    }
+
+    /// `system` is the system's version, which stands for the driver's where drivers come with
+    /// the system.
+    pub fn detected(&self, device: Device, system: Option<String>) {
+        let mut live = self.live();
+        live.adapter = (device.gpu.as_ref())
+            .and_then(|gpu| Some((gpu.name.clone(), gpu.driver.clone().or(system)?)));
+        live.device = device;
+        let ours = match (&live.saved, &live.adapter) {
+            (Some(saved), Some((adapter, driver))) => {
+                (&saved.adapter, &saved.driver) == (adapter, driver)
+            }
+            (Some(_), None) => false,
+            (None, _) => true,
+        };
+        if !ours {
+            live.failed = None;
+            live.software = false;
+        }
+    }
+
+    /// What to save when the fallback changed since it last was. Nothing is saved for a card or
+    /// driver that can't be told from another.
+    pub fn unsaved_fallback(&self) -> Option<Vec<u8>> {
+        let mut live = self.live();
+        let (adapter, driver) = live.adapter.clone()?;
+        let renderer = live.failed == Some(Renderer::GpuNext);
+        let wanted = (renderer || live.software).then_some(Fallback {
+            adapter,
+            driver,
+            renderer,
+            software: live.software,
+        });
+        if wanted == live.saved {
+            return None;
+        }
+        let bytes = serde_json::to_vec(&wanted).ok()?;
+        live.saved = wanted;
+        Some(bytes)
     }
 
     pub fn sampled(&self, sample: Sample) {
@@ -610,6 +690,7 @@ impl Current {
             available_bytes: live.sample.available_bytes,
             hdr: live.sample.hdr,
             replaced: live.failed,
+            software: live.software,
         }
     }
 
@@ -624,7 +705,7 @@ impl Current {
             } else {
                 Renderer::GpuNext
             },
-            hardware: live.hardware,
+            hardware: live.hardware && !live.software,
         };
         (setup, live.detail(output))
     }
@@ -638,7 +719,7 @@ impl Current {
             legacy_renderer: live.failed == Some(Renderer::GpuNext),
             sources: Default::default(),
             profile: live.decision().profile,
-            decoders: if live.hardware {
+            decoders: if live.hardware && !live.software {
                 live.device.decoders
             } else {
                 Decoders::OFF
@@ -675,6 +756,11 @@ impl Current {
     /// `failed` could not draw and the other renderer then could.
     pub fn renderer_failed(&self, failed: Renderer) {
         self.live().failed = Some(failed);
+    }
+
+    /// Hardware decoding showed nothing and software decoding then did.
+    pub fn decoder_hung(&self) {
+        self.live().software = true;
     }
 }
 

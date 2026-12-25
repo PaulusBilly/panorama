@@ -798,6 +798,31 @@ async fn a_renderer_that_cannot_open_is_replaced_at_the_same_spot_once() {
 }
 
 #[tokio::test]
+async fn a_renderer_that_failed_after_drawing_is_not_remembered() {
+    let (mut runner, backend, _) = setup();
+    let drawn = vec![
+        PlayerEvent::VideoOutput(Some("gpu-next".into())),
+        video(true),
+        PlayerEvent::TimePos(Some(42.0)),
+        PlayerEvent::PlaybackRestart,
+    ];
+    let mut fails = drawn.clone();
+    fails.push(PlayerEvent::Error(panorama_mpv::MpvError::VideoOutput));
+    lock(&backend.scripts).extend([fails, drawn].map(|events| Script {
+        events,
+        ..Default::default()
+    }));
+    runner
+        .control(Command::Headless(Box::new(selection())))
+        .await;
+    resolve(&mut runner).await;
+    recover(&mut runner).await;
+    resolve(&mut runner).await;
+    assert_eq!(setups(&backend), ["load", "setup:gpu:hardware", "load@42"]);
+    assert!(lock(&backend.failed).is_empty());
+}
+
+#[tokio::test]
 async fn two_failed_renderers_say_so_instead_of_trying_every_source() {
     let (mut runner, backend, _) = setup();
     lock(&backend.scripts).extend([refused(), refused()]);
@@ -851,6 +876,7 @@ async fn a_hanging_decoder_gives_way_to_software_and_the_renderer_stays() {
     tokio::time::advance(Duration::from_secs(13)).await;
     runner.poll_stats();
     assert_eq!(runner.trouble, None, "nothing is left to change");
+    assert_eq!(backend.hung.load(std::sync::atomic::Ordering::Relaxed), 0);
     assert_eq!(
         setups(&backend),
         [
@@ -861,6 +887,143 @@ async fn a_hanging_decoder_gives_way_to_software_and_the_renderer_stays() {
             "load"
         ]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn software_decoding_that_ends_a_hang_is_remembered() {
+    let (mut runner, backend, _) = setup();
+    let opened = vec![
+        PlayerEvent::VideoOutput(Some("gpu-next".into())),
+        video(true),
+        PlayerEvent::DemuxerCacheState(panorama_mpv::CacheState {
+            buffered_seconds: Some(30.0),
+            ..Default::default()
+        }),
+    ];
+    let mut draws = opened.clone();
+    draws.extend([
+        PlayerEvent::TimePos(Some(1.0)),
+        PlayerEvent::PlaybackRestart,
+    ]);
+    lock(&backend.scripts).extend([opened, draws].map(|events| Script {
+        events,
+        ..Default::default()
+    }));
+    runner
+        .control(Command::Headless(Box::new(selection())))
+        .await;
+    resolve(&mut runner).await;
+    runner.poll_stats();
+    tokio::time::advance(Duration::from_secs(13)).await;
+    runner.poll_stats();
+    recover(&mut runner).await;
+    resolve(&mut runner).await;
+    assert_eq!(backend.hung.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert!(lock(&backend.failed).is_empty());
+}
+
+#[tokio::test]
+async fn a_restarted_graphics_driver_reopens_at_the_same_spot_until_it_keeps_happening() {
+    let (mut runner, backend, _) = setup();
+    let lost = || Script {
+        events: vec![
+            PlayerEvent::VideoOutput(Some("gpu-next".into())),
+            video(true),
+            PlayerEvent::TimePos(Some(42.0)),
+            PlayerEvent::PlaybackRestart,
+            PlayerEvent::DeviceLost,
+        ],
+        ..Default::default()
+    };
+    lock(&backend.scripts).extend([lost(), lost(), lost(), lost()]);
+    runner
+        .control(Command::Headless(Box::new(selection())))
+        .await;
+    runner.control(Command::SetPaused(true)).await;
+    for _ in 0..3 {
+        resolve(&mut runner).await;
+        assert_eq!(runner.trouble, Some(Trouble::DeviceLost));
+        recover(&mut runner).await;
+        assert!(runner.model.paused, "still paused in the new player");
+    }
+    resolve(&mut runner).await;
+    assert_eq!(setups(&backend), ["load", "load@42", "load@42", "load@42"]);
+    assert_eq!(runner.fallbacks, 0, "the source was never at fault");
+    assert!(lock(&backend.failed).is_empty());
+    recover(&mut runner).await;
+    assert_eq!(
+        runner.model.status,
+        Status::Error(PlaybackError::VideoOutput)
+    );
+    // Retry starts over.
+    runner.control(Command::Retry).await;
+    resolve(&mut runner).await;
+    assert_eq!(runner.model.status, Status::Ready);
+}
+
+#[tokio::test]
+async fn a_driver_restart_after_the_end_replaces_the_player_once_it_is_wanted() {
+    for (command, load) in [
+        (Command::Seek(0.0), "load"),
+        (Command::Seek(5.0), "load@5"),
+        (Command::SetPaused(false), "load@12"),
+    ] {
+        let (mut runner, backend, _) = setup();
+        lock(&backend.scripts).push_back(Script {
+            events: vec![
+                PlayerEvent::Duration(Some(13.0)),
+                PlayerEvent::TimePos(Some(12.0)),
+                PlayerEvent::Pause(true),
+                PlayerEvent::EofReached(true),
+                PlayerEvent::DeviceLost,
+            ],
+            ..Default::default()
+        });
+        runner
+            .control(Command::Headless(Box::new(selection())))
+            .await;
+        resolve(&mut runner).await;
+        assert_eq!(runner.model.status, Status::Ended);
+        assert_eq!(runner.trouble, None, "nothing reopens until asked");
+        runner.control(command).await;
+        assert_eq!(runner.trouble, Some(Trouble::DeviceLost));
+        recover(&mut runner).await;
+        resolve(&mut runner).await;
+        assert_eq!(setups(&backend), ["load", load]);
+    }
+}
+
+#[tokio::test]
+async fn a_driver_restart_before_the_first_frame_saves_no_fallback() {
+    let (mut runner, backend, _) = setup();
+    let output = || PlayerEvent::VideoOutput(Some("gpu-next".into()));
+    lock(&backend.scripts).extend(
+        [
+            vec![output(), video(true), PlayerEvent::DeviceLost],
+            vec![PlayerEvent::Error(panorama_mpv::MpvError::VideoOutput)],
+            vec![
+                output(),
+                video(true),
+                PlayerEvent::TimePos(Some(1.0)),
+                PlayerEvent::PlaybackRestart,
+            ],
+        ]
+        .map(|events| Script {
+            events,
+            ..Default::default()
+        }),
+    );
+    runner
+        .control(Command::Headless(Box::new(selection())))
+        .await;
+    for _ in 0..2 {
+        resolve(&mut runner).await;
+        recover(&mut runner).await;
+    }
+    resolve(&mut runner).await;
+    assert_eq!(runner.model.status, Status::Ready);
+    assert!(lock(&backend.failed).is_empty());
+    assert_eq!(backend.hung.load(std::sync::atomic::Ordering::Relaxed), 0);
 }
 
 #[tokio::test]

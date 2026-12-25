@@ -219,12 +219,17 @@ impl Attempt {
                     Some(End::Finished) => "Reached the end".into(),
                     Some(End::Stopped) => "Closed before the end".into(),
                     Some(End::Failed(error)) => category(error).into(),
+                    Some(End::Redrawn(Trouble::DeviceLost)) => {
+                        "Reopened after the graphics driver restarted".into()
+                    }
                     Some(End::Redrawn(trouble)) => format!(
                         "Reopened with another {}",
                         match trouble {
                             Trouble::Renderer => "renderer",
                             Trouble::Decoder => "decoder",
-                            Trouble::Stuck => "decoder or renderer after showing nothing",
+                            Trouble::Stuck | Trouble::DeviceLost => {
+                                "decoder or renderer after showing nothing"
+                            }
                         }
                     ),
                 },

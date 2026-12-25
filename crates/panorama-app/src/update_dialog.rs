@@ -60,6 +60,8 @@ pub struct Wording {
     pub dismiss: &'static str,
     /// The main button, absent when there's nothing to do.
     pub action: Option<&'static str>,
+    /// Opens the installer in the browser instead, once updating in place failed.
+    pub browser: Option<&'static str>,
     /// The main button is working.
     pub busy: bool,
     /// The status reads as a problem.
@@ -74,6 +76,7 @@ pub fn wording(shows: &Shows, install: &Install, mac: bool) -> Wording {
         status: None,
         dismiss: "Close",
         action,
+        browser: None,
         busy: false,
         problem: false,
     };
@@ -111,6 +114,7 @@ pub fn wording(shows: &Shows, install: &Install, mac: bool) -> Wording {
         status: None,
         dismiss: "Later",
         action: Some(if mac { "Download" } else { "Update" }),
+        browser: None,
         busy: false,
         problem: false,
     };
@@ -124,19 +128,28 @@ pub fn wording(shows: &Shows, install: &Install, mac: bool) -> Wording {
             wording.action = Some("Update");
             wording.busy = true;
         }
-        Install::Ready(_) => {
-            wording.status = Some(format!("Downloaded. Panorama restarts into {version}."));
+        Install::Ready(ready) => {
+            wording.status = Some(format!(
+                "Downloaded. Panorama restarts into {}.",
+                ready.version
+            ));
             wording.action = Some("Restart to update");
         }
         Install::Opened => {
             wording.status = Some(
-                "Open the download, drag Panorama into Applications, then reopen Panorama.".into(),
+                if mac {
+                    "Open the download, drag Panorama into Applications, then reopen Panorama."
+                } else {
+                    "Close Panorama, then open the download to install it."
+                }
+                .into(),
             );
             wording.dismiss = "Done";
             wording.action = Some("Download again");
         }
         Install::Failed => {
-            wording.status = Some("The download didn't finish.".into());
+            wording.status = Some("The update didn't finish.".into());
+            wording.browser = Some("Download in browser");
             wording.action = Some("Try again");
             wording.problem = true;
         }
@@ -151,6 +164,7 @@ pub struct UpdateDialog {
     root: FocusHandle,
     dismiss: FocusHandle,
     action: FocusHandle,
+    browser: FocusHandle,
     /// What had focus before, to hand back on close.
     back: Option<FocusHandle>,
     presence: Tween,
@@ -178,6 +192,7 @@ impl UpdateDialog {
             root: cx.focus_handle().tab_stop(false),
             dismiss,
             action,
+            browser: cx.focus_handle(),
             back,
             presence,
         }
@@ -209,13 +224,28 @@ impl UpdateDialog {
         }
     }
 
-    fn cycle(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let next = if self.dismiss.is_focused(window) {
-            &self.action
-        } else {
-            &self.dismiss
+    fn download_in_browser(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            if let Some(available) = &state.updates.available {
+                cx.open_url(&available.installer());
+                state.updates.install = Install::Opened;
+                cx.notify();
+            }
+        });
+    }
+
+    fn cycle(&self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let failed = matches!(self.state.read(cx).updates.install, Install::Failed);
+        let mut stops = vec![&self.dismiss];
+        stops.extend(failed.then_some(&self.browser));
+        stops.push(&self.action);
+        let at = stops.iter().position(|stop| stop.is_focused(window));
+        let next = match (at, forward) {
+            (Some(at), true) => (at + 1) % stops.len(),
+            (Some(at), false) => (at + stops.len() - 1) % stops.len(),
+            (None, _) => 0,
         };
-        next.focus(window, cx);
+        stops[next].focus(window, cx);
         cx.stop_propagation();
     }
 }
@@ -294,6 +324,16 @@ impl Render for UpdateDialog {
                                 cx.listener(|dialog, _, window, cx| dialog.close(window, cx)),
                             ),
                     )
+                    .when_some(words.browser, |row, browser| {
+                        row.child(
+                            Button::glass("update-browser", browser)
+                                .compact()
+                                .focus(&self.browser, keyboard)
+                                .on_click(
+                                    cx.listener(|dialog, _, _, cx| dialog.download_in_browser(cx)),
+                                ),
+                        )
+                    })
                     .when_some(words.action, |row, action| {
                         row.child(
                             Button::primary("update-action", action)
@@ -348,10 +388,12 @@ impl Render for UpdateDialog {
             .track_focus(&self.root)
             .role(gpui::Role::Dialog)
             .aria_label(words.title)
-            .on_action(cx.listener(|dialog, _: &NextControl, window, cx| dialog.cycle(window, cx)))
             .on_action(
-                cx.listener(|dialog, _: &PreviousControl, window, cx| dialog.cycle(window, cx)),
+                cx.listener(|dialog, _: &NextControl, window, cx| dialog.cycle(true, window, cx)),
             )
+            .on_action(cx.listener(|dialog, _: &PreviousControl, window, cx| {
+                dialog.cycle(false, window, cx)
+            }))
             .on_action(cx.listener(|dialog, _: &CloseLobby, window, cx| dialog.close(window, cx)))
             .child(
                 div()
@@ -533,8 +575,12 @@ mod tests {
         let failed = wording(&available(), &Install::Failed, false);
         assert!(failed.problem);
         assert_eq!(failed.action, Some("Try again"));
+        assert_eq!(failed.browser, Some("Download in browser"));
+        assert_eq!(ready.browser, None);
         let opened = wording(&available(), &Install::Opened, true);
         assert_eq!(opened.dismiss, "Done");
+        let windows = wording(&available(), &Install::Opened, false);
+        assert!(!windows.status.unwrap().contains("Applications"));
     }
 
     #[test]

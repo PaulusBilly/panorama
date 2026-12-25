@@ -316,6 +316,10 @@ impl ServicesHost {
             let settings = crate::settings_prefs::Settings::load(&device_store);
             let performance =
                 crate::performance::Current::new(settings.performance, settings.hardware);
+            let fallback = store::Key::pref(crate::performance::FALLBACK_KEY)
+                .ok()
+                .and_then(|key| device_store.get(&key).ok().flatten());
+            performance.restore_fallback(fallback.as_deref());
             let reporting = crate::error_reporting::Reporting::start(
                 runtime,
                 &device_store,

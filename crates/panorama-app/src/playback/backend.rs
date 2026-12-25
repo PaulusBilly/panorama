@@ -56,6 +56,8 @@ pub trait Backend: Send + Sync + 'static {
     }
     /// `renderer` couldn't draw here, and the other one then could.
     fn renderer_failed(&self, _renderer: crate::performance::Renderer) {}
+    /// The hardware decoder showed nothing here, and software decoding then did.
+    fn decoder_hung(&self) {}
     /// A source dropped frames because `stage` couldn't keep up.
     fn strained(&self, _stage: crate::performance::Stage, _source: super::traits::Traits) {}
     fn link_interval(&self) -> std::time::Duration {
@@ -375,10 +377,11 @@ impl NativeBackend {
             let playback: Box<dyn Playback> = Box::new(NativePlayback {
                 library,
                 setup: Setup {
-                    hardware: settings.hardware,
+                    hardware: settings.hardware && setup.hardware,
                     ..setup
                 },
                 detail,
+                compatible_video: settings.compatible_video,
                 video_buffer: services.performance.decision().video_buffer(),
                 buffer_limits: None,
                 opening: Default::default(),
@@ -450,6 +453,14 @@ impl Backend for NativeBackend {
     fn renderer_failed(&self, renderer: crate::performance::Renderer) {
         if let Some(services) = self.services.upgrade() {
             services.performance.renderer_failed(renderer);
+            services.keep_fallback();
+        }
+    }
+
+    fn decoder_hung(&self) {
+        if let Some(services) = self.services.upgrade() {
+            services.performance.decoder_hung();
+            services.keep_fallback();
         }
     }
 

@@ -7,6 +7,8 @@
 //! anywhere else the installer opens in the browser.
 pub mod feed;
 pub mod notes;
+#[cfg(any(windows, test))]
+mod source;
 
 use crate::{app_state::AppState, services::Job};
 pub use feed::{Release, Version};
@@ -18,6 +20,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use tokio::runtime::Handle;
 
 /// The newest release's files, where `vpk upload github` puts the Velopack feed and packages.
 /// Read as plain downloads, not through GitHub's API and its hourly limit.
@@ -174,6 +177,7 @@ impl Updates {
                     "downloading" => Install::Downloading(40),
                     "ready" => Install::Ready(Ready::preview("0.3.5")),
                     "opened" => Install::Opened,
+                    "install-failed" => Install::Failed,
                     _ => Install::Idle,
                 };
                 updates.available = Some(available);
@@ -265,7 +269,8 @@ impl AppState {
         cx.notify();
         let job = Job(services.runtime.spawn_blocking({
             let progress = progress.clone();
-            move || download(progress)
+            let runtime = services.runtime.clone();
+            move || download(progress, runtime)
         }));
         self.updates.download = Some(cx.spawn(async move |state, cx| {
             let mut job = job;
@@ -326,30 +331,41 @@ enum Fetch {
 }
 
 #[cfg(target_os = "windows")]
-fn download(progress: Arc<AtomicU8>) -> Result<Ready, Fetch> {
-    use velopack::{UpdateCheck, UpdateManager, sources::HttpSource};
+fn download(progress: Arc<AtomicU8>, runtime: Handle) -> Result<Ready, Fetch> {
+    use velopack::{UpdateCheck, UpdateManager};
     let log = |message: String| crate::debug::log(format!("Update: {message}"));
-    let manager = UpdateManager::new(HttpSource::new(PACKAGES), None, None)
-        .map_err(|_| Fetch::NotInstalled)?;
+    let packages = source::Packages::new(PACKAGES, runtime).map_err(|error| {
+        log(format!("no client: {error}"));
+        Fetch::Failed
+    })?;
+    let manager = UpdateManager::new(packages, None, None).map_err(|_| Fetch::NotInstalled)?;
     let ready = |manager: UpdateManager, asset: velopack::VelopackAsset| Ready {
         version: asset.Version.clone(),
         inner: Some(Arc::new((manager, asset))),
     };
-    // Downloaded on an earlier run and never applied.
-    if let Some(asset) = manager.get_update_pending_restart() {
-        return Ok(ready(manager, asset));
-    }
-    let info = match manager.check_for_updates() {
-        Ok(UpdateCheck::UpdateAvailable(info)) => *info,
+    let (info, answered) = match manager.check_for_updates() {
+        Ok(UpdateCheck::UpdateAvailable(info)) => (Some(*info), true),
         Ok(_) => {
             log("the feed has nothing newer".into());
-            return Err(Fetch::Failed);
+            (None, true)
         }
         Err(error) => {
             log(format!("check failed: {error}"));
-            return Err(Fetch::Failed);
+            (None, false)
         }
     };
+    // Downloaded on an earlier run and never applied; a newer release may be out since.
+    let feed = if answered {
+        source::Feed::Answered(info.as_ref().map(|info| &*info.TargetFullRelease.Version))
+    } else {
+        source::Feed::Unreachable
+    };
+    if let Some(asset) = manager.get_update_pending_restart()
+        && source::keep_pending(&asset.Version, feed)
+    {
+        return Ok(ready(manager, asset));
+    }
+    let info = info.ok_or(Fetch::Failed)?;
     let (sender, received) = std::sync::mpsc::channel::<i16>();
     let watcher = std::thread::spawn(move || {
         for percent in received {
@@ -366,7 +382,7 @@ fn download(progress: Arc<AtomicU8>) -> Result<Ready, Fetch> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn download(_: Arc<AtomicU8>) -> Result<Ready, Fetch> {
+fn download(_: Arc<AtomicU8>, _: Handle) -> Result<Ready, Fetch> {
     Err(Fetch::NotInstalled)
 }
 

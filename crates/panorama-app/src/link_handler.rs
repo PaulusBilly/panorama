@@ -29,19 +29,41 @@ pub fn register() {
     }
 }
 
-/// Removes the `panorama://` registration, for the uninstaller, and the `stremio://` and
-/// `magnet:` ones when they still point here.
+/// Whether `command`, a scheme's registered shell command, opens this installation. `exe` is the
+/// running executable; one that ran from another folder registered its own.
+#[cfg(any(target_os = "windows", test))]
+fn owned(command: &str, exe: &str) -> bool {
+    let command = command.trim_start();
+    let target = match command.strip_prefix('"') {
+        Some(quoted) => quoted.split('"').next().unwrap_or_default(),
+        // An unquoted path may hold spaces, so it ends where the program's name does.
+        None => match command.to_ascii_lowercase().find(".exe") {
+            Some(at) => &command[..at + 4],
+            None => command,
+        },
+    };
+    let plain = |path: &str| {
+        path.replace('/', "\\")
+            .trim_start_matches(r"\\?\")
+            .to_lowercase()
+    };
+    let target = plain(target);
+    !target.is_empty() && target == plain(exe)
+}
+
+/// Removes the `panorama://`, `stremio://` and `magnet:` registrations that still point here, for
+/// the uninstaller. Another copy of Panorama, or another app, keeps its own.
 pub fn unregister() {
     #[cfg(target_os = "windows")]
     {
-        registry::remove(SCHEME_KEY);
-        if let Ok(exe) = std::env::current_exe() {
-            let ours = command_for(&exe);
-            for scheme in SCHEMES {
-                let key = scheme_key(scheme);
-                if registry::command(&key).is_some_and(|set| set.eq_ignore_ascii_case(&ours)) {
-                    registry::remove(&key);
-                }
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let exe = exe.to_string_lossy();
+        let keys = SCHEMES.map(scheme_key);
+        for key in keys.iter().map(String::as_str).chain([SCHEME_KEY]) {
+            if registry::command(key).is_some_and(|command| owned(&command, &exe)) {
+                registry::remove(key);
             }
         }
     }
@@ -341,6 +363,28 @@ mod tests {
             r#""C:\Program Files\Panorama\panorama.exe" --open-url "%1""#
         );
         assert!(SCHEME_KEY.ends_with("panorama"));
+    }
+
+    #[test]
+    fn only_links_that_open_this_installation_are_ours() {
+        let exe = r"C:\Users\sam\AppData\Local\PanoramaApp\current\panorama.exe";
+        assert!(owned(&command_for(Path::new(exe)), exe));
+        for ours in [
+            r#""c:\users\SAM\AppData\Local\PanoramaApp\current\Panorama.exe" "%1""#,
+            r#""\\?\C:\Users\sam\AppData\Local\PanoramaApp\current\panorama.exe" --open-url "%1""#,
+            r#"C:/Users/sam/AppData/Local/PanoramaApp/current/panorama.exe "%1""#,
+        ] {
+            assert!(owned(ours, exe), "{ours}");
+        }
+        for other in [
+            r#""D:\Panorama\panorama.exe" --open-url "%1""#,
+            r#""C:\Users\sam\AppData\Local\PanoramaApp\current\panorama.exe.bak" "%1""#,
+            r#""C:\Other\app.exe" "C:\Users\sam\AppData\Local\PanoramaApp\current\panorama.exe""#,
+            r#""""#,
+            "",
+        ] {
+            assert!(!owned(other, exe), "{other}");
+        }
     }
 
     #[cfg(target_os = "windows")]

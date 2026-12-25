@@ -300,10 +300,16 @@ impl AppState {
         self.device = Some(cx.spawn(async move |state, cx| {
             let detect = services
                 .runtime
-                .spawn_blocking(crate::performance::detect)
+                .spawn_blocking(|| {
+                    (
+                        crate::performance::detect(),
+                        crate::performance::system_version(),
+                    )
+                })
                 .await;
-            if let Ok(device) = detect {
-                services.performance.detected(device);
+            if let Ok((device, system)) = detect {
+                services.performance.detected(device, system);
+                services.keep_fallback();
             }
             let mut before = None;
             loop {

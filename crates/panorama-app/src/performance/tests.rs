@@ -20,7 +20,7 @@ fn capable() -> Device {
 
 fn automatic(device: Device) -> Current {
     let current = Current::default();
-    current.detected(device);
+    current.detected(device, None);
     current
 }
 
@@ -301,4 +301,95 @@ fn drawing_follows_the_graphics_card_and_dropped_frames() {
     assert_eq!(detail(&mac), Detail::Fine);
     mac.choose(Choice::Balanced, true);
     assert_eq!(detail(&mac), Detail::Standard);
+}
+
+fn with_driver(name: &str, driver: Option<&str>) -> Device {
+    let mut device = capable();
+    device.gpu = Some(Gpu {
+        name: name.into(),
+        driver: driver.map(Into::into),
+        ..Default::default()
+    });
+    device
+}
+
+/// What one run that fell back on both counts leaves for the next.
+fn saved_fallback() -> Vec<u8> {
+    let first = Current::default();
+    first.detected(with_driver("GPU", Some("1.0")), None);
+    assert_eq!(first.unsaved_fallback(), None);
+    first.renderer_failed(Renderer::GpuNext);
+    first.decoder_hung();
+    let bytes = first.unsaved_fallback().unwrap();
+    assert_eq!(first.unsaved_fallback(), None, "saved once");
+    bytes
+}
+
+fn drawn(current: &Current) -> (Renderer, bool) {
+    let (setup, _) = current.setup(Video::Auto);
+    (setup.renderer, setup.hardware)
+}
+
+const FELL_BACK: (Renderer, bool) = (Renderer::Gpu, false);
+const USUAL: (Renderer, bool) = (Renderer::GpuNext, true);
+
+#[test]
+fn a_fallback_outlives_a_restart_on_the_same_card_and_driver() {
+    let next = Current::default();
+    next.restore_fallback(Some(&saved_fallback()));
+    assert_eq!(drawn(&next), FELL_BACK, "before the card is known");
+    next.detected(with_driver("GPU", Some("1.0")), None);
+    assert_eq!(drawn(&next), FELL_BACK);
+    assert_eq!(next.unsaved_fallback(), None);
+}
+
+#[test]
+fn another_driver_or_card_clears_a_fallback() {
+    for device in [
+        with_driver("GPU", Some("1.1")),
+        with_driver("Other", Some("1.0")),
+    ] {
+        let next = Current::default();
+        next.restore_fallback(Some(&saved_fallback()));
+        next.detected(device, None);
+        assert_eq!(drawn(&next), USUAL);
+        assert_eq!(next.unsaved_fallback().as_deref(), Some(&b"null"[..]));
+    }
+}
+
+#[test]
+fn an_unknown_driver_neither_uses_nor_loses_a_fallback() {
+    for device in [Device::default(), with_driver("GPU", None)] {
+        let next = Current::default();
+        next.restore_fallback(Some(&saved_fallback()));
+        next.detected(device, None);
+        assert_eq!(drawn(&next), USUAL);
+        // A failure still counts until Panorama closes.
+        next.renderer_failed(Renderer::GpuNext);
+        assert_eq!(drawn(&next).0, Renderer::Gpu);
+        assert_eq!(next.unsaved_fallback(), None);
+    }
+    // Where drivers come with the system, its version stands for theirs.
+    let mac = Current::default();
+    mac.detected(with_driver("GPU", None), Some("26.1".into()));
+    mac.renderer_failed(Renderer::GpuNext);
+    assert!(mac.unsaved_fallback().is_some());
+    for damaged in [None, Some(&b"null"[..]), Some(b"{}"), Some(b"\xff")] {
+        let next = Current::default();
+        next.restore_fallback(damaged);
+        assert_eq!(drawn(&next), USUAL);
+    }
+}
+
+#[test]
+fn asking_for_hardware_decoding_or_another_profile_tries_again() {
+    let next = Current::default();
+    next.restore_fallback(Some(&saved_fallback()));
+    next.detected(with_driver("GPU", Some("1.0")), None);
+    next.choose(Choice::Automatic, false);
+    next.choose(Choice::Automatic, true);
+    assert_eq!(drawn(&next), (Renderer::Gpu, true));
+    next.choose(Choice::High, true);
+    assert_eq!(drawn(&next), USUAL);
+    assert_eq!(next.unsaved_fallback().as_deref(), Some(&b"null"[..]));
 }

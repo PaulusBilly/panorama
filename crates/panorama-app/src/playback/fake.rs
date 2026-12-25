@@ -128,6 +128,8 @@ pub struct FakeBackend {
     pub log: Arc<Mutex<Vec<String>>>,
     /// Renderers reported as failed.
     pub failed: Mutex<Vec<crate::performance::Renderer>>,
+    /// Times the hardware decoder was reported as hung.
+    pub hung: std::sync::atomic::AtomicUsize,
     /// Events a test hands the open player, delivered on its next poll.
     #[cfg(test)]
     pub feed: Arc<Mutex<Vec<PlayerEvent>>>,
@@ -140,6 +142,7 @@ impl FakeBackend {
             scripts: Mutex::new(VecDeque::new()),
             log: Arc::default(),
             failed: Mutex::default(),
+            hung: Default::default(),
             #[cfg(test)]
             feed: Arc::default(),
         }
@@ -301,6 +304,10 @@ impl Backend for FakeBackend {
         lock(&self.failed).push(renderer);
     }
 
+    fn decoder_hung(&self) {
+        self.hung.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
     fn link_interval(&self) -> Duration {
         if self.state.is_some() {
             Duration::ZERO
@@ -413,7 +420,7 @@ impl Playback for FakePlayback {
             renderer: crate::performance::Renderer::GpuNext,
             hardware: true,
         });
-        if recovery != Recovery::default() {
+        if recovery.renderer.is_some() || recovery.software {
             lock(&self.log).push(format!(
                 "setup:{}:{}",
                 setup.renderer.mpv(),

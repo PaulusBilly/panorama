@@ -39,12 +39,21 @@ impl AppShell {
         }
     }
 
-    pub(crate) fn finish_quit(&mut self, restart: bool, cx: &mut Context<Self>) {
+    pub(crate) fn finish_quit(
+        &mut self,
+        restart: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if restart {
             let crate::updater::Install::Ready(ready) = &self.state.read(cx).updates.install else {
                 return;
             };
             if !crate::updater::apply_after_exit(ready) {
+                self.state.update(cx, |state, _| {
+                    state.updates.install = crate::updater::Install::Failed;
+                });
+                self.open_update(false, window, cx);
                 return;
             }
         }

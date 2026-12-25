@@ -482,3 +482,21 @@ fn a_ticket_from_the_invite_service_is_checked() {
         assert_eq!(parse_ticket(bad).unwrap_err(), InviteError::Ticket);
     }
 }
+
+#[tokio::test]
+async fn relays_are_checked_with_the_certificates_the_system_trusts() {
+    use rustls::pki_types::{ServerName, UnixTime};
+    #[allow(deprecated)]
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    assert!(crate::http::system_verifier(provider.clone()).is_ok());
+    let verifier = relay_tls()
+        .server_cert_verifier(provider)
+        .expect("verifier");
+    let unknown = rcgen::generate_simple_self_signed(vec!["relay.test".into()]).unwrap();
+    let name = ServerName::try_from("relay.test").unwrap();
+    let checked = verifier.verify_server_cert(unknown.cert.der(), &[], &name, &[], UnixTime::now());
+    assert!(checked.is_err(), "nobody vouches for this certificate");
+    PartyEndpoint::bind_on(None, Network::Loopback)
+        .await
+        .expect("an endpoint opens with these checks");
+}

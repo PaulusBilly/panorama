@@ -33,6 +33,16 @@ fn system_tls() -> Option<rustls::ClientConfig> {
         .clone()
 }
 
+/// The operating system's certificate checks for a client that isn't reqwest, or an error when
+/// the system's verifier can't start.
+pub(crate) fn system_verifier(
+    provider: Arc<rustls::crypto::CryptoProvider>,
+) -> std::io::Result<Arc<dyn rustls::client::danger::ServerCertVerifier>> {
+    rustls_platform_verifier::Verifier::new(provider)
+        .map(|verifier| Arc::new(verifier) as _)
+        .map_err(std::io::Error::other)
+}
+
 /// `builder` checking certificates with the operating system. Applied where a production
 /// client is built, after any test has had its chance to add its own root instead.
 pub fn with_system_tls(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {

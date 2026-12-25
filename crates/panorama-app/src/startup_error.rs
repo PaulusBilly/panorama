@@ -43,7 +43,8 @@ pub fn show(message: String) -> ExitCode {
                     cx.new(|cx| gpui_component::Root::new(view, window, cx))
                 },
             );
-            if result.is_err() {
+            if let Err(error) = result {
+                crate::startup_alert::failed(&format!("Cannot open a window: {error}"));
                 cx.quit();
             }
         });

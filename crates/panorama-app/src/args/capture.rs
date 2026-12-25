@@ -39,7 +39,7 @@ pub struct CaptureArgs {
     /// Open the update dialog before capture.
     pub open_update: bool,
     /// Show a made-up update before capture: `available`, `downloading`, `ready`, `opened`,
-    /// `failed`, `checking` or `current`.
+    /// `install-failed`, `failed`, `checking` or `current`.
     pub update_preview: Option<String>,
     /// Open the sidebar's Join watch party field before capture.
     pub open_join: bool,
@@ -330,10 +330,10 @@ mod flags {
                         match rest.next().as_deref().and_then(|value| value.to_str()) {
                             Some(
                                 state @ ("available" | "downloading" | "ready" | "opened"
-                                | "failed" | "checking" | "current"),
+                                | "install-failed" | "failed" | "checking" | "current"),
                             ) => state.into(),
                             _ => {
-                                return Err("--update needs available, downloading, ready, opened, failed, checking or current".into());
+                                return Err("--update needs available, downloading, ready, opened, install-failed, failed, checking or current".into());
                             }
                         },
                     )

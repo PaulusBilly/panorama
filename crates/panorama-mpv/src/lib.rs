@@ -5,6 +5,9 @@ mod error;
 mod events;
 #[allow(unsafe_code)]
 mod ffi;
+// Only Windows takes the device away from a running player.
+#[cfg(any(windows, test))]
+mod gpu_watch;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod macos;

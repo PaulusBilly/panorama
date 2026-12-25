@@ -56,6 +56,9 @@ try {
         Assert (Test-Pe64 $bytes) "$n is not a PE x64 image"
         Assert (-not ([Text.Encoding]::ASCII.GetString($bytes) -match '(?i)vcruntime140')) "$n needs VCRUNTIME140.dll"
     }
+    $exeText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Join-Path $extract 'panorama.exe')))
+    Assert ($exeText -match 'longPathAware[^>]*>true<') 'panorama.exe has no long path support in its manifest'
+    Assert ($exeText -match '(?i)dpiAware') 'panorama.exe lost the DPI settings GPUI puts in its manifest'
     Assert ((Get-FileHash -Algorithm SHA256 (Join-Path $extract 'libmpv-2.dll')).Hash -eq (Get-FileHash -Algorithm SHA256 $stagedDll).Hash) 'libmpv-2.dll differs from the staged file'
     Assert ((Get-FileHash -Algorithm SHA256 (Join-Path $extract 'vulkan-1.dll')).Hash -eq (Get-FileHash -Algorithm SHA256 $stagedVulkan).Hash) 'vulkan-1.dll differs from the staged file'
     Write-Host "OK: $($names.Count) members, PE x64, no VC++ runtime needed, libmpv and Vulkan loader match the stage, zip sha256 matches"
@@ -73,10 +76,17 @@ try {
         $hadLinks = Test-Path -LiteralPath $linkKey
         $hadCommand = Test-Path -LiteralPath $linkCommand
         $previous = if ($hadCommand) { (Get-Item -LiteralPath $linkCommand).GetValue('') } else { $null }
-        $p = Start-Process -FilePath $exePath -ArgumentList '--data-dir', "`"$dataDir`"", '--size', '1280x800' -WorkingDirectory $extract -PassThru
+        # CI keeps a startup failure from waiting in a message box, where it would pass as running.
+        $previousCi = $env:CI
+        $env:CI = '1'
+        try {
+            $p = Start-Process -FilePath $exePath -ArgumentList '--data-dir', "`"$dataDir`"", '--size', '1280x800' -WorkingDirectory $extract -PassThru
+        } finally { $env:CI = $previousCi }
         try {
             Start-Sleep -Seconds 10
             Assert (-not $p.HasExited) "panorama.exe exited within 10 s of launch with $(if ($p.HasExited) { $p.ExitCode })"
+            $startupLog = Join-Path $dataDir 'startup-error.log'
+            Assert (-not (Test-Path -LiteralPath $startupLog)) "panorama.exe logged a startup error: $(if (Test-Path -LiteralPath $startupLog) { Get-Content -Raw $startupLog })"
         } finally {
             if (-not $p.HasExited) { $p.Kill($true); $p.WaitForExit(10000) | Out-Null }
             if ($null -ne $previous) {
