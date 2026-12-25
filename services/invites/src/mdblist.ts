@@ -56,20 +56,27 @@ export async function ratingsLookup(
 
   key = key?.trim();
   if (!key) return { ok: false, error: "unavailable" };
-  for (const provider of ["imdb", "tmdb"] as const) {
-    const asked = missing.filter((id) => id.startsWith("tmdb:") === (provider === "tmdb"));
-    if (asked.length === 0) continue;
-    const answer = await ask(provider, kind, asked, key);
-    if (!answer.ok) return answer;
-    for (const id of asked) {
-      const scores = answer.scores.get(id) ?? null;
-      if (scores !== null) ratings[id] = scores;
-      ctx.waitUntil(
-        cache.put(cacheKey(id), Response.json(scores, { headers: { "Cache-Control": `public, max-age=${TTL}` } })),
-      );
-    }
-  }
-  return { ok: true, ratings };
+  // Both providers at once, so a mixed request waits for one round trip.
+  const failures = await Promise.all(
+    (["imdb", "tmdb"] as const).map(async (provider) => {
+      const asked = missing.filter((id) => id.startsWith("tmdb:") === (provider === "tmdb"));
+      if (asked.length === 0) return null;
+      const answer = await ask(provider, kind, asked, key);
+      if (!answer.ok) return answer;
+      // Kept even if the other provider fails, so a retry asks only for what is missing.
+      for (const id of asked) {
+        const scores = answer.scores.get(id) ?? null;
+        if (scores !== null) ratings[id] = scores;
+        ctx.waitUntil(
+          cache.put(cacheKey(id), Response.json(scores, { headers: { "Cache-Control": `public, max-age=${TTL}` } })),
+        );
+      }
+      return null;
+    }),
+  );
+  // Either failure fails the whole answer. With two, a rate limit outranks unavailable, the longer wait first.
+  const [failure] = failures.filter((f) => f !== null).sort((a, b) => (b.retry_after ?? 0) - (a.retry_after ?? 0));
+  return failure ?? { ok: true, ratings };
 }
 
 async function ask(
