@@ -162,7 +162,6 @@ async fn library_runtime_and_blocking_threads_suppress_private_tracker_tracing()
     engine.shutdown().await.unwrap();
     assert!(!captured.load(Ordering::Acquire));
     stream.close().await.unwrap();
-    swarm.seeder.stop().await;
 }
 
 // Host::start only binds a loopback listener; no librqbit session (and so no

@@ -319,12 +319,19 @@ async fn run(listener: tokio::net::TcpListener, shared: Arc<Shared>) -> Result<(
         .into_iter()
         .flatten()
         .collect();
-    futures::future::join_all(
-        sessions
-            .iter()
-            .map(|session| tokio::time::timeout(Duration::from_secs(3), session.stop())),
-    )
-    .await;
+    // Not `Session::stop`, which does this and then sleeps a second in the hope that its tasks end
+    // by then. Retiring a cache waits for the block being read or written and refuses the rest, and
+    // the tasks end with this runtime.
+    for session in &sessions {
+        for torrent in session.with_torrents(|torrents| {
+            torrents
+                .map(|(_, torrent)| torrent.clone())
+                .collect::<Vec<_>>()
+        }) {
+            let _ = session.pause(&torrent).await;
+        }
+        session.cancellation_token().cancel();
+    }
     for entry in state.torrents.values() {
         entry.cache.retire()?;
     }
