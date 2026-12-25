@@ -100,18 +100,78 @@ pub struct Episode {
     pub streams: Option<Arc<StreamGroup>>,
 }
 
-/// The episode after `video_id` in watch order, crossing seasons and skipping any released
-/// after `today` (`YYYY-MM-DD`). Specials (season 0) are only followed by other specials.
+/// Which of a show's episodes are out on a given day.
+pub struct Airing<'a> {
+    today: &'a str,
+    /// Season and number of the first regular episode dated later than today.
+    upcoming: Option<(u32, u32)>,
+}
+
+impl<'a> Airing<'a> {
+    /// Reads the dates in `episodes` as of `today` (`YYYY-MM-DD`).
+    pub fn on(episodes: &[Episode], today: &'a str) -> Self {
+        let upcoming = episodes
+            .iter()
+            .filter(|episode| episode.season != 0 && episode.numbered)
+            .filter(|episode| episode.released.as_deref().is_some_and(|date| date > today))
+            .map(|episode| (episode.season, episode.number))
+            .min();
+        Self { today, upcoming }
+    }
+
+    /// Whether `episode` is out. An undated one is, unless it comes after an episode that isn't:
+    /// addons list the end of a running season before its dates are set.
+    pub fn aired(&self, episode: &Episode) -> bool {
+        match episode.released.as_deref() {
+            Some(date) => date <= self.today,
+            None if episode.season == 0 || !episode.numbered => true,
+            None => self
+                .upcoming
+                .is_none_or(|upcoming| (episode.season, episode.number) < upcoming),
+        }
+    }
+}
+
+/// How many episodes into the show `video_id` is, counting every regular one before it. `None`
+/// for a special, an unnumbered video, or a list with a gap before it.
+pub fn absolute_number(episodes: &[Episode], video_id: &str) -> Option<u32> {
+    let regular = || episodes.iter().filter(|ep| ep.season != 0 && ep.numbered);
+    let place = |episode: &Episode| (episode.season, episode.number);
+    let target = place(regular().find(|episode| episode.id == video_id)?);
+    let before: std::collections::BTreeSet<_> =
+        regular().map(place).filter(|at| *at < target).collect();
+    // Every earlier season, and this one up to the target, must count 1, 2, 3 without a gap.
+    for season in 1..=target.0 {
+        let numbers = || {
+            before
+                .range((season, 0)..=(season, u32::MAX))
+                .map(|at| at.1)
+        };
+        let last = if season == target.0 {
+            target.1.checked_sub(1)?
+        } else {
+            numbers().next_back()?
+        };
+        if !numbers().eq(1..=last) {
+            return None;
+        }
+    }
+    u32::try_from(before.len() + 1).ok()
+}
+
+/// The episode after `video_id` in watch order, crossing seasons and skipping any not
+/// out by `today` (`YYYY-MM-DD`, see [`Airing`]). Specials (season 0) are only followed by other specials.
 pub fn next_after<'a>(episodes: &'a [Episode], video_id: &str, today: &str) -> Option<&'a Episode> {
     let mut ordered: Vec<_> = episodes.iter().collect();
     ordered.sort_by_key(|episode| (episode.season == 0, episode.season, episode.number));
     let current = ordered.iter().position(|episode| episode.id == video_id)?;
     let special = ordered[current].season == 0;
+    let airing = Airing::on(episodes, today);
     ordered[current + 1..]
         .iter()
         .copied()
         .filter(|episode| (episode.season == 0) == special)
-        .find(|episode| episode.released.as_deref().is_none_or(|date| date <= today))
+        .find(|episode| airing.aired(episode))
 }
 
 /// Sanitized fields needed by film cards and the Film screen.

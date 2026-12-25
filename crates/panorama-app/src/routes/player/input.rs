@@ -487,7 +487,10 @@ impl Player {
     /// Activate a row: select an audio track, or switch source and close the panel.
     pub(super) fn select_row(&mut self, key: RowKey, window: &mut Window, cx: &mut Context<Self>) {
         match key {
-            RowKey::Audio(id) => self.choose_audio(id, cx),
+            RowKey::Audio(id) => {
+                self.choose_audio(id, cx);
+                self.remember_audio(cx);
+            }
             RowKey::Language(choice) => self.choose_language(choice, cx),
             RowKey::Subtitle(id) => self.choose_subtitle(id, cx),
             RowKey::Source(source) => {
@@ -505,6 +508,52 @@ impl Player {
             }
         }
         cx.notify();
+    }
+
+    /// Keep the audio the viewer just chose for the rest of the show.
+    fn remember_audio(&self, cx: &mut Context<Self>) {
+        let playing = self.model.audio.iter().find(|track| track.selected);
+        if let (Some(audio), Some(show), Some(services)) = (
+            playing.and_then(crate::playback::habits::AudioHabit::of),
+            self.show_playing(cx),
+            self.services(cx),
+        ) {
+            let writer = services.clone();
+            // In order, so the last choice is the one kept.
+            services.habit_writes.spawn(&services.runtime, async move {
+                let _ = tokio::task::spawn_blocking(move || {
+                    writer.update_series_habits(&show, |habits| habits.audio = Some(audio));
+                })
+                .await;
+            });
+        }
+    }
+
+    /// The show whose episode plays, for what is remembered about it. A file shared in a party
+    /// is no show of the viewer's.
+    fn show_playing(&self, cx: &gpui::App) -> Option<String> {
+        let state = self.state.read(cx);
+        let playing = state.playback.as_ref()?;
+        let episode = playing.film.id == self.id
+            && playing.video_id != self.id
+            && !crate::party::share::is_shared(&self.id);
+        episode.then(|| self.id.clone())
+    }
+
+    /// Put a newly opened episode in the audio the show was last watched in, unless a party's
+    /// host chooses it. Once per source, so a change made here afterwards stands.
+    pub(super) fn restore_audio(&mut self, cx: &mut Context<Self>) {
+        if self.audio_restored || self.model.audio.is_empty() || self.follows_host_audio(cx) {
+            return;
+        }
+        let Some((show, services)) = self.show_playing(cx).zip(self.services(cx)) else {
+            return;
+        };
+        self.audio_restored = true;
+        let habit = services.series_habits(&show).audio;
+        if let Some(id) = habit.and_then(|habit| habit.find(&self.model.audio)) {
+            self.choose_audio(id, cx);
+        }
     }
 
     pub(super) fn choose_audio(&mut self, id: i64, cx: &mut Context<Self>) {

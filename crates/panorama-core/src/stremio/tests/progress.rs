@@ -11,7 +11,8 @@ use super::{
 };
 use crate::addons::{Episode, Kind};
 use crate::stremio::{
-    CoreErrorKind, CoreSession, FilmMeta, PlaybackSample, PlaybackTarget, ResumePoint,
+    CoreErrorKind, CoreSession, EpisodePointer, FilmMeta, PlaybackSample, PlaybackTarget,
+    ResumePoint, Standing,
 };
 
 const FILM: &str = "tt0816692";
@@ -434,5 +435,245 @@ fn watched_episodes_reads_what_the_core_marked_after_a_full_watch() {
             ["tt0386676:1:2".to_string()].into()
         );
         assert!(server.requests.lock().unwrap()[0].starts_with("GET /meta/series/tt0386676.json "));
+    });
+}
+
+fn long_show() -> Vec<Episode> {
+    let at = |season, number, released: Option<&str>| Episode {
+        season,
+        released: released.map(Into::into),
+        ..episode(&format!("{SHOW}:{season}:{number}"), number)
+    };
+    vec![
+        at(1, 1, None),
+        at(1, 2, None),
+        at(1, 3, None),
+        at(2, 1, None),
+        at(2, 2, Some("2024-07-01")),
+        at(0, 1, None),
+    ]
+}
+
+const TODAY: &str = "2024-06-01";
+
+fn watched(session: &CoreSession, episodes: &[Episode]) -> Vec<String> {
+    let ids = session.watched_episodes(SHOW, episodes);
+    let codes = ids.iter().map(|id| id[SHOW.len() + 1..].to_owned());
+    let mut codes: Vec<_> = codes.collect();
+    codes.sort();
+    codes
+}
+
+#[test]
+fn episodes_and_seasons_are_marked_watched_by_hand() {
+    let api = MockApi::start();
+    let fixture = TestEnv::memory(Some(api.base.clone()));
+    fixture.runtime.block_on(async {
+        let session = signed_in(&api).await;
+        let episodes = long_show();
+        let id = |code: &str| format!("{SHOW}:{code}");
+        // A show never saved or played takes a mark without joining the watchlist.
+        let puts = put_calls(&api);
+        session
+            .mark_episode_watched(&show(), &episodes, &id("1:2"), true, TODAY)
+            .unwrap();
+        until(|| watched(&session, &episodes) == ["1:2"]).await;
+        pushed(&api, puts).await;
+        assert!(!session.in_library(SHOW));
+        assert!(session.continue_watching().is_empty());
+
+        session
+            .mark_episode_watched(&show(), &episodes, &id("1:2"), false, TODAY)
+            .unwrap();
+        until(|| watched(&session, &episodes).is_empty()).await;
+
+        // Only what is out can have been seen.
+        session
+            .mark_season_watched(&show(), &episodes, 2, true, TODAY)
+            .unwrap();
+        until(|| watched(&session, &episodes) == ["2:1"]).await;
+        session
+            .mark_season_watched(&show(), &episodes, 1, true, TODAY)
+            .unwrap();
+        until(|| watched(&session, &episodes) == ["1:1", "1:2", "1:3", "2:1"]).await;
+        session
+            .mark_season_watched(&show(), &episodes, 1, false, TODAY)
+            .unwrap();
+        until(|| watched(&session, &episodes) == ["2:1"]).await;
+    });
+}
+
+#[test]
+fn a_mark_is_refused_when_the_list_lost_the_episode_the_history_is_placed_by() {
+    let api = MockApi::start();
+    let fixture = TestEnv::memory(Some(api.base.clone()));
+    fixture.runtime.block_on(async {
+        let session = signed_in(&api).await;
+        let episodes = long_show();
+        let id = |code: &str| format!("{SHOW}:{code}");
+        session
+            .mark_episode_watched(&show(), &episodes, &id("1:2"), true, TODAY)
+            .unwrap();
+        until(|| watched(&session, &episodes) == ["1:2"]).await;
+        let shorter: Vec<Episode> = episodes
+            .iter()
+            .filter(|episode| episode.id != id("1:2"))
+            .cloned()
+            .collect();
+        assert!(
+            session
+                .mark_episode_watched(&show(), &shorter, &id("1:1"), true, TODAY)
+                .is_err()
+        );
+        assert!(
+            session
+                .mark_season_watched(&show(), &shorter, 1, true, TODAY)
+                .is_err()
+        );
+        assert_eq!(watched(&session, &episodes), ["1:2"]);
+    });
+}
+
+#[test]
+fn marking_the_episode_in_progress_moves_continue_watching_on() {
+    let api = MockApi::start();
+    let fixture = TestEnv::memory(Some(api.base.clone()));
+    fixture.runtime.block_on(async {
+        let session = signed_in(&api).await;
+        let episodes = long_show();
+        session.set_in_library(&show(), true).unwrap();
+        until(|| session.in_library(SHOW)).await;
+        assert_eq!(session.episode_pointer(SHOW), None);
+        let play = |code: &str| {
+            let target = PlaybackTarget {
+                film: show(),
+                video_id: format!("{SHOW}:{code}"),
+                ..target(OFFLINE_META)
+            };
+            session.begin_playback(target, 0.0).unwrap();
+            session.report_progress(SHOW, sample(1.0, false));
+            session.report_progress(SHOW, sample(1200.0, false));
+            session.stop_playback(SHOW);
+        };
+        let points_at = |code: &str, standing| {
+            session.episode_pointer(SHOW)
+                == Some(EpisodePointer {
+                    video_id: format!("{SHOW}:{code}"),
+                    standing,
+                })
+        };
+        play("1:1");
+        until(|| points_at("1:1", Standing::InProgress)).await;
+        session
+            .mark_season_watched(&show(), &episodes, 1, true, TODAY)
+            .unwrap();
+        until(|| points_at("2:1", Standing::Next)).await;
+        let item = &session.continue_watching()[0];
+        assert_eq!(
+            (item.standing, item.progress()),
+            (Standing::Next, 0.0),
+            "the show stays in the row, at the next season"
+        );
+        // Nothing after it is out yet: it rests at that one's end, to go on once more airs.
+        session
+            .mark_episode_watched(&show(), &episodes, &format!("{SHOW}:2:1"), true, TODAY)
+            .unwrap();
+        until(|| points_at("2:1", Standing::Ended)).await;
+        let item = &session.continue_watching()[0];
+        assert_eq!(
+            (item.standing, item.resume.offset_secs),
+            (Standing::Ended, 0.0)
+        );
+        // Unmarking that finale clears the ended state so Play offers it again instead of Caught up.
+        session
+            .mark_episode_watched(&show(), &episodes, &format!("{SHOW}:2:1"), false, TODAY)
+            .unwrap();
+        until(|| points_at("2:1", Standing::Cleared)).await;
+    });
+}
+
+#[test]
+fn an_episode_played_to_its_end_is_watched_however_much_was_skipped() {
+    let api = MockApi::start();
+    let mut fixture = TestEnv::memory(Some(api.base.clone()));
+    let server = fixture.runtime.block_on(TlsMock::start());
+    fixture.trust_tls(&[&server]);
+    *server.body.lock().unwrap() = serde_json::to_vec(&json!({"meta": {
+        "id": SHOW, "type": "series", "name": "The Office", "videos": [
+            {"id": "tt0386676:1:1", "title": "One", "season": 1, "episode": 1},
+            {"id": "tt0386676:1:2", "title": "Two", "season": 1, "episode": 2},
+        ]
+    }}))
+    .unwrap();
+    let episodes = [episode("tt0386676:1:1", 1), episode("tt0386676:1:2", 2)];
+    fixture.runtime.block_on(async {
+        let session = signed_in(&api).await;
+        let meta: Url = server.base.join("manifest.json").unwrap();
+        let play = PlaybackTarget {
+            film: show(),
+            video_id: "tt0386676:1:1".into(),
+            ..target(meta.as_str())
+        };
+        session.begin_playback(play, 0.0).unwrap();
+        until(|| {
+            let model = session.running().unwrap().runtime.model().unwrap();
+            model.player.library_item.is_some()
+        })
+        .await;
+        session.report_progress(SHOW, sample(1.0, false));
+        session.report_seek(SHOW, sample(7100.0, false));
+        session.finish(SHOW);
+        session.stop_playback(SHOW);
+        until(|| watched(&session, &episodes) == ["1:1"]).await;
+        let pointer = session.episode_pointer(SHOW).unwrap();
+        assert_eq!(
+            (pointer.video_id.as_str(), pointer.standing),
+            ("tt0386676:1:2", Standing::Next)
+        );
+    });
+}
+
+#[test]
+fn finishing_keeps_history_placed_by_an_episode_the_metadata_lacks() {
+    let api = MockApi::start();
+    let mut fixture = TestEnv::memory(Some(api.base.clone()));
+    let server = fixture.runtime.block_on(TlsMock::start());
+    fixture.trust_tls(&[&server]);
+    *server.body.lock().unwrap() = serde_json::to_vec(&json!({"meta": {
+        "id": SHOW, "type": "series", "name": "The Office", "videos": [
+            {"id": "tt0386676:1:1", "title": "One", "season": 1, "episode": 1},
+            {"id": "tt0386676:1:3", "title": "Three", "season": 1, "episode": 3},
+        ]
+    }}))
+    .unwrap();
+    let episodes = long_show();
+    fixture.runtime.block_on(async {
+        let session = signed_in(&api).await;
+        session
+            .mark_episode_watched(&show(), &episodes, &format!("{SHOW}:1:2"), true, TODAY)
+            .unwrap();
+        until(|| watched(&session, &episodes) == ["1:2"]).await;
+        let meta: Url = server.base.join("manifest.json").unwrap();
+        let play = PlaybackTarget {
+            film: show(),
+            video_id: "tt0386676:1:1".into(),
+            ..target(meta.as_str())
+        };
+        session.begin_playback(play, 0.0).unwrap();
+        until(|| {
+            let model = session.running().unwrap().runtime.model().unwrap();
+            model.player.library_item.is_some() && model.player.watched.is_some()
+        })
+        .await;
+        session.report_progress(SHOW, sample(1.0, false));
+        session.report_seek(SHOW, sample(7100.0, false));
+        session.finish(SHOW);
+        session.stop_playback(SHOW);
+        until(|| {
+            let model = session.running().unwrap().runtime.model().unwrap();
+            model.player.library_item.is_none()
+        })
+        .await;
+        assert_eq!(watched(&session, &episodes), ["1:2"]);
     });
 }

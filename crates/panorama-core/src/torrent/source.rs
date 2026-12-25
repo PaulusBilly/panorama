@@ -11,6 +11,9 @@ pub struct TorrentSource {
     pub(super) file_must_include: Vec<String>,
     /// Season and episode being played, to find the episode in a season pack.
     pub(super) episode: Option<(u32, u32)>,
+    /// The same episode counted from the show's start, for packs numbered that way.
+    pub(super) absolute: Option<u32>,
+    pub(super) season_length: Option<u32>,
     magnet: String,
     trackers: usize,
 }
@@ -63,6 +66,14 @@ impl TorrentSource {
         self
     }
 
+    /// The episode counted from the show's first, and how many its season has, when the
+    /// episode list is known.
+    pub fn with_absolute(mut self, absolute: Option<u32>, season_length: Option<u32>) -> Self {
+        self.absolute = absolute;
+        self.season_length = season_length;
+        self
+    }
+
     /// Validate BTv1 hex/base32, filter addon sources, and encode magnet trackers.
     pub fn from_stream(
         info_hash: &str,
@@ -110,6 +121,8 @@ impl TorrentSource {
             file_idx: file_idx.map(|idx| idx as usize),
             file_must_include: Vec::new(),
             episode: None,
+            absolute: None,
+            season_length: None,
             magnet,
             trackers,
         })

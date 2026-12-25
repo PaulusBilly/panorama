@@ -13,6 +13,7 @@ mod error;
 mod events;
 mod fetch;
 mod manage;
+mod marks;
 mod migration;
 mod model;
 mod preferences;
@@ -25,7 +26,9 @@ pub use continue_watching::ContinueItem;
 pub use error::{CoreError, CoreErrorKind};
 pub use manage::{FetchedManifest, PreviewFetch};
 pub use problem::{Cause, ConnectionProblem, recent_problems};
-pub use progress::{FilmMeta, PlaybackSample, PlaybackTarget, ResumePoint};
+pub use progress::{
+    EpisodePointer, FilmMeta, PlaybackSample, PlaybackTarget, ResumePoint, Standing,
+};
 pub use session::CoreSession;
 pub use types::{AddonSummary, CoreChange, Descriptor, Profile};
 

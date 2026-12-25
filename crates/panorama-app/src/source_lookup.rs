@@ -470,9 +470,19 @@ impl AppState {
         cx.notify();
     }
 
-    /// A clicked film's, before its page mounts; a show's first episode stands in for it.
-    pub fn prefetch_sources(&mut self, kind: Kind, id: &str, cx: &mut Context<Self>) {
-        let key = (kind, sources_id(kind, id));
+    /// A clicked film's, before its page mounts. For a show it is the episode Continue Watching
+    /// stands at, else its first when the card lists them; otherwise the page asks once it knows.
+    pub fn prefetch_sources(
+        &mut self,
+        film: &panorama_core::addons::FilmDetails,
+        cx: &mut Context<Self>,
+    ) {
+        let cards = self.continue_watching.read(cx).cards();
+        let continued = continued_at(&cards, film);
+        let Some(id) = opening_id(film, continued) else {
+            return;
+        };
+        let key = (film.kind, id.to_owned());
         self.start_sources(key, false, FRESH, true, FixtureSources::default(), cx);
     }
 
@@ -629,12 +639,28 @@ fn lookup_task(
     })
 }
 
-/// The id whose sources speak for a card: a show's first episode, or the title's own.
-// ponytail: S1E1 in the Cinemeta id form; shows under other id schemes simply find no quality.
-pub fn sources_id(kind: Kind, id: &str) -> String {
-    match kind {
-        Kind::Series | Kind::Anime => format!("{id}:1:1"),
-        Kind::Movie | Kind::Library | Kind::Other => id.to_owned(),
+/// The episode Continue Watching has `film` at. Ids are only unique within a kind.
+fn continued_at<'a>(
+    cards: &'a [crate::continue_watching::ContinueCard],
+    film: &panorama_core::addons::FilmDetails,
+) -> Option<&'a str> {
+    let card = cards
+        .iter()
+        .find(|card| card.film.kind == film.kind && card.film.id == film.id)?;
+    card.resume.video_id.as_deref()
+}
+
+/// What opening `film`'s page will most likely ask sources for: the title itself, or for a show
+/// the episode it is `continued` at, else its first.
+fn opening_id<'a>(
+    film: &'a panorama_core::addons::FilmDetails,
+    continued: Option<&'a str>,
+) -> Option<&'a str> {
+    match film.kind {
+        Kind::Series | Kind::Anime => {
+            continued.or_else(|| film.episodes.first().map(|episode| episode.id.as_str()))
+        }
+        Kind::Movie | Kind::Library | Kind::Other => Some(&film.id),
     }
 }
 

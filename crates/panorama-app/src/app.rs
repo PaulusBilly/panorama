@@ -127,9 +127,12 @@ impl AppShell {
         // Back at the window is when a release published meanwhile matters.
         let activation = cx.observe_window_activation(window, |shell, window, cx| {
             if window.is_window_active() {
-                shell
-                    .state
-                    .update(cx, |state, cx| state.check_updates(false, cx));
+                shell.state.update(cx, |state, cx| {
+                    state.check_updates(false, cx);
+                    // Past midnight, another episode may be out.
+                    let row = state.continue_watching.clone();
+                    row.update(cx, |row, cx| row.refresh_day(cx));
+                });
             }
         });
         let handoff = cx.spawn_in(window, async move |shell, cx| {

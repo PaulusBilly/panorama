@@ -105,6 +105,7 @@ impl Render for PartyLobby {
             let state = self.state.read(cx);
             Some(state.party.as_ref()?.media()?.title.clone())
         });
+        let episode = self.header_episode(film.as_ref(), cx);
         let member = matches!(self.side, Side::Member);
         let room_title = member && window_width - width >= TITLE_ROOM;
         // A friend's player loads under the lobby; the room hides it until the host starts.
@@ -112,6 +113,7 @@ impl Render for PartyLobby {
             self.waiting_room(
                 film.as_ref(),
                 title.as_deref().filter(|_| room_title),
+                episode.as_deref(),
                 (window_width, window_height),
                 width,
                 look,
@@ -147,7 +149,12 @@ impl Render for PartyLobby {
                 )
                 .child(TITLE.apply(div()).child("Change source"))
         } else {
-            head(title.as_deref().filter(|_| !room_title), close, look.theme)
+            head(
+                title.as_deref().filter(|_| !room_title),
+                episode.as_deref(),
+                close,
+                look.theme,
+            )
         };
         let mut body = div().px(space::XL).flex().flex_col();
         if finished {
@@ -281,7 +288,7 @@ impl Render for PartyLobby {
 }
 
 /// The top of the panel: what this is, and the film when nothing else names it.
-fn head(title: Option<&str>, close: Option<Button>, theme: Theme) -> Div {
+fn head(title: Option<&str>, episode: Option<&str>, close: Option<Button>, theme: Theme) -> Div {
     let name = div()
         .flex_1()
         .min_w_0()
@@ -302,6 +309,13 @@ fn head(title: Option<&str>, close: Option<Button>, theme: Theme) -> Div {
                     .text_ellipsis()
                     .child(crate::ui::film_title(title)),
             )
+            .children(episode.map(|episode| {
+                LABEL
+                    .apply(div())
+                    .text_color(theme.ink_muted)
+                    .truncate()
+                    .child(episode.to_owned())
+            }))
         });
     div()
         .px(space::XL)
@@ -334,6 +348,7 @@ impl PartyLobby {
         &mut self,
         film: Option<&FilmDetails>,
         title: Option<&str>,
+        episode: Option<&str>,
         bounds: (f32, f32),
         panel: f32,
         look: Look,
@@ -406,6 +421,9 @@ impl PartyLobby {
                             .text_ellipsis()
                             .child(crate::ui::film_title(title)),
                         )
+                        .children(episode.map(|episode| {
+                            SUBHEADING.apply(div()).truncate().child(episode.to_owned())
+                        }))
                         .when_some(film, |block, film| {
                             block.child(crate::hero::credits(film, 10.0))
                         }),

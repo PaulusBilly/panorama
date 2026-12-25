@@ -84,17 +84,22 @@ impl Key {
         Ok(Self(format!("meta:awards|{}", &meta["meta:".len()..])))
     }
 
-    /// Identifies a film's cached original title, under `meta:` as [`Key::awards`] is.
-    pub fn original_title(film_id: &str) -> Result<Self, StoreError> {
+    /// Identifies a title's cached original title, under `meta:` as [`Key::awards`] is. A film
+    /// and a show can share a `tmdb:` id, so the addon type is part of it.
+    pub fn original_title(kind: &str, film_id: &str) -> Result<Self, StoreError> {
         let Self(meta) = Self::meta(film_id)?;
-        Ok(Self(format!("meta:foreign|{}", &meta["meta:".len()..])))
+        let id = &meta["meta:".len()..];
+        // `foreign2` since entries carry the type; older ones may be the other title's.
+        Ok(Self(format!("meta:foreign2|{kind}/{id}")))
     }
 
-    /// Identifies a film's cached TMDB titles, under `meta:` as [`Key::awards`] is.
-    pub fn tmdb_titles(film_id: &str) -> Result<Self, StoreError> {
+    /// Identifies a title's cached TMDB titles, under `meta:` as [`Key::awards`] is. A film
+    /// and a show can share a `tmdb:` id, so the addon type is part of it.
+    pub fn tmdb_titles(kind: &str, film_id: &str) -> Result<Self, StoreError> {
         let Self(meta) = Self::meta(film_id)?;
-        // `tmdb3` since series list every episode director; older entries hold fewer.
-        Ok(Self(format!("meta:tmdb3|{}", &meta["meta:".len()..])))
+        let id = &meta["meta:".len()..];
+        // `tmdb4` since entries carry the type; older ones may be the other title's.
+        Ok(Self(format!("meta:tmdb4|{kind}/{id}")))
     }
 
     /// Identifies a title's cached TMDB artwork, under `meta:` as [`Key::awards`] is. A film
@@ -125,6 +130,20 @@ impl Key {
     pub fn last_source(video_id: &str) -> Result<Self, StoreError> {
         let Self(meta) = Self::meta(video_id)?;
         Ok(Self(format!("meta:source|{}", &meta["meta:".len()..])))
+    }
+
+    /// Identifies the audio and release a show was last watched with, under `meta:` as
+    /// [`Key::last_source`] is. Only shows have one, so an id is enough.
+    pub fn series_habits(show_id: &str) -> Result<Self, StoreError> {
+        let Self(meta) = Self::meta(show_id)?;
+        Ok(Self(format!("meta:habits|{}", &meta["meta:".len()..])))
+    }
+
+    /// Identifies the places a show's episodes were left at, under `meta:` as
+    /// [`Key::last_source`] is.
+    pub fn episode_resumes(show_id: &str) -> Result<Self, StoreError> {
+        let Self(meta) = Self::meta(show_id)?;
+        Ok(Self(format!("meta:resumes|{}", &meta["meta:".len()..])))
     }
 
     /// Identifies a preference by name.

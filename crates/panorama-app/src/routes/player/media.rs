@@ -35,7 +35,7 @@ impl Player {
                 }
             })),
         };
-        self.sync_media();
+        self.sync_media(cx);
     }
 
     pub(super) fn close_media(&mut self) {
@@ -43,7 +43,9 @@ impl Player {
     }
 
     /// Tells the system what plays, when that changed by more than the clock moving on.
-    pub(super) fn sync_media(&mut self) {
+    pub(super) fn sync_media(&mut self, cx: &gpui::App) {
+        // A party friend goes where the host goes, so Next would do nothing.
+        let can_next = self.next.is_some() && self.up_next_allowed(cx);
         let Some(session) = self.media.session.as_mut() else {
             return;
         };
@@ -53,7 +55,7 @@ impl Player {
             playing: !self.model.paused,
             position: self.model.time.unwrap_or(0.0),
             duration: self.model.duration,
-            can_next: self.next.is_some(),
+            can_next,
         };
         if self
             .media

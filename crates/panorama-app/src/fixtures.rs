@@ -3,7 +3,7 @@ use panorama_core::{
     addons::{
         AddonKey, Episode, FilmDetails, Kind, StreamGroup, StreamSource, StreamState, StreamsEvent,
     },
-    stremio::{ContinueItem, FilmMeta, ResumePoint},
+    stremio::{ContinueItem, FilmMeta, ResumePoint, Standing},
 };
 use std::sync::Arc;
 
@@ -206,6 +206,7 @@ pub fn continue_items() -> Vec<ContinueItem> {
                 duration_secs,
                 video_id: resume_episode(id),
             },
+            standing: Standing::InProgress,
         })
     })
     .collect()

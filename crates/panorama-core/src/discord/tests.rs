@@ -23,6 +23,7 @@ fn playback() -> DiscordPlayback {
         kind: crate::addons::Kind::Movie,
         title: "Interstellar".into(),
         year: None,
+        episode: None,
         director_tmdb_id: None,
         director: Some("Christopher Nolan".into()),
         artwork: Some("https://image.tmdb.org/t/p/w1280/test.jpg".into()),
@@ -467,4 +468,18 @@ fn a_show_links_to_its_tmdb_tv_page() {
         "https://www.themoviedb.org/movie/157336"
     );
     assert_eq!(show["details_url"], "https://www.themoviedb.org/tv/157336");
+}
+
+#[test]
+fn an_episode_is_named_in_place_of_the_year_its_show_began() {
+    let mut playing = playback();
+    playing.episode = Some((2, 5));
+    playing.title = "Severance".into();
+    let activity = discord_activity(&playing, 0.0);
+    assert_eq!(activity["details"], "Severance · S2E5");
+    playing.title = "x".repeat(200);
+    let long = discord_activity(&playing, 0.0);
+    let details = long["details"].as_str().unwrap();
+    assert_eq!(details.chars().count(), 128);
+    assert!(details.ends_with(" · S2E5"));
 }

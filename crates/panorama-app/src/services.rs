@@ -5,7 +5,7 @@ use panorama_core::{
     net::{Network, Priority},
     store::{self, Store, StoreError},
     stremio::{
-        ContinueItem, CoreChange, CoreSession, Descriptor, ResumePoint,
+        ContinueItem, CoreChange, CoreSession, Descriptor, EpisodePointer, ResumePoint,
         env::{EnvConfig, PanoramaEnv},
     },
 };
@@ -48,6 +48,31 @@ pub struct ServicesHost {
     storage_reset: std::sync::atomic::AtomicBool,
 }
 
+/// Writes that run one at a time, in the order they were asked for.
+#[derive(Default)]
+pub struct InOrder(std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>);
+
+impl InOrder {
+    /// Starts `write` once every earlier one is over. It runs even if nobody awaits it.
+    pub fn spawn<T: Send + 'static>(
+        &self,
+        runtime: &Handle,
+        write: impl Future<Output = T> + Send + 'static,
+    ) -> tokio::task::JoinHandle<T> {
+        let (done, next) = tokio::sync::oneshot::channel::<()>();
+        let earlier = (self.0.lock().unwrap_or_else(|p| p.into_inner())).replace(next);
+        runtime.spawn(async move {
+            if let Some(earlier) = earlier {
+                // Errs once the earlier write drops its end, which is all that is waited for.
+                let _ = earlier.await;
+            }
+            let output = write.await;
+            drop(done);
+            output
+        })
+    }
+}
+
 /// Live services, or in-process fixtures with no external I/O.
 pub struct Services {
     pub(crate) device: crate::device::Current,
@@ -77,6 +102,12 @@ pub struct Services {
     pub prefs_writer: Option<crate::playback::prefs::PrefsWriter>,
     /// Serializes settings read-modify-write updates across Settings and the Sources sheet.
     pub(crate) settings_lock: std::sync::Mutex<()>,
+    /// Serializes what playback and the UI each remember about a show.
+    pub(crate) habits_lock: std::sync::Mutex<()>,
+    /// Remembered audio choices, kept in the order they were made.
+    pub(crate) habit_writes: InOrder,
+    /// Watched marks, sent to the account in the order they were asked.
+    pub(crate) mark_writes: InOrder,
     /// The file shared in this window's watch party, for the player to open.
     pub shared: std::sync::Mutex<Option<crate::party::share::Local>>,
     /// The fixture presence's opt-in file, removed with the services.
@@ -185,6 +216,9 @@ impl ServicesHost {
                 error_reporting: crate::error_reporting::Reporting::preview(),
                 prefs_writer: None,
                 settings_lock: Default::default(),
+                habits_lock: Default::default(),
+                habit_writes: Default::default(),
+                mark_writes: Default::default(),
                 shared: Default::default(),
                 fixture_file: Some(fixture_file),
                 credits: None,
@@ -310,6 +344,9 @@ impl ServicesHost {
                 crate::playback::prefs::PrefsWriter::spawn(&self.runtime, store.clone()).0,
             ),
             settings_lock: Default::default(),
+            habits_lock: Default::default(),
+            habit_writes: Default::default(),
+            mark_writes: Default::default(),
             store: Some(store),
             storage_reset: self
                 .storage_reset
@@ -648,8 +685,8 @@ impl Services {
         )
     }
 
-    /// A series' episodes from TMDB, for [`panorama_core::tmdb::enrich`]. A cached answer comes
-    /// back at once and is refreshed behind it, so a newly aired episode shows on the next
+    /// A series' episodes from TMDB, for [`panorama_core::tmdb::enrich`]. A cached answer that
+    /// has every season comes back at once and is refreshed behind it, so a newly aired episode shows on the next
     /// visit; a series TMDB does not know, or an id it cannot look up, gives `None`.
     pub fn tmdb_episodes(
         self: &Arc<Self>,
@@ -661,6 +698,7 @@ impl Services {
             let (tmdb, access) = (services.tmdb.clone()?, services.tmdb_access());
             let key = panorama_core::store::Key::tmdb_episodes(&id).ok();
             let store = services.store.clone();
+            let asked = seasons.clone();
             let cached = store
                 .as_ref()
                 .zip(key.as_ref())
@@ -676,10 +714,12 @@ impl Services {
                 episodes
             };
             match cached {
-                Some(cached) => {
+                Some(cached) if covers(cached.as_deref(), &asked) => {
                     services.runtime.spawn(fetch);
                     cached
                 }
+                // A season new since then is worth the wait, unless TMDB can't be asked.
+                Some(cached) => fetch.await.or(cached),
                 None => fetch.await,
             }
         }))
@@ -851,7 +891,7 @@ impl Services {
                 }
             };
             if let Some(tmdb) = &services.tmdb {
-                let key = panorama_core::store::Key::tmdb_titles(&id).ok();
+                let key = panorama_core::store::Key::tmdb_titles(kind.stremio(), &id).ok();
                 let titles = match cached(key.as_ref())
                     .and_then(|bytes| serde_json::from_slice::<Option<_>>(&bytes).ok())
                 {
@@ -875,7 +915,7 @@ impl Services {
                 }
             }
             let wikidata = services.credits.clone().filter(|_| !knows)?;
-            let key = panorama_core::store::Key::original_title(&id).ok();
+            let key = panorama_core::store::Key::original_title(kind.stremio(), &id).ok();
             let original = match cached(key.as_ref())
                 .and_then(|bytes| serde_json::from_slice::<Option<String>>(&bytes).ok())
             {
@@ -905,15 +945,12 @@ impl Services {
         client.metadata_base(&addons, kind, id).await
     }
 
-    /// Whether a film is saved and where to resume it, now and after every library change.
+    /// Whether a title is saved and where to resume it, now and after every library change.
     /// Sends nothing without a session.
     pub fn library_flags(
         self: &Arc<Self>,
         id: String,
-    ) -> (
-        Job<()>,
-        mpsc::UnboundedReceiver<(bool, Option<ResumePoint>)>,
-    ) {
+    ) -> (Job<()>, mpsc::UnboundedReceiver<LibraryFlags>) {
         let (sender, receiver) = mpsc::unbounded();
         let session = self.session.clone();
         let job = self.runtime.spawn(async move {
@@ -924,7 +961,11 @@ impl Services {
             loop {
                 let flags = {
                     let session = session.lock().await;
-                    (session.in_library(&id), session.resume(&id))
+                    LibraryFlags {
+                        saved: session.in_library(&id),
+                        resume: session.resume(&id),
+                        pointer: session.episode_pointer(&id),
+                    }
                 };
                 if sender.unbounded_send(flags).is_err() {
                     break;
@@ -958,12 +999,30 @@ const PRUNE_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
 const RECENT_FILMS_KEY: &str = "panoramaRecentFilms";
 const RECENT_FILMS: usize = 8;
 
+/// What the account knows of a title, for its page.
+pub struct LibraryFlags {
+    pub saved: bool,
+    /// Only a position worth resuming.
+    pub resume: Option<ResumePoint>,
+    /// The episode a show stands at, wherever in it.
+    pub pointer: Option<EpisodePointer>,
+}
+
+/// Whether TMDB's cached episodes include each season `asked` for. A series it does not know
+/// has none to wait for.
+fn covers(cached: Option<&[panorama_core::tmdb::TmdbEpisode]>, asked: &[u32]) -> bool {
+    cached.is_none_or(|cached| {
+        (asked.iter()).all(|season| cached.iter().any(|episode| episode.season == *season))
+    })
+}
+
 /// `film` first, without its episodes, then the rest minus any earlier copy, capped.
 fn push_recent(
     mut recent: Vec<panorama_core::addons::FilmDetails>,
     film: &panorama_core::addons::FilmDetails,
 ) -> Vec<panorama_core::addons::FilmDetails> {
-    recent.retain(|seen| seen.id != film.id);
+    // A film and a show can share an id.
+    recent.retain(|seen| (seen.kind, &seen.id) != (film.kind, &film.id));
     let mut film = film.clone();
     film.episodes = Default::default();
     recent.insert(0, film);
@@ -974,6 +1033,23 @@ fn push_recent(
 #[cfg(test)]
 mod recent_tests {
     use super::*;
+
+    #[test]
+    fn a_season_tmdb_was_never_asked_about_waits_for_an_answer() {
+        let episode = |season| panorama_core::tmdb::TmdbEpisode {
+            season,
+            number: 1,
+            title: None,
+            overview: None,
+            still: None,
+            air_date: None,
+            runtime: None,
+        };
+        let cached = [episode(1), episode(2)];
+        assert!(covers(Some(&cached), &[1, 2]));
+        assert!(!covers(Some(&cached), &[1, 2, 3]));
+        assert!(covers(None, &[1]), "TMDB does not know the show");
+    }
 
     #[test]
     fn a_reopened_film_moves_to_the_front_and_the_list_stays_capped() {
@@ -987,8 +1063,42 @@ mod recent_tests {
         }
         assert_eq!(recent.len(), RECENT_FILMS);
         assert_eq!(recent[0].id, "9");
+        let show = panorama_core::addons::FilmDetails {
+            kind: Kind::Series,
+            ..film("5")
+        };
+        let both = push_recent(push_recent(vec![], &film("5")), &show);
+        assert_eq!(both.len(), 2, "a show with a film's id is another title");
         recent = push_recent(recent, &film("5"));
         let ids: Vec<_> = recent.iter().map(|film| film.id.as_str()).collect();
         assert_eq!(ids, ["5", "9", "8", "7", "6", "4", "3", "2"]);
+    }
+}
+
+#[cfg(test)]
+mod in_order_tests {
+    use super::InOrder;
+
+    #[tokio::test]
+    async fn a_slow_write_still_lands_before_the_ones_asked_after_it() {
+        let order = InOrder::default();
+        let runtime = tokio::runtime::Handle::current();
+        let written = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (release, held) = tokio::sync::oneshot::channel::<()>();
+        let first = written.clone();
+        let first = order.spawn(&runtime, async move {
+            let _ = held.await;
+            first.lock().unwrap().push(1);
+        });
+        let second = written.clone();
+        let second = order.spawn(&runtime, async move { second.lock().unwrap().push(2) });
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(written.lock().unwrap().is_empty());
+        release.send(()).unwrap();
+        first.await.unwrap();
+        second.await.unwrap();
+        assert_eq!(*written.lock().unwrap(), [1, 2]);
     }
 }

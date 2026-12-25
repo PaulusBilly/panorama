@@ -43,6 +43,19 @@ pub enum Command {
     ChooseCopy,
 }
 
+/// `S2 E5 · Title` for an episode, or its number alone where only the id is known.
+fn episode_name(film: Option<&FilmDetails>, film_id: &str, video_id: &str) -> Option<String> {
+    if video_id == film_id {
+        return None;
+    }
+    let episodes = film.map_or(&[][..], |film| &film.episodes);
+    match episodes.iter().find(|episode| episode.id == video_id) {
+        Some(episode) => Some(crate::routes::player::up_next::episode_line(episode)),
+        None => crate::playback::source::numbered_id(video_id)
+            .map(|(season, number)| format!("S{season} E{number}")),
+    }
+}
+
 /// How the lobby closed, decided once.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Exit {
@@ -281,6 +294,18 @@ impl PartyLobby {
             .filter(|film| media.is_some_and(|media| media.film_id == film.id))
             .cloned()
             .or_else(|| self.film.clone())
+    }
+
+    /// Which episode the party watches, when it is a show.
+    fn header_episode(&self, film: Option<&FilmDetails>, cx: &gpui::App) -> Option<String> {
+        let media = || self.state.read(cx).party.as_ref()?.media();
+        match &self.side {
+            Side::Host(selection) => episode_name(film, &selection.film.id, &selection.video_id),
+            _ => {
+                let media = media()?;
+                episode_name(film, &media.film_id, &media.video_id)
+            }
+        }
     }
 
     /// Host: tell the party what it will watch, so friends load it while the lobby is open.

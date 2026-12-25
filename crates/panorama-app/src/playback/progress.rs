@@ -2,9 +2,13 @@ use super::{
     model::{PlaybackModel, Status},
     selection::PlaybackSelection,
 };
-use crate::{party::share::is_shared, services::Services};
+use crate::{
+    party::{copies::is_party_only, share::is_shared},
+    services::Services,
+};
 use futures::future::BoxFuture;
 use panorama_core::{
+    addons::{Kind, StreamSource},
     discord::{DiscordPlayback, PlaybackState, discord_artwork},
     stremio::{FilmMeta, PlaybackSample, PlaybackTarget},
 };
@@ -40,6 +44,14 @@ pub struct CoreProgress {
     /// The latest position sample that found the session busy; it goes out before the next
     /// event that gets the session.
     held: std::sync::Mutex<Option<(String, PlaybackSample)>>,
+    /// The episode playing and where it got to, for its own place in the show.
+    episode: std::sync::Mutex<Option<Episode>>,
+}
+
+struct Episode {
+    show: String,
+    video_id: String,
+    last: Option<PlaybackSample>,
 }
 
 impl CoreProgress {
@@ -47,6 +59,7 @@ impl CoreProgress {
         Self {
             services,
             held: Default::default(),
+            episode: Default::default(),
         }
     }
 
@@ -57,9 +70,85 @@ impl CoreProgress {
     }
 }
 
+impl CoreProgress {
+    /// Keeps the show's release and each episode's place on this computer.
+    fn note_episode(&self, event: &Progress) {
+        let mut playing = self
+            .episode
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match event {
+            Progress::Begin(selection, _) => {
+                let show = &selection.film.id;
+                let episode = *show != selection.video_id
+                    && selection.film.kind != Kind::Movie
+                    && !is_shared(show);
+                *playing = episode.then(|| Episode {
+                    show: show.clone(),
+                    video_id: selection.video_id.clone(),
+                    last: None,
+                });
+                let addon = selection.groups.get(selection.source.group);
+                // A copy from a party says nothing about what this person's addons offer.
+                if episode && addon.is_some_and(|group| !is_party_only(group.addon.as_str())) {
+                    let group = selection
+                        .selected()
+                        .and_then(|source| source.stream.behavior_hints.binge_group.clone());
+                    (self.services).update_series_habits(show, |habits| habits.binge_group = group);
+                }
+            }
+            Progress::Sample(id, sample) | Progress::Seek(id, sample) => {
+                if let Some(episode) = playing.as_mut().filter(|episode| episode.show == *id) {
+                    episode.last = Some(*sample);
+                }
+            }
+            Progress::Finish(id) => {
+                // The episode stays named: Replay can leave a new place in it.
+                if let Some(episode) = playing.as_mut().filter(|episode| episode.show == *id) {
+                    episode.last = None;
+                    self.services
+                        .update_episode_resumes(id, |kept| kept.forget(&episode.video_id));
+                }
+            }
+            Progress::Stop(id) => {
+                if let Some(episode) = playing.take_if(|episode| episode.show == *id)
+                    && let Some(last) = episode.last
+                {
+                    self.services.update_episode_resumes(id, |kept| {
+                        kept.leave(&episode.video_id, last.time_secs, last.duration_secs)
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// The addon a play is recorded under and the stream recorded with it: the installed addon it
+/// came from, or for a copy that came with a party, the metadata addon. The core stores the
+/// stream, and a party's carries someone else's account, so a stand-in goes in its place.
+fn recorded(
+    addon: &str,
+    installed: Option<url::Url>,
+    meta_base: &url::Url,
+    source: &StreamSource,
+) -> Option<(url::Url, StreamSource)> {
+    if !is_party_only(addon) {
+        return Some((installed?, source.clone()));
+    }
+    let stand_in = StreamSource {
+        stream: serde_json::from_value(serde_json::json!({ "url": "https://party.invalid/" }))
+            .ok()?,
+        name: None,
+        title: None,
+        description: None,
+    };
+    Some((meta_base.clone(), stand_in))
+}
+
 impl ProgressSink for CoreProgress {
     fn send(&self, event: Progress) -> BoxFuture<'_, ()> {
         Box::pin(async move {
+            self.note_episode(&event);
             // Kept locally whether or not anyone is signed in: the next resume opens it again. A
             // file shared in a party is gone with it.
             if let Progress::Begin(selection, _) = &event
@@ -99,6 +188,10 @@ impl ProgressSink for CoreProgress {
             }
             match event {
                 Progress::Begin(selection, seconds) => {
+                    // The host's own file is in nobody's catalog.
+                    if is_shared(&selection.film.id) {
+                        return;
+                    }
                     let Some(source) = selection.selected() else {
                         return;
                     };
@@ -109,17 +202,21 @@ impl ProgressSink for CoreProgress {
                         return;
                     };
                     let installed = session.installed_addons();
-                    let Some(descriptor) = installed.iter().find(|descriptor| {
+                    let from = installed.iter().find(|descriptor| {
                         client
                             .addon_key(descriptor)
                             .is_ok_and(|key| key == group.addon)
-                    }) else {
-                        return;
-                    };
+                    });
+                    let from = from.map(|from| from.as_core().transport_url.clone());
                     let meta_base = selection.meta_base.clone().or_else(|| {
                         url::Url::parse("https://v3-cinemeta.strem.io/manifest.json").ok()
                     });
                     let Some(meta_base) = meta_base else {
+                        return;
+                    };
+                    let Some((stream_base, source)) =
+                        recorded(group.addon.as_str(), from, &meta_base, source)
+                    else {
                         return;
                     };
                     let _ = session.begin_playback(
@@ -131,9 +228,9 @@ impl ProgressSink for CoreProgress {
                                 poster: selection.film.poster.clone(),
                             },
                             video_id: selection.video_id.clone(),
-                            stream: source.stream.clone(),
+                            stream: source.stream,
                             meta_base,
-                            stream_base: descriptor.as_core().transport_url.clone(),
+                            stream_base,
                         },
                         seconds,
                     );
@@ -170,6 +267,7 @@ impl ProgressSink for CoreProgress {
             film_id: film.id.clone(),
             kind: film.kind,
             title: film.name.clone(),
+            episode: super::source::episode(selection),
             year: film.release_info.clone(),
             director_tmdb_id: None,
             director: film.director.first().cloned(),

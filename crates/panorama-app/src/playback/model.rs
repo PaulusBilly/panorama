@@ -28,6 +28,7 @@ pub enum PlaybackError {
     VideoServerUnavailable,
     NoPeers,
     NoVideoFile,
+    EpisodeNotFound,
     /// The torrent cache could not be used (disk full or unwritable).
     TorrentCache,
     Network,
@@ -59,6 +60,9 @@ impl PlaybackError {
             Self::Account => "Check your debrid subscription or key.",
             Self::NoPeers => "No one is sharing this torrent right now. Try another source.",
             Self::NoVideoFile => "This source does not contain a video. Try another source.",
+            Self::EpisodeNotFound => {
+                "This torrent does not say which file is this episode. Try another source."
+            }
             Self::TorrentCache => {
                 "Panorama couldn't use its torrent cache. Free some disk space or restart Panorama."
             }

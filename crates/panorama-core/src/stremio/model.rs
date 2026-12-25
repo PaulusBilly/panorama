@@ -36,6 +36,8 @@ pub(super) struct SessionCtx {
     pub(super) active: Arc<AtomicBool>,
     pub(super) order: Arc<Mutex<Option<Vec<CoreDescriptor>>>>,
     pub(super) replacement: Arc<Mutex<Option<CoreDescriptor>>>,
+    /// The show a mark is being made on, set just before the action is sent.
+    pub(super) marking: Arc<Mutex<Option<super::marks::Show>>>,
     /// Whether the account's collection is still being pulled. Cleared once the result is
     /// applied and stored.
     pub(super) pulling: Arc<watch::Sender<bool>>,
@@ -53,6 +55,21 @@ impl std::ops::Deref for SessionCtx {
 impl Update<PanoramaEnv> for SessionCtx {
     fn update(&mut self, msg: &Msg) -> Effects {
         if self.active.load(Ordering::Acquire) {
+            if let Msg::Action(Action::MetaDetails(action)) = msg {
+                let show = self
+                    .marking
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .take();
+                let item = show.and_then(|show| show.apply(&self.inner.library, action));
+                return match item {
+                    Some(item) => Update::<PanoramaEnv>::update(
+                        &mut self.inner,
+                        &Msg::Internal(Internal::UpdateLibraryItem(item)),
+                    ),
+                    None => Effects::none().unchanged(),
+                };
+            }
             if matches!(msg, Msg::Action(Action::Ctx(ActionCtx::PushAddonsToAPI))) {
                 let order = self.order.lock().unwrap_or_else(|p| p.into_inner()).take();
                 if let Some(order) = order {

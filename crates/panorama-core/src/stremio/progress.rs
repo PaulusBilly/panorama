@@ -15,8 +15,8 @@ use stremio_core::{
     types::{
         addon::{ResourcePath, ResourceRequest},
         library::LibraryItemState,
-        resource::{MetaItemPreview, Stream},
-        watched_bitfield::WatchedBitField,
+        resource::{MetaItemPreview, Stream, Video},
+        watched_bitfield::{WatchedBitField, WatchedField},
     },
 };
 use url::Url;
@@ -41,6 +41,41 @@ pub struct ResumePoint {
     pub duration_secs: f64,
     /// The video last played: an episode's `Video.id`, or the film's own id for a movie.
     pub video_id: Option<String>,
+}
+
+impl ResumePoint {
+    /// The share already played, 0 while the duration is unknown.
+    pub fn progress(&self) -> f32 {
+        if self.duration_secs > 0.0 {
+            (self.offset_secs / self.duration_secs).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        }
+    }
+}
+
+/// What the account last left at an episode; see [`EpisodePointer`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Standing {
+    /// Stopped part way, at a position worth resuming.
+    InProgress,
+    /// Up next: the one before it was finished, or it was barely opened.
+    Next,
+    /// Stopped in its last minute, so the one after it is next.
+    Ended,
+    /// At its very start with nothing pending: a show's last episode once finished, or a title
+    /// taken out of Continue Watching.
+    Cleared,
+}
+
+/// The episode a show's progress points at, whatever the position in it. [`ResumePoint`] covers
+/// only positions worth resuming, which a show between two episodes does not have.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EpisodePointer {
+    /// The episode's `Video.id`.
+    pub video_id: String,
+    /// What was left there.
+    pub standing: Standing,
 }
 
 /// One position report from the video player.
@@ -68,7 +103,7 @@ pub struct FilmMeta {
 }
 
 impl FilmMeta {
-    fn preview(&self) -> Result<MetaItemPreview, CoreError> {
+    pub(super) fn preview(&self) -> Result<MetaItemPreview, CoreError> {
         serde_json::from_value(json!({
             "id": self.id, "type": self.kind.stremio(), "name": self.name, "poster": self.poster,
         }))
@@ -114,12 +149,47 @@ pub(super) fn resume_point(state: &LibraryItemState) -> Option<ResumePoint> {
         })
 }
 
-/// The ids in `episodes` marked watched. The core's bitfield is laid out over the
-/// videos sorted by season, episode, then release date, so sort the same way.
-fn watched_ids(state: &LibraryItemState, episodes: &[Episode]) -> HashSet<String> {
-    let Some(watched) = &state.watched else {
-        return HashSet::new();
+pub(super) fn pointer(state: &LibraryItemState) -> Option<EpisodePointer> {
+    let video_id = state.video_id.clone()?;
+    let secs = |millis: u64| millis as f64 / 1000.0;
+    let (offset, left) = (
+        secs(state.time_offset),
+        secs(state.duration.saturating_sub(state.time_offset)),
+    );
+    let standing = if state.time_offset == 0 {
+        Standing::Cleared
+    } else if resume_point(state).is_some() {
+        Standing::InProgress
+    } else if state.duration > 0
+        && offset >= RESUME_MIN_OFFSET_SECS
+        && left < RESUME_MIN_REMAINING_SECS
+    {
+        Standing::Ended
+    } else {
+        Standing::Next
     };
+    Some(EpisodePointer { video_id, standing })
+}
+
+/// What [`core_order`] and [`watched_field`] read of a video.
+fn listed(video: &Video) -> Episode {
+    let series = video.series_info.as_ref();
+    Episode {
+        id: video.id.clone(),
+        season: series.map_or(0, |info| info.season),
+        number: series.map_or(0, |info| info.episode),
+        numbered: series.is_some(),
+        title: String::new(),
+        overview: None,
+        thumbnail: None,
+        released: (video.released).map(|at| at.to_rfc3339()),
+        runtime: None,
+        streams: None,
+    }
+}
+
+/// `episodes` as the core's bitfield is laid out: sorted by season, episode, then release date.
+pub(super) fn core_order(episodes: &[Episode]) -> Vec<&Episode> {
     let mut ordered: Vec<_> = episodes.iter().collect();
     // The core's order: this must line up with the bits it wrote.
     ordered.sort_by_key(|episode| {
@@ -130,8 +200,58 @@ fn watched_ids(state: &LibraryItemState, episodes: &[Episode]) -> HashSet<String
             &episode.released,
         )
     });
+    ordered
+}
+
+/// The watched bits over `ordered`, all clear when nothing was marked yet. `None` when the
+/// stored bits cannot be read or placed, which must not be mistaken for none set.
+pub(super) fn watched_field(
+    state: &LibraryItemState,
+    ordered: &[&Episode],
+) -> Option<WatchedBitField> {
     let ids: Vec<String> = ordered.iter().map(|episode| episode.id.clone()).collect();
-    let Ok(field) = WatchedBitField::construct_with_videos(watched.clone(), ids) else {
+    match &state.watched {
+        Some(watched) if loses_history(watched, &ids) => None,
+        Some(watched) => WatchedBitField::construct_with_videos(watched.clone(), ids).ok(),
+        None => Some(WatchedBitField::construct_from_array(
+            vec![false; ids.len()],
+            ids,
+        )),
+    }
+}
+
+/// Whether `watched` has bits set but `ids` lacks the episode they are placed by. The core reads
+/// that as all clear, and writing it back would wipe the account's history.
+fn loses_history(watched: &WatchedField, ids: &[String]) -> bool {
+    /// Far past any show's length.
+    const LONGEST: usize = 100_000;
+    // `{anchor}:{length}:{bits}`, where only the anchor may hold a colon.
+    let serialized = watched.to_string();
+    let mut parts = serialized.rsplitn(3, ':').skip(1);
+    let (Some(length), Some(anchor)) = (parts.next(), parts.next()) else {
+        return true;
+    };
+    if ids.iter().any(|id| id == anchor) {
+        return false;
+    }
+    let Some(length) = length
+        .parse::<usize>()
+        .ok()
+        .filter(|length| (1..=LONGEST).contains(length))
+    else {
+        return true;
+    };
+    // Read against a list that has the anchor where the field says it is.
+    let mut placed = vec![String::new(); length];
+    placed[length - 1] = anchor.to_owned();
+    WatchedBitField::construct_with_videos(watched.clone(), placed)
+        .map_or(true, |field| (0..length).any(|index| field.get(index)))
+}
+
+/// The ids in `episodes` marked watched.
+fn watched_ids(state: &LibraryItemState, episodes: &[Episode]) -> HashSet<String> {
+    let ordered = core_order(episodes);
+    let Some(field) = watched_field(state, &ordered) else {
         return HashSet::new();
     };
     ordered
@@ -152,6 +272,29 @@ impl Running {
 
     fn player(&self, action: ActionPlayer) {
         self.dispatch_to(Some(CoreModelField::Player), Action::Player(action));
+    }
+
+    /// The episode the core's player has loaded, once its show's metadata arrived.
+    fn playing_episode(&self) -> Option<Video> {
+        let model = self.runtime.model().unwrap_or_else(|p| p.into_inner());
+        let player = &model.player;
+        let id = &player.selected.as_ref()?.stream_request.as_ref()?.path.id;
+        let meta = player.meta_item.as_ref()?.content.as_ref()?.ready()?;
+        meta.videos.iter().find(|video| video.id == *id).cloned()
+    }
+
+    /// Whether marking the playing show keeps what is already marked: false when the stored
+    /// bits are placed by an episode the loaded metadata lacks, which the core reads as none.
+    fn watched_readable(&self) -> bool {
+        let model = self.runtime.model().unwrap_or_else(|p| p.into_inner());
+        let player = &model.player;
+        let meta = player.meta_item.as_ref();
+        let meta = meta.and_then(|meta| meta.content.as_ref()?.ready());
+        let (Some(item), Some(meta)) = (&player.library_item, meta) else {
+            return false;
+        };
+        let episodes: Vec<Episode> = meta.videos.iter().map(listed).collect();
+        watched_field(&item.state, &core_order(&episodes)).is_some()
     }
 
     fn time_action(&self, seek: bool, time_secs: f64, duration_secs: f64) {
@@ -184,7 +327,7 @@ impl Running {
 }
 
 impl CoreSession {
-    fn signed_in_running(&self) -> Result<&Running, CoreError> {
+    pub(super) fn signed_in_running(&self) -> Result<&Running, CoreError> {
         match self.running() {
             Some(running) if self.is_signed_in() => Ok(running),
             _ => Err(CoreErrorKind::NotSignedIn.into()),
@@ -197,6 +340,14 @@ impl CoreSession {
         let running = self.running().filter(|_| self.is_signed_in())?;
         let model = running.runtime.model().unwrap_or_else(|p| p.into_inner());
         resume_point(&model.ctx.inner.library.items.get(film_id)?.state)
+    }
+
+    /// The episode a show's progress points at; `None` while signed out, or for a title never
+    /// played.
+    pub fn episode_pointer(&self, film_id: &str) -> Option<EpisodePointer> {
+        let running = self.running().filter(|_| self.is_signed_in())?;
+        let model = running.runtime.model().unwrap_or_else(|p| p.into_inner());
+        pointer(&model.ctx.inner.library.items.get(film_id)?.state)
     }
 
     /// The episode ids of the title already watched; empty while signed out or for a
@@ -331,7 +482,9 @@ impl CoreSession {
 
     /// The video reached its end: pushes the final position at the duration so
     /// the core's watched threshold marks the film watched, then sends `Ended`
-    /// (the TS runtime's `ended` handler). Call `stop_playback` afterwards.
+    /// (the TS runtime's `ended` handler). An episode is marked watched outright, since the
+    /// threshold counts time played and one with its recap and credits skipped falls short.
+    /// Call `stop_playback` afterwards.
     pub fn finish(&self, film_id: &str) {
         let Ok(running) = self.signed_in_running() else {
             return;
@@ -346,6 +499,11 @@ impl CoreSession {
         last.time_secs = last.duration_secs;
         running.flush(&mut tracker, last);
         tracker.last = Some(last);
+        if let Some(video) = running.playing_episode()
+            && running.watched_readable()
+        {
+            running.player(ActionPlayer::MarkVideoAsWatched(video, true));
+        }
         running.player(ActionPlayer::Ended);
     }
 
@@ -369,10 +527,8 @@ impl CoreSession {
 
 #[cfg(test)]
 mod watched_tests {
-    use proptest::prelude::*;
-    use stremio_core::types::resource::Video;
-
     use super::*;
+    use proptest::prelude::*;
 
     fn video(id: &str, number: u32, numbered: bool) -> Episode {
         Episode {
@@ -387,6 +543,26 @@ mod watched_tests {
             runtime: None,
             streams: None,
         }
+    }
+
+    #[test]
+    fn bits_placed_by_an_episode_the_list_lacks_are_not_read_as_clear() {
+        let stored = |bits: Vec<bool>| {
+            let ids = ["s:1:1", "s:1:2", "s:1:3"].map(String::from).to_vec();
+            LibraryItemState {
+                watched: Some(WatchedBitField::construct_from_array(bits, ids).into()),
+                ..Default::default()
+            }
+        };
+        let listed = [video("s:1:1", 1, true), video("s:1:3", 3, true)];
+        let ordered = core_order(&listed);
+        // Anchored on the second episode, which the list no longer has.
+        let watched = stored(vec![true, true, false]);
+        assert!(watched_field(&watched, &ordered).is_none());
+        // Nothing set, so nothing to lose.
+        assert!(watched_field(&stored(vec![false; 3]), &ordered).is_some());
+        let anchored = stored(vec![true, false, true]);
+        assert!(watched_field(&anchored, &ordered).is_some());
     }
 
     #[test]

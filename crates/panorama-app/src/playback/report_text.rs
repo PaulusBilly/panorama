@@ -182,6 +182,7 @@ fn category(error: PlaybackError) -> &'static str {
         PlaybackError::VideoServerUnavailable => "Video server unavailable",
         PlaybackError::NoPeers => "No torrent peers",
         PlaybackError::NoVideoFile => "No video in the source",
+        PlaybackError::EpisodeNotFound => "Episode not in the torrent",
         PlaybackError::TorrentCache => "Torrent cache unusable",
         PlaybackError::Network => "Connection lost",
         PlaybackError::Decode => "Couldn’t decode the video",

@@ -51,6 +51,7 @@ pub(super) struct Running {
     pub(super) progress: broadcast::Sender<Progress>,
     pub(super) order: Arc<std::sync::Mutex<Option<Vec<CoreDescriptor>>>>,
     pub(super) replacement: Arc<std::sync::Mutex<Option<CoreDescriptor>>>,
+    pub(super) marking: Arc<std::sync::Mutex<Option<super::marks::Show>>>,
     pub(super) pulling: Arc<watch::Sender<bool>>,
     pump: JoinHandle<()>,
 }
@@ -81,6 +82,7 @@ impl Running {
         let previous_library = ctx.library.clone();
         let order = Arc::new(std::sync::Mutex::new(None));
         let replacement = Arc::new(std::sync::Mutex::new(None));
+        let marking = Arc::new(std::sync::Mutex::new(None));
         let pulling = Arc::new(watch::Sender::new(false));
         let (runtime, events) = Runtime::new(
             CoreModel {
@@ -89,6 +91,7 @@ impl Running {
                     active: Arc::clone(&active),
                     order: Arc::clone(&order),
                     replacement: Arc::clone(&replacement),
+                    marking: Arc::clone(&marking),
                     pulling: Arc::clone(&pulling),
                 },
                 player: Default::default(),
@@ -113,6 +116,7 @@ impl Running {
             progress,
             order,
             replacement,
+            marking,
             pulling,
             pump,
         }

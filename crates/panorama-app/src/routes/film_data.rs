@@ -12,6 +12,9 @@ impl Film {
         };
         self.loading = true;
         self.details_error = false;
+        self.details_failed = false;
+        // A show asks for sources once its episodes are in.
+        self.sources_loading |= self.target.is_none();
         let id = self.id.clone();
         let hold = self.args.fixtures && self.args.film_loading;
         let (job, mut receiver) = if hold {
@@ -52,9 +55,11 @@ impl Film {
                                 }
                                 film.metadata = Some(meta);
                                 film.details_error = false;
+                                film.details_failed = false;
                                 film.rank_again(cx);
                             }
                             ResourceEvent::Failed(_) => {
+                                film.details_failed = true;
                                 film.details_error = film.metadata.is_none()
                             }
                         }
@@ -175,7 +180,6 @@ impl Film {
             let _ = entity.update(cx, |film, cx| {
                 film.tmdb_episodes = Some(Arc::new(tmdb));
                 film.set_episodes((*film.episodes).clone());
-                // TMDB's air date can make an episode the addon left undated unaired.
                 film.sync_target(cx);
                 film.rank_again(cx);
                 cx.notify();
@@ -284,8 +288,20 @@ impl Film {
                 let services = state.services.as_ref()?;
                 services.last_source(id)?.resumes(&self.groups, &self.taste)
             });
-            self.selected =
-                last.or_else(|| crate::playback::selection::automatic(&self.groups, &self.taste));
+            // Else the release the show was last watched in, so an episode picked by hand goes on
+            // with it as Up Next would.
+            let same_release = || {
+                self.target_episode()?;
+                let habits = state.services.as_ref()?.series_habits(&self.id);
+                crate::playback::selection::binge_source(
+                    &self.groups,
+                    &habits.binge_group?,
+                    &self.taste,
+                )
+            };
+            self.selected = last
+                .or_else(same_release)
+                .or_else(|| crate::playback::selection::automatic(&self.groups, &self.taste));
         }
         self.sources_error = lookup.failed
             || self
@@ -324,6 +340,7 @@ impl Film {
         self.library_task = None;
         self.saved = false;
         self.resume = None;
+        self.pointer = None;
         if !matches!(self.account, Account::SignedIn(_)) {
             return;
         }
@@ -337,17 +354,24 @@ impl Film {
                     duration_secs: 6100.0,
                     video_id: crate::fixtures::resume_episode(&self.id),
                 });
+                self.pointer = crate::fixtures::resume_episode(&self.id).map(|video_id| {
+                    panorama_core::stremio::EpisodePointer {
+                        video_id,
+                        standing: panorama_core::stremio::Standing::InProgress,
+                    }
+                });
             }
             return;
         }
         let (job, mut receiver) = services.library_flags(self.id.clone());
         self.library_task = Some(cx.spawn(async move |entity, cx| {
             let _job = job;
-            while let Some((saved, resume)) = receiver.next().await {
+            while let Some(flags) = receiver.next().await {
                 if entity
                     .update(cx, |film, cx| {
-                        film.resume = resume;
-                        film.set_saved(saved);
+                        film.resume = flags.resume;
+                        film.pointer = flags.pointer;
+                        film.set_saved(flags.saved);
                         film.load_watched(cx);
                         cx.notify();
                     })

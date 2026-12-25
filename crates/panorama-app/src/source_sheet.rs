@@ -36,6 +36,8 @@ pub(crate) struct Listed {
     /// Addons are still answering and nothing can play yet.
     pub loading: bool,
     pub taste: Taste,
+    /// They are an episode's rather than a film's.
+    pub episode: bool,
 }
 
 pub struct SourceSheet {
@@ -264,12 +266,16 @@ impl SourceSheet {
         let body = div().flex_1().min_h_0();
         if self.rows.is_empty() {
             let text = if self.hidden > 0 {
-                "Your source settings hide every source for this film.".to_owned()
+                crate::film_display::all_hidden(self.listed.episode)
             } else if self.listed.loading {
                 "Looking for sources…".to_owned()
             } else {
-                crate::film_display::sources_problem(&self.listed.groups, false)
-                    .unwrap_or_else(|| "No sources available.".to_owned())
+                crate::film_display::sources_problem(
+                    &self.listed.groups,
+                    false,
+                    self.listed.episode,
+                )
+                .unwrap_or_else(|| "No sources available.".to_owned())
             };
             return body.child(
                 div()

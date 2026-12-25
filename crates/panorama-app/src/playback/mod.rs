@@ -6,6 +6,7 @@ mod diagnostics;
 pub mod external;
 pub mod fake;
 pub mod file_info;
+pub mod habits;
 pub mod health;
 pub mod host;
 pub mod label_text;

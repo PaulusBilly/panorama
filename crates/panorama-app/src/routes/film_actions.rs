@@ -13,6 +13,10 @@ impl Film {
             self.sign_in(window, cx);
             return;
         }
+        if self.missing_episodes().is_some() {
+            self.load_details(cx);
+            return;
+        }
         if self.selected.is_none() {
             if !self.sources_loading {
                 self.load_sources(true, cx);
@@ -30,6 +34,7 @@ impl Film {
             selected: self.selected,
             loading: self.sources_loading,
             taste: self.taste.clone(),
+            episode: self.target_episode().is_some(),
         }
     }
     /// Play a source picked by hand, from where the film was left.
@@ -109,18 +114,21 @@ impl Film {
             .shell
             .update(cx, |shell, cx| shell.watch_together(selection, window, cx));
     }
-    /// The resume point, when it belongs to what Play plays.
-    fn resume_here(&self) -> Option<&panorama_core::stremio::ResumePoint> {
-        self.resume
-            .as_ref()
-            .filter(|point| point.video_id.is_none() || point.video_id == self.target)
+    /// The resume point of what Play plays.
+    fn resume_here(&self) -> Option<panorama_core::stremio::ResumePoint> {
+        self.resume_of(self.target.as_deref()?)
     }
     pub(super) fn actions(&mut self, view: ViewSettings, cx: &mut Context<Self>) -> Div {
-        let primary = Primary::at(
-            matches!(self.account, Account::SignedIn(_)),
-            self.sources_loading,
-            self.selected.is_some(),
-        );
+        let signed_in = matches!(self.account, Account::SignedIn(_));
+        // Signing in would not make a show that isn't out any more playable.
+        let rest = (self.rest).filter(|rest| signed_in || *rest == Primary::ComingSoon);
+        let primary = rest.unwrap_or_else(|| {
+            Primary::at(signed_in, self.sources_loading, self.selected.is_some())
+        });
+        let missing = self
+            .missing_episodes()
+            .filter(|_| primary == Primary::Unavailable);
+        let of_show = self.target_episode().is_some();
         let failed = self.sources_error
             && !self
                 .groups
@@ -128,14 +136,15 @@ impl Film {
                 .any(|group| matches!(group.state, panorama_core::addons::StreamState::Failed(_)));
         let problem = (primary == Primary::Unavailable)
             .then(|| match self.playable {
-                0 => crate::film_display::sources_problem(&self.groups, failed),
+                _ if missing.is_some() => missing.map(str::to_owned),
+                0 => crate::film_display::sources_problem(&self.groups, failed, of_show),
                 // Something could play, so only the user's own filters rule it out.
-                _ => Some("Your source settings hide every source for this film.".to_owned()),
+                _ => Some(crate::film_display::all_hidden(of_show)),
             })
             .flatten();
         let episode = self.target_episode().map(super::episodes::code);
         let remaining = (primary == Primary::Play)
-            .then(|| self.resume_here().cloned())
+            .then(|| self.resume_here())
             .flatten()
             .and_then(|point| {
                 crate::film_display::format_time_left(point.offset_secs, Some(point.duration_secs))
@@ -146,6 +155,7 @@ impl Film {
                 None => format!("Continue, {time} left"),
             },
             (None, Primary::Unavailable) => match &problem {
+                Some(problem) if missing.is_some() => format!("{problem} Retry"),
                 Some(problem) => format!("{problem} Retry sources"),
                 None if self.sources_error => {
                     "Sources could not be loaded. Retry sources".to_owned()
@@ -163,6 +173,7 @@ impl Film {
             (Some(time), Some(code), _) => format!("{code} · {time}"),
             (Some(time), None, _) => time.clone(),
             (None, Some(code), Primary::Play) => format!("Play {code}"),
+            _ if missing.is_some() => "Retry".to_owned(),
             _ => primary.label().to_owned(),
         };
         let for_everyone = primary == Primary::Play
@@ -182,6 +193,8 @@ impl Film {
         };
         let mut button = if primary == Primary::Unavailable {
             Button::glass("film-primary", text).leading(Icon::Retry)
+        } else if rest.is_some() {
+            Button::glass("film-primary", text)
         } else {
             Button::primary("film-primary", text)
         }
@@ -195,11 +208,14 @@ impl Film {
         if primary == Primary::Play {
             button = button.leading(Icon::Play);
         }
+        if primary == Primary::CaughtUp {
+            button = button.leading(Icon::Check);
+        }
         if remaining.is_some()
             && !for_everyone
             && let Some(point) = self.resume_here()
         {
-            button = button.progress((point.offset_secs / point.duration_secs) as f32);
+            button = button.progress(point.progress());
         }
         let watchlist = Button::round(
             "film-watchlist",

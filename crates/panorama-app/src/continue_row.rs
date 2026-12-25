@@ -164,9 +164,7 @@ impl ContinueRow {
         let film = card.film.clone();
         let size = card_size(view);
         let on_screen = Rc::new(Cell::new(gpui::Bounds::default()));
-        let note = card
-            .episode()
-            .map(crate::routes::player::up_next::episode_line);
+        let note = card.note();
         let zoom_note = note.clone();
         let zoom = image
             .as_ref()
@@ -187,7 +185,13 @@ impl ContinueRow {
             window,
             cx,
         ));
-        let percent = (card.progress * 100.0).round() as u32;
+        let label = match &note {
+            Some(note) if card.up_next => format!("Open details for {}. {note}", film.name),
+            _ => {
+                let percent = (card.progress * 100.0).round() as u32;
+                format!("Open details for {}, {percent}% watched", film.name)
+            }
+        };
         let button = focus_ring(
             div()
                 .id(("continue-card", index))
@@ -202,16 +206,13 @@ impl ContinueRow {
                 .inset_0()
                 .cursor_pointer()
                 .role(gpui::Role::Button)
-                .aria_label(format!(
-                    "Open details for {}, {percent}% watched",
-                    film.name
-                ))
+                .aria_label(label)
                 .on_click({
                     let on_screen = on_screen.clone();
                     cx.listener(move |home, _, window, cx| match zoom.clone() {
                         Some((image, poster)) => {
                             let card = CardArt {
-                                film: film.clone(),
+                                film: (*film).clone(),
                                 image,
                                 poster,
                                 bounds: on_screen.get(),
@@ -219,9 +220,9 @@ impl ContinueRow {
                                 lift: 0.0,
                                 note: zoom_note.clone(),
                             };
-                            home.zoom_film(film.clone(), card, window, cx)
+                            home.zoom_film((*film).clone(), card, window, cx)
                         }
-                        None => home.open_film(film.clone(), window, cx),
+                        None => home.open_film((*film).clone(), window, cx),
                     })
                 }),
             focus,
@@ -257,7 +258,7 @@ impl ContinueRow {
             .child(caption(&card.film, note.as_deref(), 1.0, theme).opacity(
                 crate::zoom::caption_opacity(self.quiet.as_ref(), &card.film.id),
             ))
-            .child(crate::ui::progress::card_edge(card.progress))
+            .children((!card.up_next).then(|| crate::ui::progress::card_edge(card.progress)))
             .child(
                 div()
                     .absolute()

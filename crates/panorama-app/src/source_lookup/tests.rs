@@ -470,3 +470,37 @@ fn print_entry_sizes() {
         std::mem::size_of::<StreamSource>(),
     );
 }
+
+#[test]
+fn a_clicked_show_asks_for_the_episode_it_stands_at_and_never_guesses_one() {
+    let mut show = crate::fixtures::details("tmdb:200").unwrap();
+    let first = show.episodes[0].id.clone();
+    assert_eq!(
+        opening_id(&show, Some("tmdb:200:2:1")),
+        Some("tmdb:200:2:1")
+    );
+    assert_eq!(opening_id(&show, None), Some(first.as_str()));
+    show.episodes.clear();
+    assert_eq!(opening_id(&show, None), None);
+    let film = crate::fixtures::details("tmdb:100").unwrap();
+    assert_eq!(opening_id(&film, None), Some("tmdb:100"));
+}
+
+#[test]
+fn a_resume_id_is_taken_from_a_card_of_the_same_kind() {
+    let show = crate::fixtures::details("tmdb:200").unwrap();
+    let cards = [crate::continue_watching::ContinueCard {
+        film: std::sync::Arc::new(show.clone()),
+        resume: panorama_core::stremio::ResumePoint {
+            offset_secs: 0.0,
+            duration_secs: 0.0,
+            video_id: Some("tmdb:200:1:2".into()),
+        },
+        progress: 0.0,
+        up_next: true,
+    }];
+    assert_eq!(continued_at(&cards, &show), Some("tmdb:200:1:2"));
+    let mut film = show.clone();
+    film.kind = Kind::Movie;
+    assert_eq!(continued_at(&cards, &film), None);
+}

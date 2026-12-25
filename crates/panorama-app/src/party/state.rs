@@ -73,6 +73,8 @@ pub struct Party {
     rejoins: u8,
     /// Member: what played when the connection dropped, until the host names it again.
     resume_on_rejoin: Option<PartyMedia>,
+    /// Member: the show, episode and release that last opened here, for the episode after it.
+    last_release: Option<(String, String, String)>,
     /// Member: the film and video this person asked not to be waited for, when the connection
     /// dropped, until the host names what plays again.
     no_wait_on_rejoin: Option<(String, String)>,
@@ -129,6 +131,7 @@ struct Kept {
     /// The file already agreed to keeps what it loaded.
     taking: Option<Taking>,
     passes_on: bool,
+    last_release: Option<(String, String, String)>,
 }
 
 enum TakeStage {
@@ -246,11 +249,12 @@ impl Blocked {
     }
 
     /// The sentence this person reads, naming the addon when the source lookup knows it.
-    fn line(self, trouble: Option<&(Problem, Option<String>)>) -> String {
+    fn line(self, trouble: Option<&(Problem, Option<String>)>, episode: bool) -> String {
         match (self, trouble) {
             (Self::SourceFailed, Some((problem, addon))) => {
-                crate::film_display::trouble_text(*problem, addon.as_deref())
+                crate::film_display::trouble_text(*problem, addon.as_deref(), episode)
             }
+            _ if episode => self.text().replace("this film", "this episode"),
             _ => self.text().to_owned(),
         }
     }
@@ -350,6 +354,7 @@ impl Party {
             reported: Default::default(),
             rejoins: 0,
             resume_on_rejoin: None,
+            last_release: None,
             no_wait_on_rejoin: None,
             host_source: HostSource::default(),
             lend_source: None,
@@ -681,6 +686,22 @@ impl Party {
             })
     }
 
+    /// Member: notes the release that opened here for the episode the host plays.
+    fn keep_release(&mut self, release: Option<String>) {
+        let episode = self.hosts_media().filter(|media| media.kind != Kind::Movie);
+        self.last_release = episode
+            .zip(release)
+            .map(|(media, release)| (media.film_id.clone(), media.video_id.clone(), release));
+    }
+
+    /// Member: the release this person played the show's previous episode from. When the host's
+    /// own file can't be found for this one it plays without asking again; how far apart the
+    /// two run is still found afresh, as for any new copy.
+    fn carries(&self, film_id: &str, video_id: &str) -> Option<&str> {
+        let (show, episode, release) = self.last_release.as_ref()?;
+        (show == film_id && episode != video_id).then_some(release.as_str())
+    }
+
     /// Member: how to find this person's copy of what the host plays.
     fn pick(&self) -> Option<Pick> {
         Some(Pick::Party {
@@ -789,6 +810,7 @@ impl Party {
             came_by: self.came_by.take(),
             taking: self.taking.take(),
             passes_on: self.passes_on,
+            last_release: self.last_release.take(),
         }
     }
 
@@ -803,6 +825,7 @@ impl Party {
         self.reported.set(kept.reported);
         self.taking = kept.taking;
         self.passes_on = kept.passes_on;
+        self.last_release = kept.last_release;
         if self.matching {
             self.restart_matching();
         }
@@ -1635,6 +1658,13 @@ impl AppState {
         self.party.as_ref()?.pick()
     }
 
+    /// Member: the release to go on with when the party moved on to `video_id`.
+    pub(crate) fn carried_release(&self, film_id: &str, video_id: &str) -> Option<String> {
+        self.guest_media(film_id, video_id)?;
+        let party = self.party.as_ref()?;
+        party.carries(film_id, video_id).map(str::to_owned)
+    }
+
     /// Member: this person chose `mine` for what the host plays.
     pub fn party_accept(&mut self, mine: ReleaseMetadata, cx: &mut Context<Self>) {
         if let Some(party) = self.party.as_mut() {
@@ -1644,9 +1674,16 @@ impl AppState {
     }
 
     /// Member: the copy that just opened here.
-    pub fn party_playing(&mut self, mine: Option<ReleaseMetadata>, cx: &mut Context<Self>) {
+    /// `release` is its addon's name for the release, which the next episode goes on with.
+    pub fn party_playing(
+        &mut self,
+        mine: Option<ReleaseMetadata>,
+        release: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(party) = self.party.as_mut() {
             party.plays(mine);
+            party.keep_release(release);
             cx.notify();
         }
     }
@@ -1738,7 +1775,9 @@ impl AppState {
     pub fn party_blocked_line(&self) -> Option<String> {
         let blocked = self.party_blocked()?;
         let trouble = self.party.as_ref().and_then(|party| party.trouble.as_ref());
-        Some(blocked.line(trouble))
+        let media = self.party.as_ref().and_then(|party| party.media());
+        let episode = media.is_some_and(|media| media.video_id != media.film_id);
+        Some(blocked.line(trouble, episode))
     }
 
     /// Member: the reason the host sees in its People list.
@@ -2096,6 +2135,43 @@ mod tests {
     }
 
     #[test]
+    fn a_release_carries_to_the_shows_next_episode_only() {
+        let (mut party, _received) = hosting();
+        party.view.role = Role::Member;
+        let episode = |id: &str| PartyMedia {
+            kind: Kind::Series,
+            video_id: id.into(),
+            ..media()
+        };
+        party.media = Some(episode("tt1:1:1"));
+        party.keep_release(Some("mine|1080p".into()));
+        assert_eq!(party.carries("tt1", "tt1:1:2"), Some("mine|1080p"));
+        assert_eq!(party.carries("tt1", "tt1:1:1"), None, "asked about again");
+        assert_eq!(party.carries("tt2", "tt2:1:1"), None, "another show");
+        party.media = Some(media());
+        party.keep_release(Some("mine|1080p".into()));
+        assert_eq!(party.carries("tt1", "tt1:1:2"), None, "a film");
+    }
+
+    #[test]
+    fn a_rejoin_keeps_the_release_and_a_new_party_has_none() {
+        let (mut before, _received) = hosting();
+        before.view.role = Role::Member;
+        before.media = Some(PartyMedia {
+            kind: Kind::Series,
+            video_id: "tt1:1:1".into(),
+            ..media()
+        });
+        before.keep_release(Some("mine|1080p".into()));
+        let (mut rejoined, _received) = hosting();
+        rejoined.take_up(before.keep());
+        assert_eq!(rejoined.carries("tt1", "tt1:1:2"), Some("mine|1080p"));
+        let (mut other, _received) = hosting();
+        other.take_up(Kept::default());
+        assert_eq!(other.carries("tt1", "tt1:1:2"), None);
+    }
+
+    #[test]
     fn a_hosts_pick_counts_as_in_the_lobby_from_the_moment_the_party_starts() {
         let (mut party, _received) = hosting();
         let picked = media();
@@ -2182,7 +2258,7 @@ mod tests {
     fn a_friend_reads_which_addon_failed_and_the_host_only_why() {
         let blocked = (Problem::Unreachable, Some("AIOStreams".to_owned()));
         assert_eq!(
-            Blocked::SourceFailed.line(Some(&blocked)),
+            Blocked::SourceFailed.line(Some(&blocked), false),
             "Couldn't connect to AIOStreams. This network may be blocking it."
         );
         assert_eq!(
@@ -2191,8 +2267,12 @@ mod tests {
         );
         // A source that was found but won't play has no lookup reason.
         assert_eq!(
-            Blocked::SourceFailed.line(None),
+            Blocked::SourceFailed.line(None, false),
             "Your copy of this film won't play"
+        );
+        assert_eq!(
+            Blocked::SourceFailed.line(None, true),
+            "Your copy of this episode won't play"
         );
         assert_eq!(Blocked::SourceFailed.problem(None), Some(Problem::WontPlay));
         assert_eq!(

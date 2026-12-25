@@ -324,7 +324,11 @@ pub fn episodes_from_details(details: &Value) -> Vec<TmdbEpisode> {
 /// Lay TMDB's stills and synopses over an addon's episodes, matched by season and number. The
 /// addon's ids stay, since its streams are found by them, and so do its titles, which are often
 /// typeset better; TMDB names only an episode the addon left blank or called "Episode 5".
-pub fn enrich(episodes: &mut [Episode], tmdb: &[TmdbEpisode]) {
+///
+/// Seasons are not always cut the same way, so an episode whose title and air date both disagree
+/// with TMDB's is a different one and is left alone. A TMDB date after `today` (`YYYY-MM-DD`) is
+/// not taken either: only the addon that supplies the streams can say an episode is not out.
+pub fn enrich(episodes: &mut [Episode], tmdb: &[TmdbEpisode], today: &str) {
     for episode in episodes.iter_mut().filter(|episode| episode.numbered) {
         let Some(found) = tmdb
             .iter()
@@ -332,23 +336,52 @@ pub fn enrich(episodes: &mut [Episode], tmdb: &[TmdbEpisode]) {
         else {
             continue;
         };
+        if !same_episode(episode, found) {
+            continue;
+        }
         if let Some(still) = found.still.as_deref().and_then(|url| url.parse().ok()) {
             episode.thumbnail = Some(still);
         }
         if let Some(overview) = &found.overview {
             episode.overview = Some(overview.clone());
         }
-        let stand_in =
-            |title: &str| title.is_empty() || title == format!("Episode {}", episode.number);
-        if stand_in(episode.title.trim())
-            && let Some(title) = found.title.as_ref().filter(|title| !stand_in(title))
+        if stand_in(&episode.title, episode.number)
+            && let Some(title) = (found.title.as_ref()).filter(|t| !stand_in(t, episode.number))
         {
             episode.title = title.clone();
         }
         if episode.released.is_none() {
-            episode.released = found.air_date.clone();
+            episode.released = found.air_date.clone().filter(|date| date.as_str() <= today);
         }
         episode.runtime = found.runtime.or(episode.runtime);
+    }
+}
+
+/// Whether `title` only repeats the episode's number.
+fn stand_in(title: &str, number: u32) -> bool {
+    let title = title.trim();
+    title.is_empty() || title == format!("Episode {number}")
+}
+
+/// Whether TMDB's entry is the addon's episode: the title or the air date agrees, or neither
+/// can be compared.
+fn same_episode(episode: &Episode, found: &TmdbEpisode) -> bool {
+    let day = |date: &str| chrono::NaiveDate::parse_from_str(date, "%F").ok();
+    let dates = (episode.released.as_deref().and_then(day))
+        .zip(found.air_date.as_deref().and_then(day))
+        // Addons give the moment it aired in UTC, often a day after the local date.
+        .map(|(addon, tmdb)| (addon - tmdb).num_days().abs() <= 1);
+    let letters = |title: &str| -> String {
+        let kept = title.chars().filter(|c| c.is_alphanumeric());
+        kept.flat_map(char::to_lowercase).collect()
+    };
+    let titles = (found.title.as_deref())
+        .filter(|title| !stand_in(title, episode.number))
+        .filter(|_| !stand_in(&episode.title, episode.number))
+        .map(|title| letters(title) == letters(&episode.title));
+    match (dates, titles) {
+        (None, None) => true,
+        (dates, titles) => dates == Some(true) || titles == Some(true),
     }
 }
 
@@ -551,7 +584,7 @@ mod tests {
             addon(2, "Holston’s Pick"),
             addon(3, "Machines"),
         ];
-        enrich(&mut episodes, &tmdb);
+        enrich(&mut episodes, &tmdb, "2026-01-01");
         assert_eq!(episodes[0].id, "tt14688458:1:1");
         assert_eq!(episodes[0].title, "Freedom Day", "TMDB names a stand-in");
         assert_eq!(
@@ -579,6 +612,60 @@ mod tests {
             episodes[2].overview.as_deref(),
             Some("Cinemeta's"),
             "TMDB lacks it"
+        );
+    }
+
+    #[test]
+    fn a_differently_cut_season_keeps_the_addons_episodes() {
+        let tmdb = |title: &str, air_date: &str| TmdbEpisode {
+            season: 1,
+            number: 1,
+            title: Some(title.into()),
+            overview: Some("TMDB's".into()),
+            still: None,
+            air_date: Some(air_date.into()),
+            runtime: None,
+        };
+        let dressed = |title: &str, released: Option<&str>, tmdb: TmdbEpisode| {
+            let mut episodes = [Episode {
+                id: "tt1:1:1".into(),
+                season: 1,
+                number: 1,
+                numbered: true,
+                title: title.into(),
+                overview: Some("Addon's".into()),
+                thumbnail: None,
+                released: released.map(Into::into),
+                runtime: None,
+                streams: None,
+            }];
+            enrich(&mut episodes, &[tmdb], "2024-06-01");
+            let [episode] = episodes;
+            (episode.overview.unwrap(), episode.released)
+        };
+        let overview = |title, released, tmdb| dressed(title, released, tmdb).0;
+        let day = Some("2024-01-02");
+        assert_eq!(
+            overview("Pilot", day, tmdb("Other", "2020-01-01")),
+            "Addon's"
+        );
+        assert_eq!(
+            overview("Pilot", None, tmdb("Other", "2024-01-02")),
+            "Addon's"
+        );
+        assert_eq!(
+            overview("Pilot", day, tmdb("Piloto", "2024-01-01")),
+            "TMDB's"
+        );
+        assert_eq!(
+            overview("The Pilot!", day, tmdb("the pilot", "2020-01-01")),
+            "TMDB's"
+        );
+        // TMDB's date is taken only for an episode already out, so it never holds one back.
+        assert_eq!(dressed("Pilot", None, tmdb("Pilot", "2024-07-01")).1, None);
+        assert_eq!(
+            dressed("Pilot", None, tmdb("Pilot", "2024-05-01")).1,
+            Some("2024-05-01".into())
         );
     }
 

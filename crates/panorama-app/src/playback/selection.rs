@@ -417,14 +417,27 @@ fn label_mbps(label: &str) -> Option<f64> {
 
 /// The best stream in an addon's binge group, so an episode continues the last one's release.
 pub fn binge_source(groups: &[StreamGroup], group: &str, taste: &Taste) -> Option<SourceRef> {
-    recommended(groups, taste).into_iter().find(|source| {
-        match groups.get(source.group).map(|item| &item.state) {
-            Some(StreamState::Ready(streams)) => streams.get(source.stream).is_some_and(|item| {
-                item.stream.behavior_hints.binge_group.as_deref() == Some(group)
-            }),
-            _ => false,
-        }
-    })
+    binge_sources(groups, group, taste).next()
+}
+
+/// Every stream in an addon's binge group, best first.
+pub fn binge_sources<'a>(
+    groups: &'a [StreamGroup],
+    group: &'a str,
+    taste: &Taste,
+) -> impl Iterator<Item = SourceRef> + 'a {
+    recommended(groups, taste)
+        .into_iter()
+        .filter(
+            move |source| match groups.get(source.group).map(|item| &item.state) {
+                Some(StreamState::Ready(streams)) => {
+                    streams.get(source.stream).is_some_and(|item| {
+                        item.stream.behavior_hints.binge_group.as_deref() == Some(group)
+                    })
+                }
+                _ => false,
+            },
+        )
 }
 
 /// Every playable stream, most reliable first: direct links the provider has ready, then
@@ -479,6 +492,8 @@ fn merge_group(old: &StreamGroup, new: &StreamGroup) -> StreamGroup {
                 ..new.clone()
             }
         }
+        // An addon that fails or comes up empty when asked again takes nothing back.
+        (StreamState::Ready(_), StreamState::Failed(_) | StreamState::Empty) => old.clone(),
         _ => new.clone(),
     }
 }
@@ -1047,12 +1062,13 @@ mod ranking {
         let placed = keep_places(&old, Arc::new(all.clone()));
         assert_eq!(placed[0], all[1]);
         assert_eq!(names(&placed), ["addon#1", "addon#0", "addon#2"]);
-        // One that has yet to answer a new lookup stays; one that did is brought up to date.
+        // One that has yet to answer a new lookup stays, and so does one that answers it with
+        // nothing: the source playing may be its.
         let mut newer = all[2].clone();
         newer.state = StreamState::Empty;
         let placed = keep_places(&placed, Arc::new(vec![newer.clone()]));
         assert_eq!(names(&placed), ["addon#1", "addon#0", "addon#2"]);
-        assert_eq!((&placed[0], &placed[2]), (&all[1], &newer));
+        assert_eq!((&placed[0], &placed[2]), (&all[1], &all[2]));
         // Nothing moved, nothing is copied.
         let more = Arc::new(all.clone());
         assert!(Arc::ptr_eq(&keep_places(&all[..2], more.clone()), &more));
@@ -1170,7 +1186,7 @@ mod ranking {
 
     #[test]
     fn a_resume_that_stops_waiting_for_its_drifted_link_starts_the_best_source() {
-        use crate::playback::launch::Pick;
+        use crate::playback::launch::{BINGE_WAIT, LAST_SOURCE_WAIT, Pick};
         let link_at = |url: &str, label: &str| source(serde_json::json!({ "url": url }), label);
         let last = playing(
             groups(vec![vec![link_at(
@@ -1190,9 +1206,55 @@ mod ranking {
             Pick::Ranked.after_wait(&after, Some(&last), &taste),
             Some(at(0, 0))
         );
-        // The next episode keeps waiting for the release the last one played.
+        // The next episode doesn't wait for good either, when its release is nowhere to be seen.
         let binge = Pick::Binge("addon|1080p|WEB".into());
-        assert_eq!(binge.after_wait(&after, Some(&last), &taste), None);
+        assert_eq!(binge.early(&after, None, &taste), None);
+        assert_eq!(binge.after_wait(&after, None, &taste), Some(at(0, 0)));
+        assert_eq!(Pick::Ranked.holds_out(), Some(LAST_SOURCE_WAIT));
+        assert_eq!(binge.holds_out(), Some(BINGE_WAIT));
+    }
+
+    #[test]
+    fn a_late_addon_or_a_failed_second_answer_moves_no_source() {
+        let named = |addon: &str, state: StreamState| StreamGroup {
+            addon: serde_json::from_value(addon.into()).unwrap(),
+            name: addon.into(),
+            embedded: false,
+            state,
+        };
+        let ready = |url: &str| {
+            let stream = serde_json::json!({ "url": url });
+            StreamState::Ready(vec![source(stream, "Film 1080p")])
+        };
+        let [first, last] = ["https://a.test/1.mkv", "https://c.test/1.mkv"];
+        let early = vec![named("a", ready(first)), named("c", ready(last))];
+        let tried = [at(0, 0), at(1, 0)];
+        let streams = |groups: &[StreamGroup]| {
+            tried.map(|source| match &groups[source.group].state {
+                StreamState::Ready(streams) => streams[source.stream].clone(),
+                _ => panic!("a source"),
+            })
+        };
+        // `b` stands between them in the account and answers last.
+        let late = vec![
+            named("a", ready(first)),
+            named("b", ready("https://b.test/1.mkv")),
+            named("c", ready(last)),
+        ];
+        let heard = keep_places(&early, Arc::new(late));
+        assert_eq!(streams(&heard), streams(&early));
+        assert_eq!(heard.len(), 3);
+        let failed = vec![
+            named(
+                "a",
+                StreamState::Failed(panorama_core::addons::FailureKind::Timeout),
+            ),
+            named("c", ready(last)),
+        ];
+        let again = keep_places(&heard, Arc::new(failed));
+        assert_eq!(streams(&again), streams(&early));
+        // The player and the host place the same answer alike, one after the other.
+        assert_eq!(keep_places(&heard, again.clone()), again);
     }
 
     /// The names and descriptions AIOStreams' own formatters print.

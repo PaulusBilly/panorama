@@ -22,10 +22,13 @@ impl<'a> Featured<'a> {
         }
     }
     /// The primary action's label, in sentence case.
-    pub fn action_label(&self) -> &'static str {
+    pub fn action_label(&self) -> std::borrow::Cow<'static, str> {
         match self {
-            Self::Resume(_) => "Continue",
-            Self::Pick(_) => "Watch",
+            Self::Resume(card) => match card.episode().filter(|_| card.up_next) {
+                Some(next) => format!("Play S{} E{}", next.season, next.number).into(),
+                None => "Continue".into(),
+            },
+            Self::Pick(_) => "Watch".into(),
         }
     }
 }
@@ -63,13 +66,14 @@ mod tests {
 
     fn card(film: FilmDetails) -> ContinueCard {
         ContinueCard {
-            film,
+            film: film.into(),
             resume: ResumePoint {
                 offset_secs: 10.0,
                 duration_secs: 100.0,
                 video_id: None,
             },
             progress: 0.1,
+            up_next: false,
         }
     }
 

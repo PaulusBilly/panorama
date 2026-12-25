@@ -378,9 +378,11 @@ impl Render for Film {
                             .id("film-details-error")
                             .role(gpui::Role::Alert)
                             .body()
-                            .child(
-                                "Unable to load film details. Check your connection and try again.",
-                            ),
+                            .child(if self.is_show() {
+                                "Unable to load show details. Check your connection and try again."
+                            } else {
+                                "Unable to load film details. Check your connection and try again."
+                            }),
                     )
                     .child(self.retry(view, cx)),
             );
