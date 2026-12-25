@@ -563,7 +563,7 @@ bootstrap traffic. No public tracker or bootstrap endpoint is used in tests.
 ### Download policy and installed `librqbit` source evidence
 
 Paths below are relative to the Cargo registry's `librqbit` directory,
-not upstream HEAD:
+not upstream HEAD or our patched copy in `vendor/librqbit`:
 
 | Source | Behavior used |
 | --- | --- |
@@ -586,7 +586,8 @@ availability probe and mpv's first request. Multiple readers have independent
 positions and 32 MiB lookaheads. Reader changes retain a healthy live generation;
 pausing during librqbit's piece verification can strand a received piece before
 it is marked verified. Its piece requester observes the updated stream queues
-on subsequent requests or its five-second idle wake. With no connected or connecting
+on subsequent requests, its five-second idle wake, or as soon as a reader waits
+for a piece (a change of ours, see `vendor/README.md`). With no connected or connecting
 peers, the monitor also retries at most every 500 ms without extending the
 no-peers deadline. Pieces can overlap neighboring files, and seeks,
 failed pieces, and in-flight requests retain work from earlier windows. This is
