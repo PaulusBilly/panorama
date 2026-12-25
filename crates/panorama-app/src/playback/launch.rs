@@ -237,7 +237,9 @@ async fn host_source(
     let deadline = Instant::now() + LINK_WAIT;
     loop {
         let shared = state
-            .read_with(cx, |state, _| state.party.as_ref()?.host_source().cloned())
+            .read_with(cx, |state, _| {
+                state.party.live.as_ref()?.host_source().cloned()
+            })
             .ok()
             .flatten()?;
         if let Some(own) = shared.own {
@@ -374,11 +376,11 @@ impl AppState {
         };
         // The host's own file has nothing to look up.
         if let Some(selection) = self.shared_selection(&film.id) {
-            self.streams = Some((film.id, selection.groups.clone()));
-            self.playback = Some(selection);
-            self.launch = None;
-            self.prefetch.settle(None);
-            self.source_lookups.release();
+            self.sources.streams = Some((film.id, selection.groups.clone()));
+            self.playback.selection = Some(selection);
+            self.playback.launch = None;
+            self.sources.prefetch.settle(None);
+            self.sources.lookups.release();
             cx.notify();
             return;
         }
@@ -388,7 +390,7 @@ impl AppState {
         let id = film.id.clone();
         let kind = film.kind;
         let kept = film.clone();
-        let addons = self.installed.clone();
+        let addons = self.account.installed.clone();
         // The source this video last played from, tried before the ranking's pick.
         let last = services.last_source(&video_id);
         // An episode never played goes on with the release the show was last watched in.
@@ -428,7 +430,7 @@ impl AppState {
             && video_id != film.id)
             .then(|| services.details(kind, id.clone()));
         // Another episode's sources are not this one's.
-        self.streams = None;
+        self.sources.streams = None;
         let start = resume.as_ref().map_or(StartMode::Restart, |point| {
             StartMode::Resume(point.offset_secs)
         });
@@ -482,9 +484,9 @@ impl AppState {
                     {
                         let groups = Arc::new(vec![group]);
                         let _ = state.update(cx, |state, cx| {
-                            state.streams = Some((id.clone(), groups.clone()));
-                            let film = listed(film, state.launch.as_ref(), &video_id);
-                            state.playback = Some(PlaybackSelection {
+                            state.sources.streams = Some((id.clone(), groups.clone()));
+                            let film = listed(film, state.playback.launch.as_ref(), &video_id);
+                            state.playback.selection = Some(PlaybackSelection {
                                 film,
                                 video_id: video_id.clone(),
                                 groups,
@@ -532,6 +534,7 @@ impl AppState {
                             && let Some(host) = &host
                             && let Some(lent) = state
                                 .party
+                                .live
                                 .as_ref()
                                 .and_then(|party| party.host_source()?.lent.clone())
                             && let Some(group) =
@@ -544,7 +547,7 @@ impl AppState {
                             });
                         }
                         if latest.len() != answered {
-                            state.streams = Some((id.clone(), latest.clone()));
+                            state.sources.streams = Some((id.clone(), latest.clone()));
                         }
                         if film.is_none() {
                             return;
@@ -563,7 +566,9 @@ impl AppState {
                         cx.notify();
                         let playable = !ranked(latest).is_empty();
                         if fallback.is_none() && !playable {
-                            if let Some(launch) = state.launch.as_mut().filter(|l| l.id == id) {
+                            if let Some(launch) =
+                                state.playback.launch.as_mut().filter(|l| l.id == id)
+                            {
                                 launch.failed = true;
                                 launch.problem =
                                     crate::film_display::sources_trouble(latest, gave_up);
@@ -574,12 +579,13 @@ impl AppState {
                             return;
                         };
                         // A late addon answered, or the host lent a link, after nothing had.
-                        if let Some(launch) = state.launch.as_mut().filter(|l| l.id == id) {
+                        if let Some(launch) = state.playback.launch.as_mut().filter(|l| l.id == id)
+                        {
                             launch.failed = false;
                             launch.problem = None;
                         }
                         let selection = PlaybackSelection {
-                            film: listed(film, state.launch.as_ref(), &video_id),
+                            film: listed(film, state.playback.launch.as_ref(), &video_id),
                             video_id: video_id.clone(),
                             groups: latest.clone(),
                             source: fallback.unwrap_or_default(),
@@ -589,8 +595,10 @@ impl AppState {
                             late_subtitles: Some(subtitles.clone()),
                         };
                         if fallback.is_some() {
-                            state.playback = Some(selection);
-                        } else if let Some(launch) = state.launch.as_mut().filter(|l| l.id == id) {
+                            state.playback.selection = Some(selection);
+                        } else if let Some(launch) =
+                            state.playback.launch.as_mut().filter(|l| l.id == id)
+                        {
                             launch.choice = Some(Box::new(selection));
                         }
                     };
@@ -616,10 +624,10 @@ impl AppState {
                                             let Some(film) = film.take() else {
                                                 return;
                                             };
-                                            state.playback = Some(PlaybackSelection {
+                                            state.playback.selection = Some(PlaybackSelection {
                                                 film: listed(
                                                     film,
-                                                    state.launch.as_ref(),
+                                                    state.playback.launch.as_ref(),
                                                     &video_id,
                                                 ),
                                                 video_id: video_id.clone(),
@@ -654,17 +662,18 @@ impl AppState {
                             StreamsEvent::NoSources => continue,
                         };
                         let picked = state.update(cx, |state, cx| {
-                            state.streams = Some((id.clone(), groups.clone()));
+                            state.sources.streams = Some((id.clone(), groups.clone()));
                             // Holding out for the release in progress, or for the source this video
                             // last played from; without either, the best so far starts at once.
                             let source = pick.early(&groups, last.as_ref(), &state.taste(seconds));
                             latest = groups.clone();
                             let taste = state.taste(seconds);
-                            if let Some(launch) = state.launch.as_mut().filter(|l| l.id == id)
+                            if let Some(launch) =
+                                state.playback.launch.as_mut().filter(|l| l.id == id)
                                 && let Some(found) =
                                     launch.hear(&pick, &groups, last.as_ref(), &taste)
                             {
-                                state.playback = Some(found);
+                                state.playback.selection = Some(found);
                             }
                             // Something else is playable: give the held-out source a little longer.
                             if source.is_none()
@@ -677,8 +686,8 @@ impl AppState {
                             if let Some(source) = source
                                 && let Some(film) = film.take()
                             {
-                                state.playback = Some(PlaybackSelection {
-                                    film: listed(film, state.launch.as_ref(), &video_id),
+                                state.playback.selection = Some(PlaybackSelection {
+                                    film: listed(film, state.playback.launch.as_ref(), &video_id),
                                     video_id: video_id.clone(),
                                     groups,
                                     source,
@@ -692,13 +701,15 @@ impl AppState {
                             let waiting = film.is_some();
                             // The addons left to answer are late. Whatever can play has waited
                             // enough; with nothing, say so and start a late answer if one comes.
-                            let lent = (state.party.as_ref()).is_some_and(|party| {
+                            let lent = (state.party.live.as_ref()).is_some_and(|party| {
                                 party
                                     .host_source()
                                     .is_some_and(|source| source.lent.is_some())
                             });
                             let settles = !ranked(&latest).is_empty() || host.is_some() && lent;
-                            if let Some(launch) = state.launch.as_mut().filter(|l| l.id == id) {
+                            if let Some(launch) =
+                                state.playback.launch.as_mut().filter(|l| l.id == id)
+                            {
                                 launch.failed = waiting && slow && !settles;
                                 launch.problem = (launch.failed)
                                     .then(|| crate::film_display::sources_trouble(&latest, gave_up))
@@ -718,8 +729,8 @@ impl AppState {
                     });
                 }
             });
-        self.playback = None;
-        let replaced = self.launch.replace(Launch {
+        self.playback.selection = None;
+        let replaced = self.playback.launch.replace(Launch {
             id,
             video_id,
             film: kept,
@@ -731,8 +742,8 @@ impl AppState {
         });
         // A lookup only the replaced play waited on stops, and so does what a hover started.
         drop(replaced);
-        self.prefetch.settle(None);
-        self.source_lookups.release();
+        self.sources.prefetch.settle(None);
+        self.sources.lookups.release();
         cx.notify();
     }
 
@@ -741,10 +752,11 @@ impl AppState {
         self.embed_sources(details.kind, &details.episodes, cx);
         let playing = self
             .playback
+            .selection
             .as_mut()
             .filter(|playing| playing.video_id == video_id)
             .map(|playing| &mut playing.film);
-        let choosing = (self.launch.as_mut())
+        let choosing = (self.playback.launch.as_mut())
             .filter(|launch| launch.video_id == video_id)
             .and_then(|launch| launch.choice.as_mut());
         if let Some(choice) = choosing
@@ -753,7 +765,7 @@ impl AppState {
         {
             choice.film.episodes.clone_from(&details.episodes);
         }
-        let opened = (self.launch.as_mut())
+        let opened = (self.playback.launch.as_mut())
             .filter(|launch| launch.video_id == video_id)
             .map(|launch| &mut launch.film);
         for film in opened.into_iter().chain(playing) {

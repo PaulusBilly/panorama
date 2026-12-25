@@ -2,10 +2,11 @@
 use super::{
     Player,
     content::{Content, Item, Row, RowKey},
+    focus::ControlId,
     measure::probe,
     panel::PanelId,
     panel_motion::{incoming, outgoing},
-    panel_widgets::{INSET, slot},
+    panel_widgets::INSET,
     widgets::{ring, tabular},
 };
 use crate::theme::space;
@@ -398,7 +399,10 @@ impl Player {
                         Button::primary("copy-play", "Play this copy")
                             .compact()
                             .reduced_motion(self.reduced)
-                            .focus(&self.focus.pool[slot::COPY_PLAY], keyboard)
+                            .focus(
+                                &self.focus.panels.focus_handle(ControlId::CopyPlay, cx),
+                                keyboard,
+                            )
                             .on_click(cx.listener(move |player, _, window, cx| {
                                 player.select_row(key, window, cx);
                             })),
@@ -407,7 +411,10 @@ impl Player {
                         Button::glass("copy-cancel", "Cancel")
                             .compact()
                             .reduced_motion(self.reduced)
-                            .focus(&self.focus.pool[slot::COPY_CANCEL], keyboard)
+                            .focus(
+                                &self.focus.panels.focus_handle(ControlId::CopyCancel, cx),
+                                keyboard,
+                            )
                             .on_click(cx.listener(|player, _, window, cx| {
                                 player.party_ui.ask = None;
                                 window.focus(&player.focus.panel, cx);

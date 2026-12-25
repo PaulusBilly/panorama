@@ -21,9 +21,8 @@ impl Player {
     /// nothing is showing or the preferences have not loaded. While the Appearance tab is open
     /// a stand-in line shows in its place, so every change previews on the film itself.
     pub(super) fn cue_overlay(&self) -> Option<AnyElement> {
-        let selected = self
-            .model
-            .subtitles
+        let tracks = self.model.shown_subtitles();
+        let selected = tracks
             .iter()
             .find(|track| track.selected)
             .map(|track| track.codec.as_deref());
@@ -35,8 +34,7 @@ impl Player {
             && self.renderer().limitation().is_none();
         let cue = self
             .model
-            .cue
-            .as_deref()
+            .shown_cue()
             .filter(|_| draws_cue(selected, self.ui.prefs.style_ass));
         let Some(text) = cue.or(previewing.then_some(PREVIEW)) else {
             self.measures.cue.set(None);

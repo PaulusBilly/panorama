@@ -245,7 +245,7 @@ impl PlaybackTest {
                     surface.show();
                 }
                 self.state
-                    .update(cx, |state, _| state.test_host = Some(host));
+                    .update(cx, |state, _| state.diagnostics.test_host = Some(host));
             }
             Err(_) => self.finish(Outcome::Failed(PlaybackError::VideoOutput), cx),
         }
@@ -383,8 +383,10 @@ impl AppShell {
             return;
         }
         self.state.update(cx, |state, cx| {
-            state.test_result = Some(outcome);
-            if let (Some(host), Some(services)) = (state.test_host.take(), &state.services) {
+            state.diagnostics.test_result = Some(outcome);
+            if let (Some(host), Some(services)) =
+                (state.diagnostics.test_host.take(), &state.services)
+            {
                 services.runtime.spawn(host.close());
             }
             cx.notify();

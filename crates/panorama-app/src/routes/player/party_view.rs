@@ -1,7 +1,8 @@
 //! The watch party in the player: its panel page, and a toast for what others do.
 use super::{
     Player,
-    panel_widgets::{INSET, detail, group, slot},
+    focus::ControlId,
+    panel_widgets::{INSET, detail, group},
     time::format_time,
     widgets::{focus_theme, tabular},
 };
@@ -19,8 +20,9 @@ use gpui::{
     AnyElement, ClipboardItem, Div, Entity, SharedString, Subscription, Window, div, prelude::*, px,
 };
 use panorama_core::party::{
-    ByeReason, Gate, HostSettings, MAX_MEMBERS, MemberState, Notice, NoticeKind, PartyMedia,
-    SoundMatch, SourceHealth, SourceTrouble, TimelineOffset, transport::PathKind,
+    ByeReason, ConnId, Gate, HostSettings, MAX_MEMBERS, MemberState, Notice, NoticeKind,
+    PartyMedia, SoundMatch, SourceHealth, SourceTrouble, TimelineOffset, code::RoomCode,
+    transport::PathKind,
 };
 use panorama_mpv::SoundProblem;
 use std::time::{Duration, Instant};
@@ -47,9 +49,7 @@ pub(super) struct PartyUi {
     /// The host's source switches already seen, so each toasts once.
     switches: Option<u32>,
     /// Knocks already toasted, so each toasts once.
-    knocks: Vec<panorama_core::party::ConnId>,
-    /// Host: whose switch each row under "Stream your video to" is.
-    streams: Vec<u32>,
+    knocks: Vec<ConnId>,
     ended: bool,
     /// The link to the host dropped and is being retried: a banner stays up until it is back.
     reconnecting: bool,
@@ -86,7 +86,7 @@ impl People {
         state: Entity<crate::app_state::AppState>,
         cx: &mut gpui::Context<Self>,
     ) -> Self {
-        let health = state.read(cx).party_health.clone();
+        let health = state.read(cx).party.health.clone();
         Self {
             _health: cx.observe(&health, |_, _, cx| cx.notify()),
             state,
@@ -100,8 +100,8 @@ impl Render for People {
         let look = self.look;
         let theme = look.theme;
         let state = self.state.read(cx);
-        let health = &state.party_health.read(cx).0;
-        let view = state.party.as_ref().map(|party| &party.view);
+        let health = &state.party.health.read(cx).0;
+        let view = state.party.live.as_ref().map(|party| &party.view);
         let rows = view.into_iter().flat_map(|view| {
             view.roster.iter().map(|person| {
                 let health = health.get(&person.member.member_id).copied();
@@ -120,8 +120,9 @@ impl Player {
     /// Turns new party notices into the toast, and copies a host's invite once it exists.
     pub(super) fn sync_party(&mut self, cx: &mut gpui::Context<Self>) {
         let state = self.state.read(cx);
-        let Some(party) = &state.party else {
+        let Some(party) = &state.party.live else {
             self.party_ui = PartyUi::default();
+            self.focus.panels.retain(|id| !names_someone(id));
             return;
         };
         let view = &party.view;
@@ -150,23 +151,16 @@ impl Player {
             ));
         }
         let knocks: Vec<_> = view.knocks.iter().map(|knock| knock.conn).collect();
-        // A row's buttons belong to whoever waits in it: when someone else moves into the
-        // row, its old handles go, so a focused "Let in" never lets in the next person.
-        for at in 0..DOOR_ROWS {
-            if knocks.get(at) != self.party_ui.knocks.get(at) {
-                for slot in [slot::PARTY_DOOR + at * 2, slot::PARTY_DOOR + at * 2 + 1] {
-                    self.focus.pool[slot] = cx.focus_handle();
-                }
+        // Whoever is gone takes their buttons along, so a focused one presses nothing.
+        let friends: Vec<_> = streams(view).map(|(id, ..)| id).collect();
+        self.focus.panels.retain(|id| match id {
+            ControlId::PartyLetIn(conn) | ControlId::PartyTurnAway(conn) => {
+                knocks.iter().take(DOOR_ROWS).any(|knock| *knock == conn)
             }
-        }
+            ControlId::PartyStream(friend) => friends.contains(&friend),
+            _ => true,
+        });
         self.party_ui.knocks = knocks;
-        let streams: Vec<_> = streams(view).map(|(id, ..)| id).collect();
-        for at in 0..MAX_MEMBERS - 1 {
-            if streams.get(at) != self.party_ui.streams.get(at) {
-                self.focus.pool[slot::PARTY_STREAMS + at] = cx.focus_handle();
-            }
-        }
-        self.party_ui.streams = streams;
         if self.party_ui.copy_pending
             && let Some(link) = view.share_link()
         {
@@ -330,7 +324,6 @@ impl Player {
         window: &Window,
         cx: &mut gpui::Context<Self>,
     ) -> AnyElement {
-        let helper = |text: SharedString| detail(text, theme);
         let body = div()
             .id("player-party-body")
             .flex_1()
@@ -344,21 +337,22 @@ impl Player {
             .state
             .read(cx)
             .party
+            .live
             .as_ref()
             .map(|party| party.view.clone());
         let Some(view) = view else {
             return body
                 .child(
-                    helper(
+                    detail(
                         "Invite friends to watch in sync. Everyone streams from \
-                         their own addons."
-                            .into(),
+                         their own addons.",
+                        theme,
                     )
                     .pt(space::LG),
                 )
                 .child(actions().child(self.party_button(
                     Button::primary("party-start", "Start a party").leading(Icon::Users),
-                    slot::PARTY_PRIMARY,
+                    ControlId::PartyPrimary,
                     keyboard,
                     |player, _, cx| {
                         player.party_ui.copy_pending = true;
@@ -380,10 +374,11 @@ impl Player {
                 .state
                 .read(cx)
                 .party
+                .live
                 .as_ref()
                 .and_then(|party| party.rejoin_invite().map(str::to_owned));
             let reconnecting = reason == EndReason::Reconnecting;
-            let party = self.state.read(cx).party.as_ref();
+            let party = self.state.read(cx).party.live.as_ref();
             let ended = party.map(|party| party.ended_text(reason));
             let status = div()
                 .px(INSET)
@@ -405,7 +400,7 @@ impl Player {
             let rejoin = rejoin.map(|invite| {
                 self.party_button(
                     Button::primary("party-rejoin", "Rejoin"),
-                    slot::PARTY_PRIMARY,
+                    ControlId::PartyPrimary,
                     keyboard,
                     move |player, window, cx| {
                         let shell = player.shell.clone();
@@ -431,7 +426,7 @@ impl Player {
                 .child(status)
                 .child(actions().children(rejoin).child(self.party_button(
                     close,
-                    slot::PARTY_EXIT,
+                    ControlId::PartyExit,
                     keyboard,
                     |player, _, cx| player.state.update(cx, |state, cx| state.leave_party(cx)),
                     cx,
@@ -453,7 +448,7 @@ impl Player {
                     )
                     .leading(Icon::Copy)
                     .disabled(!ready),
-                    slot::PARTY_PRIMARY,
+                    ControlId::PartyPrimary,
                     keyboard,
                     |player, _, cx| player.copy_invite(cx),
                     cx,
@@ -465,7 +460,7 @@ impl Player {
                 "party-leave",
                 if host { "End party" } else { "Leave party" },
             ),
-            slot::PARTY_EXIT,
+            ControlId::PartyExit,
             keyboard,
             |player, window, cx| {
                 let shell = player.shell.clone();
@@ -502,18 +497,6 @@ impl Player {
         let play_on = self
             .stall_button(keyboard, cx)
             .map(|button| actions().flex_none().pb(space::SM).child(button));
-        let section = |title| {
-            group(title, theme).when(compact, |g| g.mt(space::XS).pt(space::SM).pb(space::XXS))
-        };
-        // Whoever waits at the door comes first: they need an answer.
-        let door = view
-            .knocks
-            .iter()
-            .take(if host { DOOR_ROWS } else { 0 })
-            .enumerate()
-            .map(|(at, knock)| self.knock_row(at, knock, theme, keyboard, cx))
-            .collect::<Vec<_>>();
-        let door_rows = door.len();
         self.people.update(cx, |people, _| {
             people.look = Look {
                 theme,
@@ -524,272 +507,22 @@ impl Player {
                 reduced: self.reduced,
             }
         });
-        let mut people = body.pb_0().children(door).child(self.people.clone());
+        let party = self.state.read(cx).party.live.as_ref();
+        let rows = party_rows(
+            &view,
+            party.is_some_and(Party::takes_file),
+            party.and_then(Party::passes_on),
+            self.deaf(),
+        );
         // The controls scroll with the people: they can't all fit, and whoever the party waits
         // for must not be squeezed out by switches.
-        let code = view.room_code().filter(|_| host);
-        let above = door_rows + 1;
-        // The host's own file has no offset to set and nothing to match.
-        let shared = (self.state.read(cx).party.as_ref()).is_some_and(Party::takes_file);
-        let controls = if host {
-            self.host_control_row(code.is_some(), streams(&view).count(), window)
-        } else {
-            self.guest_control_row(shared, window)
-        };
-        self.reveal_focused(controls.map(|row| above + row), keyboard);
-        if !host {
-            let sync = view.sync;
-            people = people.pb(space::SM);
-            if !shared {
-                people = people
-                    .child(section("Playback offset"))
-                    .child(self.offset_controls(
-                        // Once sound finds another cut, its own warning says more.
-                        view.different_length && view.sound != SoundMatch::DifferentCut,
-                        theme,
-                        keyboard,
-                        window,
-                        cx,
-                    ))
-                    .child(self.sound_controls(&view, theme, keyboard, window, cx));
-            }
-            people = people
-                .child(section("Follow the host"))
-                .child(self.checkbox(
-                    "party-follow-subtitles",
-                    slot::PARTY_FOLLOW_SUBTITLES,
-                    "Subtitles",
-                    sync.subtitles,
-                    false,
-                    theme,
-                    keyboard,
-                    window,
-                    move |player, cx| {
-                        player.set_party_sync(
-                            PartySync {
-                                subtitles: !sync.subtitles,
-                                ..sync
-                            },
-                            cx,
-                        )
-                    },
-                    cx,
-                ))
-                .child(self.checkbox(
-                    "party-follow-audio",
-                    slot::PARTY_FOLLOW_AUDIO,
-                    "Audio language",
-                    sync.audio,
-                    false,
-                    theme,
-                    keyboard,
-                    window,
-                    move |player, cx| {
-                        player.set_party_sync(
-                            PartySync {
-                                audio: !sync.audio,
-                                ..sync
-                            },
-                            cx,
-                        )
-                    },
-                    cx,
-                ))
-                .child(helper(
-                    if view.anyone_controls {
-                        "Everyone can play, pause and seek."
-                    } else {
-                        "Only the host can play, pause and seek."
-                    }
-                    .into(),
-                ))
-                .child(section("If you stall"))
-                .child(self.checkbox(
-                    "party-no-wait",
-                    slot::PARTY_NO_WAIT,
-                    "Don’t wait for me",
-                    view.no_wait,
-                    false,
-                    theme,
-                    keyboard,
-                    window,
-                    {
-                        let on = !view.no_wait;
-                        move |player, cx| {
-                            player
-                                .state
-                                .update(cx, |state, cx| state.set_party_no_wait(on, cx))
-                        }
-                    },
-                    cx,
-                ))
-                .child(helper(
-                    "The party plays on and you catch up. Lasts until the next film.".into(),
-                ));
-            let party = self.state.read(cx).party.as_ref();
-            if let Some(on) = party.and_then(Party::passes_on) {
-                people = people
-                    .child(section("Help the host"))
-                    .child(self.checkbox(
-                        "party-pass-on",
-                        slot::PARTY_PASS_ON,
-                        "Pass the video on",
-                        on,
-                        false,
-                        theme,
-                        keyboard,
-                        window,
-                        move |player, cx| {
-                            player
-                                .state
-                                .update(cx, |state, cx| state.set_party_passes_on(!on, cx))
-                        },
-                        cx,
-                    ))
-                    .child(helper(crate::party::share::PASS_ON.into()));
-            }
-        }
-        if let Role::Host { settings, .. } = &view.role {
-            let settings = *settings;
-            if let Some(code) = code {
-                people = people
-                    .child(section("Room code"))
-                    .child(self.code_line(code, theme, keyboard, cx));
-            }
-            for (at, (member_id, name, allowed)) in streams(&view).enumerate() {
-                if at == 0 {
-                    people = people.child(section("Stream your video to"));
-                }
-                people = people.child(self.checkbox(
-                    ("party-stream", member_id),
-                    slot::PARTY_STREAMS + at,
-                    name.to_owned(),
-                    allowed,
-                    false,
-                    theme,
-                    keyboard,
-                    window,
-                    move |player, cx| {
-                        player.state.update(cx, |state, cx| {
-                            state.party_allow_stream(member_id, !allowed, cx)
-                        })
-                    },
-                    cx,
-                ));
-            }
-            people = people
-                .pb(space::SM)
-                .child(section("Host controls"))
-                .child(self.checkbox(
-                    "party-wait",
-                    slot::PARTY_WAIT,
-                    "Wait for everyone",
-                    settings.wait_for_everyone,
-                    false,
-                    theme,
-                    keyboard,
-                    window,
-                    move |player, cx| {
-                        player.set_party_settings(
-                            HostSettings {
-                                wait_for_everyone: !settings.wait_for_everyone,
-                                ..settings
-                            },
-                            cx,
-                        )
-                    },
-                    cx,
-                ))
-                .child(helper(
-                    "Pause for up to 30 seconds while others catch up.".into(),
-                ))
-                .child(self.checkbox(
-                    "party-through-one",
-                    slot::PARTY_THROUGH_ONE,
-                    "Keep playing if one person stalls",
-                    settings.play_through_one,
-                    !settings.wait_for_everyone,
-                    theme,
-                    keyboard,
-                    window,
-                    move |player, cx| {
-                        player.set_party_settings(
-                            HostSettings {
-                                play_through_one: !settings.play_through_one,
-                                ..settings
-                            },
-                            cx,
-                        )
-                    },
-                    cx,
-                ))
-                .child(helper(
-                    "The party still pauses if two people stall at once, or you do.".into(),
-                ))
-                .child(self.checkbox(
-                    "party-control",
-                    slot::PARTY_CONTROL,
-                    "Let everyone control playback",
-                    settings.anyone_controls,
-                    false,
-                    theme,
-                    keyboard,
-                    window,
-                    move |player, cx| {
-                        player.set_party_settings(
-                            HostSettings {
-                                anyone_controls: !settings.anyone_controls,
-                                ..settings
-                            },
-                            cx,
-                        )
-                    },
-                    cx,
-                ))
-                .child(self.checkbox(
-                    "party-lend",
-                    slot::PARTY_SOUND,
-                    "Let friends play on my debrid",
-                    settings.lend,
-                    false,
-                    theme,
-                    keyboard,
-                    window,
-                    move |player, cx| {
-                        player.set_party_settings(
-                            HostSettings {
-                                lend: !settings.lend,
-                                ..settings
-                            },
-                            cx,
-                        )
-                    },
-                    cx,
-                ))
-                .child(helper(
-                    "For friends whose own accounts can't play your source. They stream on \
-                     your account, so they count toward its limits."
-                        .into(),
-                ))
-                .child(self.checkbox(
-                    "party-figures",
-                    slot::PARTY_FIGURES,
-                    "Show streaming details",
-                    self.party_ui.figures,
-                    false,
-                    theme,
-                    keyboard,
-                    window,
-                    |player, cx| {
-                        player.party_ui.figures = !player.party_ui.figures;
-                        cx.notify();
-                    },
-                    cx,
-                ))
-                .when_some(host_sound_text(&view, self.deaf()), |section, text| {
-                    section.child(helper(text.into()))
-                });
-        }
+        let focused = self.focus.panels.focused(window);
+        self.reveal_focused(focused.and_then(|id| row_of(&rows, id)), keyboard);
+        let people = body.children(
+            rows.into_iter()
+                .map(|row| self.party_row(row, &view, compact, theme, keyboard, window, cx))
+                .collect::<Vec<_>>(),
+        );
         let people = div()
             .relative()
             .flex()
@@ -818,37 +551,200 @@ impl Player {
             .into_any_element()
     }
 
-    /// Which row below the people holds the guest's focused control.
-    fn guest_control_row(&self, shared: bool, window: &Window) -> Option<usize> {
-        GUEST_CONTROLS.iter().find_map(|slot| {
-            let focused = self.focus.pool[*slot].is_focused(window);
-            focused.then(|| guest_row(*slot, shared)).flatten()
-        })
-    }
-
-    /// Which row below the people holds the host's focused control. A room code adds its own
-    /// heading and row above the switches, and so do the friends a video streams to.
-    fn host_control_row(&self, code: bool, streams: usize, window: &Window) -> Option<usize> {
-        let at = |slot: usize| self.focus.pool[slot].is_focused(window);
-        let first_stream = if code { 2 } else { 0 };
-        let switches = first_stream + if streams > 0 { streams + 1 } else { 0 };
-        if let Some(row) = (0..streams).find(|row| at(slot::PARTY_STREAMS + row)) {
-            Some(first_stream + 1 + row)
-        } else if at(slot::PARTY_NEW_CODE) {
-            Some(1)
-        } else if at(slot::PARTY_WAIT) {
-            Some(switches + 1)
-        } else if at(slot::PARTY_THROUGH_ONE) {
-            Some(switches + 3)
-        } else if at(slot::PARTY_CONTROL) {
-            Some(switches + 5)
-        } else if at(slot::PARTY_SOUND) {
-            Some(switches + 6)
-        } else if at(slot::PARTY_FIGURES) {
-            Some(switches + 8)
-        } else {
-            None
-        }
+    /// Draws one of [`party_rows`].
+    #[allow(clippy::too_many_arguments)]
+    fn party_row(
+        &self,
+        row: PartyRow,
+        view: &PartyView,
+        compact: bool,
+        theme: Theme,
+        keyboard: bool,
+        window: &Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> AnyElement {
+        let sync = view.sync;
+        let settings = match view.role {
+            Role::Host { settings, .. } => settings,
+            _ => HostSettings::default(),
+        };
+        let switch = match row {
+            PartyRow::Heading(title) => {
+                return group(title, theme)
+                    .when(compact, |g| g.mt(space::XS).pt(space::SM).pb(space::XXS))
+                    .into_any_element();
+            }
+            PartyRow::Note(text) => return detail(text, theme).into_any_element(),
+            PartyRow::Knock(conn) => {
+                let knock = view.knocks.iter().find(|knock| knock.conn == conn);
+                return div()
+                    .flex_none()
+                    .children(knock.map(|knock| self.knock_row(knock, theme, keyboard, cx)))
+                    .into_any_element();
+            }
+            PartyRow::People => return self.people.clone().into_any_element(),
+            PartyRow::Offset => {
+                return self
+                    .offset_controls(
+                        // Once sound finds another cut, its own warning says more.
+                        view.different_length && view.sound != SoundMatch::DifferentCut,
+                        theme,
+                        keyboard,
+                        window,
+                        cx,
+                    )
+                    .into_any_element();
+            }
+            PartyRow::Sound => {
+                return self
+                    .sound_controls(view, theme, keyboard, window, cx)
+                    .into_any_element();
+            }
+            PartyRow::Code(code) => {
+                return self.code_line(code, theme, keyboard, cx).into_any_element();
+            }
+            PartyRow::FollowSubtitles => Switch::new(
+                "party-follow-subtitles",
+                ControlId::PartyFollowSubtitles,
+                "Subtitles",
+                sync.subtitles,
+                move |player, cx| {
+                    let subtitles = !sync.subtitles;
+                    player.set_party_sync(PartySync { subtitles, ..sync }, cx)
+                },
+            ),
+            PartyRow::FollowAudio => Switch::new(
+                "party-follow-audio",
+                ControlId::PartyFollowAudio,
+                "Audio language",
+                sync.audio,
+                move |player, cx| {
+                    let audio = !sync.audio;
+                    player.set_party_sync(PartySync { audio, ..sync }, cx)
+                },
+            ),
+            PartyRow::NoWait => {
+                let on = !view.no_wait;
+                Switch::new(
+                    "party-no-wait",
+                    ControlId::PartyNoWait,
+                    "Don’t wait for me",
+                    view.no_wait,
+                    move |player, cx| {
+                        player
+                            .state
+                            .update(cx, |state, cx| state.set_party_no_wait(on, cx))
+                    },
+                )
+            }
+            PartyRow::PassOn(on) => Switch::new(
+                "party-pass-on",
+                ControlId::PartyPassOn,
+                "Pass the video on",
+                on,
+                move |player, cx| {
+                    player
+                        .state
+                        .update(cx, |state, cx| state.set_party_passes_on(!on, cx))
+                },
+            ),
+            PartyRow::Stream(friend) => {
+                let (name, allowed) = streams(view)
+                    .find(|(id, ..)| *id == friend)
+                    .map_or((String::new(), false), |(_, name, allowed)| {
+                        (name.to_owned(), allowed)
+                    });
+                Switch::new(
+                    ("party-stream", friend),
+                    ControlId::PartyStream(friend),
+                    name,
+                    allowed,
+                    move |player, cx| {
+                        player.state.update(cx, |state, cx| {
+                            state.party_allow_stream(friend, !allowed, cx)
+                        })
+                    },
+                )
+            }
+            PartyRow::Wait => Switch::new(
+                "party-wait",
+                ControlId::PartyWait,
+                "Wait for everyone",
+                settings.wait_for_everyone,
+                move |player, cx| {
+                    let next = HostSettings {
+                        wait_for_everyone: !settings.wait_for_everyone,
+                        ..settings
+                    };
+                    player.set_party_settings(next, cx)
+                },
+            ),
+            PartyRow::ThroughOne => Switch {
+                disabled: !settings.wait_for_everyone,
+                ..Switch::new(
+                    "party-through-one",
+                    ControlId::PartyThroughOne,
+                    "Keep playing if one person stalls",
+                    settings.play_through_one,
+                    move |player, cx| {
+                        let next = HostSettings {
+                            play_through_one: !settings.play_through_one,
+                            ..settings
+                        };
+                        player.set_party_settings(next, cx)
+                    },
+                )
+            },
+            PartyRow::AnyoneControls => Switch::new(
+                "party-control",
+                ControlId::PartyAnyoneControls,
+                "Let everyone control playback",
+                settings.anyone_controls,
+                move |player, cx| {
+                    let next = HostSettings {
+                        anyone_controls: !settings.anyone_controls,
+                        ..settings
+                    };
+                    player.set_party_settings(next, cx)
+                },
+            ),
+            PartyRow::Lend => Switch::new(
+                "party-lend",
+                ControlId::PartyLend,
+                "Let friends play on my debrid",
+                settings.lend,
+                move |player, cx| {
+                    let next = HostSettings {
+                        lend: !settings.lend,
+                        ..settings
+                    };
+                    player.set_party_settings(next, cx)
+                },
+            ),
+            PartyRow::Figures => Switch::new(
+                "party-figures",
+                ControlId::PartyFigures,
+                "Show streaming details",
+                self.party_ui.figures,
+                |player, cx| {
+                    player.party_ui.figures = !player.party_ui.figures;
+                    cx.notify();
+                },
+            ),
+        };
+        self.checkbox(
+            switch.id,
+            switch.control,
+            switch.label,
+            switch.on,
+            switch.disabled,
+            theme,
+            keyboard,
+            window,
+            switch.flip,
+            cx,
+        )
+        .into_any_element()
     }
 
     /// Brings the control in `row` into view as the keyboard reaches it.
@@ -871,7 +767,8 @@ impl Player {
         cx: &mut gpui::Context<Self>,
     ) -> Div {
         let offset = self.guest_copy(cx).map(|copy| copy.offset);
-        let matching = (self.state.read(cx).party.as_ref()).is_some_and(|party| party.matching());
+        let matching =
+            (self.state.read(cx).party.live.as_ref()).is_some_and(|party| party.matching());
         let now = offset.unwrap_or_default();
         let steps = OFFSET_STEPS
             .iter()
@@ -906,7 +803,10 @@ impl Player {
                     .child(*label);
                 focus_ring(
                     button,
-                    &self.focus.pool[slot::PARTY_OFFSET + index],
+                    &self
+                        .focus
+                        .panels
+                        .focus_handle(ControlId::PartyOffset(index), cx),
                     focus_theme(theme),
                     enabled,
                     keyboard,
@@ -963,13 +863,14 @@ impl Player {
         window: &Window,
         cx: &mut gpui::Context<Self>,
     ) -> Div {
-        let matching = (self.state.read(cx).party.as_ref()).is_some_and(|party| party.matching());
+        let matching =
+            (self.state.read(cx).party.live.as_ref()).is_some_and(|party| party.matching());
         let line = sound_line(matching, view.sound, self.deaf(), self.guest_copy(cx));
         div()
             .flex_none()
             .child(self.checkbox(
                 "party-match-sound",
-                slot::PARTY_SOUND,
+                ControlId::PartySound,
                 "Match by sound",
                 matching,
                 false,
@@ -1000,7 +901,7 @@ impl Player {
                             .pb(space::SM)
                             .child(self.party_button(
                                 Button::glass("party-sound-again", button.label()),
-                                slot::PARTY_SOUND_AGAIN,
+                                ControlId::PartySoundAgain,
                                 keyboard,
                                 move |player, _, cx| {
                                     match button {
@@ -1062,7 +963,10 @@ impl Player {
         if self.panels.active() == Some(super::panel::PanelId::Party) {
             return None;
         }
-        waiting_text(&self.state.read(cx).party.as_ref()?.view, self.model.paused)
+        waiting_text(
+            &self.state.read(cx).party.live.as_ref()?.view,
+            self.model.paused,
+        )
     }
 
     /// The way out of a stall that waiting won't mend for long: a host goes on without the
@@ -1072,14 +976,14 @@ impl Player {
         keyboard: bool,
         cx: &mut gpui::Context<Self>,
     ) -> Option<Button> {
-        let party = self.state.read(cx).party.as_ref()?;
+        let party = self.state.read(cx).party.live.as_ref()?;
         // The host's own file is the only copy there is.
         if !party.view.behind || party.takes_file() {
             return self.play_on_button(keyboard, cx);
         }
         Some(self.party_button(
             Button::glass("party-lighter", "Choose a lighter copy"),
-            slot::PARTY_PLAY_ON,
+            ControlId::PartyStall,
             keyboard,
             |player, window, cx| player.show_panel(super::panel::PanelId::Sources, window, cx),
             cx,
@@ -1088,11 +992,11 @@ impl Player {
 
     /// Host: lets the party go on without the friends it waits for.
     fn play_on_button(&self, keyboard: bool, cx: &mut gpui::Context<Self>) -> Option<Button> {
-        let party = self.state.read(cx).party.as_ref()?;
+        let party = self.state.read(cx).party.live.as_ref()?;
         (party.view.is_host() && party.view.can_play_on).then(|| {
             self.party_button(
                 Button::glass("party-play-on", "Play without them"),
-                slot::PARTY_PLAY_ON,
+                ControlId::PartyStall,
                 keyboard,
                 |player, _, cx| player.state.update(cx, |state, cx| state.party_play_on(cx)),
                 cx,
@@ -1103,7 +1007,6 @@ impl Player {
     /// Someone who used the room code, and the host's answer.
     fn knock_row(
         &self,
-        at: usize,
         knock: &panorama_core::party::Knock,
         theme: Theme,
         keyboard: bool,
@@ -1147,7 +1050,7 @@ impl Player {
                         "Let in",
                     )
                     .aria_label(format!("Let {name} in")),
-                    slot::PARTY_DOOR + at * 2,
+                    ControlId::PartyLetIn(conn),
                     keyboard,
                     move |player, _, cx| {
                         player
@@ -1164,7 +1067,7 @@ impl Player {
                         "Turn away",
                     )
                     .aria_label(format!("Turn {name} away")),
-                    slot::PARTY_DOOR + at * 2 + 1,
+                    ControlId::PartyTurnAway(conn),
                     keyboard,
                     move |player, _, cx| {
                         player
@@ -1179,7 +1082,7 @@ impl Player {
     /// The room code friends can type, and a way to retire it.
     fn code_line(
         &self,
-        code: panorama_core::party::code::RoomCode,
+        code: RoomCode,
         theme: Theme,
         keyboard: bool,
         cx: &mut gpui::Context<Self>,
@@ -1203,7 +1106,7 @@ impl Player {
                 self.party_button(
                     Button::glass("party-new-code", "New code")
                         .aria_label("Replace the room code. People already here stay."),
-                    slot::PARTY_NEW_CODE,
+                    ControlId::PartyNewCode,
                     keyboard,
                     |player, _, cx| {
                         player
@@ -1220,6 +1123,7 @@ impl Player {
             .state
             .read(cx)
             .party
+            .live
             .as_ref()
             .and_then(|party| party.view.share_link());
         if let Some(link) = link {
@@ -1229,11 +1133,11 @@ impl Player {
         }
     }
 
-    /// One of the page's buttons, wired to the player and its keyboard slot.
+    /// One of the page's buttons, wired to the player and its keyboard focus.
     fn party_button(
         &self,
         button: Button,
-        slot: usize,
+        control: ControlId,
         keyboard: bool,
         on_press: impl Fn(&mut Player, &mut Window, &mut gpui::Context<Player>) + 'static,
         cx: &mut gpui::Context<Self>,
@@ -1241,7 +1145,7 @@ impl Player {
         button
             .compact()
             .reduced_motion(self.reduced)
-            .focus(&self.focus.pool[slot], keyboard)
+            .focus(&self.focus.panels.focus_handle(control, cx), keyboard)
             .on_click(cx.listener(move |player, _, window, cx| {
                 on_press(player, window, cx);
                 cx.notify();
@@ -1656,50 +1560,253 @@ pub(super) fn preview_health(view: &PartyView) -> PartyHealth {
     PartyHealth(heard.collect())
 }
 
-/// Everything a guest can reach below the people.
-const GUEST_CONTROLS: [usize; OFFSET_STEPS.len() + 6] = [
-    slot::PARTY_OFFSET,
-    slot::PARTY_OFFSET + 1,
-    slot::PARTY_OFFSET + 2,
-    slot::PARTY_OFFSET + 3,
-    slot::PARTY_OFFSET + 4,
-    slot::PARTY_SOUND,
-    slot::PARTY_SOUND_AGAIN,
-    slot::PARTY_FOLLOW_SUBTITLES,
-    slot::PARTY_FOLLOW_AUDIO,
-    slot::PARTY_NO_WAIT,
-    slot::PARTY_PASS_ON,
-];
+type Flip = Box<dyn Fn(&mut Player, &mut gpui::Context<Player>)>;
 
-/// The row below the people that holds a guest's control. With the host's own file, `shared`,
-/// the offset's heading, its steps and the sound switch are not there.
-fn guest_row(slot: usize, shared: bool) -> Option<usize> {
-    let row: usize = match slot {
-        slot::PARTY_SOUND | slot::PARTY_SOUND_AGAIN => 2,
-        slot::PARTY_FOLLOW_SUBTITLES => 4,
-        slot::PARTY_FOLLOW_AUDIO => 5,
-        slot::PARTY_NO_WAIT => 8,
-        slot::PARTY_PASS_ON => 11,
-        _ => 1,
-    };
-    row.checked_sub(if shared { 3 } else { 0 })
+/// One of the page's switches.
+struct Switch {
+    id: gpui::ElementId,
+    control: ControlId,
+    label: SharedString,
+    on: bool,
+    disabled: bool,
+    flip: Flip,
+}
+
+impl Switch {
+    fn new(
+        id: impl Into<gpui::ElementId>,
+        control: ControlId,
+        label: impl Into<SharedString>,
+        on: bool,
+        flip: impl Fn(&mut Player, &mut gpui::Context<Player>) + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            control,
+            label: label.into(),
+            on,
+            disabled: false,
+            flip: Box::new(flip),
+        }
+    }
+}
+
+/// A row of the page's scrolling part.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PartyRow {
+    Heading(&'static str),
+    Note(&'static str),
+    /// Someone who used the room code and waits for an answer.
+    Knock(ConnId),
+    People,
+    Offset,
+    Sound,
+    FollowSubtitles,
+    FollowAudio,
+    NoWait,
+    /// Whether the video is passed on.
+    PassOn(bool),
+    Code(RoomCode),
+    /// The friend with this member id.
+    Stream(u32),
+    Wait,
+    ThroughOne,
+    AnyoneControls,
+    Lend,
+    Figures,
+}
+
+impl PartyRow {
+    fn holds(self, id: ControlId) -> bool {
+        match self {
+            Self::Heading(_) | Self::Note(_) | Self::People => false,
+            Self::Knock(conn) => {
+                id == ControlId::PartyLetIn(conn) || id == ControlId::PartyTurnAway(conn)
+            }
+            Self::Offset => matches!(id, ControlId::PartyOffset(_)),
+            Self::Sound => matches!(id, ControlId::PartySound | ControlId::PartySoundAgain),
+            Self::FollowSubtitles => id == ControlId::PartyFollowSubtitles,
+            Self::FollowAudio => id == ControlId::PartyFollowAudio,
+            Self::NoWait => id == ControlId::PartyNoWait,
+            Self::PassOn(_) => id == ControlId::PartyPassOn,
+            Self::Code(_) => id == ControlId::PartyNewCode,
+            Self::Stream(friend) => id == ControlId::PartyStream(friend),
+            Self::Wait => id == ControlId::PartyWait,
+            Self::ThroughOne => id == ControlId::PartyThroughOne,
+            Self::AnyoneControls => id == ControlId::PartyAnyoneControls,
+            Self::Lend => id == ControlId::PartyLend,
+            Self::Figures => id == ControlId::PartyFigures,
+        }
+    }
+}
+
+/// The page's rows in order. The page draws exactly these, and the keyboard scrolls by their
+/// places here. `shared` is a guest on the host's own file, which has no offset to set and
+/// nothing to match; `passes_on` is whether they send it to others, when they could.
+fn party_rows(
+    view: &PartyView,
+    shared: bool,
+    passes_on: Option<bool>,
+    deaf: Option<SoundProblem>,
+) -> Vec<PartyRow> {
+    use PartyRow::*;
+    if !view.is_host() {
+        let mut rows = vec![People];
+        if !shared {
+            rows.extend([Heading("Playback offset"), Offset, Sound]);
+        }
+        rows.extend([
+            Heading("Follow the host"),
+            FollowSubtitles,
+            FollowAudio,
+            Note(if view.anyone_controls {
+                "Everyone can play, pause and seek."
+            } else {
+                "Only the host can play, pause and seek."
+            }),
+            Heading("If you stall"),
+            NoWait,
+            Note("The party plays on and you catch up. Lasts until the next film."),
+        ]);
+        if let Some(on) = passes_on {
+            rows.extend([
+                Heading("Help the host"),
+                PassOn(on),
+                Note(crate::party::share::PASS_ON),
+            ]);
+        }
+        return rows;
+    }
+    // Whoever waits at the door comes first: they need an answer.
+    let mut rows: Vec<_> = (view.knocks.iter().take(DOOR_ROWS))
+        .map(|knock| Knock(knock.conn))
+        .collect();
+    rows.push(People);
+    if let Some(code) = view.room_code() {
+        rows.extend([Heading("Room code"), Code(code)]);
+    }
+    let mut friends = streams(view).map(|(id, ..)| Stream(id)).peekable();
+    if friends.peek().is_some() {
+        rows.push(Heading("Stream your video to"));
+        rows.extend(friends);
+    }
+    rows.extend([
+        Heading("Host controls"),
+        Wait,
+        Note("Pause for up to 30 seconds while others catch up."),
+        ThroughOne,
+        Note("The party still pauses if two people stall at once, or you do."),
+        AnyoneControls,
+        Lend,
+        Note(
+            "For friends whose own accounts can't play your source. They stream on \
+             your account, so they count toward its limits.",
+        ),
+        Figures,
+    ]);
+    rows.extend(host_sound_text(view, deaf).map(Note));
+    rows
+}
+
+/// Where the row holding `id` is.
+fn row_of(rows: &[PartyRow], id: ControlId) -> Option<usize> {
+    rows.iter().position(|row| row.holds(id))
+}
+
+/// Whether `id` belongs to one person of the party.
+fn names_someone(id: ControlId) -> bool {
+    matches!(
+        id,
+        ControlId::PartyLetIn(_) | ControlId::PartyTurnAway(_) | ControlId::PartyStream(_)
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Everything on the page the keyboard can reach, for this view.
+    fn reachable(view: &PartyView) -> Vec<ControlId> {
+        use ControlId::*;
+        if !view.is_host() {
+            return (0..OFFSET_STEPS.len())
+                .map(PartyOffset)
+                .chain([
+                    PartySound,
+                    PartySoundAgain,
+                    PartyFollowSubtitles,
+                    PartyFollowAudio,
+                    PartyNoWait,
+                    PartyPassOn,
+                ])
+                .collect();
+        }
+        let door = view.knocks.iter().take(DOOR_ROWS);
+        door.flat_map(|knock| [PartyLetIn(knock.conn), PartyTurnAway(knock.conn)])
+            .chain(view.room_code().map(|_| PartyNewCode))
+            .chain(streams(view).map(|(id, ..)| PartyStream(id)))
+            .chain([
+                PartyWait,
+                PartyThroughOne,
+                PartyAnyoneControls,
+                PartyLend,
+                PartyFigures,
+            ])
+            .collect()
+    }
+
     #[test]
     fn the_hosts_own_file_leaves_no_gap_where_the_offset_was() {
-        let rows = |shared| GUEST_CONTROLS.map(|slot| guest_row(slot, shared));
-        assert_eq!(
-            rows(false).map(Option::unwrap),
-            [1, 1, 1, 1, 1, 2, 2, 4, 5, 8, 11]
-        );
-        let shared = rows(true);
+        let view = preview("member");
+        let places = |shared| {
+            let rows = party_rows(&view, shared, Some(true), None);
+            let place = |id| row_of(&rows, id);
+            reachable(&view).into_iter().map(place).collect::<Vec<_>>()
+        };
+        // Below the people, which are the first row.
+        let apart = [2, 2, 2, 2, 2, 3, 3, 5, 6, 9, 12];
+        assert_eq!(places(false), apart.map(Some));
+        let shared = places(true);
         assert_eq!(shared[..7], [None; 7]);
         // A heading, two switches and a line; a heading, a switch and a line; a heading.
-        assert_eq!(shared[7..], [Some(1), Some(2), Some(5), Some(8)]);
+        assert_eq!(shared[7..], [Some(2), Some(3), Some(6), Some(9)]);
+    }
+
+    #[test]
+    fn a_hosts_rows_move_down_together_as_people_and_a_code_arrive() {
+        let mut view = preview("host");
+        view.code = None;
+        view.knocks.clear();
+        for row in &mut view.roster {
+            row.stream = None;
+        }
+        let place = |view: &PartyView, id| row_of(&party_rows(view, false, None, None), id);
+        assert_eq!(place(&view, ControlId::PartyWait), Some(2));
+        assert_eq!(place(&view, ControlId::PartyThroughOne), Some(4));
+        assert_eq!(place(&view, ControlId::PartyAnyoneControls), Some(6));
+        assert_eq!(place(&view, ControlId::PartyLend), Some(7));
+        assert_eq!(place(&view, ControlId::PartyFigures), Some(9));
+        let conn = ConnId(7);
+        assert_eq!(place(&view, ControlId::PartyLetIn(conn)), None);
+        view.knocks.push(panorama_core::party::Knock {
+            conn,
+            name: "Dee".into(),
+        });
+        assert_eq!(place(&view, ControlId::PartyLetIn(conn)), Some(0));
+        assert_eq!(place(&view, ControlId::PartyTurnAway(conn)), Some(0));
+        assert_eq!(place(&view, ControlId::PartyWait), Some(3));
+    }
+
+    #[test]
+    fn every_control_the_keyboard_reaches_is_in_exactly_one_row() {
+        for kind in ["host", "host-details", "sharing", "member"] {
+            let view = preview(kind);
+            let rows = party_rows(&view, false, Some(false), Some(SoundProblem::Passthrough));
+            for id in reachable(&view) {
+                let holding = rows.iter().filter(|row| row.holds(id)).count();
+                assert_eq!(holding, 1, "{kind}: {id:?}");
+            }
+        }
     }
 
     fn notice(kind: NoticeKind, at: Option<f64>) -> Notice {

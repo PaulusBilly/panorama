@@ -189,10 +189,15 @@ impl Player {
 
     fn set_volume(&mut self, volume: u8, cx: &mut Context<Self>) {
         let volume = volume.min(100);
-        if volume != self.model.volume {
-            self.model.volume = volume;
+        if volume != self.model.shown_volume() {
+            self.model.ask_volume(volume);
             self.send(Command::SetVolume(volume), cx);
         }
+    }
+
+    pub(super) fn set_muted(&mut self, muted: bool, cx: &mut Context<Self>) {
+        self.model.ask_muted(muted);
+        self.send(Command::SetMuted(muted), cx);
     }
 
     /// Seek to the previewed time, if any.
@@ -222,7 +227,7 @@ impl Player {
                 let volume = match key {
                     "home" => 0.0,
                     "end" => 100.0,
-                    _ => f64::from(self.model.volume) + sign * KEY_STEP,
+                    _ => f64::from(self.model.shown_volume()) + sign * KEY_STEP,
                 };
                 self.set_volume(volume.round().clamp(0.0, 100.0) as u8, cx);
             }
@@ -343,8 +348,15 @@ impl Player {
             Route::Button => return None,
             Route::Shortcut => {}
         }
-        match keyboard::shortcut(key, &self.model, seek_step)? {
+        match keyboard::shortcut(
+            key,
+            self.model.shown_volume(),
+            self.model.shown_muted(),
+            seek_step,
+        )? {
             Shortcut::Command(Command::TogglePause) => self.toggle_pause(cx),
+            Shortcut::Command(Command::SetVolume(volume)) => self.set_volume(volume, cx),
+            Shortcut::Command(Command::SetMuted(muted)) => self.set_muted(muted, cx),
             Shortcut::Command(command) => self.send(command, cx),
             Shortcut::Fullscreen => self.toggle_fullscreen(window, cx),
         }
@@ -359,7 +371,7 @@ impl Player {
     ) -> Option<KeyAction> {
         let id = self.panels.active()?;
         let content = self.panel_content(id, cx)?;
-        let button = (self.focus.pool.iter()).any(|button| button.is_focused(window));
+        let button = self.focus.panels.focused(window).is_some();
         match keyboard::panel_key(key, button) {
             PanelKey::Move(delta) => {
                 self.panels.row = next_row(self.panels.row, delta, &self.navigable(id, &content));
@@ -446,7 +458,10 @@ impl Player {
     /// The rows a panel shows now; the sources page is rebuilt only when its inputs change.
     pub(super) fn panel_content(&mut self, id: PanelId, cx: &Context<Self>) -> Option<Rc<Content>> {
         match id {
-            PanelId::Audio => Some(Rc::new(content::audio(&self.model))),
+            PanelId::Audio => Some(Rc::new(content::audio(
+                &self.model.shown_audio(),
+                self.model.status,
+            ))),
             PanelId::Sources => {
                 // Nothing plays until a copy is chosen, so no row is selected.
                 let current = if self.choosing(cx) {
@@ -476,7 +491,7 @@ impl Player {
                 &self
                     .ui
                     .subs
-                    .view(&self.model.subtitles)
+                    .view(&self.model.shown_subtitles())
                     .for_preferences(&self.ui.prefs),
                 self.follows_host_subtitles(cx),
             ))),
@@ -512,7 +527,8 @@ impl Player {
 
     /// Keep the audio the viewer just chose for the rest of the show.
     fn remember_audio(&self, cx: &mut Context<Self>) {
-        let playing = self.model.audio.iter().find(|track| track.selected);
+        let tracks = self.model.shown_audio();
+        let playing = tracks.iter().find(|track| track.selected);
         if let (Some(audio), Some(show), Some(services)) = (
             playing.and_then(crate::playback::habits::AudioHabit::of),
             self.show_playing(cx),
@@ -533,7 +549,7 @@ impl Player {
     /// is no show of the viewer's.
     fn show_playing(&self, cx: &gpui::App) -> Option<String> {
         let state = self.state.read(cx);
-        let playing = state.playback.as_ref()?;
+        let playing = state.playback.selection.as_ref()?;
         let episode = playing.film.id == self.id
             && playing.video_id != self.id
             && !crate::party::share::is_shared(&self.id);
@@ -557,9 +573,7 @@ impl Player {
     }
 
     pub(super) fn choose_audio(&mut self, id: i64, cx: &mut Context<Self>) {
-        for track in &mut self.model.audio {
-            track.selected = track.id == id;
-        }
+        self.model.ask_audio(id);
         self.send(Command::SelectAudio(id), cx);
     }
 
@@ -596,7 +610,9 @@ impl Player {
             self.party_ui.ask = None;
         }
         if self.panels.active() == Some(PanelId::Subtitles) && change != Change::Closed {
-            self.ui.subs.pin(&self.ui.prefs, &self.model.subtitles);
+            self.ui
+                .subs
+                .pin(&self.ui.prefs, &self.model.shown_subtitles());
         }
         if self.panels.active() == Some(PanelId::Settings) && change != Change::Closed {
             self.refresh_discord(cx);

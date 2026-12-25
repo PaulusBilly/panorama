@@ -129,7 +129,7 @@ impl Player {
         if let UpNext::Counting(_) | UpNext::Asking(_) = self.up_next {
             if self.up_next.seconds_left(now) == Some(0) {
                 cx.on_next_frame(window, |player, window, cx| {
-                    if player.model.status != Status::Ended {
+                    if player.model.status != Status::Ended || !player.on_screen(cx) {
                         return;
                     }
                     match player.up_next {
@@ -145,7 +145,6 @@ impl Player {
                 });
             } else {
                 cx.on_next_frame(window, |_, _, cx| cx.notify());
-                window.request_animation_frame();
             }
         }
     }

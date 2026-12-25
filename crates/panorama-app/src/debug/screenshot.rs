@@ -19,7 +19,8 @@ pub fn schedule<T: 'static>(
             let done = cx.update(|cx| {
                 state
                     .read(cx)
-                    .playback_host
+                    .playback
+                    .host
                     .as_ref()
                     .map(|host| host.shutdown())
             });
@@ -29,7 +30,8 @@ pub fn schedule<T: 'static>(
                 })
                 .await;
             }
-            let test = cx.update(|cx| state.update(cx, |state, _| state.test_host.take()));
+            let test =
+                cx.update(|cx| state.update(cx, |state, _| state.diagnostics.test_host.take()));
             if let Some(test) = test {
                 test.close().await;
             }

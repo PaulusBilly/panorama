@@ -458,10 +458,10 @@ impl Render for Page {
             .map(|shell| {
                 let state = shell.read(cx).state.read(cx);
                 Played {
-                    decoder: state.last_decoder.clone(),
-                    renderer: state.last_renderer.clone(),
-                    dropped: state.last_dropped,
-                    test: state.test_result,
+                    decoder: state.playback.last_decoder.clone(),
+                    renderer: state.playback.last_renderer.clone(),
+                    dropped: state.playback.last_dropped,
+                    test: state.diagnostics.test_result,
                 }
             })
             .unwrap_or_default();
@@ -472,8 +472,8 @@ impl Render for Page {
         let capture_end = self.shell.upgrade().is_some_and(|shell| {
             let shell = shell.read(cx);
             let state = shell.state.read(cx);
-            (self.report.is_some() && state.report_preview)
-                || state.error_reporting_preview.is_some()
+            (self.report.is_some() && state.diagnostics.report_preview)
+                || state.diagnostics.error_reporting_preview.is_some()
                 || shell.capture_scrolls()
         });
         let updates = self

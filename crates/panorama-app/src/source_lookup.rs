@@ -444,28 +444,29 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         let key = (kind, id.to_owned());
-        self.prefetch.settle(Some(id));
-        self.streams_for = Some(key.clone());
+        self.sources.prefetch.settle(Some(id));
+        self.sources.streams_for = Some(key.clone());
         self.start_sources(key, again, FRESH, true, fixture, cx);
-        self.streams = None;
+        self.sources.streams = None;
         if let Some(lookup) = self
-            .source_lookups
+            .sources
+            .lookups
             .get(kind, id)
             .filter(|l| !l.groups.is_empty())
         {
-            self.streams = Some((id.to_owned(), lookup.groups.clone()));
+            self.sources.streams = Some((id.to_owned(), lookup.groups.clone()));
         }
     }
 
     /// Takes the streams a title's metadata carries for its episodes, once its details arrive.
     pub fn embed_sources(&mut self, kind: Kind, episodes: &[Episode], cx: &mut Context<Self>) {
-        if !self.source_lookups.embed(kind, episodes) {
+        if !self.sources.lookups.embed(kind, episodes) {
             return;
         }
-        if let Some((kind, id)) = &self.streams_for
-            && let Some(lookup) = self.source_lookups.get(*kind, id)
+        if let Some((kind, id)) = &self.sources.streams_for
+            && let Some(lookup) = self.sources.lookups.get(*kind, id)
         {
-            self.streams = Some((id.clone(), lookup.groups.clone()));
+            self.sources.streams = Some((id.clone(), lookup.groups.clone()));
         }
         cx.notify();
     }
@@ -503,27 +504,28 @@ impl AppState {
         let key = (kind, video_id.to_owned());
         let fixture = FixtureSources::default();
         self.start_sources(key.clone(), false, LAUNCH_FRESH, false, fixture, cx);
-        self.source_lookups.subscribe(&key)
+        self.sources.lookups.subscribe(&key)
     }
 
     /// The account or its addons changed: no earlier answer may show again. A play still
     /// waiting asks afresh with the current addons; the film page asks again on its own.
     pub(crate) fn forget_sources(&mut self, cx: &mut Context<Self>) {
-        self.streams = None;
-        self.streams_for = None;
-        let waiting = self.source_lookups.invalidate();
+        self.sources.streams = None;
+        self.sources.streams_for = None;
+        let waiting = self.sources.lookups.invalidate();
         let Some(services) = self.services.clone() else {
             return;
         };
         let now = Instant::now();
         for (key, subscribers) in waiting {
-            let addons = self.installed.clone();
+            let addons = self.account.installed.clone();
             let (services, task_key) = (services.clone(), key.clone());
             let fixture = FixtureSources::default();
             let class = services
                 .network
                 .class(panorama_core::net::Priority::Selected);
-            self.source_lookups
+            self.sources
+                .lookups
                 .begin(key, false, subscribers, now, |token| {
                     lookup_task(services, addons, task_key, token, fixture, class, cx)
                 });
@@ -545,10 +547,11 @@ impl AppState {
         let class = services
             .network
             .class(panorama_core::net::Priority::Selected);
-        let addons = self.installed.clone();
+        let addons = self.account.installed.clone();
         let task_key = key.clone();
         let started = self
-            .source_lookups
+            .sources
+            .lookups
             .ensure(key, again, ttl, kept, Instant::now(), |token| {
                 lookup_task(services, addons, task_key, token, fixture, class, cx)
             });
@@ -612,13 +615,13 @@ fn lookup_task(
         let _job = job;
         while let Some(event) = receiver.next().await {
             let current = state.update(cx, |state, cx| {
-                if !state.source_lookups.apply(&key, token, event) {
+                if !state.sources.lookups.apply(&key, token, event) {
                     return false;
                 }
-                if state.streams_for.as_ref() == Some(&key)
-                    && let Some(lookup) = state.source_lookups.films.get(&key)
+                if state.sources.streams_for.as_ref() == Some(&key)
+                    && let Some(lookup) = state.sources.lookups.films.get(&key)
                 {
-                    state.streams = Some((key.1.clone(), lookup.groups.clone()));
+                    state.sources.streams = Some((key.1.clone(), lookup.groups.clone()));
                 }
                 cx.notify();
                 true
@@ -628,7 +631,7 @@ fn lookup_task(
             }
         }
         let _ = state.update(cx, |state, cx| {
-            if let Some(kind) = state.source_lookups.finish(&key, token)
+            if let Some(kind) = state.sources.lookups.finish(&key, token)
                 && let Some(failure) = crate::error_reporting::Failure::lookup(kind)
                 && let Some(services) = &state.services
             {

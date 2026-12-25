@@ -111,6 +111,7 @@ impl Home {
                 .state
                 .read(cx)
                 .catalog
+                .page
                 .as_ref()
                 .is_some_and(|page| page.has_more)
             {

@@ -150,7 +150,7 @@ impl Addons {
                 let results = rows
                     .iter()
                     .filter(|row| !self.leaving.contains(&row.key))
-                    .filter_map(|row| state.addon_health.get(&row.key).copied());
+                    .filter_map(|row| state.account.addon_health.get(&row.key).copied());
                 let (summary, help) = status_summary(results, state.checking_addons());
                 section
                     .child(list)
@@ -232,7 +232,7 @@ impl Addons {
                     .child(capabilities),
             );
         let state = self.state.read(cx);
-        let health = state.addon_health.get(&row.key).copied();
+        let health = state.account.addon_health.get(&row.key).copied();
         let (text, trouble) = health.map(health_line).unwrap_or_else(|| {
             if state.checking_addons() {
                 ("Checking", false)

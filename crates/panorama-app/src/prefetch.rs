@@ -72,7 +72,7 @@ pub fn hovered(
         if hover(state) == Hover::Off {
             return;
         }
-        if !state.prefetch.wants(id) {
+        if !state.sources.prefetch.wants(id) {
             return;
         }
         let Some(services) = state.services.clone() else {
@@ -100,11 +100,11 @@ pub fn hovered(
             }
             let _ = (&mut title.0).await;
             let _ = state.update(cx, |state, _| {
-                state.prefetch.warmed.insert(film);
+                state.sources.prefetch.warmed.insert(film);
             });
             for film in neighbours {
                 let idle = state.read_with(cx, |state, _| {
-                    hover(state) == Hover::Neighbours && state.player.is_none()
+                    hover(state) == Hover::Neighbours && state.playback.shell.is_none()
                 });
                 if !idle.unwrap_or(false) {
                     return;
@@ -113,7 +113,7 @@ pub fn hovered(
                 let _ = (&mut artwork.0).await;
             }
         });
-        state.prefetch.current = Some((id.to_owned(), task));
+        state.sources.prefetch.current = Some((id.to_owned(), task));
     });
 }
 

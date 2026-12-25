@@ -181,6 +181,7 @@ impl Film {
                 .state
                 .read(cx)
                 .party
+                .live
                 .as_ref()
                 .is_some_and(|party| party.plays_for_everyone());
         let (label, text) = if for_everyone {

@@ -160,6 +160,7 @@ impl Film {
     ) -> Self {
         let current = state.read(cx);
         let preview = current
+            .catalog
             .film_preview
             .as_ref()
             .filter(|preview| preview.film.id == id);
@@ -168,6 +169,7 @@ impl Film {
         let metadata = preview.map(|preview| preview.film.clone()).or_else(|| {
             current
                 .catalog
+                .page
                 .as_ref()?
                 .films
                 .iter()
@@ -175,7 +177,7 @@ impl Film {
                 .cloned()
         });
         let card = metadata.clone();
-        let host_on_open = current.host_on_open.as_ref() == Some(&id);
+        let host_on_open = current.party.host_on_open.as_ref() == Some(&id);
         let images = current.images.clone();
         let tint = metadata.as_ref().and_then(|film| {
             [&film.background, &film.poster]
@@ -188,15 +190,15 @@ impl Film {
         } else {
             Default::default()
         };
-        let account = current.account.clone();
-        let installed = current.installed.clone();
+        let account = current.account.status.clone();
+        let installed = current.account.installed.clone();
         let observer = cx.observe(&state, |film, state, cx| {
             let state = state.read(cx);
-            let changed =
-                film.account != state.account || !Arc::ptr_eq(&film.installed, &state.installed);
+            let changed = film.account != state.account.status
+                || !Arc::ptr_eq(&film.installed, &state.account.installed);
             if changed {
-                film.account = state.account.clone();
-                film.installed = state.installed.clone();
+                film.account = state.account.status.clone();
+                film.installed = state.account.installed.clone();
             }
             film.sync_sources(state);
             if changed {
@@ -297,7 +299,8 @@ impl Film {
             _images: image_observer,
         };
         if host_on_open {
-            film.state.update(cx, |state, _| state.host_on_open = None);
+            film.state
+                .update(cx, |state, _| state.party.host_on_open = None);
         }
         film.load_details(cx);
         film.load_sources(false, cx);

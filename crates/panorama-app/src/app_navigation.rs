@@ -76,7 +76,7 @@ impl AppShell {
             return;
         };
         let (card, film) = (zoom.card.clone(), zoom.film.clone());
-        self.state.update(cx, |state, _| state.quiet = None);
+        self.state.update(cx, |state, _| state.catalog.quiet = None);
         self.remember(&card, &film, window);
         let open = self.open_when_landed(film, window, cx);
         if let Some(zoom) = self.zoom.as_mut() {
@@ -125,7 +125,8 @@ impl AppShell {
             card.image = sharp;
         }
         let quiet = Quiet::new(card.film.id.clone());
-        self.state.update(cx, |state, _| state.quiet = Some(quiet));
+        self.state
+            .update(cx, |state, _| state.catalog.quiet = Some(quiet));
         let done = self.clear_when_landed(cx);
         self.zoom = Some(Zoom::new(card, film, Direction::Close, done));
         cx.notify();
@@ -134,7 +135,7 @@ impl AppShell {
         self.zoom = None;
         let (id, kind) = (film.id.clone(), film.kind);
         self.state.update(cx, |state, _| {
-            state.film_preview = Some(FilmPreview { film, shown: true })
+            state.catalog.film_preview = Some(FilmPreview { film, shown: true })
         });
         self.navigate(Route::Film { id, kind }, window, cx);
     }
@@ -178,10 +179,14 @@ impl AppShell {
             return self.close_party_preload(window, cx);
         }
         let state = self.state.read(cx);
-        let kind = (state.playback.as_ref().map(|playing| &playing.film))
-            .or(state.launch.as_ref().map(|launch| &launch.film))
-            .filter(|film| film.id == id)
-            .map_or(Default::default(), |film| film.kind);
+        let kind = (state
+            .playback
+            .selection
+            .as_ref()
+            .map(|playing| &playing.film))
+        .or(state.playback.launch.as_ref().map(|launch| &launch.film))
+        .filter(|film| film.id == id)
+        .map_or(Default::default(), |film| film.kind);
         if self.history.leave_for(Route::Film { id, kind }) {
             self.changed(window, cx);
         }
@@ -202,7 +207,8 @@ impl AppShell {
                         quiet.with_trailer();
                     }
                     zoom.turn(Direction::Close, done);
-                    self.state.update(cx, |state, _| state.quiet = Some(quiet));
+                    self.state
+                        .update(cx, |state, _| state.catalog.quiet = Some(quiet));
                 }
                 cx.notify();
             }
@@ -234,7 +240,9 @@ impl AppShell {
                     crate::trailer_preview::Handoff::give(trailer, window, cx);
                     if shown {
                         shell.state.update(cx, |state, _| {
-                            if let Some(quiet) = state.quiet.as_mut().filter(|q| q.id() == id) {
+                            if let Some(quiet) =
+                                state.catalog.quiet.as_mut().filter(|q| q.id() == id)
+                            {
                                 quiet.with_trailer();
                             }
                         });

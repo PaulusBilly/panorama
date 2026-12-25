@@ -22,7 +22,7 @@ pub enum Choice {
 }
 
 /// The panel's tabs.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub enum Tab {
     /// Language.
     #[default]
@@ -273,31 +273,48 @@ pub fn timing_line(
     Some((text.into(), button))
 }
 
-/// The delay the viewer had set to make up for a track's timing. It would count twice on a
-/// corrected track, so it steps aside for as long as one shows.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct DelayAside(Option<f64>);
+/// The delay the viewer set, apart from any correction. One set to make up for a track's own
+/// timing would count twice once that track is corrected, so the two are kept side by side.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UserDelay {
+    usual: f64,
+    /// Set while a corrected track showed, on top of its correction.
+    corrected: Option<f64>,
+}
 
-impl DelayAside {
-    /// The delay to use now that the track that shows is `corrected`, or isn't.
-    pub fn follow(&mut self, corrected: bool, delay: f64) -> f64 {
-        match (corrected, self.0) {
-            (true, None) => {
-                self.0 = Some(delay);
-                0.0
-            }
-            (true, Some(_)) => delay,
-            (false, _) => self.put_back(delay),
+impl UserDelay {
+    pub fn new(usual: f64) -> Self {
+        Self {
+            usual,
+            corrected: None,
         }
     }
 
-    /// The delay to use once no corrected track is left, as when the source changes.
-    pub fn put_back(&mut self, delay: f64) -> f64 {
-        match self.0.take() {
-            // One set since then is the viewer's latest word.
-            Some(aside) if delay == 0.0 => aside,
-            _ => delay,
+    /// The viewer moved the delay while a track with this `timing` showed.
+    pub fn set(&mut self, delay: f64, timing: Option<Timing>) {
+        if matches!(timing, Some(Timing::Fixed(_))) {
+            self.corrected = Some(delay);
+        } else {
+            *self = Self::new(delay);
         }
+    }
+
+    /// The source changed, and its corrections with it.
+    pub fn forget_corrections(&mut self) {
+        *self = Self::new(effective_delay(*self, None));
+    }
+}
+
+/// The delay for a track with this `timing`. A corrected one gets only what was set on top of the
+/// correction. Any other gets the viewer's latest delay, wherever they set it: one put back to
+/// nothing on a corrected track says nothing about the rest.
+pub fn effective_delay(user: UserDelay, timing: Option<Timing>) -> f64 {
+    match timing {
+        Some(Timing::Fixed(_)) => user.corrected.unwrap_or(0.0),
+        _ => user
+            .corrected
+            .filter(|delay| *delay != 0.0)
+            .unwrap_or(user.usual),
     }
 }
 

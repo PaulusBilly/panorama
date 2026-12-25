@@ -77,6 +77,7 @@ impl Home {
         let mut films: Arc<[FilmDetails]> = state
             .read(cx)
             .catalog
+            .page
             .as_ref()
             .map(|p| p.films.clone())
             .unwrap_or_default();
@@ -88,6 +89,7 @@ impl Home {
                 let films = state
                     .read(cx)
                     .catalog
+                    .page
                     .as_ref()
                     .map(|p| p.films.clone())
                     .unwrap_or_default();
@@ -190,7 +192,7 @@ impl Home {
         )
     }
     fn signed_in(&self, cx: &Context<Self>) -> bool {
-        matches!(self.state.read(cx).account, Account::SignedIn(_))
+        matches!(self.state.read(cx).account.status, Account::SignedIn(_))
     }
     /// Open the film and let it start playback, since only Film resolves a playable source.
     pub(crate) fn play(
@@ -211,7 +213,7 @@ impl Home {
     ) {
         let id = film.id.clone();
         self.state
-            .update(cx, |state, _| state.host_on_open = Some(id));
+            .update(cx, |state, _| state.party.host_on_open = Some(id));
         open_film(&self.state, &self.shell, film, window, cx);
     }
     fn track_saved(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
@@ -391,7 +393,7 @@ pub(crate) fn play_film<V: 'static>(
 ) {
     // A show's card does not know its episodes; only a resume point names one.
     let unnamed = film.kind != Kind::Movie && resume.is_none();
-    if unnamed || !matches!(state.read(cx).account, Account::SignedIn(_)) {
+    if unnamed || !matches!(state.read(cx).account.status, Account::SignedIn(_)) {
         open_film(state, shell, film, window, cx);
         return;
     }
@@ -419,7 +421,7 @@ pub(crate) fn open_film<V: 'static>(
         film: crate::artwork::dressed(film),
         shown: false,
     };
-    state.update(cx, |state, _| state.film_preview = Some(preview));
+    state.update(cx, |state, _| state.catalog.film_preview = Some(preview));
     let _ = shell.update(cx, |shell, cx| {
         shell.navigate(Route::Film { id, kind }, window, cx)
     });

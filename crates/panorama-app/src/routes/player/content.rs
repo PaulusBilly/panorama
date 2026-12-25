@@ -3,7 +3,7 @@ use super::subtitles;
 use crate::{
     film_display::{Quality, addon_message},
     playback::{
-        model::{PlaybackModel, Status},
+        model::{Status, Track},
         selection::SourceRef,
         source, torrent_ui,
     },
@@ -144,9 +144,8 @@ impl Content {
 }
 
 /// The Audio panel.
-pub fn audio(model: &PlaybackModel) -> Content {
-    let rows: Vec<Row> = model
-        .audio
+pub fn audio(tracks: &[Track], status: Status) -> Content {
+    let rows: Vec<Row> = tracks
         .iter()
         .map(|track| Row {
             key: RowKey::Audio(track.id),
@@ -169,7 +168,7 @@ pub fn audio(model: &PlaybackModel) -> Content {
             rows,
             note: None,
         }],
-        error: match model.status {
+        error: match status {
             Status::Error(error) => Some(error.message().into()),
             _ => None,
         },

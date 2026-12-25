@@ -4,13 +4,14 @@ use gpui::{App, Entity};
 /// Close both producers before waiting. The party can send its goodbye while mpv exits.
 pub fn begin_shutdown(state: &mut AppState) -> impl Future<Output = ()> + use<> {
     let first = !std::mem::replace(&mut state.closing, true);
-    let party = state.party.take().and_then(|party| party.shutdown());
+    let party = state.party.live.take().and_then(|party| party.shutdown());
     let player = state
-        .playback_host
+        .playback
+        .host
         .as_ref()
         .filter(|_| first)
         .map(|host| host.shutdown());
-    let test = state.test_host.take();
+    let test = state.diagnostics.test_host.take();
     let services = state.services.clone();
     async move {
         futures::join!(

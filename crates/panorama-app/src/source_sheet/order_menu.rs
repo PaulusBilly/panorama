@@ -204,7 +204,7 @@ impl AppState {
         order: Order,
         cx: &mut Context<Self>,
     ) {
-        self.source_prefs.set_order(group, order);
+        self.sources.prefs.set_order(group, order);
         self.save_orders(cx);
         cx.notify();
     }
@@ -215,11 +215,11 @@ impl AppState {
         let Some(services) = self.services.clone() else {
             return;
         };
-        if self.saving_orders || services.store.is_none() {
+        if self.sources.saving_orders || services.store.is_none() {
             return;
         }
-        self.saving_orders = true;
-        let addons = self.source_prefs.addons.clone();
+        self.sources.saving_orders = true;
+        let addons = self.sources.prefs.addons.clone();
         let saved = addons.clone();
         let job = services.runtime.clone().spawn_blocking(move || {
             services.update_settings(move |next| next.sources.addons = addons)
@@ -227,17 +227,17 @@ impl AppState {
         cx.spawn(async move |state, cx| {
             let outcome = job.await;
             let _ = state.update(cx, |state, cx| {
-                state.saving_orders = false;
+                state.sources.saving_orders = false;
                 match outcome {
                     Ok(Ok(_)) => {
-                        if state.source_prefs.addons != saved {
+                        if state.sources.prefs.addons != saved {
                             state.save_orders(cx);
                         }
                     }
                     Ok(Err(previous)) => {
                         crate::debug::log("Could not save addon source order.".into());
-                        if state.source_prefs.addons == saved {
-                            state.source_prefs.addons = previous.sources.addons;
+                        if state.sources.prefs.addons == saved {
+                            state.sources.prefs.addons = previous.sources.addons;
                             cx.notify();
                         } else {
                             state.save_orders(cx);
@@ -245,7 +245,7 @@ impl AppState {
                     }
                     Err(error) => {
                         crate::debug::log(format!("Addon order save task failed: {error}"));
-                        if state.source_prefs.addons != saved {
+                        if state.sources.prefs.addons != saved {
                             state.save_orders(cx);
                         }
                     }

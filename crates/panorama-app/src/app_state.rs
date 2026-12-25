@@ -15,9 +15,10 @@ use std::sync::{
 };
 
 /// The account state presented to native screens.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub enum Account {
     /// No authenticated account.
+    #[default]
     SignedOut,
     /// Sign-in is running on Tokio.
     Authenticating,
@@ -37,98 +38,143 @@ pub fn account_error(kind: CoreErrorKind) -> &'static str {
     }
 }
 
-/// Account, installed addons and cache-first Home data shared by app entities.
-pub struct AppState {
-    /// Current account state.
-    pub account: Account,
+/// Who is signed in, and what their addons are and how those servers answer. Changes when the
+/// session reports a profile or addon change, and when a background check hears back.
+#[derive(Default)]
+pub struct AccountState {
+    pub status: Account,
+    /// The session has said who is signed in, so a signed-out account is not just unread.
+    pub known: bool,
     /// Installed addons in account order. Replaced only when they differ, so screens can tell a
     /// change by the pointer alone.
     pub installed: Arc<[Descriptor]>,
-    /// The session has said who is signed in, so a signed-out account is not just unread.
-    pub account_known: bool,
     /// An addon link opened from outside, for the Addons screen to preview when it opens.
     pub addon_link: Option<String>,
-    /// Live services, absent after a startup failure.
-    pub services: Option<Arc<Services>>,
-    /// Startup failure shown with Reload Panorama.
-    pub runtime_error: Option<String>,
-    /// Why this install can't play video, found once at launch.
-    pub runtime_problem: Option<crate::playback::runtime::RuntimeProblem>,
+    /// Whether each addon's server answered, from the last background check.
+    pub addon_health: std::collections::HashMap<panorama_core::addons::AddonKey, Health>,
+    /// A stream addon failed the last check; the sidebar's Addons item says so.
+    pub stream_trouble: bool,
+    /// The background check of the addons' servers, while it runs.
+    check: Option<Task<()>>,
+    /// Follows the session's own changes.
+    events: Option<Task<()>>,
+    /// The sign-in or sign-out under way.
+    auth: Option<Task<()>>,
+}
+
+/// What Home shows, and what its cards hand to the film page and back.
+#[derive(Default)]
+pub struct CatalogState {
     /// Visible catalog, retained during refresh or failed network work.
-    pub catalog: Option<CatalogPage>,
+    pub page: Option<CatalogPage>,
     /// Catalog the user picked this session; `None` follows the saved or first one.
     pub remembered: Option<CatalogRef>,
-    /// Home switcher groups in account order.
-    catalog_groups: Arc<[CatalogGroup]>,
-    /// Newest `select_catalog` save, so superseded ones are skipped.
-    saves: Arc<AtomicU64>,
     /// Sanitized catalog failure.
-    pub catalog_error: Option<String>,
+    pub error: Option<String>,
     /// Whether the initial catalog is being requested.
     pub loading: bool,
     /// Whether an appended page is being requested.
     pub loading_more: bool,
-    /// The single renderer cache shared across retained Home entries.
-    pub images: gpui::Entity<crate::image_cache::ImageCache>,
-    pub continue_watching: gpui::Entity<crate::continue_watching::ContinueWatching>,
-    /// How everyone's source keeps up in the party this person hosts.
-    pub party_health: gpui::Entity<crate::party::PartyHealth>,
     /// Last selected card, shown while Film metadata arrives.
     pub film_preview: Option<FilmPreview>,
-    /// A film whose page should host a watch party once it has a source: Home's Watch together.
-    pub host_on_open: Option<String>,
-    /// Whether each addon's server answered, from the last background check.
-    pub addon_health:
-        std::collections::HashMap<panorama_core::addons::AddonKey, panorama_core::addons::Health>,
-    /// A stream addon failed the last check; the sidebar's Addons item says so.
-    pub stream_trouble: bool,
-    health: Option<Task<()>>,
-    /// How the user wants sources picked, as Settings last saved it.
-    pub source_prefs: crate::playback::source_prefs::SourcePrefs,
-    /// An addon's order is being written; a change made meanwhile is written after it.
-    pub(crate) saving_orders: bool,
     /// The card a film page just shrank onto.
     pub quiet: Option<crate::zoom::Quiet>,
+    /// Home switcher groups in account order.
+    groups: Arc<[CatalogGroup]>,
+    /// Newest `select_catalog` save, so superseded ones are skipped.
+    saves: Arc<AtomicU64>,
+    request: Option<Task<()>>,
+}
+
+/// Looking up and choosing sources, before and while a film plays.
+#[derive(Default)]
+pub struct SourceState {
+    /// How the user wants sources picked, as Settings last saved it.
+    pub prefs: crate::playback::source_prefs::SourcePrefs,
+    /// An addon's order is being written; a change made meanwhile is written after it.
+    pub(crate) saving_orders: bool,
+    /// What the connection was last measured to carry. Measured often, so it notifies nobody.
     pub capacity: Option<crate::playback::health::Capacity>,
     /// Source lookups by film, reused between a click, the film page and a play.
-    pub source_lookups: crate::source_lookup::SourceLookups,
+    pub lookups: crate::source_lookup::SourceLookups,
     /// The film whose lookup feeds `streams`; a prefetch must not overwrite an open Player's.
     pub streams_for: Option<crate::source_lookup::LookupKey>,
-    /// Films warmed ahead of a click.
-    pub prefetch: crate::prefetch::Prefetch,
     /// Stream groups for a film; Film keeps this current so an open Player follows late addons.
     pub streams: Option<(String, Arc<Vec<panorama_core::addons::StreamGroup>>)>,
+    /// Films warmed ahead of a click.
+    pub prefetch: crate::prefetch::Prefetch,
+}
+
+/// The play itself. The playback host owns what plays; its events go to the open player, and
+/// only what other screens need is kept here.
+#[derive(Default)]
+pub struct PlaybackState {
     /// Source selected by Film for the next Player mount.
-    pub playback: Option<crate::playback::selection::PlaybackSelection>,
+    pub selection: Option<crate::playback::selection::PlaybackSelection>,
     /// A play started from Home or Search, still looking up its sources for the open player.
     pub launch: Option<crate::playback::launch::Launch>,
-    pub closing: bool,
-    pub player: Option<crate::playback::shell::ShellPlayerState>,
+    pub host: Option<crate::playback::host::PlaybackHost>,
+    /// What the window's own chrome follows of the open player; notifies only when it changes.
+    pub shell: Option<crate::playback::shell::ShellPlayerState>,
+    /// Why this install can't play video, found once at launch.
+    pub runtime_problem: Option<crate::playback::runtime::RuntimeProblem>,
+    /// What the built-in player last decoded with, for Settings. Notifies nobody, as do the next.
     pub last_decoder: Option<String>,
     /// The renderer and dropped frames the built-in player last reported.
     pub last_renderer: Option<String>,
     pub last_dropped: panorama_mpv::DroppedFrames,
-    pub playback_host: Option<crate::playback::host::PlaybackHost>,
+}
+
+/// Settings' playback test and what captures of its reports show.
+#[derive(Default)]
+pub struct DiagnosticsState {
     /// The player behind Settings' Test playback, only while it runs.
     pub test_host: Option<crate::playback_test::Host>,
+    /// How the last Test playback went.
+    pub test_result: Option<crate::playback_test::Outcome>,
     /// Settings opens with its playback report shown, for a capture.
     pub report_preview: bool,
     /// A capture of Settings' Error reporting, and whether its sample is open.
     pub error_reporting_preview: Option<bool>,
-    /// How the last Test playback went.
-    pub test_result: Option<crate::playback_test::Outcome>,
+}
+
+/// The watch party, and what waits to be done for one.
+pub struct PartyState {
     /// The watch party this window is in.
-    pub party: Option<crate::party::Party>,
+    pub live: Option<crate::party::Party>,
+    /// How everyone's source keeps up in the party this person hosts. An entity of its own, as
+    /// it changes about once a second and only the list of people shows it.
+    pub health: gpui::Entity<crate::party::PartyHealth>,
     /// A film to open by id once the account is ready.
     pub pending_play: Option<crate::party::PendingPlay>,
+    /// A film whose page should host a watch party once it has a source: Home's Watch together.
+    pub host_on_open: Option<String>,
     /// The player open now shows what a friend's party has moved on from.
-    pub(crate) party_left_behind: bool,
+    pub(crate) left_behind: bool,
+}
+
+/// What app entities share, by domain. `cx.notify()` on this entity reaches every screen, so
+/// whatever changes many times a second is an entity of its own ([`Self::images`],
+/// [`PartyState::health`]) or is written without notifying.
+pub struct AppState {
+    pub account: AccountState,
+    pub catalog: CatalogState,
+    pub sources: SourceState,
+    pub playback: PlaybackState,
+    pub party: PartyState,
+    pub diagnostics: DiagnosticsState,
     /// Newer versions of Panorama, and how far installing one has got.
     pub updates: crate::updater::Updates,
+    /// The single renderer cache shared across retained Home entries.
+    pub images: gpui::Entity<crate::image_cache::ImageCache>,
+    pub continue_watching: gpui::Entity<crate::continue_watching::ContinueWatching>,
+    /// Live services, absent after a startup failure.
+    pub services: Option<Arc<Services>>,
+    /// Startup failure shown with Reload Panorama.
+    pub runtime_error: Option<String>,
+    /// Panorama is shutting down.
+    pub closing: bool,
     host: Arc<ServicesHost>,
-    events: Option<Task<()>>,
-    request: Option<Task<()>>,
-    auth: Option<Task<()>>,
     reload: Option<Task<()>>,
     device: Option<Task<()>>,
 }
@@ -146,17 +192,17 @@ impl AppState {
     /// screen, since the stream addon is shared by everyone on the account and nothing should
     /// ping it in passing.
     fn refresh_health(&mut self, cx: &mut Context<Self>) {
-        let checked = self.health.is_some() || !self.addon_health.is_empty();
-        self.health = None;
-        self.addon_health.clear();
-        self.stream_trouble = false;
+        let checked = self.account.check.is_some() || !self.account.addon_health.is_empty();
+        self.account.check = None;
+        self.account.addon_health.clear();
+        self.account.stream_trouble = false;
         if checked {
             self.check_addons(std::time::Duration::ZERO, cx);
         }
     }
 
     pub(crate) fn checking_addons(&self) -> bool {
-        self.health.is_some()
+        self.account.check.is_some()
     }
 
     /// Ask each installed addon's server whether it answers, after `delay`. A newer check
@@ -168,14 +214,14 @@ impl AppState {
         let Some(client) = services.addons.clone() else {
             return;
         };
-        if !matches!(self.account, Account::SignedIn(_)) {
-            self.health = None;
-            self.addon_health.clear();
-            self.stream_trouble = false;
+        if !matches!(self.account.status, Account::SignedIn(_)) {
+            self.account.check = None;
+            self.account.addon_health.clear();
+            self.account.stream_trouble = false;
             return;
         }
-        let addons = self.installed.clone();
-        self.health = Some(cx.spawn(async move |state, cx| {
+        let addons = self.account.installed.clone();
+        self.account.check = Some(cx.spawn(async move |state, cx| {
             cx.background_executor().timer(delay).await;
             let streaming = addons
                 .iter()
@@ -190,12 +236,13 @@ impl AppState {
             while let Some((key, health)) = answered.next().await {
                 let current = state.update(cx, |state, cx| {
                     // The addons changed while this ran; their own check is on its way.
-                    if !Arc::ptr_eq(&state.installed, &addons) {
+                    if !Arc::ptr_eq(&state.account.installed, &addons) {
                         return false;
                     }
-                    state.addon_health.insert(key, health);
-                    state.stream_trouble = streaming.iter().any(|key| {
+                    state.account.addon_health.insert(key, health);
+                    state.account.stream_trouble = streaming.iter().any(|key| {
                         state
+                            .account
                             .addon_health
                             .get(key)
                             .is_some_and(|health| *health != Health::Reachable)
@@ -208,7 +255,7 @@ impl AppState {
                 }
             }
             let _ = state.update(cx, |state, cx| {
-                state.health = None;
+                state.account.check = None;
                 cx.notify();
             });
         }));
@@ -231,60 +278,33 @@ impl AppState {
         let images = cx.new(|cx| crate::image_cache::ImageCache::new(fixtures, cx));
         let continue_watching =
             cx.new(|cx| crate::continue_watching::ContinueWatching::new(services.clone(), cx));
+        let prefs = services
+            .as_ref()
+            .map(|services| services.settings().sources)
+            .unwrap_or_default();
         let mut state = Self {
+            account: Default::default(),
+            catalog: Default::default(),
+            sources: SourceState {
+                prefs,
+                ..Default::default()
+            },
+            playback: Default::default(),
+            party: PartyState {
+                live: None,
+                health: cx.new(|_| Default::default()),
+                pending_play: None,
+                host_on_open: None,
+                left_behind: false,
+            },
+            diagnostics: Default::default(),
+            updates: Default::default(),
             images,
             continue_watching,
-            party_health: cx.new(|_| Default::default()),
-            film_preview: None,
-            host_on_open: None,
-            addon_health: Default::default(),
-            stream_trouble: false,
-            health: None,
-            saving_orders: false,
-            source_prefs: services
-                .as_ref()
-                .map(|services| services.settings().sources)
-                .unwrap_or_default(),
-            quiet: None,
-            capacity: None,
-            source_lookups: Default::default(),
-            streams_for: None,
-            prefetch: Default::default(),
-            streams: None,
-            playback: None,
-            launch: None,
-            last_decoder: None,
-            last_renderer: None,
-            last_dropped: Default::default(),
-            playback_host: None,
-            test_host: None,
-            test_result: None,
-            report_preview: false,
-            error_reporting_preview: None,
-            party: None,
-            pending_play: None,
-            party_left_behind: false,
-            updates: Default::default(),
-            player: None,
-            closing: false,
-            account: Account::SignedOut,
-            installed: Arc::default(),
-            account_known: false,
-            addon_link: None,
             services,
             runtime_error,
-            runtime_problem: None,
-            catalog: None,
-            remembered: None,
-            catalog_groups: Arc::default(),
-            saves: Arc::new(AtomicU64::new(0)),
-            catalog_error: None,
-            loading: false,
-            loading_more: false,
+            closing: false,
             host,
-            events: None,
-            request: None,
-            auth: None,
             reload: None,
             device: None,
         };
@@ -359,7 +379,8 @@ impl AppState {
     pub fn taste(&self, seconds: Option<f64>) -> crate::performance::Taste {
         crate::performance::Taste {
             seconds,
-            budget: (self.capacity).and_then(|capacity| capacity.budget(std::time::Instant::now())),
+            budget: (self.sources.capacity)
+                .and_then(|capacity| capacity.budget(std::time::Instant::now())),
             ..(self.services.as_ref())
                 .map(|services| services.taste())
                 .unwrap_or_default()
@@ -383,7 +404,7 @@ impl AppState {
         cx.spawn(async move |state, cx| {
             if let Ok(problem) = check.await {
                 let _ = state.update(cx, |state, cx| {
-                    state.runtime_problem = problem;
+                    state.playback.runtime_problem = problem;
                     cx.notify();
                 });
             }
@@ -396,7 +417,7 @@ impl AppState {
             return;
         };
         let Some(session) = services.session.clone() else {
-            self.account = Account::SignedIn("preview@panorama.local".into());
+            self.account.status = Account::SignedIn("preview@panorama.local".into());
             return;
         };
         let (sender, mut receiver) = mpsc::unbounded();
@@ -428,26 +449,32 @@ impl AppState {
                 }
             }
         }));
-        self.events = Some(cx.spawn(async move |entity, cx| {
+        self.account.events = Some(cx.spawn(async move |entity, cx| {
             let _job = job;
             while let Some((account, addons)) = receiver.next().await {
                 if entity
                     .update(cx, |state, cx| {
-                        let new_addons = *state.installed != *addons;
-                        let changed = new_addons || state.account != account;
-                        if !matches!(state.account, Account::Authenticating | Account::Error(_)) {
-                            state.account = account;
+                        let new_addons = *state.account.installed != *addons;
+                        let changed = new_addons || state.account.status != account;
+                        if !matches!(
+                            state.account.status,
+                            Account::Authenticating | Account::Error(_)
+                        ) {
+                            state.account.status = account;
                         }
                         if new_addons {
-                            state.installed = addons.into();
+                            state.account.installed = addons.into();
                         }
                         state.tell_party_addons();
-                        state.account_known = true;
+                        state.account.known = true;
                         if changed {
                             state.forget_sources(cx);
                         }
                         if changed
-                            && !matches!(state.account, Account::Authenticating | Account::Error(_))
+                            && !matches!(
+                                state.account.status,
+                                Account::Authenticating | Account::Error(_)
+                            )
                         {
                             state.load(false, cx);
                             state.refresh_health(cx);
@@ -466,9 +493,9 @@ impl AppState {
     pub fn load(&mut self, more: bool, cx: &mut Context<Self>) {
         // An append waits out a refresh, which would replace the catalog it extends.
         if more
-            && (self.loading
-                || self.loading_more
-                || self.catalog.as_ref().is_none_or(|p| !p.has_more))
+            && (self.catalog.loading
+                || self.catalog.loading_more
+                || self.catalog.page.as_ref().is_none_or(|p| !p.has_more))
         {
             return;
         }
@@ -480,17 +507,22 @@ impl AppState {
         };
         let next = if more {
             self.catalog
+                .page
                 .as_ref()
                 .and_then(|page| page.source.clone().map(|source| (source, page.skip)))
         } else {
             None
         };
-        let (job, mut receiver) =
-            services.catalog(self.installed.clone(), self.remembered.clone(), next, more);
-        self.loading = !more;
-        self.loading_more = more;
-        self.catalog_error = None;
-        self.request = Some(cx.spawn(async move |entity, cx| {
+        let (job, mut receiver) = services.catalog(
+            self.account.installed.clone(),
+            self.catalog.remembered.clone(),
+            next,
+            more,
+        );
+        self.catalog.loading = !more;
+        self.catalog.loading_more = more;
+        self.catalog.error = None;
+        self.catalog.request = Some(cx.spawn(async move |entity, cx| {
             let _job = job;
             while let Some(event) = receiver.next().await {
                 if entity
@@ -498,7 +530,7 @@ impl AppState {
                         match event {
                             ResourceEvent::CacheHit(page) | ResourceEvent::Fresh(page) => {
                                 if more {
-                                    if let Some(current) = &mut state.catalog {
+                                    if let Some(current) = &mut state.catalog.page {
                                         let mut films = current.films.to_vec();
                                         for film in page.films.iter() {
                                             if !films.iter().any(|f| f.id == film.id) {
@@ -510,13 +542,13 @@ impl AppState {
                                         current.has_more = page.has_more;
                                     }
                                 } else {
-                                    state.catalog = Some(page);
+                                    state.catalog.page = Some(page);
                                 }
-                                state.loading = false;
-                                state.loading_more = false;
+                                state.catalog.loading = false;
+                                state.catalog.loading_more = false;
                             }
                             ResourceEvent::Failed(kind) => {
-                                state.catalog_error = Some(
+                                state.catalog.error = Some(
                                     match kind {
                                         FailureKind::Offline => {
                                             "Can't reach your film catalog. Check your connection."
@@ -528,8 +560,8 @@ impl AppState {
                                     }
                                     .into(),
                                 );
-                                state.loading = false;
-                                state.loading_more = false;
+                                state.catalog.loading = false;
+                                state.catalog.loading_more = false;
                             }
                         }
                         cx.notify();
@@ -544,10 +576,11 @@ impl AppState {
     }
 
     fn refresh_groups(&mut self) {
-        self.catalog_groups = match self.services.as_ref().map(|s| s.addons.as_ref()) {
+        self.catalog.groups = match self.services.as_ref().map(|s| s.addons.as_ref()) {
             None => Arc::default(),
             Some(Some(client)) => {
                 let names: Vec<_> = self
+                    .account
                     .installed
                     .iter()
                     .filter_map(|addon| {
@@ -555,7 +588,7 @@ impl AppState {
                         Some((key, display_text(&addon.summary().name, NAME_CAP)))
                     })
                     .collect();
-                let catalogs = client.catalogs(&self.installed);
+                let catalogs = client.catalogs(&self.account.installed);
                 [
                     (Kind::Movie, ""),
                     (Kind::Series, "Shows · "),
@@ -577,14 +610,14 @@ impl AppState {
             }
             Some(None) => crate::addons_screen::fixture::groups().into(),
         };
-        let flat = flatten(&self.catalog_groups);
-        self.remembered = reconcile(self.remembered.take(), &flat);
+        let flat = flatten(&self.catalog.groups);
+        self.catalog.remembered = reconcile(self.catalog.remembered.take(), &flat);
     }
 
     /// Catalog groups for the Home switcher; empty unless signed in.
     pub fn switcher_groups(&self) -> Arc<[CatalogGroup]> {
-        if matches!(self.account, Account::SignedIn(_)) {
-            self.catalog_groups.clone()
+        if matches!(self.account.status, Account::SignedIn(_)) {
+            self.catalog.groups.clone()
         } else {
             Arc::default()
         }
@@ -598,8 +631,8 @@ impl AppState {
             // Saves queue on the session lock in call order; one that a newer pick
             // overtook is skipped, so the last pick is what stays saved.
             let saved = catalog.clone();
-            let id = self.saves.fetch_add(1, Ordering::SeqCst) + 1;
-            let latest = Arc::clone(&self.saves);
+            let id = self.catalog.saves.fetch_add(1, Ordering::SeqCst) + 1;
+            let latest = Arc::clone(&self.catalog.saves);
             services.runtime.spawn(async move {
                 let mut session = session.lock().await;
                 if latest.load(Ordering::SeqCst) != id {
@@ -610,20 +643,20 @@ impl AppState {
                 }
             });
         }
-        self.remembered = Some(catalog);
-        self.catalog = None;
+        self.catalog.remembered = Some(catalog);
+        self.catalog.page = None;
         self.load(false, cx);
     }
 
     /// Authenticate without retaining or logging credentials in the app state.
     pub fn sign_in(&mut self, email: String, password: String, cx: &mut Context<Self>) {
-        if matches!(self.account, Account::Authenticating) {
+        if matches!(self.account.status, Account::Authenticating) {
             return;
         }
         let Some(services) = self.services.clone() else {
             return;
         };
-        self.account = Account::Authenticating;
+        self.account.status = Account::Authenticating;
         let (sender, mut receiver) = mpsc::unbounded();
         let job = Job(services.runtime.clone().spawn(async move {
             let result = if let Some(session) = &services.session {
@@ -649,22 +682,24 @@ impl AppState {
             };
             let _ = sender.unbounded_send(result);
         }));
-        self.auth = Some(cx.spawn(async move |entity, cx| {
+        self.account.auth = Some(cx.spawn(async move |entity, cx| {
             let _job = job;
             if let Some(result) = receiver.next().await {
                 let _ = entity.update(cx, |state, cx| {
                     match result {
                         Ok((email, addons)) => {
-                            state.account = Account::SignedIn(email);
-                            if *state.installed != *addons {
-                                state.installed = addons.into();
+                            state.account.status = Account::SignedIn(email);
+                            if *state.account.installed != *addons {
+                                state.account.installed = addons.into();
                             }
                             state.tell_party_addons();
                             state.forget_sources(cx);
                             state.load(false, cx);
                             state.refresh_health(cx);
                         }
-                        Err(kind) => state.account = Account::Error(account_error(kind).into()),
+                        Err(kind) => {
+                            state.account.status = Account::Error(account_error(kind).into())
+                        }
                     }
                     cx.notify();
                 });
@@ -675,20 +710,23 @@ impl AppState {
 
     /// Cancel a pending sign-in when its dialog closes.
     pub fn cancel_sign_in(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.account, Account::Authenticating | Account::Error(_)) {
-            self.auth = None;
-            self.account = Account::SignedOut;
+        if matches!(
+            self.account.status,
+            Account::Authenticating | Account::Error(_)
+        ) {
+            self.account.auth = None;
+            self.account.status = Account::SignedOut;
             cx.notify();
         }
     }
 
     /// Drop catalog requests before signing out, then fetch signed-out catalogs.
     pub fn sign_out(&mut self, cx: &mut Context<Self>) {
-        self.request = None;
-        self.catalog = None;
-        self.remembered = None;
-        self.installed = Arc::default();
-        self.account = Account::SignedOut;
+        self.catalog.request = None;
+        self.catalog.page = None;
+        self.catalog.remembered = None;
+        self.account.installed = Arc::default();
+        self.account.status = Account::SignedOut;
         self.forget_sources(cx);
         let Some(services) = self.services.clone() else {
             return;
@@ -702,7 +740,7 @@ impl AppState {
             };
             let _ = sender.unbounded_send(result);
         }));
-        self.auth = Some(cx.spawn(async move |entity, cx| {
+        self.account.auth = Some(cx.spawn(async move |entity, cx| {
             let _job = job;
             if let Some(result) = receiver.next().await {
                 let _ = entity.update(cx, |state, cx| {
@@ -723,9 +761,9 @@ impl AppState {
         if self.reload.is_some() {
             return;
         }
-        self.events = None;
-        self.request = None;
-        self.auth = None;
+        self.account.events = None;
+        self.catalog.request = None;
+        self.account.auth = None;
         self.services = None;
         let host = self.host.clone();
         let (sender, mut receiver) = mpsc::unbounded();

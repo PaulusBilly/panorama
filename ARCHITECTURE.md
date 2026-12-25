@@ -4,7 +4,7 @@ This workspace is the foundation for Panorama's Rust and GPUI desktop app.
 `panorama-core` contains shared logic without UI dependencies.
 `panorama-app` provides the native shell, navigation and shared theme.
 
-Install rustup; this workspace selects Rust 1.100.1 with rustfmt and Clippy.
+Install rustup; `rust-toolchain.toml` selects the Rust version, rustfmt and Clippy.
 On Windows, install the MSVC Build Tools with Desktop development with C++
 and a Windows SDK for the `x86_64-pc-windows-msvc` target.
 
@@ -19,78 +19,79 @@ The Electron and Next.js app it replaced has been removed; this is the only app.
 
 ## Dependencies
 
-- `stremio-core` (git revision `474ffaa42e0b7b9bcba0dd99368c41e828579dec`, `derive`, `env-future-send`): account models, authentication, official addons and saved-state migrations, matching the Phase 0 spike.
-- `reqwest` (=0.12.28, rustls only): bounded JSON HTTP requests with HTTPS and origin-safe redirects.
-- `tokio` (=1.53.2): background core execution, FIFO persistence and blocking SQLite workers.
-- `futures` (=0.3.34): core futures and runtime event streams.
-- `serde` (=1.0.229): typed core bucket serialization.
-- `serde_json` (=1.0.151): opaque JSON bytes for saved core state and API payloads.
-- `url` (=2.5.8): API origin validation and redirect checks.
-- `http` (=1.5.0): the core Env's typed request contract.
-- `chrono` (=0.4.45): UTC timestamps required by the core Env.
-- `tracing` (=0.1.44): scoped disabled subscribers suppress upstream secret-bearing diagnostics even when the app enables tracing.
-- `tiny_http` (=0.12.0, dev-dependency): local mock Stremio API without public network access.
-- `rcgen` (=0.14.5, dev-dependency): ephemeral certificates for trusted local HTTPS redirect tests.
-- `tokio-rustls` (=0.26.6, dev-dependency): local TLS mocks that exercise redirect origin and header rules over HTTPS.
-- `rusqlite` (=0.40.2, `bundled`): the native key-value store; ships SQLite without a system dependency.
-- `tempfile` (=3.27.0, dev-dependency): isolated directories for store tests.
-- `sha2` (=0.10.9) and `getrandom` (=0.3.4): salted installation identities and OS-generated installation salt. Both reuse versions already in the workspace lockfile.
-- `image` (=0.25.10, defaults off; `jpeg`, `png`, `webp`): content sniffing, bounded decoding (4096×4096, 64 MiB), and aspect-preserving downscaling.
-- `axum` (=0.8.9, dev-dependency, defaults off; `http1`, `tokio`): deterministic HTTP test server on 127.0.0.1 with counters and explicit release gates, without public internet.
-- `windows` (=0.62.2): Win32 HWND and GDI window capture (PrintWindow), matching GPUI's resolved version.
-- `raw-window-handle` (=0.6.2): obtain the GPUI window's HWND without platform assumptions.
-- `png` (=0.18.1): encode debug window captures on a background executor.
+What each crate is for. Versions live in the `Cargo.toml` files and `Cargo.lock`.
+
+- `stremio-core` (pinned git revision, `derive`, `env-future-send`): account models, authentication, official addons and saved-state migrations, matching the Phase 0 spike.
+- `reqwest` (rustls only): bounded JSON HTTP requests with HTTPS and origin-safe redirects.
+- `tokio`: background core execution, FIFO persistence and blocking SQLite workers.
+- `futures`: core futures and runtime event streams.
+- `serde`: typed core bucket serialization.
+- `serde_json`: opaque JSON bytes for saved core state and API payloads.
+- `url`: API origin validation and redirect checks.
+- `http`: the core Env's typed request contract.
+- `chrono`: UTC timestamps required by the core Env.
+- `tracing`: scoped disabled subscribers suppress upstream secret-bearing diagnostics even when the app enables tracing.
+- `tiny_http` (dev-dependency): local mock Stremio API without public network access.
+- `rcgen` (dev-dependency): ephemeral certificates for trusted local HTTPS redirect tests.
+- `tokio-rustls` (dev-dependency): local TLS mocks that exercise redirect origin and header rules over HTTPS.
+- `rusqlite` (`bundled`): the native key-value store; ships SQLite without a system dependency.
+- `tempfile` (dev-dependency): isolated directories for store tests.
+- `sha2` and `getrandom`: salted installation identities and OS-generated installation salt. Both reuse versions already in the workspace lockfile.
+- `image` (defaults off; `jpeg`, `png`, `webp`): content sniffing, bounded decoding (4096×4096, 64 MiB), and aspect-preserving downscaling.
+- `axum` (dev-dependency, defaults off; `http1`, `tokio`): deterministic HTTP test server on 127.0.0.1 with counters and explicit release gates, without public internet.
+- `windows`: Win32 HWND and GDI window capture (PrintWindow), matching GPUI's resolved version.
+- `raw-window-handle`: obtain the GPUI window's HWND without platform assumptions.
+- `png`: encode debug window captures on a background executor.
 
 mpv host (PR 3.1):
 
-- `libloading` (=0.8.9): Gate 1's runtime loader; no link-time mpv dependency.
-- `windows` (=0.62.2): matches GPUI and Gate 1; only Foundation, GDI (window
+- `libloading`: Gate 1's runtime loader; no link-time mpv dependency.
+- `windows`: matches GPUI and Gate 1; only Foundation, GDI (window
   class/background), LibraryLoader, Threading (window owner validation), keyboard
   window disabling, and WindowsAndMessaging features are enabled here.
-- `raw-window-handle` (=0.6.2): matches GPUI's `HasWindowHandle` contract.
+- `raw-window-handle`: matches GPUI's `HasWindowHandle` contract.
 - `panorama-mpv` uses standard-library mpsc channels; no channel dependency.
-- `tempfile` (=3.27.0, Windows and macOS dev-dependency): a private directory for the
+- `tempfile` (Windows and macOS dev-dependency): a private directory for the
   playback tests' generated media.
-- `objc2` (=0.6.5), `objc2-app-kit`, `objc2-foundation`, `objc2-quartz-core` (=0.3.2,
-  defaults off, macOS only): the video `NSView` and `CAMetalLayer`. GPUI already
+- `objc2`, `objc2-app-kit`, `objc2-foundation`, `objc2-quartz-core` (defaults off, macOS only): the video `NSView` and `CAMetalLayer`. GPUI already
   resolves these versions; `panorama-app` uses `objc2-app-kit` for the window number
   that `--screenshot` captures.
 
 Media proxy (PR 3.2):
 
-- `tokio` (=1.53.2): asynchronous media requests, loopback sockets, cancellation, tracked tasks and virtual-time tests.
-- `reqwest` (=0.12.28, defaults disabled, `rustls-tls`, `stream`): cookie-free streaming upstream HTTP with manual redirects; no native TLS.
-- `hyper` (=1.12.0, `server`, `http1`): direct loopback HTTP server without a web framework.
-- `hyper-util` (=0.1.21, `tokio`): adapts Tokio sockets to Hyper.
-- `http-body-util` (=0.1.5): bounded streaming response bodies.
-- `http` (=1.5.0): shared HTTP methods, status codes and headers.
-- `bytes` (=1.12.1): chunk buffers and shared immutable cache data.
-- `futures` (=0.3.34): injectable asynchronous transports and streaming bodies.
-- `sha2` (=0.10.9): SHA-256 cache filenames; source URLs never identify cache entries.
-- `getrandom` (=0.3.4): operating-system randomness for 128-bit session tokens and owner names.
-- `httpdate` (=1.0.3): HTTP Retry-After and Last-Modified dates.
-- `fs4` (=0.13.1, `sync`): safe free-space, filesystem block-size and actual file-allocation queries. Owner locks use stable `std::fs::File::try_lock`.
+- `tokio`: asynchronous media requests, loopback sockets, cancellation, tracked tasks and virtual-time tests.
+- `reqwest` (defaults disabled, `rustls-tls`, `stream`): cookie-free streaming upstream HTTP with manual redirects; no native TLS.
+- `hyper` (`server`, `http1`): direct loopback HTTP server without a web framework.
+- `hyper-util` (`tokio`): adapts Tokio sockets to Hyper.
+- `http-body-util`: bounded streaming response bodies.
+- `http`: shared HTTP methods, status codes and headers.
+- `bytes`: chunk buffers and shared immutable cache data.
+- `futures`: injectable asynchronous transports and streaming bodies.
+- `sha2`: SHA-256 cache filenames; source URLs never identify cache entries.
+- `getrandom`: operating-system randomness for 128-bit session tokens and owner names.
+- `httpdate`: HTTP Retry-After and Last-Modified dates.
+- `fs4` (`sync`): safe free-space, filesystem block-size and actual file-allocation queries. Owner locks use stable `std::fs::File::try_lock`.
 
 Torrent engine (PR 4.1):
 
-- `librqbit` (=9.0.1, default features off, `rust-tls`): the spike-proven BTv1 engine;
+- `librqbit` (default features off, `rust-tls`): the spike-proven BTv1 engine;
   excludes its control HTTP API/client and native TLS backend.
-- `tokio` (=1.53.2), `tokio-util` (=0.7.20): private asynchronous runtime,
+- `tokio`, `tokio-util`: private asynchronous runtime,
   cancellable I/O, timers, and cancellation tokens; versions already in the lockfile.
-- `hyper` (=1.12.0), `hyper-util` (=0.1.21), `http-body-util` (=0.1.5),
-  `http` (=1.5.0), `bytes` (=1.12.1), `futures` (=0.3.34): streaming loopback
+- `hyper`, `hyper-util`, `http-body-util`,
+  `http`, `bytes`, `futures`: streaming loopback
   HTTP/1 and Range responses; match the Phase 3 proxy's pins.
-- `fs4` (=0.13.1, `sync`): free-space/allocation-granularity queries,
+- `fs4` (`sync`): free-space/allocation-granularity queries,
   physical preallocation, and allocated-byte measurement; matches the media cache.
-- `cap-std` / `cap-primitives` (=4.0.3): safe directory-relative I/O and no-follow
+- `cap-std` / `cap-primitives`: safe directory-relative I/O and no-follow
   directory opens; cleanup stays anchored to verified handles.
-- `same-file` (=1.0.6): retained directory identity (Windows volume serial/file
+- `same-file`: retained directory identity (Windows volume serial/file
   index; Unix device/inode), already present transitively in the lockfile.
-- `getrandom` (=0.3.4): 128-bit operating-system-random bearer tokens.
-- `url` (=2.5.8): tracker validation and magnet query encoding.
-- `anyhow` (=1.0.104): required by librqbit's storage interface; public errors
+- `getrandom`: 128-bit operating-system-random bearer tokens.
+- `url`: tracker validation and magnet query encoding.
+- `anyhow`: required by librqbit's storage interface; public errors
   discard library diagnostics, which can contain tracker credentials.
-- `tracing` (=0.1.44): disable upstream tracing on every private runtime thread,
+- `tracing`: disable upstream tracing on every private runtime thread,
   including its blocking pool, because librqbit logs tracker URLs internally.
 
 ## Addon data for PR 2.4
@@ -160,7 +161,7 @@ Interrupted motion resumes from the sampled opacity and offset. The macOS
 38px caption keeps system traffic lights and native titlebar dragging; it has
 not been run on macOS.
 
-Search is its own route: `routes/search` owns its query field and shares `film_grid` with Home. The sidebar's Search item, `/` and Ctrl+K all go through `AppShell::go`. `routes/film{,_data,_actions,_view,_images}` start details and sources together; the first ready URL/info-hash stream is the Play target and is handed to Player through `AppState::playback`. Home's hero play button opens Film with an `AppState::play_intent`, so playback always goes through Film's sign-in gate and source selection. `film_display` owns the primary-button table, quality badges and rating rule; `a11y` owns polite status nodes. Capture flags include `--signed-out`, `--no-sources`, `--film-loading` and `--film-resume`; routes `search:<q>`, `film:<id>`. `CoreSession::set_watchlisted`/`is_watchlisted` toggle the account library. The original (native) film title is not shown because addon metadata sanitising does not carry it.
+Search is its own route: `routes/search` owns its query field and shares `film_grid` with Home. The sidebar's Search item, `/` and Ctrl+K all go through `AppShell::go`. `routes/film{,_data,_actions,_view,_images}` start details and sources together; the first ready URL/info-hash stream is the Play target and is handed to Player through `AppState::playback.selection`. Home's hero play button opens Film with an `AppState::play_intent`, so playback always goes through Film's sign-in gate and source selection. `film_display` owns the primary-button table, quality badges and rating rule; `a11y` owns polite status nodes. Capture flags include `--signed-out`, `--no-sources`, `--film-loading` and `--film-resume`; routes `search:<q>`, `film:<id>`. `CoreSession::set_watchlisted`/`is_watchlisted` toggle the account library. The original (native) film title is not shown because addon metadata sanitising does not carry it.
 
 Series and anime share all of this. `FilmDetails.kind` is the item's own type and `CatalogRef.kind` the catalog's, and they can differ: Kitsu lists `anime` catalogs of `series` items. `Route::Film` carries the kind so every addon request does. Episode ids are the addon's `Video.id`, never composed. A show's page settles on one episode (`routes/film_episodes.rs`), the one in progress or the one after the last watched, and looks up that episode's sources. `Route::Player` keeps the title id and `PlaybackSelection.video_id` names the episode, so progress lands on the show with the episode in `video_id`. stremio-core writes the watched bitfield during playback; `watched_episodes` reads it in the core's own order. `routes/player/up_next.rs` offers the next episode in the last 30 seconds and counts down after the end.
 
@@ -172,7 +173,7 @@ hover/active, primary/foreground, secondary/foreground/hover/active,
 danger/foreground, input, caret and skeleton. Component fonts use Aspekta;
 component radii are zero because the CSS supplies no general radius.
 
-GPUI 0.3.8 provides Windows caption hit-test areas (including snap layouts) and
+GPUI provides Windows caption hit-test areas (including snap layouts) and
 keyboard click activation for focused controls. Raw SVG elements require an explicit
 text color; parent text color is not inherited, so caption icon hover uses group hover.
 Windows application activation is a no-op, so debug captures activate the window
@@ -283,8 +284,8 @@ columns to the content column.
 loads, and cancels futures that leave the viewport. Its shared 160 MiB pixel LRU
 calls `cx.drop_image` on replacement, eviction, and teardown. Disk originals use
 `<store directory>/cache/images` with a 512 MiB budget. RGBA pixels are converted
-to **straight BGRA8**, retaining alpha: GPUI 0.3.0 `src/assets.rs:42` documents
-BGRA and `src/platform.rs:3614` swaps R/B without premultiplication;
+to **straight BGRA8**, retaining alpha: GPUI's `src/assets.rs` documents
+BGRA and `src/platform.rs` swaps R/B without premultiplication;
 `vendor/gpui_renderer_d3d11/src/directx_renderer.rs:1560-1563` uses SRC_ALPHA blending.
 Scrims over artwork are GPUI linear gradients (`theme/scrim`). Bundled
 `fixture://` stills resolve only in fixture runs. Poster saturation is omitted
@@ -540,7 +541,8 @@ The bundled seeder refuses `ut_metadata` requests for private torrents
 `MetadataTimeout`. The local tracker-only regression therefore uses public
 metadata behind a possibly private source, and keeps DHT disabled after resolution.
 
-Installed `librqbit-9.0.1` evidence (paths relative to that registry package):
+Installed `librqbit` evidence (paths relative to that registry package; line numbers are
+from when it was read):
 
 - `src/session.rs:244-294`: `AddTorrentOptions` includes `disable_trackers` and
   `peer_opts`, but no per-torrent DHT override. `src/peer_connection.rs:71-81`
@@ -558,9 +560,9 @@ The local tracker test supplies compact loopback peers with no injected peers,
 reads the seeder's media, asserts a DHT-disabled session, and observes no UDP
 bootstrap traffic. No public tracker or bootstrap endpoint is used in tests.
 
-### Download policy and installed 9.0.1 source evidence
+### Download policy and installed `librqbit` source evidence
 
-Paths below are relative to the Cargo registry's `librqbit-9.0.1/` directory,
+Paths below are relative to the Cargo registry's `librqbit` directory,
 not upstream HEAD:
 
 | Source | Behavior used |
@@ -729,17 +731,17 @@ presence. `surface.rs` converts logical client bounds to outward-rounded physica
 bounds. `window.rs` waits asynchronously for teardown for at most three seconds
 before removing a window.
 
-PR 3.3b calls `AppState::playback_host.as_ref().send(Command)`. Commands are
+PR 3.3b calls `AppState::playback.host.as_ref().send(Command)`. Commands are
 `Start { window: RawWindow, selection: Box<PlaybackSelection> }`,
 `SwitchSource(SourceRef)`, `Retry`, `SetPaused(bool)`, `TogglePause`,
 `Seek(f64)`, `SeekRelative(f64)`, `SetVolume(u8)`, `SetMuted(bool)`,
 `SelectAudio(i64)`, `SelectSubtitle(Option<i64>)`, and `Stop`.
 `events()` attaches a new route consumer and returns its unbounded futures
-receiver; drain it with `cx.spawn`, then apply each event to `PlaybackModel`.
+receiver; drain it with `cx.spawn`, then apply each event to the player's `Mirror` of `PlaybackModel`.
 Events are `Resolving`, `Loading`, `Failed(PlaybackError)`, `Mpv(PlayerEvent)`,
 `SourceChanged(SourceRef)`, `Closed`, plus `Volume`, `Muted` and `Seeked`
 command acknowledgements. Event Debug output never formats mpv text payloads.
-`AppState::player` retains only capture readiness and fullscreen state, notifying
+`AppState::playback.shell` retains only capture readiness and fullscreen state, notifying
 the shell only when those values change.
 
 Retry and source changes preserve position, volume, mute and the playable latch.
@@ -867,7 +869,7 @@ handles), `input.rs` (pointer layer, keys, panel actions), `measure.rs` (bounds
 read back from the previous frame), `time.rs`. `playback/health.rs` ports
 `usePlaybackHealth`; the host emits `HostEvent::Link` at most once a second from the
 proxy stats, and `Command::Groups` keeps its source list in step with Film
-(`AppState::streams`). Capture flags: `--open-panel audio|sources`,
+(`AppState::sources.streams`). Capture flags: `--open-panel audio|sources`,
 `--hover-seek`, `--fullscreen`, `--player-state waiting|heavy`; `--player-state`
 without `--screenshot` opens the fixture player live. `--size` accepts 480x400 and
 up in capture mode (no minimum window size there) for the 540 px capture.

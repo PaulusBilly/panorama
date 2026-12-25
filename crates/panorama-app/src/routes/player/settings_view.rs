@@ -1,8 +1,9 @@
 //! The Playback settings panel, the select menu and the custom colour popover.
 use super::{
     Player,
+    focus::ControlId,
     measure::probe,
-    panel_widgets::{INSET, color, detail, group, note, slot},
+    panel_widgets::{INSET, color, detail, group, note},
     picker::{Hsv, Part},
     prefs_ui::{SelectId, select_items},
     widgets::tabular,
@@ -125,7 +126,7 @@ impl Player {
             .when(!passthrough, |body| {
                 body.child(self.checkbox(
                     "settings-night",
-                    slot::NIGHT,
+                    ControlId::Night,
                     "Night mode",
                     self.ui.output.sound.night,
                     !self.ui.loaded,
@@ -140,7 +141,7 @@ impl Player {
                 .child(helper_line("Quiet dialogue louder, loud scenes softer."))
                 .child(self.checkbox(
                     "settings-boost",
-                    slot::BOOST,
+                    ControlId::Boost,
                     "Volume boost",
                     self.ui.output.sound.boost,
                     !self.ui.loaded,
@@ -159,7 +160,7 @@ impl Player {
             .when(available, |body| {
                 body.child(self.checkbox(
                     "settings-passthrough",
-                    slot::PASSTHROUGH,
+                    ControlId::Passthrough,
                     "Receiver passthrough",
                     passthrough,
                     false,
@@ -181,7 +182,7 @@ impl Player {
                     |(index, (codec, name))| {
                         self.checkbox(
                             ("settings-receiver", index),
-                            slot::RECEIVER + index,
+                            ControlId::Receiver(codec),
                             name,
                             self.ui.output.receiver_takes(codec),
                             false,
@@ -227,7 +228,7 @@ impl Player {
                 |body| {
                     body.child(self.checkbox(
                         "settings-monitor-profile",
-                        slot::MONITOR_PROFILE,
+                        ControlId::MonitorProfile,
                         "Use monitor color profile",
                         self.ui.output.icc_profile_auto,
                         !self.ui.loaded,
@@ -249,7 +250,7 @@ impl Player {
             )
             .child(self.checkbox(
                 "settings-display-sync",
-                slot::DISPLAY_SYNC,
+                ControlId::DisplaySync,
                 "Match display refresh rate",
                 self.ui.output.display_resample,
                 !self.ui.loaded,
@@ -266,7 +267,7 @@ impl Player {
             ))
             .child(self.checkbox(
                 "settings-deinterlace",
-                slot::DEINTERLACE,
+                ControlId::Deinterlace,
                 "Deinterlace",
                 self.ui.output.deinterlace,
                 !self.ui.loaded,
@@ -313,7 +314,7 @@ impl Player {
             .child(group("Player", theme))
             .child(self.checkbox(
                 "player-clock",
-                slot::CLOCK,
+                ControlId::Clock,
                 "Show clock",
                 self.controls.show_clock,
                 !self.ui.loaded,
@@ -328,7 +329,7 @@ impl Player {
             ))
             .child(self.checkbox(
                 "player-stats",
-                slot::STATS,
+                ControlId::Stats,
                 "Show statistics while loading",
                 self.controls.loading_stats,
                 !self.ui.loaded,
@@ -346,7 +347,7 @@ impl Player {
             body = body
                 .child(self.checkbox(
                     "settings-discord",
-                    slot::DISCORD,
+                    ControlId::Discord,
                     "Discord activity",
                     enabled,
                     !discord.available || discord.busy,
@@ -399,7 +400,6 @@ impl Player {
         .into_iter()
         .enumerate()
         {
-            let index = slot::AUDIO_SYNC + i;
             let enabled = matches!(
                 self.model.status,
                 crate::playback::model::Status::Ready | crate::playback::model::Status::Buffering
@@ -445,7 +445,7 @@ impl Player {
             };
             buttons = buttons.child(crate::theme::focus_ring(
                 button,
-                &self.focus.pool[index],
+                &self.focus.panels.focus_handle(ControlId::AudioDelay(i), cx),
                 super::widgets::focus_theme(theme),
                 enabled,
                 keyboard,

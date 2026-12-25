@@ -104,7 +104,7 @@ impl Player {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let muted = self.model.muted;
+        let muted = self.model.shown_muted();
         let wide = f32::from(window.viewport_size().width) > VOLUME_HIDDEN_AT;
         let mute = self.icon_button(
             Button {
@@ -127,18 +127,17 @@ impl Player {
             window,
             cx,
             |player, _, cx| {
-                let muted = !player.model.muted;
-                player.model.muted = muted;
-                player.send(crate::playback::host::Command::SetMuted(muted), cx);
+                let muted = !player.model.shown_muted();
+                player.set_muted(muted, cx);
                 cx.notify();
             },
         );
         let volume = if muted {
             0.0
         } else {
-            f32::from(self.model.volume) / 100.0
+            f32::from(self.model.shown_volume()) / 100.0
         };
-        let fullscreen = self.model.fullscreen;
+        let fullscreen = self.fullscreen;
         div()
             .flex()
             .items_center()
@@ -322,7 +321,7 @@ impl Player {
                 (
                     "player-subtitles",
                     "Subtitles",
-                    if self.ui.subs.showing(&self.model.subtitles) {
+                    if self.ui.subs.showing(&self.model.shown_subtitles()) {
                         "badge-cc-filled.svg"
                     } else {
                         "badge-cc.svg"

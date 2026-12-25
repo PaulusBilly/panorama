@@ -103,7 +103,7 @@ impl Render for PartyLobby {
         let film = self.header_film(cx);
         let title = film.as_ref().map(|film| film.name.clone()).or_else(|| {
             let state = self.state.read(cx);
-            Some(state.party.as_ref()?.media()?.title.clone())
+            Some(state.party.live.as_ref()?.media()?.title.clone())
         });
         let episode = self.header_episode(film.as_ref(), cx);
         let member = matches!(self.side, Side::Member);
@@ -442,6 +442,7 @@ impl PartyLobby {
                     .state
                     .read(cx)
                     .party
+                    .live
                     .as_ref()
                     .is_some_and(|p| p.reconnecting()) =>
                 {
@@ -732,7 +733,7 @@ impl PartyLobby {
 
     /// Around a shared file: who may not be able to stream it, before anyone presses play.
     fn relay_note(&self, theme: Theme, cx: &Context<Self>) -> Option<Div> {
-        let party = self.state.read(cx).party.as_ref()?;
+        let party = self.state.read(cx).party.live.as_ref()?;
         let warning = (party.is_sharing() || party.takes_file())
             .then(|| crate::party::share::relay_warning(&party.view))??;
         Some(
@@ -774,7 +775,7 @@ impl PartyLobby {
 
     /// Host: why the last picked file could not be shared.
     fn share_error(&self, look: Look, cx: &gpui::App) -> Option<Div> {
-        let error = self.state.read(cx).party.as_ref()?.share_error()?;
+        let error = self.state.read(cx).party.live.as_ref()?.share_error()?;
         Some(
             CAPTION
                 .apply(div())
@@ -944,6 +945,7 @@ impl PartyLobby {
             .state
             .read(cx)
             .party
+            .live
             .as_ref()
             .and_then(|party| party.host_tracks())
             .and_then(|tracks| tracks.subtitle.as_ref())
@@ -1082,6 +1084,7 @@ impl PartyLobby {
             .state
             .read(cx)
             .party
+            .live
             .as_ref()
             .and_then(|party| party.view.ended());
         ended == Some(MISMATCH) && self.update_out(cx) == Some(true)
@@ -1140,6 +1143,7 @@ impl PartyLobby {
                     self.state
                         .read(cx)
                         .party
+                        .live
                         .as_ref()
                         .and_then(|party| party.rejoin_invite().map(str::to_owned))
                         .filter(|_| !self.behind(cx)),
@@ -1168,7 +1172,7 @@ impl PartyLobby {
         // Two buttons leave no room for a sentence beside them.
         let stacked = (self.is_host() && view.is_some_and(|view| view.link != Link::Live))
             || self.state.read(cx).party_blocked().is_some()
-            || (self.state.read(cx).party.as_ref())
+            || (self.state.read(cx).party.live.as_ref())
                 .is_some_and(|party| party.rejoin_invite().is_some());
         let (status, actions) = match &self.side {
             Side::Host(_) | Side::HostIdle => {
@@ -1244,6 +1248,7 @@ impl PartyLobby {
                         self.state
                             .read(cx)
                             .party
+                            .live
                             .as_ref()
                             .is_some_and(|party| party.media().is_some()),
                     ),

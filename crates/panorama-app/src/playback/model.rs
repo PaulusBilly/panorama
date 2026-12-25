@@ -181,7 +181,6 @@ pub struct PlaybackModel {
     pub dropped: panorama_mpv::DroppedFrames,
     video_codec: Option<&'static str>,
     dolby_vision: Option<i64>,
-    pub fullscreen: bool,
     /// Set from the start for a torrent source, then updated from the engine's stats.
     pub torrent: Option<TorrentHealth>,
     known_file: bool,
@@ -338,7 +337,6 @@ impl PlaybackModel {
             dropped: Default::default(),
             video_codec: None,
             dolby_vision: None,
-            fullscreen: false,
             torrent: None,
             known_file: false,
             picture: Picture::Never,
@@ -420,10 +418,7 @@ impl PlaybackModel {
             HostEvent::FallingBack => self.falling_back = true,
             HostEvent::Slow => self.slow = true,
             HostEvent::Closed => {
-                let (title, source, fullscreen) =
-                    (self.title.clone(), self.source, self.fullscreen);
-                *self = Self::new(title, source);
-                self.fullscreen = fullscreen;
+                *self = Self::new(self.title.clone(), self.source);
             }
             HostEvent::Volume(volume) => self.volume = volume.min(100),
             HostEvent::Muted(muted) => self.muted = muted,
