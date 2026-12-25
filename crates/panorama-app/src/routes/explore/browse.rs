@@ -1,6 +1,6 @@
 //! Which catalogs Explore asks for a filter, and the one list their pages make.
 use panorama_core::addons::{CatalogRef, FilmDetails, Genres, Kind, genre_key};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 /// One entry of the catalog control: an addon's film and series catalogs of one name.
 #[derive(Clone, Debug, PartialEq)]
@@ -39,23 +39,30 @@ pub fn choices(genres: &Genres, genre: Option<&str>, kind: Option<Kind>) -> Vec<
             )),
         }
     }
-    // Two addons with a catalog of one name are told apart by the addon, and one addon's two by
-    // their order.
+    // Two addons with a catalog of one name are told apart by the addon, and any remaining
+    // duplicates get the next unused number.
     let labels = found
         .iter()
         .map(|(choice, _)| choice.label.clone())
         .collect::<Vec<_>>();
-    let mut seen = HashMap::new();
+    let mut used = HashSet::new();
     found
         .into_iter()
         .map(|(mut choice, addon)| {
             if labels.iter().filter(|had| **had == choice.label).count() > 1 {
                 choice.label = format!("{} · {addon}", choice.label);
             }
-            let nth = seen.entry(choice.label.clone()).or_insert(0);
-            *nth += 1;
-            if *nth > 1 {
-                choice.label = format!("{} ({nth})", choice.label);
+            if !used.insert(choice.label.clone()) {
+                let base = choice.label;
+                let mut nth = 2usize;
+                loop {
+                    let candidate = format!("{base} ({nth})");
+                    if used.insert(candidate.clone()) {
+                        choice.label = candidate;
+                        break;
+                    }
+                    nth += 1;
+                }
             }
             choice
         })
@@ -187,17 +194,22 @@ mod tests {
     fn catalogs_of_one_name_are_picked_apart() {
         let mut twin = offered("Addon", "Popular", Kind::Movie, &[]);
         twin.catalog.catalog_id = "other".into();
+        let mut colliding = offered("Addon", "Most popular · Addon (2)", Kind::Movie, &[]);
+        colliding.catalog.catalog_id = "third".into();
         let genres = Genres {
             names: vec![],
             catalogs: vec![
                 offered("Addon", "Popular", Kind::Movie, &[]),
                 twin,
+                colliding,
                 offered("Addon", "Popular", Kind::Series, &[]),
             ],
         };
         let all = choices(&genres, None, None);
-        assert_ne!(all[0].label, all[1].label);
+        let unique = all.iter().map(|c| c.label.as_str()).collect::<HashSet<_>>();
+        assert_eq!(unique.len(), all.len());
         assert_eq!(position(&all, &all[1].catalogs), Some(1));
+        assert_eq!(position(&all, &all[2].catalogs), Some(2));
         let series = choices(&genres, None, Some(Kind::Series));
         assert_eq!(position(&all, &series[0].catalogs), Some(0));
         let films = choices(&genres, None, Some(Kind::Movie));

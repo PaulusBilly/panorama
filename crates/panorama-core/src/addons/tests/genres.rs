@@ -159,7 +159,8 @@ async fn a_saved_film_keeps_the_credits_of_every_listing() {
         .await;
     let mut rich = movie("tt1", "Dune");
     rich["director"] = json!(["Denis Villeneuve"]);
-    rich["cast"] = json!(["Zendaya"]);
+    rich["links"] =
+        json!([{"name": "Zendaya", "category": "Cast", "url": "https://people.test/actor"}]);
     fake.set(
         "genres.test",
         "catalog",

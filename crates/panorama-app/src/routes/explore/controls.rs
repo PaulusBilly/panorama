@@ -46,12 +46,13 @@ impl Explore {
                 .map(|sort| (sort_label(sort).into(), self.sort == sort, Pick::Sort(sort)));
             return vec![("Sort by", rows.into())];
         }
-        let shown = self.choice().map(|choice| choice.label);
-        let catalogs = self
-            .choices()
+        let choices = self.choices();
+        let selected_index = browse::position(&choices, &self.catalog).unwrap_or(0);
+        let catalogs = choices
             .into_iter()
-            .map(|choice| {
-                let selected = shown.as_ref() == Some(&choice.label);
+            .enumerate()
+            .map(|(index, choice)| {
+                let selected = index == selected_index;
                 (choice.label, selected, Pick::Catalog(choice.catalogs))
             })
             .collect::<Vec<_>>();

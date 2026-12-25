@@ -52,17 +52,40 @@ pub struct Person {
 
 /// What a page with no films says, and its way out: a search that failed proves nothing.
 fn no_films(name: &str, failure: Option<FailureKind>) -> (String, &'static str) {
-    let message = match failure {
-        None => return (format!("Your addons list nothing with {name}."), "Go back"),
-        Some(FailureKind::Offline) => {
+    match failure {
+        None => (format!("Your addons list nothing with {name}."), "Go back"),
+        Some(kind) => (search_error(name, kind), "Try again"),
+    }
+}
+
+/// What a failed addon search says, whether or not some films were already loaded.
+fn search_error(name: &str, failure: FailureKind) -> String {
+    match failure {
+        FailureKind::Offline => {
             format!("Can't search your addons for {name}. Check your connection.")
         }
-        Some(FailureKind::Timeout) => {
+        FailureKind::Timeout => {
             format!("Searching your addons for {name} took too long. Try again.")
         }
-        Some(_) => format!("Could not search your addons for {name}. Try again."),
-    };
-    (message, "Try again")
+        _ => format!("Could not search your addons for {name}. Try again."),
+    }
+}
+
+/// Whether the section should show an error/empty prompt under (or in place of) the grid.
+fn prompt(
+    name: &str,
+    loading: bool,
+    has_films: bool,
+    failure: Option<FailureKind>,
+) -> Option<(String, &'static str, bool)> {
+    if loading {
+        return None;
+    }
+    if has_films {
+        return failure.map(|kind| (search_error(name, kind), "Try again", true));
+    }
+    let (message, label) = no_films(name, failure);
+    Some((message, label, failure.is_some()))
 }
 
 /// The roles a page lists: TMDB's, else the one the person was clicked in, as TMDB would word it.
@@ -344,7 +367,8 @@ impl Render for Person {
             ))
             .child(div().h(space::LG))
             .child(self.top.marker(&self.scroll));
-        if loading || !self.grid.is_empty() {
+        let has_films = !self.grid.is_empty();
+        if loading || has_films {
             let services = self.state.read(cx).services.clone();
             let images = self.images.clone();
             let offset = self.top.offset(&self.scroll);
@@ -359,9 +383,10 @@ impl Render for Person {
                 window,
                 cx,
             ));
-        } else {
-            let failure = self.of.read(cx).failure;
-            let (message, label) = no_films(&self.name, failure);
+        }
+        if let Some((message, label, retry)) =
+            prompt(&self.name, loading, has_films, self.of.read(cx).failure)
+        {
             section = section.child(
                 EmptyState {
                     message,
@@ -371,9 +396,12 @@ impl Render for Person {
                     active: view.active,
                     keyboard: view.keyboard,
                 }
-                .render(cx.listener(move |person, _, window, cx| match failure {
-                    Some(_) => person.of.update(cx, |of, cx| of.retry(cx)),
-                    None => person.leave(window, cx),
+                .render(cx.listener(move |person, _, window, cx| {
+                    if retry {
+                        person.of.update(cx, |of, cx| of.retry(cx));
+                    } else {
+                        person.leave(window, cx);
+                    }
                 })),
             );
         }
@@ -412,7 +440,7 @@ impl Render for Person {
 
 #[cfg(test)]
 mod tests {
-    use super::{FailureKind, no_films, roles};
+    use super::{FailureKind, no_films, prompt, roles};
 
     #[test]
     fn a_failed_search_is_not_an_empty_one() {
@@ -427,6 +455,11 @@ mod tests {
             assert_eq!(retry, "Try again");
             assert_ne!(message, empty);
         }
+        assert!(prompt("Varda", false, true, None).is_none());
+        let (_, label, retry) = prompt("Varda", false, true, Some(FailureKind::Offline))
+            .expect("partial films still show the failed addon search");
+        assert_eq!(label, "Try again");
+        assert!(retry);
     }
 
     #[test]
