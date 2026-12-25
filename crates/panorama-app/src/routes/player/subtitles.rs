@@ -104,6 +104,11 @@ struct Offers {
     sent: HashMap<Lang, usize>,
     /// How many may be, for a language chosen in the panel.
     allowed: HashMap<Lang, usize>,
+    /// The files sent, so another answer with the same one doesn't list it twice.
+    taken: HashSet<url::Url>,
+    /// Files offered after the first was sent, by [`Track::source`]. They are listed, but one
+    /// picked by itself stays.
+    late: HashSet<u64>,
 }
 
 /// The language a file's track will be listed under: mpv titles it after the addon.
@@ -112,16 +117,38 @@ fn file_lang(file: &SubtitleSource) -> Lang {
 }
 
 impl Offers {
-    fn list(&mut self, files: Vec<SubtitleSource>) -> Vec<(Lang, SubtitleSource)> {
+    /// List `files`, and queue those not queued or sent before ahead of the rest or after it.
+    fn add(&mut self, files: Vec<SubtitleSource>, first: bool) {
+        let waiting = std::mem::take(&mut self.waiting);
         let files: Vec<_> = (files.into_iter())
             .map(|file| (file_lang(&file), file))
             .collect();
-        for (lang, _) in &files {
+        for (lang, file) in &files {
             if !self.langs.contains(lang) {
                 self.langs.push(*lang);
             }
+            let known = self.taken.contains(&file.url)
+                || waiting.iter().any(|(_, known)| known.url == file.url);
+            if !(self.taken.is_empty() || known) {
+                self.late
+                    .insert(panorama_mpv::subtitle_source(file.url.as_str()));
+            }
         }
-        files
+        let (ahead, behind) = if first {
+            (files, waiting)
+        } else {
+            (waiting, files)
+        };
+        let mut seen = self.taken.clone();
+        self.waiting = (ahead.into_iter().chain(behind))
+            .filter(|(_, file)| seen.insert(file.url.clone()))
+            .collect();
+    }
+
+    fn is_late(&self, track: &Track) -> bool {
+        track
+            .source
+            .is_some_and(|source| self.late.contains(&source))
     }
 
     /// Whether `lang` has not had its share yet.
@@ -369,7 +396,8 @@ pub struct State {
 impl State {
     /// Turn on `lang` for tracks that just arrived, unless the viewer chose for this source or
     /// a track was already on. The first track plays until one from the remembered `source`
-    /// arrives. Returns the track to select.
+    /// arrives, unless a slow addon sent it late: that would change subtitles mid-film. Returns
+    /// the track to select.
     pub fn restore(
         &mut self,
         primary: Lang,
@@ -386,7 +414,9 @@ impl State {
             present.first().copied()
         };
         let lang = closest(primary).or_else(|| closest(secondary?))?;
-        let mut candidates = tracks.iter().filter(|track| track_lang(track) == lang);
+        let mut candidates = tracks.iter().filter(|track| {
+            track_lang(track) == lang && !(self.restored && self.offers.is_late(track))
+        });
         let preferred = candidates
             .clone()
             .find(|track| source.is_some_and(|source| Source::of(track) == *source));
@@ -406,20 +436,12 @@ impl State {
 
     /// List the addons' files, to be loaded as they are wanted.
     pub fn offer(&mut self, files: Vec<SubtitleSource>) {
-        let files = self.offers.list(files);
-        self.offers.waiting.extend(files);
+        self.offers.add(files, false);
     }
 
     /// List files that match the very video ahead of the rest. One offered before moves there.
     pub fn offer_first(&mut self, files: Vec<SubtitleSource>) {
-        let mut seen = HashSet::new();
-        let files = self.offers.list(files);
-        let waiting = std::mem::take(&mut self.offers.waiting);
-        self.offers.waiting = files
-            .into_iter()
-            .chain(waiting)
-            .filter(|(_, file)| seen.insert(file.url.clone()))
-            .collect();
+        self.offers.add(files, true);
     }
 
     /// Forget what the addons offered (another video).
@@ -475,6 +497,7 @@ impl State {
     ) -> Option<SubtitleSource> {
         let (lang, file) = self.offers.waiting.remove(self.next_at(prefs, host)?);
         *self.offers.sent.entry(lang).or_default() += 1;
+        self.offers.taken.insert(file.url.clone());
         Some(file)
     }
 
@@ -498,6 +521,8 @@ impl State {
         self.requested = None;
         self.awaiting = None;
         self.remembered.clear();
+        // The new source gets every file at once.
+        self.offers.late.clear();
     }
 
     /// Whether subtitles are on: the language chosen or restored, before mpv confirms the

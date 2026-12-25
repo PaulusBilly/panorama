@@ -178,7 +178,7 @@ pub struct Player {
     /// External tracks mpv will have once every file sent so far loaded or failed.
     subtitles_expected: usize,
     /// The addons' files wait for their answer about this very file, so a subtitle made for the
-    /// release wins the auto-pick; cleared by that answer or after `MATCH_WAIT`.
+    /// release wins the auto-pick; cleared by the first of it or after `MATCH_WAIT`.
     match_hold: bool,
     subtitle_match: Option<Task<()>>,
     media: media::Media,
@@ -900,12 +900,15 @@ impl Player {
                 .services
                 .as_ref()
                 .is_some_and(|services| services.addons.is_some());
-        if let Some(lookup) = selection.late_subtitles.clone() {
+        if let Some(mut lookup) = selection.late_subtitles.clone() {
             self.late_subtitles = Some(cx.spawn(async move |entity, cx| {
-                let files = lookup.await;
+                while let Some(batch) = lookup.await {
+                    lookup = batch.rest;
+                    let _ = entity.update(cx, |player, cx| player.queue_subtitles(batch.files, cx));
+                }
                 let _ = entity.update(cx, |player, cx| {
                     player.late_subtitles = None;
-                    player.queue_subtitles(files, cx);
+                    player.send_subtitles(cx);
                     // A lookup that found nothing adds no track, so no event tells the party.
                     player.tap_party(None, cx);
                 });
