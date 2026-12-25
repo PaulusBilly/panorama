@@ -61,6 +61,12 @@ fn shown(table: &Table, title: &Title, now: Instant) -> Lookup {
     }
 }
 
+/// Whether a card on screen still waits for its artwork.
+pub fn pending(kind: Kind, id: &str) -> bool {
+    let progress = table().progress(&(kind, id.to_owned()), Instant::now());
+    matches!(progress, Some(Progress::Waiting(time)) if time < PATIENCE)
+}
+
 /// Whether TMDB can be asked about `id`. Fixture runs have no TMDB client, and other catalogs'
 /// ids mean nothing to it.
 pub fn askable(id: &str, services: &Services) -> bool {

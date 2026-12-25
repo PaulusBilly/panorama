@@ -104,11 +104,11 @@ impl ContinueRow {
                     .h(px(size.1)),
             );
         for (index, (card, focus)) in cards.iter().zip(&self.cards).enumerate() {
+            let (image, poster, _) =
+                artwork(images, services, &card.film, size, visible, window, cx);
             if visible {
                 crate::series_directors::want(&card.film, services, cx);
             }
-            let (image, poster, _) =
-                artwork(images, services, &card.film, size, visible, window, cx);
             row = row.child(self.card(
                 card,
                 index,

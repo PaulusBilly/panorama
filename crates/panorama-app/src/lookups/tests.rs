@@ -203,11 +203,13 @@ impl Scene {
             let top = top / COLUMNS * COLUMNS;
             for card in top..top + ON_SCREEN {
                 let title = (self.kind, id(card));
-                if self.directors {
-                    page.want(|page| &page.directors, &title, 2, &tmdb);
-                }
                 if self.art {
                     page.want(|page| &page.art, &title, 1, &tmdb);
+                }
+                // As `series_directors::want` has it.
+                let art = lock(&page.art).progress(&title, Instant::now());
+                if self.directors && !matches!(art, Some(Progress::Waiting(_))) {
+                    page.want(|page| &page.directors, &title, 2, &tmdb);
                 }
             }
             top
@@ -302,6 +304,18 @@ fn a_title_scrolled_past_is_asked_for_when_it_comes_back() {
     assert_eq!(seen.refused, 0);
 }
 
+/// Twenty requests before the limit, and a page of shows needs 45.
+#[test]
+fn artwork_gets_the_last_requests_before_the_limit() {
+    let seen = Scene {
+        art: true,
+        limit: 20,
+        ..Scene::default()
+    }
+    .run("20 left of the limit");
+    assert!(seen.art.unwrap() < 1.0);
+}
+
 #[test]
 fn a_failed_lookup_is_asked_again_but_not_at_once() {
     let seen = Scene {
@@ -345,6 +359,9 @@ fn a_title_scrolled_past_waits_for_its_card_to_return() {
     assert_eq!(titles.turn(settled), Turn::Done);
     assert_eq!(titles.progress(&1, settled), None);
     assert!(titles.ask(&1, settled));
+    // Its card doesn't start over with how long it waits for a picture.
+    let waited = Progress::Waiting(SETTLE);
+    assert_eq!(titles.progress(&1, settled), Some(waited));
     // A failed one scrolled past before its second turn has still failed.
     titles.settle(&2, None, settled);
     assert!(titles.ask(&2, settled + RETRY));

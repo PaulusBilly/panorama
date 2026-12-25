@@ -22,6 +22,8 @@ const SETTLE: Duration = Duration::from_millis(200);
 
 struct Entry<V> {
     asked: Instant,
+    /// When it last came into view with nothing known.
+    queued: Instant,
     /// The frame that drew it last.
     drawn: u64,
     answer: Answer<V>,
@@ -97,10 +99,10 @@ impl<K: Clone + Eq + Hash, V: Clone> Lookups<K, V> {
                 entry.drawn = drawn;
                 entry.answer = match entry.answer {
                     Answer::Passed => {
-                        entry.asked = now;
+                        entry.queued = now;
                         Answer::Waiting(None)
                     }
-                    // `asked` stays: the card already did without an answer and goes on so.
+                    // `asked` stays in both: a card that already did without an answer goes on so.
                     Answer::Failed(at) if now.duration_since(at) >= RETRY => {
                         Answer::Waiting(Some(at))
                     }
@@ -110,6 +112,7 @@ impl<K: Clone + Eq + Hash, V: Clone> Lookups<K, V> {
             None => {
                 let entry = Entry {
                     asked: now,
+                    queued: now,
                     drawn,
                     answer: Answer::Waiting(None),
                 };
@@ -162,7 +165,7 @@ impl<K: Clone + Eq + Hash, V: Clone> Lookups<K, V> {
         let flung = (self.passed).is_some_and(|at| now.duration_since(at) < SETTLE);
         let mut wait = None;
         for index in (0..self.queue.len()).rev() {
-            let shown = now.duration_since(self.known[&self.queue[index]].asked);
+            let shown = now.duration_since(self.known[&self.queue[index]].queued);
             if !flung || shown >= SETTLE {
                 return Turn::Ask(self.queue.remove(index));
             }

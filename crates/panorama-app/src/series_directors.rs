@@ -44,11 +44,17 @@ pub fn names(film: &FilmDetails) -> Option<Arc<[String]>> {
 }
 
 /// Ask for the directors of a series card on screen; nothing happens for films or credited series.
+/// Its artwork goes first, so call this after asking for that: with few requests left before
+/// TMDB's limit, directors would use up those the pictures need. The page is drawn again when the
+/// artwork lands, or has taken too long.
 pub fn want(film: &FilmDetails, services: Option<&Arc<Services>>, cx: &mut App) {
     let Some(services) = services.cloned() else {
         return;
     };
-    if film.kind == Kind::Movie || !film.director.is_empty() {
+    if film.kind == Kind::Movie
+        || !film.director.is_empty()
+        || crate::artwork::pending(film.kind, &film.id)
+    {
         return;
     }
     let fetch = move |(kind, id)| {
