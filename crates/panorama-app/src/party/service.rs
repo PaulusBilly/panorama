@@ -523,7 +523,7 @@ impl Relayed {
 }
 
 /// A file link found for one friend, or `None` when the host's link led to none.
-type Minted = (ConnId, HostLink, Option<url::Url>);
+type Minted = (ConnId, u64, HostLink, Option<url::Url>);
 
 /// Waits for a turn, then does `work` only if whoever it is for is still connected.
 async fn in_turn<T>(
@@ -687,10 +687,15 @@ impl Host {
                 },
                 Some((epoch, issued)) = issues.recv() => host.issued(epoch, issued),
                 Some((ask, started)) = files.recv() => host.shared(ask, started),
-                Some((conn, link, lent)) = mints.recv() => {
+                Some((conn, id, link, lent)) = mints.recv() => {
                     trace(|| format!("host found a link to lend conn={} ok={}", conn.0, lent.is_some()));
                     let lent = lent.map(Hidden);
-                    host.handle(HostInput::Lendable { conn, link, lent });
+                    host.handle(HostInput::Lendable {
+                        conn,
+                        id,
+                        link,
+                        lent,
+                    });
                 }
                 Some((conn, msg)) = downloads.recv() => {
                     if host.send(conn, &Down::Media { msg }).is_err() {
@@ -911,7 +916,7 @@ impl Host {
                     }
                 }
                 HostOutput::Drop { conn } => self.drop_peer(conn),
-                HostOutput::Mint { conn, link } => self.mint(conn, link),
+                HostOutput::Mint { conn, id, link } => self.mint(conn, id, link),
                 HostOutput::Apply(playback) => self.apply(now, playback),
                 HostOutput::Roster(members) => self.roster(members),
                 HostOutput::Notice(notice) => {
@@ -940,7 +945,7 @@ impl Host {
     }
 
     /// Follows the host's own link to the file link behind it, one for `conn` alone.
-    fn mint(&self, conn: ConnId, link: HostLink) {
+    fn mint(&self, conn: ConnId, id: u64, link: HostLink) {
         let Some(peer) = self.peers.get(&conn) else {
             return;
         };
@@ -949,7 +954,7 @@ impl Host {
         tokio::spawn(async move {
             let lookup = panorama_core::party::lendable(&link);
             if let Some(lent) = in_turn(minting, here, lookup).await {
-                let _ = minted.send((conn, link, lent));
+                let _ = minted.send((conn, id, link, lent));
             }
         });
     }

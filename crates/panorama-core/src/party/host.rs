@@ -153,6 +153,7 @@ pub enum HostInput {
     /// `None` when it led to none that may be lent.
     Lendable {
         conn: ConnId,
+        id: u64,
         link: HostLink,
         lent: Option<Hidden<url::Url>>,
     },
@@ -203,6 +204,7 @@ pub enum HostOutput {
     /// lends in place of `link` itself.
     Mint {
         conn: ConnId,
+        id: u64,
         link: HostLink,
     },
     /// Move the host's own player to the party's timeline.
@@ -241,6 +243,7 @@ pub struct HostSession {
     lent: BTreeMap<String, VecDeque<i64>>,
     /// The same, for the whole party.
     lent_all: VecDeque<i64>,
+    next_mint: u64,
     next_member: u32,
     showing: Option<Showing>,
     tracks: Option<TrackChoice>,
@@ -397,8 +400,8 @@ struct Participant {
     capabilities: Capabilities,
     /// Proved it holds the host's addon, so it has the host's own link and borrows none.
     claimed: bool,
-    /// A lent link of its own is on its way, and whether it asked for that.
-    minting: Option<bool>,
+    /// A lent link of its own is on its way: its request id, and whether the peer asked for it.
+    minting: Option<(u64, bool)>,
     shortfall: Shortfall,
     /// Its source has been slower than the film for a while.
     slow: bool,
@@ -585,6 +588,7 @@ impl HostSession {
             remotes: BTreeMap::new(),
             lent: BTreeMap::new(),
             lent_all: VecDeque::new(),
+            next_mint: 0,
             next_member: HOST_ID + 1,
             showing: None,
             tracks: None,
@@ -645,7 +649,12 @@ impl HostSession {
             HostInput::SetMedia { media, at, link } => {
                 self.load(now_ms, media, at, link, &mut out);
             }
-            HostInput::Lendable { conn, link, lent } => self.minted(conn, &link, lent, &mut out),
+            HostInput::Lendable {
+                conn,
+                id,
+                link,
+                lent,
+            } => self.minted(conn, id, &link, lent, &mut out),
             HostInput::Start | HostInput::StartAnyway => {
                 if let Some(showing) = &mut self.showing
                     && showing.phase == Phase::Lobby
@@ -948,7 +957,7 @@ impl HostSession {
         if member.claimed && !asked {
             return false;
         }
-        if let Some(waits) = &mut member.minting {
+        if let Some((_, waits)) = &mut member.minting {
             *waits |= asked;
             return true;
         }
@@ -969,16 +978,19 @@ impl HostSession {
         }
         given.push_back(now);
         self.lent_all.push_back(now);
-        member.minting = Some(asked);
-        out.push(HostOutput::Mint { conn, link });
+        let id = self.next_mint;
+        self.next_mint = self.next_mint.wrapping_add(1);
+        member.minting = Some((id, asked));
+        out.push(HostOutput::Mint { conn, id, link });
         true
     }
 
-    /// The link found for `conn`. It goes out only if `conn` is still waiting for it, `link` is
-    /// still what plays and the host still lends.
+    /// The link found for `conn`. It goes out only if `conn` is still waiting for this request,
+    /// `link` is still what plays and the host still lends.
     fn minted(
         &mut self,
         conn: ConnId,
+        id: u64,
         link: &HostLink,
         lent: Option<Hidden<url::Url>>,
         out: &mut Vec<HostOutput>,
@@ -987,7 +999,10 @@ impl HostSession {
         let Some(Conn::Joined(member)) = self.conns.get_mut(&conn).filter(|_| current) else {
             return;
         };
-        let Some(asked) = member.minting.take() else {
+        if !member.minting.is_some_and(|(pending, _)| pending == id) {
+            return;
+        }
+        let Some((_, asked)) = member.minting.take() else {
             return;
         };
         // Meanwhile it proved it holds the addon, and has the host's own link.

@@ -137,9 +137,24 @@ fn version_refused(out: &[HostOutput], conn: ConnId) -> bool {
 
 // Lent links
 
-fn resolve(host: &mut HostSession, now: i64, conn: ConnId, n: u32) -> Vec<HostOutput> {
+fn mint_id(out: &[HostOutput], to: ConnId) -> Option<u64> {
+    out.iter().find_map(|output| match output {
+        HostOutput::Mint { conn, id, .. } if *conn == to => Some(*id),
+        _ => None,
+    })
+}
+
+fn resolve(host: &mut HostSession, now: i64, conn: ConnId, id: u64, n: u32) -> Vec<HostOutput> {
     let (link, lent) = (link(LINK), lent(n));
-    host.handle(now, HostInput::Lendable { conn, link, lent })
+    host.handle(
+        now,
+        HostInput::Lendable {
+            conn,
+            id,
+            link,
+            lent,
+        },
+    )
 }
 
 /// A lending host playing to Sam and Kim, each with a link of their own, and the revision.
@@ -150,8 +165,10 @@ fn lent_party() -> (HostSession, u64) {
     let out = film(&mut host, 0, LINK);
     assert_eq!(minted(&out), [SAM, KIM], "one each");
     let revision = revision(&out);
-    assert_eq!(links(&resolve(&mut host, 100, SAM, 1), KIM), 0);
-    let kims = resolve(&mut host, 100, KIM, 2);
+    let sam_id = mint_id(&out, SAM).unwrap();
+    let kim_id = mint_id(&out, KIM).unwrap();
+    assert_eq!(links(&resolve(&mut host, 100, SAM, sam_id, 1), KIM), 0);
+    let kims = resolve(&mut host, 100, KIM, kim_id, 2);
     assert_eq!((links(&kims, KIM), links(&kims, SAM)), (1, 0));
     (host, revision)
 }
@@ -161,11 +178,12 @@ fn a_link_that_ran_out_is_replaced_for_whoever_asked() {
     let (mut host, revision) = lent_party();
     let out = say(&mut host, 20_000, SAM, Up::Renew { revision });
     assert_eq!(minted(&out), [SAM]);
+    let id = mint_id(&out, SAM).unwrap();
     let again = say(&mut host, 20_100, SAM, Up::Renew { revision });
     assert!(minted(&again).is_empty(), "one is on its way");
-    let out = resolve(&mut host, 20_200, SAM, 3);
+    let out = resolve(&mut host, 20_200, SAM, id, 3);
     assert_eq!((links(&out, SAM), links(&out, KIM)), (1, 0));
-    let unasked = resolve(&mut host, 20_300, SAM, 4);
+    let unasked = resolve(&mut host, 20_300, SAM, id, 4);
     assert_eq!(links(&unasked, SAM), 0, "nothing was waiting for it");
 }
 
@@ -181,8 +199,11 @@ fn one_person_gets_only_so_many_links_and_rejoining_earns_no_more() {
     let mut given = 1;
     for turn in 1..30 {
         let now = turn * 10_000;
-        given += minted(&say(&mut host, now, SAM, renew.clone())).len();
-        resolve(&mut host, now + 10, SAM, 5);
+        let out = say(&mut host, now, SAM, renew.clone());
+        given += minted(&out).len();
+        if let Some(id) = mint_id(&out, SAM) {
+            resolve(&mut host, now + 10, SAM, id, 5);
+        }
     }
     assert_eq!(given, 8);
 
@@ -217,13 +238,36 @@ fn new_endpoint_keys_earn_the_party_no_more_links() {
 #[test]
 fn a_host_who_stops_lending_renews_nothing() {
     let (mut host, revision) = lent_party();
-    say(&mut host, 20_000, SAM, Up::Renew { revision });
+    let ask = say(&mut host, 20_000, SAM, Up::Renew { revision });
+    let id = mint_id(&ask, SAM).unwrap();
     let out = host.handle(20_100, HostInput::Settings(HostSettings::default()));
     assert_eq!(refusal(&out, SAM), Some(false));
-    let late = resolve(&mut host, 20_200, SAM, 3);
+    let late = resolve(&mut host, 20_200, SAM, id, 3);
     assert_eq!(links(&late, SAM), 0, "found too late");
     let out = say(&mut host, 40_000, SAM, Up::Renew { revision });
     assert_eq!((minted(&out).len(), refusal(&out, SAM)), (0, Some(false)));
+}
+
+#[test]
+fn an_earlier_failed_mint_does_not_discard_a_newer_lending_lookup() {
+    let (mut host, revision) = lent_party();
+    let first = say(&mut host, 20_000, SAM, Up::Renew { revision });
+    let first_id = mint_id(&first, SAM).unwrap();
+    host.handle(20_100, HostInput::Settings(HostSettings::default()));
+    let second = host.handle(20_200, HostInput::Settings(lending()));
+    let second_id = mint_id(&second, SAM).unwrap();
+    assert_ne!(first_id, second_id);
+
+    let stale_failure = HostInput::Lendable {
+        conn: SAM,
+        id: first_id,
+        link: link(LINK),
+        lent: None,
+    };
+    assert!(host.handle(20_300, stale_failure).is_empty());
+
+    let fresh = resolve(&mut host, 20_400, SAM, second_id, 4);
+    assert_eq!(links(&fresh, SAM), 1);
 }
 
 #[test]
@@ -252,7 +296,7 @@ fn only_someone_in_the_party_renews_and_only_for_what_plays() {
 
     let next = film(&mut host, 40_000, "https://aio.example/playback/next.mkv");
     let after = revision(&next);
-    let old = resolve(&mut host, 40_100, KIM, 6);
+    let old = resolve(&mut host, 40_100, KIM, 999, 6);
     assert_eq!(links(&old, KIM), 0, "about the film before");
     let out = say(&mut host, 60_000, KIM, Up::Renew { revision: before });
     assert_eq!((minted(&out).len(), refusal(&out, KIM)), (0, Some(false)));
@@ -265,9 +309,11 @@ fn only_someone_in_the_party_renews_and_only_for_what_plays() {
 #[test]
 fn a_link_the_host_cannot_find_is_said_to_whoever_asked() {
     let (mut host, revision) = lent_party();
-    say(&mut host, 20_000, SAM, Up::Renew { revision });
+    let ask = say(&mut host, 20_000, SAM, Up::Renew { revision });
+    let id = mint_id(&ask, SAM).unwrap();
     let failed = HostInput::Lendable {
         conn: SAM,
+        id,
         link: link(LINK),
         lent: None,
     };
@@ -369,9 +415,11 @@ fn a_link_held_for_the_player_is_dropped_when_the_host_stops_lending() {
 fn a_renewal_never_prints_its_link() {
     let (mut host, revision) = lent_party();
     let mut out = say(&mut host, 20_000, SAM, Up::Renew { revision });
-    out.extend(resolve(&mut host, 20_100, SAM, 3));
+    let id = mint_id(&out, SAM).unwrap();
+    out.extend(resolve(&mut host, 20_100, SAM, id, 3));
     let input = HostInput::Lendable {
         conn: SAM,
+        id,
         link: link(LINK),
         lent: lent(3),
     };
@@ -468,7 +516,8 @@ fn a_friend_who_says_nothing_of_flags_is_sent_only_what_every_version_reads() {
     let mut out = say(&mut host, 0, SAM, hello("Sam", MIN_PROTOCOL_VERSION));
     out.extend(film(&mut host, 0, LINK));
     assert_eq!(minted(&out), [SAM], "still lent to");
-    out.extend(resolve(&mut host, 100, SAM, 1));
+    let id = mint_id(&out, SAM).unwrap();
+    out.extend(resolve(&mut host, 100, SAM, id, 1));
     out.extend(host.handle(200, HostInput::Settings(HostSettings::default())));
     assert_eq!(links(&out, SAM), 1);
     assert!(

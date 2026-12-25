@@ -592,7 +592,7 @@ impl Sim {
         friend.heard.clear();
         self.host(HostInput::Connected {
             conn,
-            remote: remote(conn),
+            remote: remote(ConnId(index as u32 + 1)),
         });
         self.friend(index, MemberInput::Start);
     }
