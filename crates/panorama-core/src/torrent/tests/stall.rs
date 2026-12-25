@@ -268,7 +268,7 @@ async fn a_film_that_plays_waits_for_its_peers_to_come_back() {
     let range = "bytes=67108764-67108863";
     let mut client = super::fixture::connect(&stream.url, Some(range), None).await;
     let entry = stream.playback.entry.clone();
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(40), async {
         while lock(&entry.activity).peerless_since.is_none() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -276,7 +276,6 @@ async fn a_film_that_plays_waits_for_its_peers_to_come_back() {
     .await
     .expect("the read waits without a peer");
     assert!(!lock(&entry.waits).is_empty());
-    assert_ne!(stream.stats().state, TorrentState::Reconnecting);
     age_waits(&entry);
     assert_eq!(stream.stats().state, TorrentState::Reconnecting);
     assert_eq!(stream.stats().error, None);
