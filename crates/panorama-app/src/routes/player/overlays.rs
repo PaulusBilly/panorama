@@ -165,7 +165,15 @@ impl Player {
                 } else {
                     "Resolving source".into()
                 };
-                center.child(self.buffering_pill(label, caption, theme, reduced))
+                center.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(space::LG)
+                        .child(self.buffering_pill(label, caption, theme, reduced))
+                        .children(self.stall_button(keyboard, cx)),
+                )
             }
             Status::Ready => match self.party_waiting(cx) {
                 Some(waiting) => center.child(
@@ -175,7 +183,7 @@ impl Player {
                         .items_center()
                         .gap(space::LG)
                         .child(self.buffering_pill(waiting, None, theme, reduced))
-                        .children(self.play_on_button(keyboard, cx)),
+                        .children(self.stall_button(keyboard, cx)),
                 ),
                 None => div(),
             },

@@ -39,6 +39,8 @@ pub(super) struct PartyTap {
     opening: bool,
     /// Whether the playback host was last told to listen.
     listening: Option<bool>,
+    /// Whether it was last told that others watch along.
+    in_party: Option<bool>,
     /// Host: the tracks the party last heard.
     announced: Option<TrackChoice>,
     /// Member: the host's choice being followed.
@@ -64,6 +66,7 @@ impl Player {
         }) else {
             self.party = PartyTap {
                 listening: self.party.listening,
+                in_party: self.party.in_party,
                 ..PartyTap::default()
             };
             return;
@@ -147,13 +150,20 @@ impl Player {
         }
     }
 
-    /// Has the player listen to itself only while the party uses what it hears.
+    /// Has the player listen to itself only while the party uses what it hears, and know whether
+    /// others wait when it stalls.
     pub(super) fn sync_listening(&mut self, cx: &gpui::App) {
         let state = self.state.read(cx);
         let wanted = state.party.as_ref().is_some_and(|p| p.needs_sound());
         if state.playback_host.is_some() && self.party.listening != Some(wanted) {
             self.party.listening = Some(wanted);
             self.send_direct(Command::Listen(wanted), cx);
+        }
+        let state = self.state.read(cx);
+        let watching = state.active_party().is_some();
+        if state.playback_host.is_some() && self.party.in_party != Some(watching) {
+            self.party.in_party = Some(watching);
+            self.send_direct(Command::InParty(watching), cx);
         }
     }
 
@@ -307,7 +317,7 @@ impl Player {
             .read(cx)
             .party
             .as_ref()
-            .filter(|party| party.lobby_selection.is_none())
+            .filter(|party| party.lobby_selection().is_none())
             .and_then(|party| party.media());
         let source = self.model.source;
         let release = [self.groups.as_slice(), selection.groups.as_slice()]
@@ -355,7 +365,7 @@ impl Player {
     /// Host: this player loads the party's pick under the open lobby, before Start.
     fn preloading(&self, cx: &gpui::App) -> bool {
         self.holds_lobby_pick(cx)
-            && (self.state.read(cx).party.as_ref()).is_some_and(|p| p.lobby_selection.is_none())
+            && (self.state.read(cx).party.as_ref()).is_some_and(|p| p.lobby_selection().is_none())
     }
 
     /// Host: this player is on the party's pick while the party waits in the lobby, the

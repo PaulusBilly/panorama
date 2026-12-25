@@ -496,7 +496,7 @@ impl PartyLobby {
                 if let Side::Host(selection) = &self.side {
                     self.state.update(cx, |state, _| {
                         if let Some(party) = state.party.as_mut() {
-                            party.lobby_selection = Some(selection.clone());
+                            party.set_lobby_selection(Some(selection.clone()));
                         }
                     });
                 }
@@ -847,6 +847,9 @@ pub fn preview(host: bool) -> PartyView {
         wants_sound: false,
         resumes: false,
         can_play_on: false,
+        relayed: Vec::new(),
+        waits_for_slow: None,
+        behind: false,
         no_wait: false,
         code: None,
         knocks: Vec::new(),

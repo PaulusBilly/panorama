@@ -60,6 +60,8 @@ pub enum Command {
     /// Report how the film's audio sounds, for a party that matches copies by it. Every later
     /// source reports too, until this is turned off.
     Listen(bool),
+    /// Whether a watch party waits when this player stalls. Holds for every later source.
+    InParty(bool),
     /// Audio and video output properties (`audio-device`, `audio-channels`, ...).
     Output(Vec<(&'static str, String)>),
     /// Night mode and volume boost.
@@ -193,6 +195,7 @@ struct Runner {
     /// The party's release while a guest watches with it.
     party: Option<PartyRelease>,
     listen: bool,
+    in_party: bool,
     /// A failure held back because another source can be tried; acted on by `fall_back`.
     fallback_due: Option<super::model::PlaybackError>,
     /// Whether this player has shown a picture, and what earlier players of the same source
@@ -266,6 +269,7 @@ impl Runner {
             fallbacks: 0,
             party: None,
             listen: false,
+            in_party: false,
             sound: Default::default(),
             fallback_due: None,
             watch: Watch::default(),
@@ -456,6 +460,9 @@ impl Runner {
         if self.listen {
             let _ = active.command(&Command::Listen(true));
         }
+        if self.in_party {
+            let _ = active.command(&Command::InParty(true));
+        }
         if let Some(setup) = &self.subtitles {
             let _ = active.command(&Command::Subtitles(Box::new(setup.clone())));
         }
@@ -572,6 +579,12 @@ impl Runner {
                 self.listen = on;
                 if let Some(active) = &mut self.active {
                     let _ = active.command(&Command::Listen(on));
+                }
+            }
+            Command::InParty(on) => {
+                self.in_party = on;
+                if let Some(active) = &mut self.active {
+                    let _ = active.command(&Command::InParty(on));
                 }
             }
             Command::Retry => {

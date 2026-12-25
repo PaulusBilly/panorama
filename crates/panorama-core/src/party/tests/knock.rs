@@ -20,7 +20,13 @@ fn host_with_code() -> HostSession {
 }
 
 fn knock(host: &mut HostSession, now: i64, conn: ConnId, with: &str) -> Vec<HostOutput> {
-    host.handle(now, HostInput::Connected { conn });
+    host.handle(
+        now,
+        HostInput::Connected {
+            conn,
+            remote: remote(conn),
+        },
+    );
     host.handle(
         now,
         HostInput::Message {
@@ -220,7 +226,13 @@ fn ending_the_party_tells_waiting_knocks_too() {
 #[test]
 fn a_full_link_still_joins_without_asking() {
     let mut host = host_with_code();
-    host.handle(10, HostInput::Connected { conn: SAM });
+    host.handle(
+        10,
+        HostInput::Connected {
+            conn: SAM,
+            remote: remote(SAM),
+        },
+    );
     let out = host.handle(
         10,
         HostInput::Message {
@@ -302,7 +314,13 @@ fn a_knock_never_looks_like_someone_else() {
     let mut host = host_with_code();
     // M1 knocks, then a second connection knocks claiming the same name.
     knock(&mut host, 10, SAM, "K7MP4XQR");
-    host.handle(11, HostInput::Connected { conn: KIM });
+    host.handle(
+        11,
+        HostInput::Connected {
+            conn: KIM,
+            remote: remote(KIM),
+        },
+    );
     let out = host.handle(
         11,
         HostInput::Message {
@@ -316,7 +334,13 @@ fn a_knock_never_looks_like_someone_else() {
     );
     assert_eq!(knocks(&out), Some(vec!["M1".into(), "m1 (2)".into()]));
     // Nor like the host.
-    host.handle(12, HostInput::Connected { conn: ConnId(3) });
+    host.handle(
+        12,
+        HostInput::Connected {
+            conn: ConnId(3),
+            remote: remote(ConnId(3)),
+        },
+    );
     let out = host.handle(
         12,
         HostInput::Message {

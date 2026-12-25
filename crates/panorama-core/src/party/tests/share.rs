@@ -16,6 +16,7 @@ struct Room {
     member: MemberSession,
     got: Vec<MemberOutput>,
     sent: Vec<Down>,
+    last_mint: u64,
     now: i64,
 }
 
@@ -32,6 +33,7 @@ impl Room {
             member,
             got: Vec::new(),
             sent: Vec::new(),
+            last_mint: 0,
             now: 0,
         };
         room.member_gets(MemberInput::Addons(addons.iter().map(|a| url(a)).collect()));
@@ -39,17 +41,24 @@ impl Room {
     }
 
     fn join(&mut self) {
-        self.host_gets(HostInput::Connected { conn: SAM });
+        self.host_gets(HostInput::Connected {
+            conn: SAM,
+            remote: remote(SAM),
+        });
         self.member_gets(MemberInput::Start);
     }
 
     fn host_gets(&mut self, input: HostInput) {
         self.now += 10;
         for output in self.host.handle(self.now, input) {
-            if let HostOutput::Send { conn: SAM, msg } = output {
-                let msg = decode_down(&encode(&msg)).expect("a valid message");
-                self.sent.push(msg.clone());
-                self.member_gets(MemberInput::Down(msg));
+            match output {
+                HostOutput::Send { conn: SAM, msg } => {
+                    let msg = decode_down(&encode(&msg)).expect("a valid message");
+                    self.sent.push(msg.clone());
+                    self.member_gets(MemberInput::Down(msg));
+                }
+                HostOutput::Mint { conn: SAM, id, .. } => self.last_mint = id,
+                _ => {}
             }
         }
     }
@@ -80,8 +89,10 @@ impl Room {
     fn resolved(&mut self, link: &str, lent: &str) {
         let link = HostLink::new(url(link), url(ADDON)).unwrap();
         self.host_gets(HostInput::Lendable {
+            conn: SAM,
+            id: self.last_mint,
             link,
-            lent: Hidden(url(lent)),
+            lent: Some(Hidden(url(lent))),
         });
     }
 
@@ -192,8 +203,9 @@ fn a_lending_host_lends_to_whoever_joins() {
     };
     let mut room = Room::empty(lend, friend(), &[]);
     room.play(LINK);
-    room.resolved(LINK, CDN);
     room.join();
+    assert!(room.links().is_empty(), "one is found for them first");
+    room.resolved(LINK, CDN);
     assert_eq!(room.links().len(), 1);
     assert!(room.links()[0].borrowed);
     assert_eq!(room.links()[0].url.as_str(), CDN);

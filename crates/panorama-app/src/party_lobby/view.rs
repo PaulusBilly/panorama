@@ -194,6 +194,7 @@ impl Render for PartyLobby {
                         .children(self.share_error(look, cx)),
                 ),
                 Side::Member => body
+                    .children((self.relay_note(look.theme, cx)).map(|note| note.pb(space::MD)))
                     .child(self.follow(party.as_ref(), look, window, cx))
                     .children(
                         self.passes_on(cx)
@@ -662,6 +663,7 @@ impl PartyLobby {
                         .text_color(theme.ink_muted)
                         .child("Streams to friends from this computer. Keep Panorama open."),
                 )
+                .children(self.relay_note(theme, cx))
                 .child(self.pick(look, cx, "Pick a film instead"))
                 .children(self.share_error(look, cx));
         }
@@ -726,6 +728,19 @@ impl PartyLobby {
             .child(row)
             .child(self.pick(look, cx, "Pick another film"))
             .children(self.share_error(look, cx))
+    }
+
+    /// Around a shared file: who may not be able to stream it, before anyone presses play.
+    fn relay_note(&self, theme: Theme, cx: &Context<Self>) -> Option<Div> {
+        let party = self.state.read(cx).party.as_ref()?;
+        let warning = (party.is_sharing() || party.takes_file())
+            .then(|| crate::party::share::relay_warning(&party.view))??;
+        Some(
+            CAPTION
+                .apply(div())
+                .text_color(theme.ink_muted)
+                .child(warning),
+        )
     }
 
     /// Host: who the shared file streams to, with a way to stop anyone.

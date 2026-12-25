@@ -193,7 +193,10 @@ impl Party {
         };
         for index in 0..party.friends.len() {
             let conn = party.friends[index].conn;
-            party.host(HostInput::Connected { conn });
+            party.host(HostInput::Connected {
+                conn,
+                remote: remote(conn),
+            });
             party.friend(index, MemberInput::Start);
         }
         party.run(1_000);

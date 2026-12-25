@@ -1,9 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use super::{
-    MAX_MEMBERS, PROTOCOL_VERSION,
+    MAX_MEMBERS,
     code::RoomCode,
-    health::{EXPIRES_MS, SourceHealth, TAKEN_EVERY_MS},
+    health::{EXPIRES_MS, Shortfall, SourceHealth, TAKEN_EVERY_MS},
     media::MediaUp,
     protocol::{
         Action, Aside, ByeReason, Down, Gate, MAX_NAME, MAX_POSITION, MemberState, MemberView,
@@ -12,6 +12,7 @@ use super::{
     share::{self, Hidden, HostLink},
     sound::{Printer, SoundBatch},
     transport::PartySecret,
+    version::{Capabilities, Support},
 };
 
 const HELLO_TIMEOUT_MS: i64 = 10_000;
@@ -29,6 +30,20 @@ const BUFFER_GRACE_MS: i64 = 1_500;
 const TRACK_SWITCH_GRACE_MS: i64 = 5_000;
 const WAIT_LIMIT_MS: i64 = 30_000;
 const WAITS_PER_MEDIA: u8 = 3;
+/// For someone whose source has long been slower than the film: more waits only bring the next.
+const WAITS_WHEN_SLOW: u8 = 2;
+/// A friend who was playing says so every second, and any friend pings every ten. One not heard
+/// from for longer has most likely dropped, and no seek waits for them.
+const SILENT_PLAYING_MS: i64 = 5_000;
+const SILENT_MS: i64 = 15_000;
+/// Lent links one person may be given while a film plays, in this long. Each is asked of the
+/// host's own account.
+const LENT_LINKS: usize = 8;
+const LENT_LINKS_MS: i64 = 600_000;
+/// And everyone together, so a new endpoint key earns no more than a new friend would.
+const LENT_LINKS_PARTY: usize = LENT_LINKS * (MAX_MEMBERS - 1);
+/// The least time between two of them when the person asks.
+const LENT_AGAIN_MS: i64 = 10_000;
 const REFRESH_MS: i64 = 5_000;
 const LENGTH_TOLERANCE: f64 = 2.0;
 /// A wait pauses the party where the buffering player stopped when it is at most this far
@@ -65,8 +80,6 @@ const START_LEADS_MS: std::ops::RangeInclusive<i64> = 80..=400;
 /// How long a start waits before the host is offered to play without whoever holds it. Every
 /// seek waits a moment for everyone.
 const PLAY_ON_AFTER_MS: i64 = 2_000;
-/// From this many people watching, [`HostSettings::play_through_one`] applies.
-const BIG_PARTY: usize = 4;
 
 /// A connection, numbered by the transport.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -81,8 +94,8 @@ pub struct HostSettings {
     /// Friends who can't play the host's source on their own accounts play the host's link,
     /// on the host's account.
     pub lend: bool,
-    /// With four or more watching, one friend's stall is theirs to catch up from. Two at once,
-    /// or the host's own, still pause everyone.
+    /// One friend's stall is theirs to catch up from, however few are watching. Two at once, or
+    /// the host's own, still pause everyone.
     pub play_through_one: bool,
 }
 
@@ -103,6 +116,9 @@ impl Default for HostSettings {
 pub enum HostInput {
     Connected {
         conn: ConnId,
+        /// The endpoint at the other end, which its key proves. A second connection from one
+        /// replaces the first.
+        remote: String,
     },
     Message {
         conn: ConnId,
@@ -133,11 +149,13 @@ pub enum HostInput {
         at: f64,
         link: Option<HostLink>,
     },
-    /// The file link `link` redirects to, found by [`super::lendable`]: what the host lends
-    /// in place of `link` itself, while `link` is still what plays.
+    /// The answer to [`HostOutput::Mint`]: the file link `link` redirected to just now, or
+    /// `None` when it led to none that may be lent.
     Lendable {
+        conn: ConnId,
+        id: u64,
         link: HostLink,
-        lent: Hidden<url::Url>,
+        lent: Option<Hidden<url::Url>>,
     },
     /// Leave the lobby: the party plays once everyone is ready. Nothing to start before media.
     Start,
@@ -182,6 +200,13 @@ pub enum HostOutput {
     Drop {
         conn: ConnId,
     },
+    /// Find a file link of its own for `conn` with [`super::lendable`]: that is what the host
+    /// lends in place of `link` itself.
+    Mint {
+        conn: ConnId,
+        id: u64,
+        link: HostLink,
+    },
     /// Move the host's own player to the party's timeline.
     Apply(PlaybackState),
     Roster(Vec<MemberView>),
@@ -212,6 +237,13 @@ pub struct HostSession {
     settings: HostSettings,
     host: Participant,
     conns: BTreeMap<ConnId, Conn>,
+    /// The endpoint behind each connection.
+    remotes: BTreeMap<ConnId, String>,
+    /// When each endpoint was given a lent link for this media, so rejoining earns no more.
+    lent: BTreeMap<String, VecDeque<i64>>,
+    /// The same, for the whole party.
+    lent_all: VecDeque<i64>,
+    next_mint: u64,
     next_member: u32,
     showing: Option<Showing>,
     tracks: Option<TrackChoice>,
@@ -226,12 +258,20 @@ pub struct HostSession {
     roster_ms: Option<i64>,
     sound: Printer,
     host_stalls: HostStalls,
-    /// Waits already spent on this media by people who dropped, by name, so a connection that
-    /// keeps breaking can't earn fresh ones by rejoining.
-    spent_waits: BTreeMap<String, u8>,
+    /// What people who dropped had used up on this media, by endpoint, so a connection that
+    /// keeps breaking can't earn fresh waits by rejoining, under any name.
+    spent: BTreeMap<String, Spent>,
     /// A lead for every start, whoever watches: only the tests that compare leads set one.
     pub(super) start_lead_ms: Option<i64>,
     ended: bool,
+}
+
+/// What one person leaves behind when their connection goes.
+#[derive(Clone, Copy, Debug, Default)]
+struct Spent {
+    waits: u8,
+    shortfall: Shortfall,
+    slow: bool,
 }
 
 /// The host's latest run of stalls close together.
@@ -259,10 +299,17 @@ enum Conn {
     AwaitingHello {
         since: i64,
     },
+    /// Speaks a newer version than this host. Whether it also speaks this one comes next.
+    AwaitingSupport {
+        since: i64,
+        hello: Up,
+    },
     /// Knocked with the room code; waits for the host.
     Knocking {
         name: String,
         since: i64,
+        /// Once it has said.
+        support: Option<Support>,
     },
     Joined(Participant),
 }
@@ -271,8 +318,6 @@ enum Conn {
 struct Showing {
     media: PartyMedia,
     link: Option<HostLink>,
-    /// What `link` redirects to, once found: the only link the host lends.
-    lent: Option<Hidden<url::Url>>,
     /// The revision `media` loaded with. A claim naming it or any later one is about `media`.
     loaded: u64,
     /// When the media before this gave way to it.
@@ -347,6 +392,19 @@ struct Participant {
     health: Option<(SourceHealth, i64)>,
     /// How long a line takes there and back.
     rtt_ms: Option<i64>,
+    /// When it last sent anything.
+    heard_ms: i64,
+    /// Silent when the party last sought, and since: nothing waits for it.
+    absent: bool,
+    /// What it can do beyond the oldest version.
+    capabilities: Capabilities,
+    /// Proved it holds the host's addon, so it has the host's own link and borrows none.
+    claimed: bool,
+    /// A lent link of its own is on its way: its request id, and whether the peer asked for it.
+    minting: Option<(u64, bool)>,
+    shortfall: Shortfall,
+    /// Its source has been slower than the film for a while.
+    slow: bool,
 }
 
 impl Participant {
@@ -371,6 +429,13 @@ impl Participant {
             aside: None,
             health: None,
             rtt_ms: None,
+            heard_ms: 0,
+            absent: false,
+            capabilities: Capabilities::NONE,
+            claimed: false,
+            minting: None,
+            shortfall: Shortfall::default(),
+            slow: false,
         }
     }
 
@@ -378,6 +443,8 @@ impl Participant {
         *self = Self {
             listens: self.listens,
             rtt_ms: self.rtt_ms,
+            heard_ms: self.heard_ms,
+            capabilities: self.capabilities,
             ..Self::new(self.id, std::mem::take(&mut self.name))
         };
     }
@@ -421,12 +488,23 @@ impl Participant {
 
     /// A player told to wait paused still reporting `Playing` has not heard yet.
     fn holds_start(&self) -> bool {
-        (self.aside.is_none()
-            && matches!(
-                self.state,
-                MemberState::Loading | MemberState::Buffering | MemberState::Playing
-            ))
-            || self.stalls_in(self.state)
+        !self.absent
+            && ((self.aside.is_none()
+                && matches!(
+                    self.state,
+                    MemberState::Loading | MemberState::Buffering | MemberState::Playing
+                ))
+                || self.stalls_in(self.state))
+    }
+
+    /// Whether nothing has come from it for longer than a working connection leaves.
+    fn silent(&self, now: i64) -> bool {
+        let longest = if self.state == MemberState::Playing {
+            SILENT_PLAYING_MS
+        } else {
+            SILENT_MS
+        };
+        self.id != HOST_ID && now - self.heard_ms >= longest
     }
 
     /// Paused away from where the party waits: a report from before the party moved.
@@ -437,7 +515,12 @@ impl Participant {
     /// The host's stalls always hold: the timeline is its picture, so playing on without it
     /// only plays friends ahead until the timeline snaps back to it.
     fn can_hold(&self) -> bool {
-        self.id == HOST_ID || (!self.joining && self.waits < WAITS_PER_MEDIA)
+        let waits = if self.slow {
+            WAITS_WHEN_SLOW
+        } else {
+            WAITS_PER_MEDIA
+        };
+        self.id == HOST_ID || (!self.joining && self.waits < waits)
     }
 
     fn view(&self, is_host: bool) -> MemberView {
@@ -502,6 +585,10 @@ impl HostSession {
             settings,
             host: Participant::new(HOST_ID, name),
             conns: BTreeMap::new(),
+            remotes: BTreeMap::new(),
+            lent: BTreeMap::new(),
+            lent_all: VecDeque::new(),
+            next_mint: 0,
             next_member: HOST_ID + 1,
             showing: None,
             tracks: None,
@@ -514,7 +601,7 @@ impl HostSession {
             roster_ms: None,
             sound: Printer::default(),
             host_stalls: HostStalls::default(),
-            spent_waits: BTreeMap::new(),
+            spent: BTreeMap::new(),
             start_lead_ms: None,
             ended: false,
         }
@@ -526,7 +613,8 @@ impl HostSession {
             return out;
         }
         match input {
-            HostInput::Connected { conn } => {
+            HostInput::Connected { conn, remote } => {
+                self.remotes.insert(conn, remote);
                 self.conns
                     .entry(conn)
                     .or_insert(Conn::AwaitingHello { since: now_ms });
@@ -561,20 +649,12 @@ impl HostSession {
             HostInput::SetMedia { media, at, link } => {
                 self.load(now_ms, media, at, link, &mut out);
             }
-            HostInput::Lendable { link, lent } => {
-                if let Some(showing) = self
-                    .showing
-                    .as_mut()
-                    .filter(|s| s.link.as_ref() == Some(&link))
-                    && share::sendable(&lent.0)
-                {
-                    showing.lent = Some(lent);
-                    let conns = self.joined_conns().collect::<Vec<_>>();
-                    for conn in conns {
-                        self.lend(conn, &mut out);
-                    }
-                }
-            }
+            HostInput::Lendable {
+                conn,
+                id,
+                link,
+                lent,
+            } => self.minted(conn, id, &link, lent, &mut out),
             HostInput::Start | HostInput::StartAnyway => {
                 if let Some(showing) = &mut self.showing
                     && showing.phase == Phase::Lobby
@@ -601,13 +681,11 @@ impl HostSession {
                 self.tracks = Some(tracks);
             }
             HostInput::Settings(settings) => {
-                let lends = settings.lend && !self.settings.lend;
-                self.settings = settings;
-                if lends {
-                    let conns = self.joined_conns().collect::<Vec<_>>();
-                    for conn in conns {
-                        self.lend(conn, &mut out);
-                    }
+                let lent = std::mem::replace(&mut self.settings, settings).lend;
+                if settings.lend && !lent {
+                    self.lend_all(now_ms, &mut out);
+                } else if lent && !settings.lend {
+                    self.stop_lending(&mut out);
                 }
             }
             HostInput::Code(code) => {
@@ -620,12 +698,15 @@ impl HostSession {
                 }
             }
             HostInput::Admit { conn } => {
-                if let Some(Conn::Knocking { name, .. }) = self.conns.get(&conn) {
-                    let name = name.clone();
-                    if self.joined().count() + 1 >= MAX_MEMBERS {
+                if let Some(Conn::Knocking { name, support, .. }) = self.conns.get(&conn) {
+                    let (name, support) = (name.clone(), *support);
+                    if self.full(conn) {
                         self.refuse(conn, ByeReason::Full, &mut out);
                     } else {
-                        self.welcome(conn, name, &mut out);
+                        self.welcome(now_ms, conn, name, &mut out);
+                        if let Some(support) = support {
+                            self.supports(conn, support, &mut out);
+                        }
                         out.push(HostOutput::Send {
                             conn,
                             msg: Down::Pass {
@@ -650,6 +731,8 @@ impl HostSession {
         }
         self.advance(now_ms, &mut out);
         self.publish(now_ms, &mut out);
+        let conns = &self.conns;
+        self.remotes.retain(|conn, _| conns.contains_key(conn));
         out
     }
 
@@ -663,7 +746,7 @@ impl HostSession {
                         name,
                         version,
                         secret,
-                    } => self.hello(conn, name, version, &secret, out),
+                    } => self.hello(now, conn, name, version, secret, out),
                     Up::Knock {
                         name,
                         version,
@@ -676,8 +759,22 @@ impl HostSession {
                 }
                 return;
             }
-            Some(Conn::Knocking { .. }) => {
+            Some(Conn::AwaitingSupport { hello, .. }) => {
+                let hello = hello.clone();
                 match msg {
+                    Up::Supports { support } => self.newer(now, conn, hello, support, out),
+                    // Its clock can settle meanwhile.
+                    Up::Ping { .. } => {}
+                    _ => {
+                        self.conns.remove(&conn);
+                        out.push(HostOutput::Drop { conn });
+                    }
+                }
+                return;
+            }
+            Some(Conn::Knocking { support, .. }) => {
+                match msg {
+                    Up::Supports { support: said } => *support = Some(said),
                     // Its clock can settle while it waits.
                     Up::Ping { id, sent_ms } => out.push(HostOutput::Send {
                         conn,
@@ -697,12 +794,15 @@ impl HostSession {
                     | Up::Listen { .. }
                     | Up::Health { .. }
                     | Up::Media { .. }
+                    | Up::Renew { .. }
                     | Up::Claim { .. } => {}
                 }
                 return;
             }
             Some(Conn::Joined(member)) => member,
         };
+        joined.heard_ms = now;
+        joined.absent = false;
         match msg {
             Up::Hello { .. } | Up::Knock { .. } => {
                 self.disconnect(conn, out);
@@ -737,7 +837,8 @@ impl HostSession {
                         });
                     if in_step {
                         let since = *joined.in_step_since.get_or_insert(now);
-                        joined.joining = now - since < JOIN_SETTLE_MS;
+                        // One too slow for the film would hold everyone again before long.
+                        joined.joining = joined.slow || now - since < JOIN_SETTLE_MS;
                     } else {
                         joined.in_step_since = None;
                     }
@@ -765,6 +866,7 @@ impl HostSession {
                     .health
                     .is_some_and(|(_, at)| now - at < TAKEN_EVERY_MS);
                 if current && !early {
+                    joined.shortfall.hear(now, health);
                     joined.health = Some((health, now));
                 }
             }
@@ -777,6 +879,7 @@ impl HostSession {
                 if let Some(link) = link
                     && share::claims(&self.secret, &proof, link.addon())
                 {
+                    joined.claimed = true;
                     let msg = Down::Link {
                         revision,
                         url: WireLink(link.url().as_str().to_owned()),
@@ -785,22 +888,181 @@ impl HostSession {
                     out.push(HostOutput::Send { conn, msg });
                 }
             }
+            Up::Supports { support } => self.supports(conn, support, out),
+            Up::Renew { revision } => self.renew(now, conn, revision, out),
         }
     }
 
-    /// Lends `conn` the host's link, when the host lends it and has one.
-    fn lend(&self, conn: ConnId, out: &mut Vec<HostOutput>) {
-        let Some(showing) = self.showing.as_ref().filter(|_| self.settings.lend) else {
+    /// Notes what `conn` can do, and answers with what this host can.
+    fn supports(&mut self, conn: ConnId, support: Support, out: &mut Vec<HostOutput>) {
+        if let Some(Conn::Joined(member)) = self.conns.get_mut(&conn) {
+            member.capabilities = support.capabilities.shared_with(Capabilities::HERE);
+            out.push(HostOutput::Send {
+                conn,
+                msg: Down::Supports {
+                    support: Support::HERE,
+                },
+            });
+        }
+    }
+
+    /// Someone on a newer version said which it still speaks: they get in as anyone would, or
+    /// hear that the versions differ.
+    fn newer(
+        &mut self,
+        now: i64,
+        conn: ConnId,
+        hello: Up,
+        support: Support,
+        out: &mut Vec<HostOutput>,
+    ) {
+        if !support.meets(Support::HERE) {
+            self.refuse(conn, ByeReason::VersionMismatch, out);
+            return;
+        }
+        let version = Support::HERE.max_version;
+        match hello {
+            Up::Hello { name, secret, .. } => self.hello(now, conn, name, version, secret, out),
+            Up::Knock { name, code, .. } => self.knock(now, conn, name, version, code, out),
+            _ => return,
+        }
+        match self.conns.get_mut(&conn) {
+            Some(Conn::Knocking { support: held, .. }) => *held = Some(support),
+            Some(Conn::Joined(_)) => self.supports(conn, support, out),
+            _ => {}
+        }
+    }
+
+    /// Has a lent link found for everyone in the party who may borrow one.
+    fn lend_all(&mut self, now: i64, out: &mut Vec<HostOutput>) {
+        for conn in self.joined_conns().collect::<Vec<_>>() {
+            self.mint(now, conn, false, out);
+        }
+    }
+
+    /// Has a link of its own found for `conn` to borrow. `false` when it may not have one: the
+    /// host doesn't lend, plays nothing it can lend, or `conn` was given too many. `asked` is
+    /// whether `conn` asked for it, and is owed an answer.
+    ///
+    /// The addon link itself never goes out: it can carry the host's debrid key.
+    fn mint(&mut self, now: i64, conn: ConnId, asked: bool, out: &mut Vec<HostOutput>) -> bool {
+        let link = (self.showing.as_ref())
+            .filter(|_| self.settings.lend)
+            .and_then(|showing| showing.link.clone());
+        let (Some(link), Some(remote), Some(Conn::Joined(member))) =
+            (link, self.remotes.get(&conn), self.conns.get_mut(&conn))
+        else {
+            return false;
+        };
+        if member.claimed && !asked {
+            return false;
+        }
+        if let Some((_, waits)) = &mut member.minting {
+            *waits |= asked;
+            return true;
+        }
+        let expired = |at: &i64| now - at >= LENT_LINKS_MS;
+        while self.lent_all.front().is_some_and(expired) {
+            self.lent_all.pop_front();
+        }
+        if self.lent_all.len() >= LENT_LINKS_PARTY {
+            return false;
+        }
+        let given = self.lent.entry(remote.clone()).or_default();
+        while given.front().is_some_and(expired) {
+            given.pop_front();
+        }
+        let soon = asked && given.back().is_some_and(|at| now - at < LENT_AGAIN_MS);
+        if soon || given.len() >= LENT_LINKS {
+            return false;
+        }
+        given.push_back(now);
+        self.lent_all.push_back(now);
+        let id = self.next_mint;
+        self.next_mint = self.next_mint.wrapping_add(1);
+        member.minting = Some((id, asked));
+        out.push(HostOutput::Mint { conn, id, link });
+        true
+    }
+
+    /// The link found for `conn`. It goes out only if `conn` is still waiting for this request,
+    /// `link` is still what plays and the host still lends.
+    fn minted(
+        &mut self,
+        conn: ConnId,
+        id: u64,
+        link: &HostLink,
+        lent: Option<Hidden<url::Url>>,
+        out: &mut Vec<HostOutput>,
+    ) {
+        let current = (self.showing.as_ref()).is_some_and(|s| s.link.as_ref() == Some(link));
+        let Some(Conn::Joined(member)) = self.conns.get_mut(&conn).filter(|_| current) else {
             return;
         };
-        // Never the addon link itself: it can carry the host's debrid key.
-        if let Some(lent) = &showing.lent {
-            let msg = Down::Link {
-                revision: self.revision,
-                url: WireLink(lent.0.as_str().to_owned()),
-                borrowed: true,
+        if !member.minting.is_some_and(|(pending, _)| pending == id) {
+            return;
+        }
+        let Some((_, asked)) = member.minting.take() else {
+            return;
+        };
+        // Meanwhile it proved it holds the addon, and has the host's own link.
+        if member.claimed && !asked {
+            return;
+        }
+        match lent.filter(|lent| self.settings.lend && share::sendable(&lent.0)) {
+            Some(lent) => out.push(HostOutput::Send {
+                conn,
+                msg: Down::Link {
+                    revision: self.revision,
+                    url: WireLink(lent.0.as_str().to_owned()),
+                    borrowed: true,
+                },
+            }),
+            None if asked => out.push(HostOutput::Send {
+                conn,
+                msg: Down::NotLent {
+                    revision: self.revision,
+                    later: true,
+                },
+            }),
+            None => {}
+        }
+    }
+
+    /// `conn`, already in the party, says its lent link for `revision` ran out.
+    fn renew(&mut self, now: i64, conn: ConnId, revision: u64, out: &mut Vec<HostOutput>) {
+        let lends = self.settings.lend
+            && self.showing.as_ref().is_some_and(|showing| {
+                showing.link.is_some() && (showing.loaded..=self.revision).contains(&revision)
+            });
+        if lends && self.mint(now, conn, true, out) {
+            return;
+        }
+        out.push(HostOutput::Send {
+            conn,
+            msg: Down::NotLent {
+                revision,
+                later: lends,
+            },
+        });
+    }
+
+    /// The host stopped lending. A link already given can't be taken back, but no other follows.
+    fn stop_lending(&mut self, out: &mut Vec<HostOutput>) {
+        for (&conn, state) in &mut self.conns {
+            let Conn::Joined(member) = state else {
+                continue;
             };
-            out.push(HostOutput::Send { conn, msg });
+            member.minting = None;
+            if member.capabilities.has(Capabilities::RENEW_LENT) {
+                out.push(HostOutput::Send {
+                    conn,
+                    msg: Down::NotLent {
+                        revision: self.revision,
+                        later: false,
+                    },
+                });
+            }
         }
     }
 
@@ -923,18 +1185,21 @@ impl HostSession {
             .filter(|p| !matches!(p.state, MemberState::Away | MemberState::Joining))
     }
 
-    /// How many have the film open or are opening it, the host included.
-    fn watching(&self) -> usize {
-        1 + self.friends_watching().count()
-    }
-
     /// How many friends must stall at once to pause everyone.
     fn stalls_to_wait(&self) -> usize {
-        if self.settings.play_through_one && self.watching() >= BIG_PARTY {
-            2
-        } else {
-            1
-        }
+        if self.settings.play_through_one { 2 } else { 1 }
+    }
+
+    /// The friend the party waits for now, when their source has long been slower than the film,
+    /// so waiting won't help for long.
+    pub fn waits_for_slow(&self) -> Option<u32> {
+        let Phase::WaitingFor { member, .. } = self.showing.as_ref()?.phase else {
+            return None;
+        };
+        (self
+            .joined()
+            .any(|friend| friend.id == member && friend.slow))
+        .then_some(member)
     }
 
     /// How each person's source keeps up, by member id, and how many milliseconds ago they
@@ -967,24 +1232,30 @@ impl HostSession {
 
     fn hello(
         &mut self,
+        now: i64,
         conn: ConnId,
         name: String,
         version: u16,
-        secret: &PartySecret,
+        secret: PartySecret,
         out: &mut Vec<HostOutput>,
     ) {
-        let refusal = if *secret != self.secret {
-            Some(ByeReason::BadSecret)
-        } else if version != PROTOCOL_VERSION {
-            Some(ByeReason::VersionMismatch)
-        } else if self.joined().count() + 1 >= MAX_MEMBERS {
-            Some(ByeReason::Full)
+        if secret != self.secret {
+            self.refuse(conn, ByeReason::BadSecret, out);
+        } else if version > Support::HERE.max_version {
+            let hello = Up::Hello {
+                name,
+                version,
+                secret,
+            };
+            let since = now;
+            self.conns
+                .insert(conn, Conn::AwaitingSupport { since, hello });
+        } else if !Support::only(version).meets(Support::HERE) {
+            self.refuse(conn, ByeReason::VersionMismatch, out);
+        } else if self.full(conn) {
+            self.refuse(conn, ByeReason::Full, out);
         } else {
-            None
-        };
-        match refusal {
-            Some(reason) => self.refuse(conn, reason, out),
-            None => self.welcome(conn, name, out),
+            self.welcome(now, conn, name, out);
         }
     }
 
@@ -997,27 +1268,73 @@ impl HostSession {
         code: RoomCode,
         out: &mut Vec<HostOutput>,
     ) {
-        let refusal = if self.code != Some(code) {
-            Some(ByeReason::BadCode)
-        } else if version != PROTOCOL_VERSION {
-            Some(ByeReason::VersionMismatch)
-        } else if self.joined().count() + 1 >= MAX_MEMBERS || self.knocking().count() >= MAX_KNOCKS
-        {
-            Some(ByeReason::Full)
-        } else {
-            None
-        };
-        if let Some(reason) = refusal {
-            self.refuse(conn, reason, out);
+        if self.code != Some(code) {
+            self.refuse(conn, ByeReason::BadCode, out);
+            return;
+        }
+        if version > Support::HERE.max_version {
+            let hello = Up::Knock {
+                name,
+                version,
+                code,
+            };
+            let since = now;
+            self.conns
+                .insert(conn, Conn::AwaitingSupport { since, hello });
+            return;
+        }
+        if !Support::only(version).meets(Support::HERE) {
+            self.refuse(conn, ByeReason::VersionMismatch, out);
+            return;
+        }
+        // The same person knocking again takes the place of their last knock.
+        for old in self.others_from(conn) {
+            if matches!(self.conns.get(&old), Some(Conn::Knocking { .. })) {
+                self.conns.remove(&old);
+                out.push(HostOutput::Drop { conn: old });
+            }
+        }
+        if self.full(conn) || self.knocking().count() >= MAX_KNOCKS {
+            self.refuse(conn, ByeReason::Full, out);
+            out.push(HostOutput::Knocks(self.knocking().collect()));
             return;
         }
         let name = self.unique_name(name, conn);
-        self.conns.insert(conn, Conn::Knocking { name, since: now });
+        self.conns.insert(
+            conn,
+            Conn::Knocking {
+                name,
+                since: now,
+                support: None,
+            },
+        );
         out.push(HostOutput::Send {
             conn,
             msg: Down::Knocked,
         });
         out.push(HostOutput::Knocks(self.knocking().collect()));
+    }
+
+    /// Other connections from the endpoint behind `conn`: the same person, whose connection
+    /// dropped before this side noticed.
+    fn others_from(&self, conn: ConnId) -> Vec<ConnId> {
+        let Some(remote) = self.remotes.get(&conn) else {
+            return Vec::new();
+        };
+        (self.remotes.iter())
+            .filter(|(other, from)| **other != conn && *from == remote)
+            .map(|(&other, _)| other)
+            .collect()
+    }
+
+    /// Whether the party has no room for `conn`, who takes over any place they already have.
+    fn full(&self, conn: ConnId) -> bool {
+        let same = self.others_from(conn);
+        self.joined_conns()
+            .filter(|held| !same.contains(held))
+            .count()
+            + 1
+            >= MAX_MEMBERS
     }
 
     /// Says why and drops the connection. A knock that leaves updates the host's list.
@@ -1039,7 +1356,7 @@ impl HostSession {
             .conns
             .iter()
             .filter_map(|(&conn, state)| match state {
-                Conn::Knocking { name, since } => Some((*since, conn, name.clone())),
+                Conn::Knocking { name, since, .. } => Some((*since, conn, name.clone())),
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -1049,15 +1366,36 @@ impl HostSession {
             .map(|(_, conn, name)| Knock { conn, name })
     }
 
-    fn welcome(&mut self, conn: ConnId, name: String, out: &mut Vec<HostOutput>) {
+    fn welcome(&mut self, now: i64, conn: ConnId, name: String, out: &mut Vec<HostOutput>) {
+        // Back before this side noticed they had gone: nobody left, and nobody joined.
+        let mut back = false;
+        for old in self.others_from(conn) {
+            match self.conns.remove(&old) {
+                Some(Conn::Joined(member)) => {
+                    back = true;
+                    self.keep_spent(old, &member);
+                }
+                Some(Conn::Knocking { .. }) => {
+                    out.push(HostOutput::Knocks(self.knocking().collect()));
+                }
+                _ => {}
+            }
+            out.push(HostOutput::Drop { conn: old });
+        }
         let name = self.unique_name(name, conn);
         let member_id = self.next_member;
         self.next_member += 1;
+        let spent = (self.remotes.get(&conn))
+            .and_then(|remote| self.spent.remove(remote))
+            .unwrap_or_default();
         let member = Participant {
-            waits: self.spent_waits.remove(&name).unwrap_or(0),
+            waits: spent.waits,
+            shortfall: spent.shortfall,
+            slow: spent.slow,
             joining: self.showing.as_ref().is_some_and(|showing| {
                 matches!(showing.phase, Phase::Playing | Phase::WaitingFor { .. })
             }),
+            heard_ms: now,
             ..Participant::new(member_id, name.clone())
         };
         self.conns.insert(conn, Conn::Joined(member));
@@ -1076,7 +1414,7 @@ impl HostSession {
             ] {
                 out.push(HostOutput::Send { conn, msg });
             }
-            self.lend(conn, out);
+            self.mint(now, conn, false, out);
         } else if self.revision > 0 {
             out.push(HostOutput::Send {
                 conn,
@@ -1085,22 +1423,41 @@ impl HostSession {
                 },
             });
         }
-        self.notify(NoticeKind::Joined, name, None, out);
+        if !back {
+            self.notify(NoticeKind::Joined, name, None, out);
+        }
+    }
+
+    /// Remembers what `member`, on `conn`, has used up, for when they come back.
+    fn keep_spent(&mut self, conn: ConnId, member: &Participant) {
+        if let Some(remote) = self.remotes.get(&conn) {
+            let spent = Spent {
+                waits: member.waits,
+                shortfall: member.shortfall,
+                slow: member.slow,
+            };
+            self.spent.insert(remote.clone(), spent);
+        }
     }
 
     /// `name`, or when someone in the party already goes by it, whatever the case, `name (n)`.
     /// Knocks count too, so two people at the door, or one claiming a member's name, never
-    /// look alike to the host. `conn` is the asker's own connection, which never clashes.
+    /// look alike to the host. `conn` is the asker's own connection, which never clashes, nor
+    /// does another from the same endpoint.
     fn unique_name(&self, name: String, conn: ConnId) -> String {
+        let mut own = self.others_from(conn);
+        own.push(conn);
         let taken = |candidate: &str| {
             let candidate = candidate.to_lowercase();
-            let knocking = self.conns.iter().filter_map(|(&other, state)| match state {
-                Conn::Knocking { name, .. } if other != conn => Some(name.as_str()),
-                _ => None,
-            });
+            let held = (self.conns.iter())
+                .filter(|(other, _)| !own.contains(other))
+                .filter_map(|(_, state)| match state {
+                    Conn::Knocking { name, .. } => Some(name.as_str()),
+                    Conn::Joined(member) => Some(member.name.as_str()),
+                    Conn::AwaitingHello { .. } | Conn::AwaitingSupport { .. } => None,
+                });
             std::iter::once(self.host.name.as_str())
-                .chain(self.joined().map(|p| p.name.as_str()))
-                .chain(knocking)
+                .chain(held)
                 .any(|name| name.to_lowercase() == candidate)
         };
         if !taken(&name) {
@@ -1122,13 +1479,11 @@ impl HostSession {
     fn disconnect(&mut self, conn: ConnId, out: &mut Vec<HostOutput>) {
         match self.conns.remove(&conn) {
             Some(Conn::Joined(member)) => {
-                if member.waits > 0 {
-                    self.spent_waits.insert(member.name.clone(), member.waits);
-                }
+                self.keep_spent(conn, &member);
                 self.notify(NoticeKind::Left, member.name, None, out);
             }
             Some(Conn::Knocking { .. }) => out.push(HostOutput::Knocks(self.knocking().collect())),
-            Some(Conn::AwaitingHello { .. }) | None => {}
+            Some(Conn::AwaitingHello { .. } | Conn::AwaitingSupport { .. }) | None => {}
         }
     }
 
@@ -1157,7 +1512,7 @@ impl HostSession {
         self.tracks = None;
         self.sound.clear();
         self.switched_ms = None;
-        self.spent_waits.clear();
+        self.spent.clear();
         self.host_stalls = HostStalls::default();
         self.revision += 1;
         self.published = None;
@@ -1172,7 +1527,6 @@ impl HostSession {
         self.showing = Some(Showing {
             media,
             link,
-            lent: None,
             loaded: self.revision,
             replaced_ms: if phase == Phase::Lobby {
                 self.stopped_ms
@@ -1183,10 +1537,9 @@ impl HostSession {
             anchor_position: within(at, None),
             anchor_host_ms: now,
         });
-        let conns = self.joined_conns().collect::<Vec<_>>();
-        for conn in conns {
-            self.lend(conn, out);
-        }
+        self.lent.clear();
+        self.lent_all.clear();
+        self.lend_all(now, out);
     }
 
     fn stop(&mut self, now: i64, out: &mut Vec<HostOutput>) {
@@ -1203,7 +1556,7 @@ impl HostSession {
         self.tracks = None;
         self.sound.clear();
         self.switched_ms = None;
-        self.spent_waits.clear();
+        self.spent.clear();
         self.host_stalls = HostStalls::default();
         self.revision += 1;
         self.published = None;
@@ -1281,6 +1634,13 @@ impl HostSession {
                     p.state,
                     MemberState::Failed | MemberState::Away | MemberState::Joining
                 ) {
+                    // Nothing says it heard of the seek, or ever will.
+                    if p.silent(now) {
+                        p.absent = true;
+                        p.joining = true;
+                        p.in_step_since = None;
+                        p.buffering_since = None;
+                    }
                     p.state = MemberState::Loading;
                 }
             }
@@ -1314,6 +1674,19 @@ impl HostSession {
         for conn in unanswered {
             self.refuse(conn, ByeReason::Unanswered, out);
         }
+        let unsaid = (self.conns.iter())
+            .filter(|(_, conn)| {
+                matches!(conn, Conn::AwaitingSupport { since, .. }
+                    if now - since > HELLO_TIMEOUT_MS)
+            })
+            .map(|(&conn, _)| conn)
+            .collect::<Vec<_>>();
+        for conn in unsaid {
+            self.refuse(conn, ByeReason::VersionMismatch, out);
+        }
+        for person in self.participants_mut() {
+            person.slow = person.shortfall.sustained(now);
+        }
         let Some(phase) = self.showing.as_ref().map(|showing| showing.phase) else {
             return;
         };
@@ -1338,9 +1711,10 @@ impl HostSession {
                     .is_some_and(|showing| showing.crossed(now));
                 let (mut friends_held, mut host_held) = (false, false);
                 for member in self.participants_mut().filter(|p| {
-                    p.holds_start()
-                        || anchor.is_some_and(|at| p.paused_elsewhere(at))
-                        || (crossing && p.id != HOST_ID && p.state != MemberState::Failed)
+                    !p.absent
+                        && (p.holds_start()
+                            || anchor.is_some_and(|at| p.paused_elsewhere(at))
+                            || (crossing && p.id != HOST_ID && p.state != MemberState::Failed))
                 }) {
                     // The host's picture is the party's: starting without it only plays
                     // friends ahead until the timeline snaps back to the host.
@@ -1580,7 +1954,7 @@ impl HostSession {
     fn joined(&self) -> impl Iterator<Item = &Participant> {
         self.conns.values().filter_map(|conn| match conn {
             Conn::Joined(member) => Some(member),
-            Conn::AwaitingHello { .. } | Conn::Knocking { .. } => None,
+            _ => None,
         })
     }
 
@@ -1588,7 +1962,7 @@ impl HostSession {
         std::iter::once(&mut self.host).chain(self.conns.values_mut().filter_map(
             |conn| match conn {
                 Conn::Joined(member) => Some(member),
-                Conn::AwaitingHello { .. } | Conn::Knocking { .. } => None,
+                _ => None,
             },
         ))
     }

@@ -152,12 +152,13 @@ async fn a_guest_joins_by_code_and_rejoins_with_the_invite_it_was_handed() {
     })
     .await;
     let conn = ConnId(1);
+    let remote = at_host.remote_id().to_string();
     host_step(
         &mut host,
         &mut at_host,
         conn,
         10,
-        HostInput::Connected { conn },
+        HostInput::Connected { conn, remote },
     )
     .await;
     let knock = decode_up(&at_host.recv().await.unwrap().unwrap()).unwrap();
@@ -218,12 +219,13 @@ async fn a_guest_joins_by_code_and_rejoins_with_the_invite_it_was_handed() {
     })
     .await;
     let conn = ConnId(2);
+    let remote = at_host.remote_id().to_string();
     host_step(
         &mut host,
         &mut at_host,
         conn,
         110,
-        HostInput::Connected { conn },
+        HostInput::Connected { conn, remote },
     )
     .await;
     let hello = decode_up(&at_host.recv().await.unwrap().unwrap()).unwrap();
@@ -256,12 +258,13 @@ async fn a_guest_joins_by_code_and_rejoins_with_the_invite_it_was_handed() {
     })
     .await;
     let conn = ConnId(3);
+    let remote = at_host.remote_id().to_string();
     host_step(
         &mut host,
         &mut at_host,
         conn,
         130,
-        HostInput::Connected { conn },
+        HostInput::Connected { conn, remote },
     )
     .await;
     let knock = decode_up(&at_host.recv().await.unwrap().unwrap()).unwrap();

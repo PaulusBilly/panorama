@@ -16,6 +16,8 @@ pub const HOST_COPY: &str = "party.host#copy";
 pub const OWN_TORBOX: &str = "party.torbox#own";
 /// What a host's link carries in place of the salt, after the addon it came from.
 pub const PARTY_LINK: &str = "#party-link";
+/// The same for a link the host lent, which runs out and only the host can renew.
+pub const LENT_LINK: &str = "#party-lent";
 
 /// Whether the addon key `addon` marks a copy that came with a party: the host's own link, one
 /// they lent, their torrent, or their file found or shared for this party alone. Its link may
@@ -23,6 +25,7 @@ pub const PARTY_LINK: &str = "#party-link";
 pub fn is_party_only(addon: &str) -> bool {
     matches!(addon, HOST_COPY | OWN_TORBOX | super::share::SHARED_FILE)
         || addon.ends_with(PARTY_LINK)
+        || addon.ends_with(LENT_LINK)
 }
 
 /// A match this near the offset already set isn't worth the jump: playback drifts as far.

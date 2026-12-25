@@ -179,7 +179,7 @@ impl Player {
         if self
             .party_ui
             .switches
-            .is_some_and(|seen| party.switches > seen)
+            .is_some_and(|seen| party.switches() > seen)
         {
             let host = view
                 .roster
@@ -188,7 +188,7 @@ impl Player {
                 .map_or("The host", |row| row.member.name.as_str());
             toast = Some(format!("{host} switched the source"));
         }
-        self.party_ui.switches = Some(party.switches);
+        self.party_ui.switches = Some(party.switches());
         // Reconnecting is not an end: the panel says so, and a party that comes back can still
         // end later.
         let reconnecting = party.reconnecting();
@@ -500,7 +500,7 @@ impl Player {
                     .child(summary),
             );
         let play_on = self
-            .play_on_button(keyboard, cx)
+            .stall_button(keyboard, cx)
             .map(|button| actions().flex_none().pb(space::SM).child(button));
         let section = |title| {
             group(title, theme).when(compact, |g| g.mt(space::XS).pt(space::SM).pb(space::XXS))
@@ -724,9 +724,7 @@ impl Player {
                     cx,
                 ))
                 .child(helper(
-                    "With four or more watching. The party still pauses if two people stall, or \
-                     you do."
-                        .into(),
+                    "The party still pauses if two people stall at once, or you do.".into(),
                 ))
                 .child(self.checkbox(
                     "party-control",
@@ -1067,12 +1065,29 @@ impl Player {
         waiting_text(&self.state.read(cx).party.as_ref()?.view, self.model.paused)
     }
 
-    /// Host: lets the party go on without the friends it waits for.
-    pub(super) fn play_on_button(
+    /// The way out of a stall that waiting won't mend for long: a host goes on without the
+    /// friends it waits for, a friend whose source is too slow picks a lighter one.
+    pub(super) fn stall_button(
         &self,
         keyboard: bool,
         cx: &mut gpui::Context<Self>,
     ) -> Option<Button> {
+        let party = self.state.read(cx).party.as_ref()?;
+        // The host's own file is the only copy there is.
+        if !party.view.behind || party.takes_file() {
+            return self.play_on_button(keyboard, cx);
+        }
+        Some(self.party_button(
+            Button::glass("party-lighter", "Choose a lighter copy"),
+            slot::PARTY_PLAY_ON,
+            keyboard,
+            |player, window, cx| player.show_panel(super::panel::PanelId::Sources, window, cx),
+            cx,
+        ))
+    }
+
+    /// Host: lets the party go on without the friends it waits for.
+    fn play_on_button(&self, keyboard: bool, cx: &mut gpui::Context<Self>) -> Option<Button> {
         let party = self.state.read(cx).party.as_ref()?;
         (party.view.is_host() && party.view.can_play_on).then(|| {
             self.party_button(
@@ -1440,6 +1455,9 @@ fn waiting_text(view: &PartyView, paused: bool) -> Option<String> {
     };
     match names.as_slice() {
         [] => None,
+        [one] if view.waits_for_slow.is_some() => {
+            Some(format!("Waiting for {one}, whose source is too slow"))
+        }
         [one] => Some(format!("Waiting for {one}")),
         [one, two] => Some(format!("Waiting for {one} and {two}")),
         many => Some(format!("Waiting for {} people", many.len())),
@@ -1603,6 +1621,9 @@ pub(super) fn preview(kind: &str) -> PartyView {
         wants_sound: false,
         resumes: false,
         can_play_on: host,
+        relayed: Vec::new(),
+        waits_for_slow: None,
+        behind: false,
         no_wait: false,
         code: None,
         knocks: Vec::new(),
