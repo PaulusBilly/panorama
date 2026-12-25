@@ -27,6 +27,7 @@ impl Player {
         if self.external.is_some() {
             return;
         }
+        self.sync_skips(cx);
         self.advance_up_next(window, cx);
         self.sync_surface(window, cx);
         self.apply_debug_ui(window, cx);

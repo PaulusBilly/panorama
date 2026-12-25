@@ -941,9 +941,10 @@ mod properties {
         FilmRatings,
         ShowRatings,
         LastSource,
+        Skips,
     }
 
-    const FAMILIES: [Family; 15] = [
+    const FAMILIES: [Family; 16] = [
         Family::Movie,
         Family::Series,
         Family::Awards,
@@ -959,6 +960,7 @@ mod properties {
         Family::FilmRatings,
         Family::ShowRatings,
         Family::LastSource,
+        Family::Skips,
     ];
 
     fn key_of(family: Family, id: &str) -> Result<Key, StoreError> {
@@ -978,6 +980,7 @@ mod properties {
             Family::FilmRatings => Key::ratings("movie", id),
             Family::ShowRatings => Key::ratings("series", id),
             Family::LastSource => Key::last_source(id),
+            Family::Skips => Key::skips(id),
         }
     }
 
@@ -993,6 +996,7 @@ mod properties {
                 "tmdbart|",
                 "ratings2|",
                 "source|",
+                "skips1|",
                 "series|",
                 "series:",
                 "tt",
@@ -1015,7 +1019,7 @@ mod properties {
     /// unrelated ids would almost never meet.
     fn pair() -> impl Strategy<Value = (Family, String, Family, String)> {
         let family = || prop::sample::select(FAMILIES.to_vec());
-        (family(), film_id(), family(), film_id(), 0u8..4, 0usize..9).prop_map(
+        (family(), film_id(), family(), film_id(), 0u8..4, 0usize..10).prop_map(
             |(f1, a, f2, other, how, prefix)| {
                 let prefix = [
                     "awards|",
@@ -1025,6 +1029,7 @@ mod properties {
                     "tmdbart|",
                     "ratings2|",
                     "source|",
+                    "skips1|",
                     "series|",
                     "series:",
                 ][prefix];

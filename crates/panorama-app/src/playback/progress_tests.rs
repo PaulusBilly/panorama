@@ -181,6 +181,7 @@ async fn core_progress(
         mubi: None,
         tmdb: None,
         mdblist: None,
+        skips: None,
         trailers: None,
         clips: tokio::sync::OnceCell::new(),
     }))

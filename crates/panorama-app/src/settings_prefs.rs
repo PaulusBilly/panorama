@@ -221,7 +221,7 @@ impl Services {
     pub(crate) fn update_settings(
         &self,
         change: impl FnOnce(&mut Settings),
-    ) -> Result<Settings, Settings> {
+    ) -> Result<Settings, Box<Settings>> {
         let _guard = self
             .settings_lock
             .lock()
@@ -231,7 +231,7 @@ impl Services {
         change(&mut next);
         self.save_settings(&next)
             .map(|()| next)
-            .map_err(|()| previous)
+            .map_err(|()| Box::new(previous))
     }
 }
 

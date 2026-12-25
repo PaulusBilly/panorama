@@ -4,7 +4,7 @@ use super::Listed;
 use crate::{
     playback::{
         label_text::{is_pictograph, plain},
-        selection::{SourceRef, ranked, ready, recommended},
+        selection::{SourceRef, ranked, ready, recommended, show_chosen_copy},
         source_prefs::{Order, SourcePrefs, manifest_id, size_gb},
         torrent_ui,
         traits::Traits,
@@ -57,12 +57,19 @@ impl Row {
 /// The rows to show, best first, and how many the user's filters leave out.
 pub(super) fn rows(listed: &Listed, show_hidden: bool) -> (Vec<Row>, usize) {
     let mut shown = recommended(&listed.groups, &listed.taste);
+    if listed.taste.sources.dedupe
+        && let Some(chosen) = listed.selected
+        && ranked(&listed.groups).contains(&chosen)
+    {
+        show_chosen_copy(&listed.groups, &mut shown, chosen);
+    }
     let hidden = ranked(&listed.groups).len() - shown.len();
     if show_hidden && hidden > 0 {
         let mut all = listed.taste.clone();
         all.sources = SourcePrefs {
             order: all.sources.order,
             addons: all.sources.addons,
+            language: all.sources.language,
             ..Default::default()
         };
         // Hidden sources follow the ones Play may pick.

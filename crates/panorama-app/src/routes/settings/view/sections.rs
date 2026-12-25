@@ -1,6 +1,7 @@
 use super::*;
-use crate::playback::source_prefs::{Order, SourcePrefs};
+use crate::playback::source_prefs::{HdrFilter, Order, SourcePrefs};
 use crate::playback::subtitle_render::{Appearance, bottom_inset};
+use crate::playback::traits::Language;
 use crate::theme::space;
 use crate::ui;
 
@@ -233,6 +234,42 @@ impl Controls<'_, '_> {
                 (size(max_gb), Action::Sources(next))
             }),
         );
+        let language = self.picker(
+            "Source language",
+            "Moves sources that name this language up the list. The others still show.",
+            prefs.spoken().map_or("Any", Language::label),
+            std::iter::once(None)
+                .chain(Language::ALL.map(Some))
+                .map(|language| {
+                    let next = SourcePrefs {
+                        language: language.map(|it| it.code().to_owned()),
+                        ..prefs.clone()
+                    };
+                    let label = language.map_or("Any", Language::label);
+                    (label.to_string(), Action::Sources(next))
+                }),
+        );
+        let hdr = self.picker(
+            "HDR video",
+            "Sources that don’t say whether they are HDR still show.",
+            prefs.hdr.label(),
+            HdrFilter::ALL.map(|hdr| {
+                let next = SourcePrefs {
+                    hdr,
+                    ..prefs.clone()
+                };
+                (hdr.label().to_string(), Action::Sources(next))
+            }),
+        );
+        let duplicates = self.switch(
+            "hide-duplicates",
+            "Hide duplicate sources",
+            prefs.dedupe,
+            Action::Sources(SourcePrefs {
+                dedupe: !prefs.dedupe,
+                ..prefs.clone()
+            }),
+        );
         let unready = self.switch(
             "hide-unready",
             "Hide sources that aren’t ready",
@@ -254,7 +291,15 @@ impl Controls<'_, '_> {
         div()
             .child(section("Sources"))
             .child(order)
+            .child(language)
             .child(largest)
+            .child(hdr)
+            .child(row(
+                view,
+                "Hide duplicate sources",
+                "When several addons list the same file, only the best copy shows.",
+                duplicates,
+            ))
             .child(row(
                 view,
                 "Hide sources that aren’t ready",

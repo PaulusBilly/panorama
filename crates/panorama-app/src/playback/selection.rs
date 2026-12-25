@@ -8,7 +8,7 @@ use crate::{
     performance::{Profile, Taste},
 };
 use panorama_core::addons::{FilmDetails, StreamGroup, StreamSource, StreamState};
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 use url::Url;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -420,24 +420,21 @@ pub fn binge_source(groups: &[StreamGroup], group: &str, taste: &Taste) -> Optio
     binge_sources(groups, group, taste).next()
 }
 
-/// Every stream in an addon's binge group, best first.
+/// Every stream in an addon's binge group, best first. A copy the user has hidden as another
+/// addon's duplicate still counts, or the release would seem gone.
 pub fn binge_sources<'a>(
     groups: &'a [StreamGroup],
     group: &'a str,
     taste: &Taste,
 ) -> impl Iterator<Item = SourceRef> + 'a {
-    recommended(groups, taste)
-        .into_iter()
-        .filter(
-            move |source| match groups.get(source.group).map(|item| &item.state) {
-                Some(StreamState::Ready(streams)) => {
-                    streams.get(source.stream).is_some_and(|item| {
-                        item.stream.behavior_hints.binge_group.as_deref() == Some(group)
-                    })
-                }
-                _ => false,
-            },
-        )
+    kept(groups, taste).into_iter().filter(move |source| {
+        match groups.get(source.group).map(|item| &item.state) {
+            Some(StreamState::Ready(streams)) => streams.get(source.stream).is_some_and(|item| {
+                item.stream.behavior_hints.binge_group.as_deref() == Some(group)
+            }),
+            _ => false,
+        }
+    })
 }
 
 /// Every playable stream, most reliable first: direct links the provider has ready, then
@@ -503,12 +500,130 @@ fn merge_group(old: &StreamGroup, new: &StreamGroup) -> StreamGroup {
 /// puts ahead of it (an oversized link can already sit below a torrent there). The user's own
 /// order and filters, when they set any, come before all of it. An addon with an order of its
 /// own keeps the places its sources earned among the others', and fills them in that order;
-/// one whose colours come out wrong here never takes the place of one whose don't.
+/// one whose colours come out wrong here never takes the place of one whose don't. When the user
+/// hides duplicates, a file comes once.
 pub fn recommended(groups: &[StreamGroup], taste: &Taste) -> Vec<SourceRef> {
+    let order = kept(groups, taste);
+    if taste.sources.dedupe {
+        distinct(groups, order)
+    } else {
+        order
+    }
+}
+
+/// What tells a file from others, whichever addon lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum FileId {
+    Torrent(String, Option<u32>),
+    Named(String, u64),
+}
+
+/// Everything `source` says about which file it is. A name without a size, or a size without a
+/// name, could be another file's.
+fn file_ids(source: &StreamSource) -> impl Iterator<Item = FileId> {
+    use panorama_core::addons::CoreSource;
+    let torrent = match &source.stream.source {
+        // Without an index the patterns choose the file, so the torrent alone doesn't name it.
+        CoreSource::Torrent {
+            info_hash,
+            file_idx,
+            file_must_include,
+            ..
+        } if file_idx.is_some() || file_must_include.is_empty() => {
+            let hash = info_hash.iter().map(|byte| format!("{byte:02x}")).collect();
+            Some(FileId::Torrent(hash, file_idx.map(u32::from)))
+        }
+        CoreSource::Url { url } if url.scheme() == "magnet" => {
+            let magnet = panorama_core::torrent::TorrentSource::from_magnet(url.as_str()).ok();
+            magnet.map(|magnet| FileId::Torrent(magnet.info_hash().to_lowercase(), None))
+        }
+        _ => None,
+    };
+    let named = file(source).and_then(|(name, size)| {
+        let name = name.rsplit(['/', '\\']).next()?.to_lowercase();
+        let words = name.split(|c: char| !c.is_alphanumeric());
+        let name = words.filter(|word| !word.is_empty()).collect::<Vec<_>>();
+        (!name.is_empty()).then(|| FileId::Named(name.join("."), size))
+    });
+    torrent.into_iter().chain(named)
+}
+
+fn source_at(groups: &[StreamGroup], at: SourceRef) -> Option<&StreamSource> {
+    match &groups.get(at.group)?.state {
+        StreamState::Ready(streams) => streams.get(at.stream),
+        _ => None,
+    }
+}
+
+/// How soon a copy can start: one the provider has, one that doesn't say, one still to be
+/// fetched, then a torrent nobody seeds.
+fn readiness(source: &StreamSource) -> u8 {
+    match ready(source) {
+        Some(true) => 3,
+        Some(false) => 1,
+        None if is_torrent(source) && dead(source) => 0,
+        None => 2,
+    }
+}
+
+/// `order` with each file once, at its first copy's place: that copy, unless a later one can
+/// start sooner. Only the order loses entries, so every [`SourceRef`] still names its source.
+fn distinct(groups: &[StreamGroup], order: Vec<SourceRef>) -> Vec<SourceRef> {
+    let mut places: HashMap<FileId, usize> = HashMap::new();
+    let mut distinct: Vec<(SourceRef, u8)> = vec![];
+    for at in order {
+        let Some(source) = source_at(groups, at) else {
+            continue;
+        };
+        let ids: Vec<FileId> = file_ids(source).collect();
+        let readiness = readiness(source);
+        let place = match ids.iter().find_map(|id| places.get(id)) {
+            Some(&place) => {
+                if distinct[place].1 < readiness {
+                    distinct[place] = (at, readiness);
+                }
+                place
+            }
+            None => {
+                distinct.push((at, readiness));
+                distinct.len() - 1
+            }
+        };
+        for id in ids {
+            places.entry(id).or_insert(place);
+        }
+    }
+    distinct.into_iter().map(|(at, _)| at).collect()
+}
+
+/// Puts `chosen` in the place of its duplicate in `shown`, so a list says which copy plays.
+pub fn show_chosen_copy(groups: &[StreamGroup], shown: &mut [SourceRef], chosen: SourceRef) {
+    let Some(source) = source_at(groups, chosen).filter(|_| !shown.contains(&chosen)) else {
+        return;
+    };
+    let ids: Vec<FileId> = file_ids(source).collect();
+    let copy = shown.iter_mut().find(|at| {
+        source_at(groups, **at).is_some_and(|other| file_ids(other).any(|id| ids.contains(&id)))
+    });
+    if let Some(copy) = copy {
+        *copy = chosen;
+    }
+}
+
+/// Points for a source in the language the user listens in: more than one step of resolution,
+/// and less than being ready to start.
+const SPOKEN: i32 = 250;
+
+/// [`recommended`], with every copy of a file.
+fn kept(groups: &[StreamGroup], taste: &Taste) -> Vec<SourceRef> {
     let prefs = &taste.sources;
+    let language = prefs.spoken();
     let points = |source: &StreamSource, direct| {
         let video = Traits::of(source);
-        score(source, video, direct, taste.seconds, taste.budget) + preference(video, taste)
+        let spoken = language.is_some_and(|language| language.spoken_in(source));
+        score(source, video, direct, taste.seconds, taste.budget)
+            + preference(video, taste)
+            + if spoken { SPOKEN } else { 0 }
     };
     let off = |source: &StreamSource| off_colour(Traits::of(source), taste);
     let mut order = ordered(groups, |source, direct| {
@@ -1012,6 +1127,138 @@ mod ranking {
             assert_eq!(listed(false), [0, 1, 2]);
             assert_eq!(listed(true), [1, 2, 0]);
         }
+    }
+
+    /// `name` is the file's, given with its size in bytes.
+    fn file(label: &str, name: &str, size: u64) -> StreamSource {
+        let hints = serde_json::json!({"filename": name, "videoSize": size});
+        source(
+            serde_json::json!({"url": "https://x.invalid/a", "behaviorHints": hints}),
+            label,
+        )
+    }
+
+    fn at_file(hash: char, index: Option<u32>, label: &str) -> StreamSource {
+        let hash = hash.to_string().repeat(40);
+        let mut stream = serde_json::json!({ "infoHash": hash });
+        if let Some(index) = index {
+            stream["fileIdx"] = index.into();
+        }
+        source(stream, label)
+    }
+
+    fn once() -> Taste {
+        let sources = crate::playback::source_prefs::SourcePrefs {
+            dedupe: true,
+            ..Default::default()
+        };
+        Taste {
+            sources,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_torrent_two_addons_list_comes_once() {
+        let sources = groups(vec![
+            vec![
+                at_file('a', Some(1), "1080p 👤 20"),
+                at_file('a', Some(2), "1080p 👤 19"),
+            ],
+            vec![
+                at_file('a', Some(1), "1080p 👤 90"),
+                at_file('b', Some(1), "1080p 👤 10"),
+                at_file('a', None, "1080p 👤 5"),
+            ],
+        ]);
+        // The better-ranked copy stays; another file or another torrent is no copy.
+        assert_eq!(
+            recommended(&sources, &once()),
+            [at(1, 0), at(0, 1), at(1, 1), at(1, 2)]
+        );
+        assert_eq!(recommended(&sources, &Taste::default()).len(), 5);
+    }
+
+    #[test]
+    fn a_file_is_known_by_its_name_and_size_together() {
+        let sources = groups(vec![
+            vec![file("1080p", "Film.2022.1080p.mkv", 900)],
+            vec![
+                file("1080p", "pack/film 2022 1080p.MKV", 900),
+                file("1080p", "Film.2022.1080p.mkv", 901),
+                file("1080p", "Film.2022.1080p.mkv", 0),
+                file("1080p", "Film.2022.1080p.mkv", 0),
+                file("1080p", "", 900),
+                file("1080p", "", 900),
+                link("1080p"),
+                link("1080p"),
+            ],
+        ]);
+        let kept = recommended(&sources, &once());
+        assert_eq!(kept.len(), 8);
+        assert!(kept.contains(&at(0, 0)) && !kept.contains(&at(1, 0)));
+    }
+
+    #[test]
+    fn the_copy_that_can_start_takes_its_duplicates_place() {
+        use crate::playback::source_prefs::Order;
+        let copy = |mark: &str, name: &str, size| StreamSource {
+            name: Some(mark.into()),
+            ..file("1080p", name, size)
+        };
+        let sources = groups(vec![
+            vec![
+                copy("[RD download]", "Film.mkv", 900),
+                copy("[RD+]", "Other.mkv", 800),
+            ],
+            vec![copy("[TB⚡]", "Film.mkv", 900)],
+        ]);
+        let mut taste = once();
+        for order in Order::ALL {
+            taste.sources.order = order;
+            let kept = recommended(&sources, &taste);
+            assert_eq!(kept.len(), 2, "{order:?}");
+            assert!(kept.contains(&at(1, 0)), "{order:?}");
+        }
+        // In the addons' own order it moves up to where the file was first listed.
+        taste.sources.order = Order::Addon;
+        assert_eq!(recommended(&sources, &taste), [at(1, 0), at(0, 1)]);
+        assert_eq!(automatic(&sources, &taste), Some(at(1, 0)));
+    }
+
+    #[test]
+    fn hiding_duplicates_never_moves_or_loses_a_source() {
+        let copy = |addon: &str| {
+            let mut copy = file("[TB⚡] 1080p", "Film.mkv", 900);
+            copy.stream.behavior_hints.binge_group = Some(addon.into());
+            copy
+        };
+        let first = groups(vec![vec![copy("one")], vec![copy("two")]]);
+        let taste = once();
+        assert_eq!(recommended(&first, &taste), [at(0, 0)]);
+        // A hidden copy is still what a resume, or the next episode of its release, finds.
+        let hidden = playing(first.clone(), at(1, 0));
+        assert_eq!(hidden.find(&first), Some(at(1, 0)));
+        assert_eq!(binge_source(&first, "two", &taste), Some(at(1, 0)));
+        let mut shown = recommended(&first, &taste);
+        show_chosen_copy(&first, &mut shown, at(1, 0));
+        assert_eq!(shown, [at(1, 0)]);
+        // A late addon changes neither the list nor what the refs into it name.
+        let mut late = groups(vec![
+            vec![copy("three")],
+            vec![copy("one")],
+            vec![copy("two")],
+        ]);
+        late.rotate_left(1);
+        for (index, group) in late.iter_mut().enumerate().take(2) {
+            group.addon = first[index].addon.clone();
+            group.name = first[index].name.clone();
+        }
+        late[2].addon = serde_json::from_value("late".into()).unwrap();
+        late.rotate_right(1);
+        let placed = keep_places(&first, Arc::new(late));
+        assert_eq!(placed[..2], first[..]);
+        assert_eq!(recommended(&placed, &taste), [at(0, 0)]);
     }
 
     pub(super) fn playing(groups: Vec<StreamGroup>, at: SourceRef) -> LastSource {

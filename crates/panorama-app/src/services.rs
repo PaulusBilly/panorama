@@ -124,6 +124,8 @@ pub struct Services {
     pub tmdb: Option<panorama_core::tmdb::TmdbClient>,
     /// Letterboxd, IMDb and Rotten Tomatoes scores; absent in fixture mode.
     pub mdblist: Option<panorama_core::mdblist::MdbListClient>,
+    /// When intros, recaps and credits play; absent in fixture mode.
+    pub skips: Option<panorama_core::skip::SkipClient>,
     /// Trailer lookups for the lift card; absent in fixture mode, which never touches YouTube.
     pub trailers: Option<Arc<panorama_core::trailer::TrailerClient>>,
     /// libmpv for trailer clips, loaded on the first one.
@@ -231,6 +233,7 @@ impl ServicesHost {
                 mubi: None,
                 tmdb: None,
                 mdblist: None,
+                skips: None,
                 trailers: None,
                 clips: tokio::sync::OnceCell::new(),
             }));
@@ -377,6 +380,9 @@ impl ServicesHost {
             mdblist: panorama_core::mdblist::MdbListClient::new()
                 .ok()
                 .map(|client| client.at(visible)),
+            skips: panorama_core::skip::SkipClient::new()
+                .ok()
+                .map(|client| client.at(guesses.clone())),
             trailers: panorama_core::trailer::TrailerClient::new()
                 .ok()
                 .map(|client| Arc::new(client.at(guesses))),
@@ -821,6 +827,24 @@ impl Services {
                 }
             }
             Some(found)
+        }))
+    }
+
+    /// The parts of `title` viewers have timed, for a file `duration` seconds long.
+    pub fn skips(
+        self: &Arc<Self>,
+        title: panorama_core::skip::SkipTitle,
+        duration: f64,
+    ) -> Job<Vec<panorama_core::skip::SkipSegment>> {
+        let services = self.clone();
+        Job(self.runtime.spawn(async move {
+            match &services.skips {
+                Some(client) => {
+                    let store = services.store.as_deref();
+                    client.segments(store, &title, duration).await
+                }
+                None => vec![],
+            }
         }))
     }
 

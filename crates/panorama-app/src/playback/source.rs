@@ -89,7 +89,7 @@ pub fn unsupported_kind(stream: &StreamSource) -> &'static str {
 /// The season and number of the episode playing, so a season pack opens on its file. An
 /// episode the addon left unnumbered gives none rather than a guess. A show whose episode list
 /// never arrived still says it in an IMDb episode id, `tt0903747:2:5`.
-pub(super) fn episode(selection: &super::selection::PlaybackSelection) -> Option<(u32, u32)> {
+pub(crate) fn episode(selection: &super::selection::PlaybackSelection) -> Option<(u32, u32)> {
     let episodes = &selection.film.episodes;
     match episodes.iter().find(|ep| ep.id == selection.video_id) {
         Some(episode) => episode.numbered.then_some((episode.season, episode.number)),

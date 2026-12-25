@@ -1,5 +1,8 @@
 //! How the user wants sources picked: which to play first, and which to leave out.
-use super::{selection::ready, traits::Traits};
+use super::{
+    selection::ready,
+    traits::{DynamicRange, Language, Traits},
+};
 use panorama_core::addons::{StreamGroup, StreamSource};
 use serde::{Deserialize, Serialize};
 use std::{cmp::Reverse, collections::BTreeMap};
@@ -38,6 +41,37 @@ impl Order {
     }
 }
 
+/// Which pictures to leave out, by the range their labels name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HdrFilter {
+    #[default]
+    Any,
+    SdrOnly,
+    NoDolbyVision,
+}
+
+impl HdrFilter {
+    pub const ALL: [Self; 3] = [Self::Any, Self::SdrOnly, Self::NoDolbyVision];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Any => "Any",
+            Self::SdrOnly => "SDR only",
+            Self::NoDolbyVision => "No Dolby Vision",
+        }
+    }
+
+    /// Whether it lets `source` through; one that doesn't name its range always is.
+    fn keeps(self, source: &StreamSource) -> bool {
+        match self {
+            Self::Any => true,
+            Self::SdrOnly => Traits::of(source).hdr() != Some(true),
+            Self::NoDolbyVision => Traits::of(source).range != Some(DynamicRange::DolbyVision),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SourcePrefs {
@@ -50,6 +84,12 @@ pub struct SourcePrefs {
     pub max_gb: u32,
     pub hide_unready: bool,
     pub hide_torrents: bool,
+    /// List a file once, however many addons offer it.
+    pub dedupe: bool,
+    pub hdr: HdrFilter,
+    /// The code of the [`Language`] whose sources go first; none is any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 /// An addon's manifest id, which its key starts with.
@@ -97,7 +137,14 @@ impl SourcePrefs {
     /// Whether the filters keep `source`. One that doesn't say its size or state is kept.
     pub fn keeps(&self, source: &StreamSource) -> bool {
         let too_big = self.max_gb > 0 && size_gb(source).is_some_and(|gb| gb > self.max_gb as f32);
-        !(too_big || self.hide_unready && ready(source) == Some(false)) && self.resumes(source)
+        !(too_big || self.hide_unready && ready(source) == Some(false))
+            && self.hdr.keeps(source)
+            && self.resumes(source)
+    }
+
+    /// The language to listen in, when it is one Panorama can find in a label.
+    pub fn spoken(&self) -> Option<Language> {
+        Language::from_code(self.language.as_deref()?)
     }
 
     /// Whether a video may go on with `source`, the one it last played from. A file picked by
@@ -357,8 +404,72 @@ mod tests {
         let prefs: SourcePrefs = serde_json::from_str(r#"{"order":"full_hd"}"#).unwrap();
         assert_eq!(prefs.order, Order::FullHd);
         assert!(!prefs.hide_torrents && prefs.addons.is_empty());
+        assert!(!prefs.dedupe && prefs.hdr == HdrFilter::Any && prefs.language.is_none());
         // Nothing new is written until an addon has an order of its own.
         assert!(!serde_json::to_string(&prefs).unwrap().contains("addons"));
+    }
+
+    #[test]
+    fn the_newer_choices_are_saved_and_an_unknown_language_is_any() {
+        let prefs = SourcePrefs {
+            dedupe: true,
+            hdr: HdrFilter::NoDolbyVision,
+            language: Some("ja".into()),
+            ..Default::default()
+        };
+        let saved = serde_json::to_string(&prefs).unwrap();
+        assert!(saved.contains(r#""hdr":"no_dolby_vision""#));
+        assert_eq!(serde_json::from_str::<SourcePrefs>(&saved).unwrap(), prefs);
+        assert_eq!(prefs.spoken(), Some(Language::Japanese));
+        let other: SourcePrefs = serde_json::from_str(r#"{"language":"tlh"}"#).unwrap();
+        assert_eq!(other.spoken(), None);
+    }
+
+    #[test]
+    fn the_range_filter_leaves_out_only_what_names_it() {
+        let kept = |hdr| {
+            let prefs = SourcePrefs {
+                hdr,
+                ..Default::default()
+            };
+            ["SDR", "HDR10", "HDR10+", "DV", "DV HDR10", ""]
+                .into_iter()
+                .filter(|range| prefs.keeps(&link("Addon", &format!("Film 2160p {range}"))))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(kept(HdrFilter::Any).len(), 6);
+        assert_eq!(kept(HdrFilter::SdrOnly), ["SDR", ""]);
+        assert_eq!(
+            kept(HdrFilter::NoDolbyVision),
+            ["SDR", "HDR10", "HDR10+", ""]
+        );
+    }
+
+    #[test]
+    fn a_language_goes_first_and_hides_nothing() {
+        let groups = [StreamGroup {
+            state: StreamState::Ready(vec![
+                link("[TB⚡]", "Film 1080p"),
+                link("[TB⚡]", "Film 1080p GERMAN"),
+                link("[TB⚡]", "Film 720p FRENCH"),
+                link("[TB⏳]", "Film 1080p VFF"),
+                torrent("Film 1080p FRENCH 👤 0"),
+            ]),
+            ..listed().remove(0)
+        }];
+        let order = |language: Option<&str>| {
+            let prefs = SourcePrefs {
+                language: language.map(Into::into),
+                ..Default::default()
+            };
+            let order = by(prefs, &groups).into_iter().map(|at| at.1);
+            order.collect::<Vec<_>>()
+        };
+        assert_eq!(order(None), [0, 1, 2, 3, 4]);
+        // Never one that can't start yet over one that can.
+        assert_eq!(order(Some("fr")), [2, 0, 1, 3, 4]);
+        assert_eq!(order(Some("de")), [1, 0, 2, 3, 4]);
+        assert_eq!(order(Some("ko")), order(None));
     }
 
     fn aiostreams(streams: Vec<StreamSource>) -> StreamGroup {
