@@ -339,20 +339,15 @@ impl Film {
             self.sync_target(cx);
             return;
         };
-        if watched {
-            let (writer, show_id, ids) = (services.clone(), self.id.clone(), ids.clone());
-            services.runtime.spawn_blocking(move || {
-                writer.update_episode_resumes(&show_id, |kept| {
-                    ids.iter().for_each(|id| kept.forget(id));
-                });
-            });
-        }
-        let mut job = Job(services.runtime.clone().spawn(async move {
-            let Some(session) = &services.session else {
+        let writer = services.clone();
+        let show_id = self.id.clone();
+        // On the runtime, so leaving the page drops no mark, and in the order they were asked.
+        let job = services.mark_writes.spawn(&services.runtime, async move {
+            let Some(session) = &writer.session else {
                 return true;
             };
             let session = session.lock().await;
-            match what {
+            let marked = match what {
                 Mark::Episode(id) => {
                     session.mark_episode_watched(&show, &episodes, &id, watched, &today)
                 }
@@ -360,18 +355,23 @@ impl Film {
                     session.mark_season_watched(&show, &episodes, season, watched, &today)
                 }
             }
-            .is_ok()
-        }));
-        let earlier = self.mark_task.take();
-        self.mark_task = Some(cx.spawn(async move |entity, cx| {
-            // Dropping a task aborts its job, and each mark must reach the account.
-            if let Some(earlier) = earlier {
-                earlier.await;
+            .is_ok();
+            drop(session);
+            if watched {
+                let writer = writer.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    writer.forget_marked(&show_id, &ids, marked);
+                })
+                .await;
             }
-            if !(&mut job.0).await.unwrap_or(false) {
+            marked
+        });
+        cx.spawn(async move |entity, cx| {
+            if !job.await.unwrap_or(false) {
                 let _ = entity.update(cx, |film, cx| film.load_watched(cx));
             }
-        }));
+        })
+        .detach();
     }
 
     /// Read which episodes are watched, then settle what Play plays.

@@ -171,6 +171,23 @@ pub(super) fn pointer(state: &LibraryItemState) -> Option<EpisodePointer> {
     Some(EpisodePointer { video_id, standing })
 }
 
+/// What [`core_order`] and [`watched_field`] read of a video.
+fn listed(video: &Video) -> Episode {
+    let series = video.series_info.as_ref();
+    Episode {
+        id: video.id.clone(),
+        season: series.map_or(0, |info| info.season),
+        number: series.map_or(0, |info| info.episode),
+        numbered: series.is_some(),
+        title: String::new(),
+        overview: None,
+        thumbnail: None,
+        released: (video.released).map(|at| at.to_rfc3339()),
+        runtime: None,
+        streams: None,
+    }
+}
+
 /// `episodes` as the core's bitfield is laid out: sorted by season, episode, then release date.
 pub(super) fn core_order(episodes: &[Episode]) -> Vec<&Episode> {
     let mut ordered: Vec<_> = episodes.iter().collect();
@@ -264,6 +281,20 @@ impl Running {
         let id = &player.selected.as_ref()?.stream_request.as_ref()?.path.id;
         let meta = player.meta_item.as_ref()?.content.as_ref()?.ready()?;
         meta.videos.iter().find(|video| video.id == *id).cloned()
+    }
+
+    /// Whether marking the playing show keeps what is already marked: false when the stored
+    /// bits are placed by an episode the loaded metadata lacks, which the core reads as none.
+    fn watched_readable(&self) -> bool {
+        let model = self.runtime.model().unwrap_or_else(|p| p.into_inner());
+        let player = &model.player;
+        let meta = player.meta_item.as_ref();
+        let meta = meta.and_then(|meta| meta.content.as_ref()?.ready());
+        let (Some(item), Some(meta)) = (&player.library_item, meta) else {
+            return false;
+        };
+        let episodes: Vec<Episode> = meta.videos.iter().map(listed).collect();
+        watched_field(&item.state, &core_order(&episodes)).is_some()
     }
 
     fn time_action(&self, seek: bool, time_secs: f64, duration_secs: f64) {
@@ -468,7 +499,9 @@ impl CoreSession {
         last.time_secs = last.duration_secs;
         running.flush(&mut tracker, last);
         tracker.last = Some(last);
-        if let Some(video) = running.playing_episode() {
+        if let Some(video) = running.playing_episode()
+            && running.watched_readable()
+        {
             running.player(ActionPlayer::MarkVideoAsWatched(video, true));
         }
         running.player(ActionPlayer::Ended);

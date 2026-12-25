@@ -574,12 +574,16 @@ fn marking_the_episode_in_progress_moves_continue_watching_on() {
             (Standing::Next, 0.0),
             "the show stays in the row, at the next season"
         );
-        // Nothing after it is out yet.
+        // Nothing after it is out yet: it rests at that one's end, to go on once more airs.
         session
             .mark_episode_watched(&show(), &episodes, &format!("{SHOW}:2:1"), true, TODAY)
             .unwrap();
-        until(|| points_at("2:1", Standing::Cleared)).await;
-        assert!(session.continue_watching().is_empty());
+        until(|| points_at("2:1", Standing::Ended)).await;
+        let item = &session.continue_watching()[0];
+        assert_eq!(
+            (item.standing, item.resume.offset_secs),
+            (Standing::Ended, 0.0)
+        );
     });
 }
 
@@ -621,5 +625,50 @@ fn an_episode_played_to_its_end_is_watched_however_much_was_skipped() {
             (pointer.video_id.as_str(), pointer.standing),
             ("tt0386676:1:2", Standing::Next)
         );
+    });
+}
+
+#[test]
+fn finishing_keeps_history_placed_by_an_episode_the_metadata_lacks() {
+    let api = MockApi::start();
+    let mut fixture = TestEnv::memory(Some(api.base.clone()));
+    let server = fixture.runtime.block_on(TlsMock::start());
+    fixture.trust_tls(&[&server]);
+    *server.body.lock().unwrap() = serde_json::to_vec(&json!({"meta": {
+        "id": SHOW, "type": "series", "name": "The Office", "videos": [
+            {"id": "tt0386676:1:1", "title": "One", "season": 1, "episode": 1},
+            {"id": "tt0386676:1:3", "title": "Three", "season": 1, "episode": 3},
+        ]
+    }}))
+    .unwrap();
+    let episodes = long_show();
+    fixture.runtime.block_on(async {
+        let session = signed_in(&api).await;
+        session
+            .mark_episode_watched(&show(), &episodes, &format!("{SHOW}:1:2"), true, TODAY)
+            .unwrap();
+        until(|| watched(&session, &episodes) == ["1:2"]).await;
+        let meta: Url = server.base.join("manifest.json").unwrap();
+        let play = PlaybackTarget {
+            film: show(),
+            video_id: "tt0386676:1:1".into(),
+            ..target(meta.as_str())
+        };
+        session.begin_playback(play, 0.0).unwrap();
+        until(|| {
+            let model = session.running().unwrap().runtime.model().unwrap();
+            model.player.library_item.is_some() && model.player.watched.is_some()
+        })
+        .await;
+        session.report_progress(SHOW, sample(1.0, false));
+        session.report_seek(SHOW, sample(7100.0, false));
+        session.finish(SHOW);
+        session.stop_playback(SHOW);
+        until(|| {
+            let model = session.running().unwrap().runtime.model().unwrap();
+            model.player.library_item.is_none()
+        })
+        .await;
+        assert_eq!(watched(&session, &episodes), ["1:2"]);
     });
 }

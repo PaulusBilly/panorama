@@ -478,8 +478,7 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         let cards = self.continue_watching.read(cx).cards();
-        let continued = cards.iter().find(|card| card.film.id == film.id);
-        let continued = continued.and_then(|card| card.resume.video_id.as_deref());
+        let continued = continued_at(&cards, film);
         let Some(id) = opening_id(film, continued) else {
             return;
         };
@@ -638,6 +637,17 @@ fn lookup_task(
             cx.notify();
         });
     })
+}
+
+/// The episode Continue Watching has `film` at. Ids are only unique within a kind.
+fn continued_at<'a>(
+    cards: &'a [crate::continue_watching::ContinueCard],
+    film: &panorama_core::addons::FilmDetails,
+) -> Option<&'a str> {
+    let card = cards
+        .iter()
+        .find(|card| card.film.kind == film.kind && card.film.id == film.id)?;
+    card.resume.video_id.as_deref()
 }
 
 /// What opening `film`'s page will most likely ask sources for: the title itself, or for a show

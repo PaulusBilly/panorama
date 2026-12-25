@@ -21,6 +21,10 @@ use super::{
 };
 use crate::addons::{Airing, Episode, next_after};
 
+/// The shortest length a position at its end reads as [`super::Standing::Ended`] in, for an
+/// episode marked without ever playing.
+const ENDED_MIN_MILLIS: u64 = 60_000;
+
 /// The show the next mark is for; the core's actions name only an episode or a season.
 pub(super) struct Show {
     preview: MetaItemPreview,
@@ -99,7 +103,17 @@ impl Show {
             }
             match next {
                 Some(episode) => item.advance_to_video(&episode.id),
-                None => item.state.time_offset = 0,
+                // Nothing left to see yet. Resting at the end of the last one out keeps the
+                // show, so a later episode is offered once it airs.
+                None => {
+                    let mut last = at;
+                    while let Some(episode) = next_after(&self.episodes, &last, &self.today) {
+                        last.clone_from(&episode.id);
+                    }
+                    item.state.video_id = Some(last);
+                    item.state.duration = item.state.duration.max(ENDED_MIN_MILLIS);
+                    item.state.time_offset = item.state.duration;
+                }
             }
         }
         Some(item)

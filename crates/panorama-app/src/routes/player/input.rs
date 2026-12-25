@@ -519,8 +519,12 @@ impl Player {
             self.services(cx),
         ) {
             let writer = services.clone();
-            services.runtime.spawn_blocking(move || {
-                writer.update_series_habits(&show, |habits| habits.audio = Some(audio));
+            // In order, so the last choice is the one kept.
+            services.habit_writes.spawn(&services.runtime, async move {
+                let _ = tokio::task::spawn_blocking(move || {
+                    writer.update_series_habits(&show, |habits| habits.audio = Some(audio));
+                })
+                .await;
             });
         }
     }

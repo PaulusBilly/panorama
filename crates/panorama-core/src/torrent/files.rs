@@ -48,7 +48,12 @@ pub(super) fn choose(
         return Ok(index);
     }
     if let Some((season, number)) = source.episode {
+        // An OVA or a trailer numbered beside the episodes is none of them.
+        let extra = |path: &str| season != 0 && is_extra(path);
         if let Some(index) = largest(&|path| {
+            if extra(path) {
+                return false;
+            }
             let found = Episodes::of(path);
             found.season == Some(season) && found.numbers.contains(&number)
         }) {
@@ -64,13 +69,13 @@ pub(super) fn choose(
                 let absolute = source.absolute.filter(|absolute| *absolute != number)?;
                 largest(&|path| {
                     let found = Episodes::of(path);
-                    counted(&found) && found.numbers.contains(&absolute)
+                    !extra(path) && counted(&found) && found.numbers.contains(&absolute)
                 })
             };
             let by_number = || {
                 largest(&|path| {
                     let found = Episodes::of(path);
-                    found.season.is_none() && found.numbers.contains(&number)
+                    !extra(path) && found.season.is_none() && found.numbers.contains(&number)
                 })
             };
             // A pack numbered past the season's end holds more than this season, and only the
@@ -78,7 +83,9 @@ pub(super) fn choose(
             let past_season = source.season_length.is_none_or(|length| {
                 videos.iter().any(|(_, path, _)| {
                     let found = Episodes::of(path);
-                    counted(&found) && found.numbers.iter().any(|number| *number > length)
+                    !extra(path)
+                        && counted(&found)
+                        && found.numbers.iter().any(|number| *number > length)
                 })
             });
             let found = if past_season {
@@ -92,12 +99,20 @@ pub(super) fn choose(
         }
         return match videos.as_slice() {
             [] => Err(TorrentError::NoVideoFile),
-            // One video with no number in its name leaves nothing to mistake it for.
-            [(index, path, _)] if Episodes::of(path).numbers.is_empty() => Ok(*index),
+            // One video naming no episode leaves nothing to mistake it for. A bare number at
+            // the end may well be the title's own: "The 100".
+            [(index, path, _)] if Episodes::of(path).names_no_episode() => Ok(*index),
             _ => Err(TorrentError::EpisodeNotFound),
         };
     }
     largest(&|_| true).ok_or(TorrentError::NoVideoFile)
+}
+
+/// A bonus video by its name. One marked `S01E02` or `1x02` says what it is itself.
+fn is_extra(path: &str) -> bool {
+    let name = path.rsplit_once('/').map_or(path, |(_, name)| name);
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    !SEASON_EPISODE.is_match(name) && !CROSS.is_match(name) && EXTRA.is_match(stem)
 }
 
 fn is_video(path: &Path) -> bool {
@@ -132,6 +147,8 @@ fn pattern_regex(pattern: &str) -> Option<Regex> {
 struct Episodes {
     season: Option<u32>,
     numbers: Vec<u32>,
+    /// The number is only a bare one at the end of the name.
+    trailing: bool,
 }
 
 /// `S01E05`, `s1.e5`, `S01E05E06`, `S01E05-E06`, `S01E05-06`, `S01E1015`.
@@ -168,6 +185,17 @@ static TRAILING: LazyLock<Regex> =
 /// `05 - Title`, `05. Title`, `05`.
 static LEADING: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(\d{1,4})(?:v\d)?(?:\s+-\s|\.\s|$)").unwrap());
+/// `(OVA)`, `NCOP2`, `SP1`, or a word such as `Trailer` closing the name after its number or a
+/// dash. Elsewhere those words belong to a title.
+static EXTRA: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)[\[(](?:ova|oad|sp|specials?|preview|ncop|nced|trailer|sample)[ ._-]?\d{0,3}(?:v\d)?[\])]",
+        r"|(?:^|[^a-z0-9])(?:ova|oad|ncop|nced|sp\d{1,3})(?:v?\d{1,3})?(?:[^a-z0-9]|$)",
+        r"|(?:^|\s-\s|\d(?:v\d)?[ ._-]+)(?:sp|specials?|preview|trailer|sample)",
+        r"(?:[ ._-]?\d{1,3})?(?:\s*[\[(][^\])]*[\])])*$",
+    ))
+    .unwrap()
+});
 static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d{1,4}").unwrap());
 
 /// The season a folder or file name gives.
@@ -208,12 +236,14 @@ impl Episodes {
             return Self {
                 season: found[1].parse().ok(),
                 numbers,
+                trailing: false,
             };
         }
         if let Some(found) = CROSS.captures(name) {
             return Self {
                 season: found[1].parse().ok(),
                 numbers: vec![found[2].parse().unwrap_or(0)],
+                trailing: false,
             };
         }
         let season = season_in(name)
@@ -226,16 +256,21 @@ impl Episodes {
             let found = pattern.captures(stem).and_then(number);
             found.filter(|number| !(1900..2100).contains(number))
         };
-        let episode = EPISODE
+        let marked = EPISODE
             .captures(name)
             .or_else(|| ABSOLUTE.captures(name))
-            .and_then(number)
-            .or_else(|| bare(&TRAILING))
-            .or_else(|| bare(&LEADING));
+            .and_then(number);
+        let at_end = marked.is_none().then(|| bare(&TRAILING)).flatten();
+        let episode = marked.or(at_end).or_else(|| bare(&LEADING));
         Self {
             season: season.filter(|_| episode.is_some()),
             numbers: episode.into_iter().collect(),
+            trailing: at_end.is_some(),
         }
+    }
+
+    fn names_no_episode(&self) -> bool {
+        self.numbers.is_empty() || self.trailing && self.season.is_none()
     }
 }
 
@@ -333,6 +368,50 @@ mod tests {
     }
 
     #[test]
+    fn an_extra_is_never_counted_as_an_episode() {
+        let wanted = source().for_episode(2, 1).with_absolute(Some(13), Some(12));
+        for extra in [
+            "Show II - 13 (OVA).mkv",
+            "Show II - OAD 13.mkv",
+            "Show II - 13 [SP].mkv",
+            "Show II - SP13.mkv",
+            "Show II - 13 Special.mkv",
+            "Show II - 13 - Preview.mkv",
+            "Show II NCOP - 13.mkv",
+            "Show II - 13 (Trailer).mkv",
+            "Show II - 13 Sample.mkv",
+        ] {
+            let pack = files(&[("Show II - 01.mkv", 100), (extra, 900)]);
+            assert_eq!(choose(&pack, &wanted).unwrap(), 0, "{extra}");
+        }
+        for title in [
+            "Special Ops - 01 (BD).mkv",
+            "Trailer Park Boys - 01.mkv",
+            "Show - 01 - The Special.mkv",
+            "Show - 01 (Uncensored).mkv",
+        ] {
+            assert!(!is_extra(title), "{title}");
+        }
+    }
+
+    #[test]
+    fn a_number_in_a_lone_films_title_is_no_episode() {
+        let one = |name: &str| choose(&files(&[(name, 9)]), &source().for_episode(1, 1));
+        assert_eq!(one("The 100 (2014) [1080p].mkv").unwrap(), 0);
+        for named in [
+            "S01E02.mkv",
+            "Show 1x02.mkv",
+            "Show Episode 2.mkv",
+            "Show - 02.mkv",
+        ] {
+            assert!(
+                matches!(one(named), Err(TorrentError::EpisodeNotFound)),
+                "{named}"
+            );
+        }
+    }
+
+    #[test]
     fn specials_come_from_season_zero() {
         let pack = files(&[
             ("Show/Show.S01E05.mkv", 900),
@@ -375,14 +454,16 @@ mod tests {
             read("Show.S02E05.mkv"),
             Episodes {
                 season: Some(2),
-                numbers: vec![5]
+                numbers: vec![5],
+                ..Episodes::default()
             }
         );
         assert_eq!(
             read("show s2.e5 web.mkv"),
             Episodes {
                 season: Some(2),
-                numbers: vec![5]
+                numbers: vec![5],
+                ..Episodes::default()
             }
         );
         assert_eq!(read("Show.S01E05E06.mkv").numbers, vec![5, 6]);
@@ -394,26 +475,30 @@ mod tests {
             read("Show.1x05.mkv"),
             Episodes {
                 season: Some(1),
-                numbers: vec![5]
+                numbers: vec![5],
+                ..Episodes::default()
             }
         );
         assert_eq!(
             read("Show/Season 3/Episode 04.mkv"),
             Episodes {
                 season: Some(3),
-                numbers: vec![4]
+                numbers: vec![4],
+                ..Episodes::default()
             }
         );
         assert_eq!(
             read("[Group] Show - 05 [1080p].mkv"),
             Episodes {
                 season: None,
-                numbers: vec![5]
+                numbers: vec![5],
+                ..Episodes::default()
             }
         );
         let named = |season, number| Episodes {
             season,
             numbers: vec![number],
+            ..Episodes::default()
         };
         assert_eq!(read("Show S0E5.mkv"), named(Some(0), 5));
         assert_eq!(read("Show.S01E1015.1080p.mkv"), named(Some(1), 1015));
@@ -423,8 +508,12 @@ mod tests {
         assert_eq!(read("Show/05 - Title.mkv"), named(None, 5));
         assert_eq!(read("Show/Season 2/05 - Title.mkv"), named(Some(2), 5));
         assert_eq!(read("Show/05.mkv"), named(None, 5));
-        assert_eq!(read("Show 05 [1080p].mkv"), named(None, 5));
-        assert_eq!(read("Show 05v2 (BD).mkv"), named(None, 5));
+        let at_end = Episodes {
+            trailing: true,
+            ..named(None, 5)
+        };
+        assert_eq!(read("Show 05 [1080p].mkv"), at_end);
+        assert_eq!(read("Show 05v2 (BD).mkv"), at_end);
         assert_eq!(read("24 - 05.mkv"), named(None, 5));
         // A resolution or year is not an episode.
         assert_eq!(read("Film 2019 [1080p].mkv"), Episodes::default());

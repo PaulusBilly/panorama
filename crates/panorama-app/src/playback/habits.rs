@@ -55,7 +55,7 @@ impl AudioHabit {
         let found = ours
             .iter()
             .find(|track| track.label == self.label)
-            .or_else(|| ours.iter().find(|track| track.selected))
+            .or_else(|| (ours.iter()).find(|track| track.selected && !commentary(track)))
             .or_else(|| ours.iter().find(|track| !commentary(track)))?;
         (!found.selected).then_some(found.id)
     }
@@ -148,6 +148,15 @@ impl Services {
         self.kept(Key::episode_resumes(show_id))
     }
 
+    /// Drops the places of episodes the account took as watched. A refused mark keeps them.
+    pub(crate) fn forget_marked(&self, show_id: &str, ids: &[String], marked: bool) {
+        if marked {
+            self.update_episode_resumes(show_id, |kept| {
+                ids.iter().for_each(|id| kept.forget(id));
+            });
+        }
+    }
+
     /// Like [`Services::update_series_habits`], for the places its episodes were left at.
     pub fn update_episode_resumes(&self, show_id: &str, change: impl FnOnce(&mut EpisodeResumes)) {
         let _writing = self.habits_lock.lock().unwrap_or_else(|p| p.into_inner());
@@ -175,6 +184,17 @@ mod tests {
             external: false,
             source: None,
         }
+    }
+
+    #[test]
+    fn a_commentary_already_playing_is_left_unless_it_was_chosen_by_name() {
+        let tracks = [
+            track(1, "eng", "Director's commentary", true),
+            track(2, "eng", "English 5.1", false),
+        ];
+        let habit = |label| AudioHabit::of(&track(9, "eng", label, true)).unwrap();
+        assert_eq!(habit("English").find(&tracks), Some(2));
+        assert_eq!(habit("Director's commentary").find(&tracks), None);
     }
 
     #[test]

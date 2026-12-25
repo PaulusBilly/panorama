@@ -133,16 +133,29 @@ impl<'a> Airing<'a> {
 }
 
 /// How many episodes into the show `video_id` is, counting every regular one before it. `None`
-/// for a special, an unnumbered video, or a list that does not start at the first episode.
+/// for a special, an unnumbered video, or a list with a gap before it.
 pub fn absolute_number(episodes: &[Episode], video_id: &str) -> Option<u32> {
     let regular = || episodes.iter().filter(|ep| ep.season != 0 && ep.numbered);
     let place = |episode: &Episode| (episode.season, episode.number);
     let target = place(regular().find(|episode| episode.id == video_id)?);
-    if regular().map(place).min()? != (1, 1) {
-        return None;
-    }
-    let before: std::collections::HashSet<_> =
+    let before: std::collections::BTreeSet<_> =
         regular().map(place).filter(|at| *at < target).collect();
+    // Every earlier season, and this one up to the target, must count 1, 2, 3 without a gap.
+    for season in 1..=target.0 {
+        let numbers = || {
+            before
+                .range((season, 0)..=(season, u32::MAX))
+                .map(|at| at.1)
+        };
+        let last = if season == target.0 {
+            target.1.checked_sub(1)?
+        } else {
+            numbers().next_back()?
+        };
+        if !numbers().eq(1..=last) {
+            return None;
+        }
+    }
     u32::try_from(before.len() + 1).ok()
 }
 

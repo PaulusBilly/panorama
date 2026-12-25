@@ -296,6 +296,10 @@ impl Player {
 
 /// How the player names an episode.
 pub(crate) fn episode_line(episode: &Episode) -> String {
+    // Its season and number would be made up.
+    if !episode.numbered {
+        return episode.title.clone();
+    }
     format!(
         "S{} E{} · {}",
         episode.season, episode.number, episode.title
@@ -307,6 +311,15 @@ mod tests {
     use super::*;
 
     const LONG: Option<f64> = Some(3000.0);
+
+    #[test]
+    fn a_video_the_addon_did_not_number_goes_by_its_title() {
+        let show = crate::fixtures::details("tmdb:200").unwrap();
+        let mut episode = show.episodes[0].clone();
+        assert!(episode_line(&episode).starts_with("S1 E1 · "));
+        episode.numbered = false;
+        assert_eq!(episode_line(&episode), episode.title);
+    }
 
     #[test]
     fn the_card_follows_the_closing_stretch_and_the_end() {

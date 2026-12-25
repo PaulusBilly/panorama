@@ -94,3 +94,19 @@ fn absolute_numbers_count_regular_episodes_from_the_first() {
     // A list that starts later cannot say.
     assert_eq!(absolute_number(&episodes[1..2], "s2e1"), None);
 }
+
+#[test]
+fn a_gap_before_the_episode_leaves_its_count_unknown() {
+    let in_season = [ep("s1e1", 1, 1, None), ep("s1e3", 1, 3, None)];
+    assert_eq!(absolute_number(&in_season, "s1e3"), None);
+    let between = [
+        ep("s1e1", 1, 1, None),
+        ep("s1e3", 1, 3, None),
+        ep("s2e1", 2, 1, None),
+    ];
+    assert_eq!(absolute_number(&between, "s2e1"), None);
+    let season = [ep("s1e1", 1, 1, None), ep("s3e1", 3, 1, None)];
+    assert_eq!(absolute_number(&season, "s3e1"), None);
+    // A gap after the episode changes nothing about it.
+    assert_eq!(absolute_number(&between, "s1e1"), Some(1));
+}

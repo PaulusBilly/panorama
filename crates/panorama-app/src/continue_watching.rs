@@ -61,6 +61,8 @@ pub struct ContinueWatching {
     requested: HashMap<String, Task<()>>,
     /// Derived from `items` and `details` by `rebuild`, never written elsewhere.
     cards: Arc<[ContinueCard]>,
+    /// The day `cards` were built for: what has aired depends on it.
+    built_on: String,
     library: Option<Task<()>>,
     services: Option<Arc<Services>>,
 }
@@ -73,6 +75,7 @@ impl ContinueWatching {
             details: HashMap::new(),
             requested: HashMap::new(),
             cards: Arc::new([]),
+            built_on: String::new(),
             library: None,
             services: None,
         };
@@ -109,7 +112,7 @@ impl ContinueWatching {
 
     fn set_items(&mut self, items: Vec<ContinueItem>, cx: &mut Context<Self>) {
         let Some(wanted) = reconcile(&self.items, &items, &self.details, &self.requested) else {
-            return;
+            return self.refresh_day(cx);
         };
         let keep: HashSet<&str> = items.iter().map(|item| item.film.id.as_str()).collect();
         self.requested.retain(|id, _| keep.contains(id.as_str()));
@@ -127,6 +130,14 @@ impl ContinueWatching {
         cx.notify();
     }
 
+    /// Rebuilds the cards once the day has moved on: an episode may have aired since.
+    pub fn refresh_day(&mut self, cx: &mut Context<Self>) {
+        if day_moved(&self.built_on, &today()) {
+            self.rebuild();
+            cx.notify();
+        }
+    }
+
     fn request(&mut self, kind: Kind, id: String, cx: &mut Context<Self>) {
         let Some(services) = self.services.clone() else {
             return;
@@ -139,26 +150,27 @@ impl ContinueWatching {
                 }
                 let (job, mut receiver) = services.details(kind, id.clone());
                 let _job = job;
-                let mut found = false;
+                let mut done = false;
                 while let Some(event) = receiver.next().await {
-                    let (ResourceEvent::CacheHit(details) | ResourceEvent::Fresh(details)) = event
-                    else {
-                        continue;
+                    let (fresh, details) = match event {
+                        ResourceEvent::CacheHit(details) => (false, details),
+                        ResourceEvent::Fresh(details) => (true, details),
+                        _ => continue,
                     };
-                    found = true;
                     let id = id.clone();
-                    if entity
-                        .update(cx, |this, cx| {
-                            this.details.insert(id, Arc::new(details));
-                            this.rebuild();
-                            cx.notify();
-                        })
-                        .is_err()
-                    {
+                    let Ok(settled) = entity.update(cx, |this, cx| {
+                        // A kept answer may predate the episode the show now points at.
+                        let settled = fresh || resolves(&this.items, &details);
+                        this.details.insert(id, Arc::new(details));
+                        this.rebuild();
+                        cx.notify();
+                        settled
+                    }) else {
                         return;
-                    }
+                    };
+                    done |= settled;
                 }
-                if found {
+                if done {
                     return;
                 }
             }
@@ -169,7 +181,8 @@ impl ContinueWatching {
     }
 
     fn rebuild(&mut self) {
-        self.cards = build_cards(&self.items, &self.details, &today());
+        self.built_on = today();
+        self.cards = build_cards(&self.items, &self.details, &self.built_on);
     }
 }
 
@@ -186,10 +199,29 @@ fn reconcile<T>(
     Some(
         next.iter()
             .map(|item| &item.film.id)
-            .filter(|id| !details.contains_key(*id) && !requested.contains_key(*id))
+            .filter(|id| {
+                let known = details.get(*id);
+                !known.is_some_and(|film| resolves(next, film)) && !requested.contains_key(*id)
+            })
             .cloned()
             .collect(),
     )
+}
+
+/// Whether cards built on `built_on` may be missing what has aired by `today`.
+fn day_moved(built_on: &str, today: &str) -> bool {
+    built_on < today
+}
+
+/// Whether `film` lists the episode its show's item in `items` points at.
+fn resolves(items: &[ContinueItem], film: &FilmDetails) -> bool {
+    items
+        .iter()
+        .filter(|item| item.film.id == film.id && item.standing != Standing::InProgress)
+        .all(|item| {
+            let at = item.resume.video_id.as_deref();
+            (film.episodes.iter()).any(|episode| Some(episode.id.as_str()) == at)
+        })
 }
 
 fn build_cards(
@@ -361,6 +393,43 @@ mod tests {
             reconcile(&current, &next, &details, &requested),
             Some(vec!["a".into(), "d".into()])
         );
+    }
+
+    #[test]
+    fn details_without_the_pointed_episode_are_asked_for_again() {
+        let show = crate::fixtures::details("tmdb:200").unwrap();
+        let pointing = |video_id: &str| {
+            let mut next = item(&show.id, 0.0);
+            next.resume.video_id = Some(video_id.into());
+            next.standing = Standing::Next;
+            vec![next]
+        };
+        let known = pointing(&show.episodes[1].id);
+        let unknown = pointing("tmdb:200:9:9");
+        assert!(resolves(&known, &show));
+        assert!(!resolves(&unknown, &show));
+        let details = HashMap::from([(show.id.clone(), Arc::new(show.clone()))]);
+        let none = HashMap::<String, ()>::new();
+        assert_eq!(
+            reconcile(&[], &unknown, &details, &none),
+            Some(vec![show.id.clone()])
+        );
+        assert_eq!(reconcile(&[], &known, &details, &none), Some(vec![]));
+    }
+
+    #[test]
+    fn a_card_due_overnight_shows_once_the_day_has_moved() {
+        let mut show = crate::fixtures::details("tmdb:200").unwrap();
+        show.episodes[1].released = Some("2026-01-02".into());
+        let mut next = item(&show.id, 0.0);
+        next.resume.video_id = Some(show.episodes[1].id.clone());
+        next.standing = Standing::Next;
+        let details = HashMap::from([(show.id.clone(), Arc::new(show))]);
+        let items = [next];
+        assert!(build_cards(&items, &details, "2026-01-01").is_empty());
+        assert!(day_moved("2026-01-01", "2026-01-02"));
+        assert!(!day_moved("2026-01-02", "2026-01-02"));
+        assert_eq!(build_cards(&items, &details, "2026-01-02").len(), 1);
     }
 
     #[test]

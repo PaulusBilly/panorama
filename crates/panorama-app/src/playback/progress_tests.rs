@@ -151,6 +151,8 @@ async fn core_progress(
         prefs_writer: None,
         settings_lock: Default::default(),
         habits_lock: Default::default(),
+        habit_writes: Default::default(),
+        mark_writes: Default::default(),
         shared: Default::default(),
         fixture_file: None,
         credits: None,
@@ -247,6 +249,26 @@ async fn a_show_keeps_its_release_and_every_episodes_place() {
     }
     assert_eq!(release().as_deref(), Some("web-1080p"));
     assert_eq!(place(2), None, "finished");
+    // Replay after the end leaves a new place; leaving at the end saves none.
+    let finish = || Progress::Finish(show.id.clone());
+    for event in [
+        playing(3, "web-1080p", None),
+        left_at(2390.0),
+        finish(),
+        stop(),
+    ] {
+        progress.send(event).await;
+    }
+    assert_eq!(place(3), None);
+    for event in [
+        playing(3, "web-1080p", None),
+        finish(),
+        left_at(600.0),
+        stop(),
+    ] {
+        progress.send(event).await;
+    }
+    assert_eq!(place(3), Some(600.0));
 }
 
 #[tokio::test]
@@ -306,4 +328,18 @@ async fn habits_written_at_once_keep_each_others_changes() {
             (Some("web"), audio.clone())
         );
     }
+}
+
+#[tokio::test]
+async fn a_refused_watched_mark_keeps_the_episodes_place() {
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let progress = core_progress(store.clone(), None, Some(store)).await;
+    let services = &progress.services;
+    services.update_episode_resumes("tt1", |kept| kept.leave("tt1:1:1", 900.0, 2400.0));
+    let ids = ["tt1:1:1".to_owned()];
+    let kept = || services.episode_resumes("tt1").get("tt1:1:1").is_some();
+    services.forget_marked("tt1", &ids, false);
+    assert!(kept());
+    services.forget_marked("tt1", &ids, true);
+    assert!(!kept());
 }

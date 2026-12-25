@@ -48,6 +48,31 @@ pub struct ServicesHost {
     storage_reset: std::sync::atomic::AtomicBool,
 }
 
+/// Writes that run one at a time, in the order they were asked for.
+#[derive(Default)]
+pub struct InOrder(std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>);
+
+impl InOrder {
+    /// Starts `write` once every earlier one is over. It runs even if nobody awaits it.
+    pub fn spawn<T: Send + 'static>(
+        &self,
+        runtime: &Handle,
+        write: impl Future<Output = T> + Send + 'static,
+    ) -> tokio::task::JoinHandle<T> {
+        let (done, next) = tokio::sync::oneshot::channel::<()>();
+        let earlier = (self.0.lock().unwrap_or_else(|p| p.into_inner())).replace(next);
+        runtime.spawn(async move {
+            if let Some(earlier) = earlier {
+                // Errs once the earlier write drops its end, which is all that is waited for.
+                let _ = earlier.await;
+            }
+            let output = write.await;
+            drop(done);
+            output
+        })
+    }
+}
+
 /// Live services, or in-process fixtures with no external I/O.
 pub struct Services {
     pub(crate) device: crate::device::Current,
@@ -79,6 +104,10 @@ pub struct Services {
     pub(crate) settings_lock: std::sync::Mutex<()>,
     /// Serializes what playback and the UI each remember about a show.
     pub(crate) habits_lock: std::sync::Mutex<()>,
+    /// Remembered audio choices, kept in the order they were made.
+    pub(crate) habit_writes: InOrder,
+    /// Watched marks, sent to the account in the order they were asked.
+    pub(crate) mark_writes: InOrder,
     /// The file shared in this window's watch party, for the player to open.
     pub shared: std::sync::Mutex<Option<crate::party::share::Local>>,
     /// The fixture presence's opt-in file, removed with the services.
@@ -188,6 +217,8 @@ impl ServicesHost {
                 prefs_writer: None,
                 settings_lock: Default::default(),
                 habits_lock: Default::default(),
+                habit_writes: Default::default(),
+                mark_writes: Default::default(),
                 shared: Default::default(),
                 fixture_file: Some(fixture_file),
                 credits: None,
@@ -314,6 +345,8 @@ impl ServicesHost {
             ),
             settings_lock: Default::default(),
             habits_lock: Default::default(),
+            habit_writes: Default::default(),
+            mark_writes: Default::default(),
             store: Some(store),
             storage_reset: self
                 .storage_reset
@@ -1039,5 +1072,33 @@ mod recent_tests {
         recent = push_recent(recent, &film("5"));
         let ids: Vec<_> = recent.iter().map(|film| film.id.as_str()).collect();
         assert_eq!(ids, ["5", "9", "8", "7", "6", "4", "3", "2"]);
+    }
+}
+
+#[cfg(test)]
+mod in_order_tests {
+    use super::InOrder;
+
+    #[tokio::test]
+    async fn a_slow_write_still_lands_before_the_ones_asked_after_it() {
+        let order = InOrder::default();
+        let runtime = tokio::runtime::Handle::current();
+        let written = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (release, held) = tokio::sync::oneshot::channel::<()>();
+        let first = written.clone();
+        let first = order.spawn(&runtime, async move {
+            let _ = held.await;
+            first.lock().unwrap().push(1);
+        });
+        let second = written.clone();
+        let second = order.spawn(&runtime, async move { second.lock().unwrap().push(2) });
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(written.lock().unwrap().is_empty());
+        release.send(()).unwrap();
+        first.await.unwrap();
+        second.await.unwrap();
+        assert_eq!(*written.lock().unwrap(), [1, 2]);
     }
 }

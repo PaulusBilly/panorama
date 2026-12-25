@@ -96,7 +96,6 @@ pub struct Film {
     /// One per episode shown, for its watched toggle.
     watched_focus: Vec<FocusHandle>,
     season_watched: FocusHandle,
-    mark_task: Option<Task<()>>,
     watched_task: Option<Task<()>>,
     /// The Cast & Crew carousel.
     people_rail: crate::carousel::Carousel,
@@ -223,7 +222,6 @@ impl Film {
             arrived: None,
             watched_focus: vec![],
             season_watched: cx.focus_handle(),
-            mark_task: None,
             watched: HashSet::new(),
             watched_task: None,
             shell,

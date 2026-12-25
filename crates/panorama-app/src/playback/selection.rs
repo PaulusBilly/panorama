@@ -417,14 +417,27 @@ fn label_mbps(label: &str) -> Option<f64> {
 
 /// The best stream in an addon's binge group, so an episode continues the last one's release.
 pub fn binge_source(groups: &[StreamGroup], group: &str, taste: &Taste) -> Option<SourceRef> {
-    recommended(groups, taste).into_iter().find(|source| {
-        match groups.get(source.group).map(|item| &item.state) {
-            Some(StreamState::Ready(streams)) => streams.get(source.stream).is_some_and(|item| {
-                item.stream.behavior_hints.binge_group.as_deref() == Some(group)
-            }),
-            _ => false,
-        }
-    })
+    binge_sources(groups, group, taste).next()
+}
+
+/// Every stream in an addon's binge group, best first.
+pub fn binge_sources<'a>(
+    groups: &'a [StreamGroup],
+    group: &'a str,
+    taste: &Taste,
+) -> impl Iterator<Item = SourceRef> + 'a {
+    recommended(groups, taste)
+        .into_iter()
+        .filter(
+            move |source| match groups.get(source.group).map(|item| &item.state) {
+                Some(StreamState::Ready(streams)) => {
+                    streams.get(source.stream).is_some_and(|item| {
+                        item.stream.behavior_hints.binge_group.as_deref() == Some(group)
+                    })
+                }
+                _ => false,
+            },
+        )
 }
 
 /// Every playable stream, most reliable first: direct links the provider has ready, then

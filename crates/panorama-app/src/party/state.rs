@@ -131,6 +131,7 @@ struct Kept {
     /// The file already agreed to keeps what it loaded.
     taking: Option<Taking>,
     passes_on: bool,
+    last_release: Option<(String, String, String)>,
 }
 
 enum TakeStage {
@@ -809,6 +810,7 @@ impl Party {
             came_by: self.came_by.take(),
             taking: self.taking.take(),
             passes_on: self.passes_on,
+            last_release: self.last_release.take(),
         }
     }
 
@@ -823,6 +825,7 @@ impl Party {
         self.reported.set(kept.reported);
         self.taking = kept.taking;
         self.passes_on = kept.passes_on;
+        self.last_release = kept.last_release;
         if self.matching {
             self.restart_matching();
         }
@@ -2148,6 +2151,24 @@ mod tests {
         party.media = Some(media());
         party.keep_release(Some("mine|1080p".into()));
         assert_eq!(party.carries("tt1", "tt1:1:2"), None, "a film");
+    }
+
+    #[test]
+    fn a_rejoin_keeps_the_release_and_a_new_party_has_none() {
+        let (mut before, _received) = hosting();
+        before.view.role = Role::Member;
+        before.media = Some(PartyMedia {
+            kind: Kind::Series,
+            video_id: "tt1:1:1".into(),
+            ..media()
+        });
+        before.keep_release(Some("mine|1080p".into()));
+        let (mut rejoined, _received) = hosting();
+        rejoined.take_up(before.keep());
+        assert_eq!(rejoined.carries("tt1", "tt1:1:2"), Some("mine|1080p"));
+        let (mut other, _received) = hosting();
+        other.take_up(Kept::default());
+        assert_eq!(other.carries("tt1", "tt1:1:2"), None);
     }
 
     #[test]

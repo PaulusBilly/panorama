@@ -103,7 +103,9 @@ impl CoreProgress {
                 }
             }
             Progress::Finish(id) => {
-                if let Some(episode) = playing.take_if(|episode| episode.show == *id) {
+                // The episode stays named: Replay can leave a new place in it.
+                if let Some(episode) = playing.as_mut().filter(|episode| episode.show == *id) {
+                    episode.last = None;
                     self.services
                         .update_episode_resumes(id, |kept| kept.forget(&episode.video_id));
                 }

@@ -2,7 +2,7 @@
 //! subtitle lookups the film page used to run before handing over.
 use super::selection::{
     LastSource, PlaybackSelection, SourceRef, StartMode, SubtitleLookup, automatic, binge_source,
-    keep_places, ranked,
+    binge_sources, keep_places, ranked,
 };
 use crate::{
     app_state::AppState,
@@ -486,6 +486,7 @@ impl AppState {
                         let groups = Arc::new(vec![group]);
                         let _ = state.update(cx, |state, cx| {
                             state.streams = Some((id.clone(), groups.clone()));
+                            let film = listed(film, state.launch.as_ref(), &video_id);
                             state.playback = Some(PlaybackSelection {
                                 film,
                                 video_id: video_id.clone(),
@@ -580,7 +581,7 @@ impl AppState {
                             launch.problem = None;
                         }
                         let selection = PlaybackSelection {
-                            film,
+                            film: listed(film, state.launch.as_ref(), &video_id),
                             video_id: video_id.clone(),
                             groups: latest.clone(),
                             source: fallback.unwrap_or_default(),
@@ -618,7 +619,11 @@ impl AppState {
                                                 return;
                                             };
                                             state.playback = Some(PlaybackSelection {
-                                                film,
+                                                film: listed(
+                                                    film,
+                                                    state.launch.as_ref(),
+                                                    &video_id,
+                                                ),
                                                 video_id: video_id.clone(),
                                                 groups: latest.clone(),
                                                 source,
@@ -675,7 +680,7 @@ impl AppState {
                                 && let Some(film) = film.take()
                             {
                                 state.playback = Some(PlaybackSelection {
-                                    film,
+                                    film: listed(film, state.launch.as_ref(), &video_id),
                                     video_id: video_id.clone(),
                                     groups,
                                     source,
@@ -733,16 +738,23 @@ impl AppState {
     /// Gives a show that opened without its episode list the one `details` has.
     fn list_episodes(&mut self, details: &FilmDetails, video_id: &str, cx: &mut Context<Self>) {
         self.embed_sources(details.kind, &details.episodes, cx);
-        let opened = self
-            .launch
-            .as_mut()
-            .filter(|launch| launch.video_id == video_id)
-            .map(|launch| &mut launch.film);
         let playing = self
             .playback
             .as_mut()
             .filter(|playing| playing.video_id == video_id)
             .map(|playing| &mut playing.film);
+        let choosing = (self.launch.as_mut())
+            .filter(|launch| launch.video_id == video_id)
+            .and_then(|launch| launch.choice.as_mut());
+        if let Some(choice) = choosing
+            && choice.film.id == details.id
+            && choice.film.episodes.is_empty()
+        {
+            choice.film.episodes.clone_from(&details.episodes);
+        }
+        let opened = (self.launch.as_mut())
+            .filter(|launch| launch.video_id == video_id)
+            .map(|launch| &mut launch.film);
         for film in opened.into_iter().chain(playing) {
             if film.id == details.id && film.episodes.is_empty() {
                 film.episodes.clone_from(&details.episodes);
@@ -759,9 +771,22 @@ fn carried_source(
     group: &str,
     taste: &Taste,
 ) -> Option<SourceRef> {
-    let source = binge_source(groups, group, taste)?;
-    let mine = crate::party::copies::describe(groups, source)?;
-    (!mine.against(&host.into()).blocked()).then_some(source)
+    binge_sources(groups, group, taste).find(|source| {
+        crate::party::copies::describe(groups, *source)
+            .is_some_and(|mine| !mine.against(&host.into()).blocked())
+    })
+}
+
+/// `film` with the episodes that arrived after the play stopped waiting for them.
+fn listed(mut film: FilmDetails, launch: Option<&Launch>, video_id: &str) -> FilmDetails {
+    if film.episodes.is_empty()
+        && let Some(launch) = launch
+        && launch.video_id == video_id
+        && launch.film.id == film.id
+    {
+        film.episodes.clone_from(&launch.film.episodes);
+    }
+    film
 }
 
 #[cfg(test)]
@@ -941,5 +966,63 @@ mod tests {
                 .is_same_release()
         );
         assert_eq!(group.name, "Your TorBox");
+    }
+
+    #[test]
+    fn a_play_that_stopped_waiting_still_gets_the_episodes_that_arrived() {
+        let show = crate::fixtures::details("tmdb:200").unwrap();
+        let video_id = show.episodes[0].id.clone();
+        let mut opened = show.clone();
+        opened.episodes = vec![];
+        let launch = Launch {
+            id: show.id.clone(),
+            video_id: video_id.clone(),
+            film: show.clone(),
+            resume: None,
+            failed: false,
+            problem: None,
+            choice: None,
+            _task: Task::ready(()),
+        };
+        let found = listed(opened.clone(), Some(&launch), &video_id);
+        assert_eq!(found.episodes, show.episodes);
+        // Another episode's launch says nothing about this one.
+        assert!(listed(opened, Some(&launch), "other").episodes.is_empty());
+    }
+
+    #[test]
+    fn a_carried_release_skips_its_files_of_other_episodes() {
+        let host = PartyRelease {
+            file_name: Some("Show.S01E02.1080p.mkv".into()),
+            label: "Show.S01E02.1080p.mkv".into(),
+            file_size: None,
+            ..host()
+        };
+        let stream = |file: &str| {
+            let stream = serde_json::json!({
+                "url": format!("https://a.invalid/{file}"),
+                "behaviorHints": { "filename": file, "bingeGroup": "mine" },
+            });
+            StreamSource {
+                stream: serde_json::from_value(stream).unwrap(),
+                name: None,
+                title: Some(file.into()),
+                description: None,
+            }
+        };
+        let groups = [StreamGroup {
+            addon: serde_json::from_value("own#1".into()).unwrap(),
+            name: "own".into(),
+            embedded: false,
+            state: StreamState::Ready(vec![
+                stream("Show.S01E01.1080p.mkv"),
+                stream("Show.S01E02.1080p.mkv"),
+            ]),
+        }];
+        let taste = Taste::default();
+        let first = binge_sources(&groups, "mine", &taste).next();
+        assert_eq!(first.map(|source| source.stream), Some(0));
+        let carried = carried_source(&host, &groups, "mine", &taste);
+        assert_eq!(carried.map(|source| source.stream), Some(1));
     }
 }
