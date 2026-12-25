@@ -26,6 +26,6 @@ runs:
         # rust-cache drops every crate under this folder and keeps the rest. From the repository
         # root it dropped vendor/ too, and all of GPUI and stremio-core that is built on it.
         workspaces: crates/panorama-app -> ../../target
-        key: ${{ hashFiles('vendor/**', 'crates/panorama-resize/src/**') }}
+        key: ${{ hashFiles('vendor/**', 'crates/panorama-resize/**') }}
         save-if: ${{ github.ref == 'refs/heads/main' }}
         cache-on-failure: true
