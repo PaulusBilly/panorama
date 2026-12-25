@@ -232,7 +232,16 @@ async fn cancellation_invalidates_the_returned_lease() {
 async fn largest_video_only_and_multiple_files_share_a_torrent() {
     let swarm = Swarm::new().await;
     let (source, data, small) = swarm.bundle().await;
-    let engine = swarm.engine(swarm.dir.path().join("cache"), 16 * 1024 * 1024);
+    // The app's own time without peers. After the first file, librqbit can keep a peer that sends
+    // nothing for ten seconds before it reconnects, which `Swarm::engine`'s five don't allow for.
+    let engine = TorrentEngine::offline(
+        TorrentOptions {
+            cache_dir: swarm.dir.path().join("cache"),
+            max_cache_bytes: 16 * 1024 * 1024,
+            ..Default::default()
+        },
+        vec![swarm.peer],
+    );
     let large = engine
         .open(source.clone(), CancellationToken::new())
         .await
