@@ -1,13 +1,14 @@
 //! Matching two real files by sound: real libmpv players, the party's real sessions and its
-//! wire text between them. Played fast, so a minute of film takes seconds.
+//! wire text between them. Played fast, so a minute of film takes about a second: what the
+//! players hear is handed on in the film's own order and time, never the wall clock's.
 use super::party::sound_of;
 use crate::playback::model::HostEvent;
 use panorama_core::{
     addons::Kind,
     party::{
         ConnId, Down, HostInput, HostOutput, HostSession, HostSettings, MemberInput, MemberOutput,
-        MemberSession, PartyMedia, PartyRelease, SoundMatch, decode_down, decode_up, encode,
-        transport::PartySecret,
+        MemberSession, PartyMedia, PartyRelease, SoundBatch, SoundFrame, SoundMatch, decode_down,
+        decode_up, encode, transport::PartySecret,
     },
 };
 use panorama_mpv::{Mpv, MpvLibrary, Player, PlayerEvent, PlayerOptions};
@@ -18,7 +19,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-const SPEED: f64 = 8.0;
+const SPEED: f64 = 64.0;
+/// Film seconds handed on at once, about what the app gets while a film plays at its own speed.
+/// A host sends at most five seconds of prints for each batch it hears.
+const BATCH: f64 = 0.5;
 const GUEST: ConnId = ConnId(1);
 
 fn player(library: &MpvLibrary, file: &Path, start: f64) -> (Player, Receiver<PlayerEvent>) {
@@ -30,10 +34,45 @@ fn player(library: &MpvLibrary, file: &Path, start: f64) -> (Player, Receiver<Pl
         })
         .unwrap();
     let events = player.events().unwrap();
-    player.set_property("speed", SPEED).unwrap();
     player.listen(true).unwrap();
     player.load_at(file.to_str().unwrap(), Some(start)).unwrap();
     (player, events)
+}
+
+/// What one player has heard that its side has not been told yet.
+#[derive(Default)]
+struct Heard {
+    restarted: bool,
+    frames: std::collections::VecDeque<SoundFrame>,
+    until: f64,
+}
+
+impl Heard {
+    fn take(&mut self, events: &Receiver<PlayerEvent>) {
+        for event in events.try_iter() {
+            assert!(
+                !matches!(event, PlayerEvent::SoundUnavailable(_)),
+                "{event:?}"
+            );
+            if let Some(batch) = sound_of(&HostEvent::Mpv(event)) {
+                if batch.restarted {
+                    self.frames.clear();
+                    self.restarted = true;
+                }
+                self.until = batch.frames.last().map_or(self.until, |frame| frame.at);
+                self.frames.extend(batch.frames);
+            }
+        }
+    }
+
+    /// Everything before `at` film seconds, if there is any.
+    fn before(&mut self, at: f64) -> Option<SoundBatch> {
+        let count = self.frames.partition_point(|frame| frame.at < at);
+        (count > 0).then(|| SoundBatch {
+            restarted: std::mem::take(&mut self.restarted),
+            frames: self.frames.drain(..count).collect(),
+        })
+    }
 }
 
 /// Plays both files from `start` through `seconds` of film, and returns each thing matching
@@ -125,44 +164,50 @@ fn matched(
     );
     pump(0, To::Guest(MemberInput::Listen(true)));
 
-    let began = Instant::now();
-    loop {
-        let now = (began.elapsed().as_secs_f64() * SPEED * 1_000.0) as i64;
-        if now as f64 > seconds * 1_000.0 {
-            // Drop alone starts asynchronous cleanup. Finish before rewriting either WAV.
-            for player in [host_player, guest_player] {
-                player
-                    .close()
-                    .recv_timeout(Duration::from_secs(5))
-                    .unwrap()
-                    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60 + seconds as u64 / 8);
+    let (mut host_heard, mut guest_heard) = (Heard::default(), Heard::default());
+    let (mut told, mut fast) = (0.0, false);
+    while told < seconds {
+        assert!(
+            Instant::now() < deadline,
+            "heard {} s and {} s of film",
+            host_heard.until,
+            guest_heard.until
+        );
+        host_heard.take(&host_events);
+        guest_heard.take(&guest_events);
+        // Not before both are heard: a fast player is far into the film by then.
+        if !fast && host_heard.until > 0.0 && guest_heard.until > 0.0 {
+            fast = true;
+            for player in [&host_player, &guest_player] {
+                player.set_property("speed", SPEED).unwrap();
             }
-            return Some(found);
         }
-        for event in host_events.try_iter() {
-            assert!(
-                !matches!(event, PlayerEvent::SoundUnavailable(_)),
-                "{event:?}"
-            );
-            if let Some(batch) = sound_of(&HostEvent::Mpv(event)) {
+        while told < seconds && start + told + BATCH <= host_heard.until.min(guest_heard.until) {
+            told += BATCH;
+            let now = (told * 1_000.0) as i64;
+            if let Some(batch) = host_heard.before(start + told) {
                 pump(now, To::Host(HostInput::Heard(batch)));
             }
-        }
-        for event in guest_events.try_iter() {
-            assert!(
-                !matches!(event, PlayerEvent::SoundUnavailable(_)),
-                "{event:?}"
-            );
-            if let Some(batch) = sound_of(&HostEvent::Mpv(event)) {
+            if let Some(batch) = guest_heard.before(start + told) {
                 pump(now, To::Guest(MemberInput::Heard(batch)));
             }
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+    // Drop alone starts asynchronous cleanup. Finish before the files are removed.
+    for player in [host_player, guest_player] {
+        player
+            .close()
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+    }
+    Some(found)
 }
 
 /// A frequency inside each band the player measures, lowest first.
-const TONES: [f32; 8] = [150.0, 330.0, 530.0, 790.0, 1140.0, 1600.0, 2250.0, 3200.0];
+const TONES: [u32; 8] = [150, 330, 530, 790, 1140, 1600, 2250, 3200];
 
 /// How loud `tone` is in the made-up film `seed` at `at`: it wanders five times a second.
 fn loudness(seed: u32, tone: usize, at: f32) -> f32 {
@@ -183,6 +228,10 @@ fn loudness(seed: u32, tone: usize, at: f32) -> f32 {
 /// Writes `seconds` of film `seed` as a WAV, `offset` seconds late, at its own sample rate,
 /// channel count and volume, with hiss of its own.
 fn film(path: &Path, seed: u32, offset: f32, rate: u32, channels: u16, volume: f32, seconds: u32) {
+    // The tones are whole hertz, so one second of a sine holds every sample they need.
+    let sine: Vec<f32> = (0..rate)
+        .map(|index| (TAU * index as f32 / rate as f32).sin())
+        .collect();
     let mut hiss = seed ^ rate;
     let mut samples = Vec::new();
     let mut levels = [0.0; 8];
@@ -191,9 +240,11 @@ fn film(path: &Path, seed: u32, offset: f32, rate: u32, channels: u16, volume: f
         if index % 64 == 0 {
             levels = std::array::from_fn(|tone| loudness(seed, tone, here - offset));
         }
-        let sound: f32 = (0..8)
-            .map(|tone| (TAU * (TONES[tone] * here).fract()).sin() * levels[tone])
-            .sum();
+        // Plain loops: this runs unoptimized, ten million times.
+        let mut sound = 0.0;
+        for tone in 0..8 {
+            sound += sine[(TONES[tone] * (index % rate) % rate) as usize] * levels[tone];
+        }
         hiss = hiss.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         let noise = (hiss >> 16) as f32 / 65_536.0 - 0.5;
         let value = ((sound / 8.0 + noise * 0.02) * volume * 32_000.0) as i16;
@@ -243,36 +294,53 @@ fn two_real_files_are_matched_by_what_their_players_heard() {
         return;
     }
     let scratch = Scratch::new();
-    let (host, guest) = (scratch.0.join("host.wav"), scratch.0.join("guest.wav"));
-    film(&host, 1, 0.0, 48_000, 2, 0.9, 210);
-    for offset in [1.3, -2.45] {
-        film(&guest, 1, offset, 44_100, 1, 0.3, 210);
-        let found = matched(&host, &guest, 5.0, 195.0).unwrap();
-        eprintln!("offset {offset}: {found:?}");
-        let Some((_, SoundMatch::Matched(read))) = found.last() else {
-            panic!("{offset}: {found:?}");
-        };
-        assert!(
-            (read.seconds() - f64::from(offset)).abs() <= 0.04,
-            "{offset}: {found:?}"
-        );
-        let likely = SoundMatch::Likely(*read);
-        assert!(found.iter().any(|(_, sound)| *sound == likely), "{found:?}");
-    }
-    // Another film altogether.
-    film(&guest, 2, 0.0, 44_100, 1, 0.3, 100);
-    let found = matched(&host, &guest, 5.0, 85.0).unwrap();
-    eprintln!("another film: {found:?}");
-    assert!(
-        !found
-            .iter()
-            .any(|(_, sound)| matches!(sound, SoundMatch::Likely(_) | SoundMatch::Matched(_))),
-        "{found:?}"
-    );
+    let file = |name: &str| scratch.0.join(name);
+    let host = file("host.wav");
+    let pairs = [(1.3, file("later.wav")), (-2.45, file("earlier.wav"))];
+    let another = file("another.wav");
+    std::thread::scope(|scope| {
+        scope.spawn(|| film(&host, 1, 0.0, 48_000, 2, 0.9, 210));
+        for (offset, guest) in &pairs {
+            scope.spawn(move || film(guest, 1, *offset, 44_100, 1, 0.3, 210));
+        }
+        scope.spawn(|| film(&another, 2, 0.0, 44_100, 1, 0.3, 100));
+    });
+    // Each pair has its own players and sessions, so they can play side by side.
+    std::thread::scope(|scope| {
+        for (offset, guest) in &pairs {
+            let host = &host;
+            scope.spawn(move || {
+                let found = matched(host, guest, 5.0, 195.0).unwrap();
+                eprintln!("offset {offset}: {found:?}");
+                let Some((_, SoundMatch::Matched(read))) = found.last() else {
+                    panic!("{offset}: {found:?}");
+                };
+                assert!(
+                    (read.seconds() - f64::from(*offset)).abs() <= 0.04,
+                    "{offset}: {found:?}"
+                );
+                let likely = SoundMatch::Likely(*read);
+                assert!(found.iter().any(|(_, sound)| *sound == likely), "{found:?}");
+            });
+        }
+        // Another film altogether.
+        scope.spawn(|| {
+            let found = matched(&host, &another, 5.0, 85.0).unwrap();
+            eprintln!("another film: {found:?}");
+            assert!(
+                !found.iter().any(|(_, sound)| matches!(
+                    sound,
+                    SoundMatch::Likely(_) | SoundMatch::Matched(_)
+                )),
+                "{found:?}"
+            );
+        });
+    });
 }
 
 /// Two files of one's own: `PANORAMA_SOUND_HOST` and `PANORAMA_SOUND_GUEST`, from
-/// `PANORAMA_SOUND_START` for `PANORAMA_SOUND_SECONDS`. Prints what matching found and when.
+/// `PANORAMA_SOUND_START` for `PANORAMA_SOUND_SECONDS`, which both must last. Prints what
+/// matching found and when.
 #[test]
 #[ignore = "needs two files to compare"]
 fn match_two_files() {
