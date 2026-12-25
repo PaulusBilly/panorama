@@ -21,8 +21,8 @@ const MAX_ASK_AGAIN: usize = 32;
 #[derive(Debug, Clone, Default)]
 struct Chunk {
     asked: Vec<PeerHandle>,
-    /// When the last request for it went out. A claim can wait for the rate limiter first.
-    sent: Option<Instant>,
+    /// When it was last claimed or, once the request got past the rate limiter, sent.
+    since: Option<Instant>,
     arrived: Option<Arrived>,
 }
 
@@ -56,6 +56,17 @@ impl ChunkClaims {
     /// What the piece is made of, chunk by chunk.
     pub fn arrivals(&self) -> Vec<Option<Arrived>> {
         self.chunks.iter().map(|c| c.arrived).collect()
+    }
+
+    /// How many chunks there are, and how many of them arrived.
+    pub fn progress(&self) -> (usize, usize) {
+        let arrived = self.chunks.iter().filter(|c| c.arrived.is_some()).count();
+        (self.chunks.len(), arrived)
+    }
+
+    /// Whether there are chunks nobody was asked for.
+    pub fn any_free(&self) -> bool {
+        self.free > 0
     }
 
     /// Peers with chunks still to deliver.
@@ -101,21 +112,20 @@ impl ChunkClaims {
                 let chunk = &self.chunks[*i];
                 chunk.arrived.is_none()
                     && !chunk.asked.contains(&peer)
-                    && chunk.sent.is_some_and(|at| at.elapsed() >= patience)
+                    && chunk.since.is_some_and(|at| at.elapsed() >= patience)
             })
             .max_by_key(|i| {
                 let chunk = &self.chunks[*i];
                 let left = chunk.asked.iter().map(|p| self.held_by(*p)).min();
                 (std::cmp::Reverse(chunk.asked.len()), left)
             })?;
-        let again = self.hand_out(index, peer);
-        self.sent(peer, again);
-        Some(again)
+        Some(self.hand_out(index, peer))
     }
 
     fn hand_out(&mut self, index: usize, peer: PeerHandle) -> u32 {
         let chunk = &mut self.chunks[index];
         chunk.asked.push(peer);
+        chunk.since = Some(Instant::now());
         *self.held.entry(peer).or_default() += 1;
         #[allow(clippy::cast_possible_truncation)]
         {
@@ -127,7 +137,7 @@ impl ChunkClaims {
     pub fn sent(&mut self, peer: PeerHandle, chunk: u32) -> bool {
         match self.chunks.get_mut(chunk as usize) {
             Some(chunk) if chunk.asked.contains(&peer) => {
-                chunk.sent = Some(Instant::now());
+                chunk.since = Some(Instant::now());
                 true
             }
             _ => false,
@@ -169,7 +179,7 @@ impl ChunkClaims {
             let before = chunk.asked.len();
             chunk.asked.retain(|p| *p != peer);
             if chunk.asked.len() != before && chunk.asked.is_empty() {
-                chunk.sent = None;
+                chunk.since = None;
                 self.free += 1;
                 self.first_free = self.first_free.min(index);
             }

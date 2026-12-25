@@ -55,10 +55,13 @@ These let several peers send one piece:
 - `src/chunk_claims.rs` is new: which peers were asked for which chunks of a piece.
 - `src/piece_tracker.rs`: peers claim chunks, first of a piece a stream waits for, then of their own
   piece, and with no piece left to reserve, of the pieces of others. A chunk that does not come is
-  asked of another peer too. Pieces are stolen only when they must come from one peer.
+  asked of another peer too. Pieces are stolen only when they must come from one peer, and one a
+  stream waits for also when its peer makes too little headway. What arrived of a shared piece is
+  kept when its peer leaves.
 - `src/torrent_state/live/mod.rs`: `acquire_next_chunk` replaces `acquire_next_piece`, a chunk is
   accepted once, from any peer it was asked of, and `PeerFlowControl` keeps the requests of a peer
-  to what it delivers in about half a second.
+  to what it delivers in about half a second. A peer that chokes us, or is not needed any more,
+  gives up what it was asked for; upstream kept waiting for it.
 - `src/torrent_state/live/peer/mod.rs`: one request can be cancelled, and requests know when they
   were sent.
 - `src/torrent_state/streaming.rs`: `awaited_pieces`, and reaching another piece wakes idle peers.

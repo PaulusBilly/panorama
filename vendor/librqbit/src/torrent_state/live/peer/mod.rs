@@ -359,6 +359,17 @@ impl LivePeerState {
         }
     }
 
+    // Panorama: added. A peer that chokes us drops our requests, though some are under way.
+    pub fn drop_inflight_requests(&mut self) {
+        let sent = self.inflight_requests.values().filter(|s| s.is_some());
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            self.late_cancelled_request_tolerance += sent.count() as u32;
+        }
+        self.inflight_requests.clear();
+        self.request_slots_changed.notify_waiters();
+    }
+
     pub fn cancel_inflight_requests_for_piece(&mut self, piece: ValidPieceIndex) {
         let tx = &self.tx;
         let late_cancelled_request_tolerance = &mut self.late_cancelled_request_tolerance;
