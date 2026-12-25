@@ -1,11 +1,15 @@
-use futures::{FutureExt, SinkExt, StreamExt, future::join_all, stream::FuturesUnordered};
+use futures::{
+    FutureExt, SinkExt, StreamExt,
+    channel::mpsc,
+    stream::{self, FuturesUnordered},
+};
 use serde::{Deserialize, Serialize};
 use stremio_core::types::addon::{ResourcePath, ResourceResponse};
 
 use super::{
     AddonClient, AddonKey, DetailsStream, FailureKind, FilmDetails, Installation, Kind,
     ResourceEvent, StreamGroup, StreamState, StreamsEvent, StreamsStream, SubtitleSource,
-    VideoFile, delivery, sanitize, supports,
+    SubtitlesStream, VideoFile, delivery, sanitize, supports,
 };
 use crate::{net::Priority, store::Key, stremio::Descriptor};
 use std::{sync::Arc, time::Duration};
@@ -16,6 +20,10 @@ pub(super) const STREAM_SECONDS: u64 = 60;
 
 /// When an addon still silent counts as late, though it keeps being asked.
 const SLOW_SECONDS: u64 = 25;
+
+/// How long the first subtitle files wait for the other addons' once one addon has any. Addons
+/// that all answer usually do so within this, and then their files keep the account's order.
+const SUBTITLE_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Serialize, Deserialize)]
 struct CachedMeta {
@@ -161,59 +169,88 @@ impl AddonClient {
 
     /// Subtitle files from every addon offering them for the video, queried concurrently with
     /// 10s deadlines. An addon that fails adds nothing: subtitles never hold up playback.
+    /// The first files come together in account order, at most [`SUBTITLE_GRACE`] after the
+    /// first addon with any; those of a slower one follow on their own.
     /// `video_id` is the film's ID, or an episode's `Video.id`, passed on untouched.
-    pub async fn subtitles(
-        &self,
-        addons: &[Descriptor],
-        kind: Kind,
-        video_id: &str,
-    ) -> Vec<SubtitleSource> {
+    pub fn subtitles(&self, addons: &[Descriptor], kind: Kind, video_id: &str) -> SubtitlesStream {
         if !sanitize::valid_id(video_id) {
-            return vec![];
+            return stream::empty().boxed();
         }
         let path = ResourcePath::without_extra("subtitles", kind.stremio(), video_id);
-        self.subtitles_at(addons, path).await
+        self.subtitles_at(addons, path)
     }
 
     /// Subtitle files for the file that plays, as Stremio asks once a video has loaded: with
     /// its OpenSubtitles hash, size and name, so a subtitle addon can answer with files made
-    /// for this very release, which are already in sync. Nothing is asked when `file` names
-    /// nothing.
-    pub async fn subtitles_for(
+    /// for this very release, which are already in sync. Delivered as [`Self::subtitles`] does.
+    /// Nothing is asked when `file` names nothing.
+    pub fn subtitles_for(
         &self,
         addons: &[Descriptor],
         kind: Kind,
         video_id: &str,
         file: &VideoFile,
-    ) -> Vec<SubtitleSource> {
+    ) -> SubtitlesStream {
         if !sanitize::valid_id(video_id) {
-            return vec![];
+            return stream::empty().boxed();
         }
         let extra = file.extra();
         if extra.is_empty() {
-            return vec![];
+            return stream::empty().boxed();
         }
         let path = ResourcePath::with_extra("subtitles", kind.stremio(), video_id, &extra);
-        self.subtitles_at(addons, path).await
+        self.subtitles_at(addons, path)
     }
 
-    async fn subtitles_at(&self, addons: &[Descriptor], path: ResourcePath) -> Vec<SubtitleSource> {
+    fn subtitles_at(&self, addons: &[Descriptor], path: ResourcePath) -> SubtitlesStream {
+        let client = self.clone();
         let plan = self
             .installations(addons)
             .filter(|addon| supports(addon, &path, false))
             .collect::<Vec<_>>();
-        let requests = plan.iter().map(|addon| {
-            let path = path.clone();
-            async move {
-                self.request(addon, path, 10)
-                    .await
-                    .and_then(|response| {
-                        sanitize::subtitles(response, &addon.descriptor.manifest.name)
-                    })
-                    .unwrap_or_default()
+        // Room for every addon's answer, so files nobody took yet hold up no request.
+        let (mut sender, receiver) = mpsc::channel(plan.len());
+        let task = self.runtime.spawn(async move {
+            let mut pending = plan
+                .iter()
+                .enumerate()
+                .map(|(index, addon)| {
+                    let request = client.request(addon, path.clone(), 10);
+                    async move {
+                        let files = request.await.and_then(|response| {
+                            sanitize::subtitles(response, &addon.descriptor.manifest.name)
+                        });
+                        (index, files.unwrap_or_default())
+                    }
+                })
+                .collect::<FuturesUnordered<_>>();
+            let mut first = std::collections::BTreeMap::<usize, Vec<SubtitleSource>>::new();
+            let mut until = None;
+            loop {
+                let answer = match until {
+                    None => pending.next().await,
+                    Some(until) => tokio::time::timeout_at(until, pending.next())
+                        .await
+                        .unwrap_or(None),
+                };
+                let Some((index, files)) = answer else { break };
+                if !files.is_empty() {
+                    first.insert(index, files);
+                    until.get_or_insert_with(|| tokio::time::Instant::now() + SUBTITLE_GRACE);
+                }
+            }
+            let mut files = first.into_values().flatten().collect::<Vec<_>>();
+            loop {
+                if !files.is_empty() && sender.try_send(files).is_err() {
+                    return;
+                }
+                let Some((_, late)) = pending.next().await else {
+                    return;
+                };
+                files = late;
             }
         });
-        join_all(requests).await.into_iter().flatten().collect()
+        Box::pin(super::EventReceiver { receiver, task })
     }
 
     /// Queries matching stream resources concurrently, with isolated 60s deadlines and a

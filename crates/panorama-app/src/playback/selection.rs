@@ -43,16 +43,23 @@ pub struct PlaybackSelection {
     pub source: SourceRef,
     pub start: StartMode,
     pub meta_base: Option<Url>,
-    /// The addons' subtitle files for the film, when the lookup finished before Play.
+    /// The addons' subtitle files for the film that were found before Play.
     pub subtitles: Vec<panorama_core::addons::SubtitleSource>,
-    /// The lookup still in flight when Play started; its files join the play as they arrive.
+    /// What the lookup had yet to find when Play started; its files join the play as they arrive.
     pub late_subtitles: Option<SubtitleLookup>,
 }
 
-/// The addons' subtitle lookup for a film, shared by the film page and the player.
-pub type SubtitleLookup = futures::future::Shared<
-    futures::future::BoxFuture<'static, Vec<panorama_core::addons::SubtitleSource>>,
->;
+/// The addons' subtitle lookup for a film, shared by the film page and the player. `None` once
+/// every addon has answered or run out of time.
+pub type SubtitleLookup =
+    futures::future::Shared<futures::future::BoxFuture<'static, Option<SubtitleBatch>>>;
+
+/// The next files of a [`SubtitleLookup`], and the lookup of those after them.
+#[derive(Clone)]
+pub struct SubtitleBatch {
+    pub files: Vec<panorama_core::addons::SubtitleSource>,
+    pub rest: SubtitleLookup,
+}
 
 impl PlaybackSelection {
     pub fn selected(&self) -> Option<&StreamSource> {

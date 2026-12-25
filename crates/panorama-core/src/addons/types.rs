@@ -403,6 +403,9 @@ impl fmt::Debug for SubtitleSource {
     }
 }
 
+/// Subtitle files as the addons answer, ending once each has answered or run out of time.
+pub type SubtitlesStream = Pin<Box<dyn Stream<Item = Vec<SubtitleSource>> + Send>>;
+
 /// One addon's isolated stream result.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StreamState {

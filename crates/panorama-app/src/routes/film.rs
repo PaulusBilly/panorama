@@ -54,9 +54,9 @@ pub struct Film {
     sources_error: bool,
     /// Opened by Home's Watch together: host as soon as a source is chosen.
     host_on_open: bool,
-    /// The addons' subtitle files; `None` while they are looked up. Play waits for them so
-    /// they are in the player before the first frame.
-    subtitles: Option<Vec<panorama_core::addons::SubtitleSource>>,
+    /// The addons' subtitle files found so far.
+    subtitles: Vec<panorama_core::addons::SubtitleSource>,
+    /// The lookup of those still to come. Play does not wait for it.
     subtitle_lookup: Option<crate::playback::selection::SubtitleLookup>,
     saved: bool,
     saving: bool,
@@ -254,7 +254,7 @@ impl Film {
             meta_base: None,
             sources_loading: true,
             host_on_open,
-            subtitles: None,
+            subtitles: vec![],
             subtitle_lookup: None,
             sources_error: false,
             saved: false,
