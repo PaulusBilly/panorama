@@ -52,7 +52,8 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
-      - run: cargo test --workspace --locked
+      # Clippy already checks the examples; --tests leaves out linking them, which no test needs.
+      - run: cargo test --workspace --tests --locked
       - run: pwsh scripts/stage-windows-libmpv.ps1
         id: stage
       - name: Play against the pinned Windows runtime
@@ -102,7 +103,7 @@ jobs:
       - name: Ensure Metal toolchain is installed
         run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --tests --locked
 
   invites:
     runs-on: ubuntu-latest
