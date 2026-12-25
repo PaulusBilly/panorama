@@ -240,7 +240,7 @@ impl Render for AppShell {
                 cx.notify();
             }))
             .on_key_down(cx.listener(Self::key_down))
-            .on_scroll_wheel(cx.listener(|shell, _, _, cx| {
+            .on_scroll(cx.listener(|shell, _, _, cx| {
                 if shell.menu.open || shell.join.open {
                     shell.menu.dismiss();
                     shell.join.dismiss();

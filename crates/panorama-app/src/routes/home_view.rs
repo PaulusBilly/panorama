@@ -296,7 +296,7 @@ impl Render for Home {
             // Sideways swipes belong to the Continue row; without this the page turns them
             // into vertical scrolling.
             .restrict_scroll_to_axis()
-            .on_scroll_wheel(cx.listener(|_, _, window, cx| {
+            .on_scroll(cx.listener(|_, _, window, cx| {
                 cx.on_next_frame(window, |home, window, cx| home.tick(window, cx));
                 // request_animation_frame panics outside render; notify schedules the frame instead.
                 cx.notify();

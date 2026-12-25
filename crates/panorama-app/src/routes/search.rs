@@ -482,7 +482,7 @@ impl Render for Search {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
+            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
             .capture_key_down(cx.listener(|search, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape"
                     && (!search.query.is_empty() || !search.input.read(cx).value().is_empty())

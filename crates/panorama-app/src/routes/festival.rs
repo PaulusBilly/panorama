@@ -875,7 +875,7 @@ impl Render for Festival {
             // into vertical scrolling.
             .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
-            .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
+            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
             .bg(theme.canvas)
             .text_color(theme.ink)
             .child(hero)

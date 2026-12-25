@@ -27,7 +27,7 @@ pub fn show(message: String) -> ExitCode {
             let _ = assets::register_fonts(cx);
             Theme::default().install(cx);
             let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
-            let result = cx.open_window(
+            let window = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     ..Default::default()
@@ -43,10 +43,13 @@ pub fn show(message: String) -> ExitCode {
                     cx.new(|cx| gpui_component::Root::new(view, window, cx))
                 },
             );
-            if let Err(error) = result {
-                crate::startup_alert::failed(&format!("Cannot open a window: {error}"));
-                cx.quit();
-            }
+            cx.spawn(async move |cx| {
+                if let Err(error) = window.await {
+                    crate::startup_alert::failed(&format!("Cannot open a window: {error}"));
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
         });
     ExitCode::FAILURE
 }

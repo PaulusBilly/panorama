@@ -435,7 +435,7 @@ impl Render for Film {
             // into vertical scrolling.
             .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
-            .on_scroll_wheel(cx.listener(|_, _, window, cx| {
+            .on_scroll(cx.listener(|_, _, window, cx| {
                 cx.on_next_frame(window, |film, window, cx| film.tick(window, cx));
                 // request_animation_frame panics outside render; notify schedules the frame instead.
                 cx.notify();

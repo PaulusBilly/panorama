@@ -8,7 +8,7 @@ use crate::{
     transition::{Tween, bezier},
 };
 use gpui::{
-    Animation, AnimationExt, Div, ElementId, FocusHandle, ScrollHandle, ScrollWheelEvent, Stateful,
+    Animation, AnimationExt, Div, ElementId, FocusHandle, ScrollEvent, ScrollHandle, Stateful,
     Window, canvas, div, point, prelude::*, px, svg,
 };
 use std::{
@@ -199,7 +199,7 @@ pub fn strip(
         .gap(space::XXL)
         // Only sideways gestures move the row, so scrolling down over it moves the page.
         .restrict_scroll_to_axis()
-        .on_scroll_wheel(move |_: &ScrollWheelEvent, window, _| {
+        .on_scroll(move |_: &ScrollEvent, window, _| {
             // A swipe takes over from a glide under way.
             held.set(None);
             window.refresh();

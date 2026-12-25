@@ -125,7 +125,7 @@ fn main() -> ExitCode {
         }
         let (width, height) = args.size.unwrap_or((1280.0, 800.0));
         let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
-        let result = cx.open_window(
+        let window = cx.open_window(
             WindowOptions {
                 // A window asked for at a size, as every screenshot is, gets it; a normal launch fills the screen without entering full screen.
                 window_bounds: Some(if args.size.is_some() || args.screenshot.is_some() {
@@ -149,7 +149,7 @@ fn main() -> ExitCode {
                 }),
                 ..Default::default()
             },
-            |window, cx| {
+            move |window, cx| {
                 if locked {
                     let view = cx.new(|_| AlreadyRunning);
                     return cx.new(|cx| gpui_component::Root::new(view, window, cx));
@@ -180,38 +180,36 @@ fn main() -> ExitCode {
                 cx.new(|cx| gpui_component::Root::new(view, window, cx))
             },
         );
-        match result {
+        // The window opens on the next tick; the capture timeout starts once it exists.
+        cx.spawn(async move |cx| match window.await {
             Ok(handle) => {
                 if !capture_requested {
-                    cx.activate(true);
+                    cx.update(|cx| cx.activate(true));
+                    return;
                 }
-                if capture_requested {
-                    cx.spawn(async move |cx| {
-                        cx.background_executor()
-                            .timer(Duration::from_secs(80))
-                            .await;
-                        let _ = startup_outcome.send(Err(
-                            "Screenshot timed out waiting for a settled frame".into(),
-                        ));
-                        let _ = handle.update(cx, |root, window, cx| {
-                            if let Ok(shell) = root.view().clone().downcast::<AppShell>() {
-                                let state = shell.read(cx).state.clone();
-                                panorama_app::playback::window::quit(state, cx);
-                            } else {
-                                window.remove_window();
-                            }
-                        });
-                    })
-                    .detach();
-                }
+                cx.background_executor()
+                    .timer(Duration::from_secs(80))
+                    .await;
+                let _ = startup_outcome.send(Err(
+                    "Screenshot timed out waiting for a settled frame".into(),
+                ));
+                let _ = handle.update(cx, |root, window, cx| {
+                    if let Ok(shell) = root.view().clone().downcast::<AppShell>() {
+                        let state = shell.read(cx).state.clone();
+                        panorama_app::playback::window::quit(state, cx);
+                    } else {
+                        window.remove_window();
+                    }
+                });
             }
             Err(error) => {
                 let error = format!("Cannot open Panorama window: {error}");
                 startup_alert::failed(&error);
                 let _ = startup_outcome.send(Err(error));
-                cx.quit();
+                cx.update(|cx| cx.quit());
             }
-        }
+        })
+        .detach();
     });
     match results.try_recv() {
         Ok(Err(error)) => {

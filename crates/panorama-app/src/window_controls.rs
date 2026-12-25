@@ -61,8 +61,102 @@ pub fn minimized(_: &Window) -> bool {
     false
 }
 
+/// Keeps a fullscreen window over its whole monitor. GPUI gives it the size Windows suggests when
+/// the display scale changes, and leaves it alone when the resolution does.
+#[cfg(windows)]
+pub(crate) mod fullscreen {
+    use crate::{
+        app::AppShell,
+        playback::surface::{SurfaceRect, fullscreen_refit},
+    };
+    use gpui::{Context, Subscription, Window};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::{
+        Foundation::{HWND, RECT},
+        Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        },
+        UI::WindowsAndMessaging::{GetWindowRect, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos},
+    };
+
+    pub fn keep_fitted(window: &mut Window, cx: &mut Context<AppShell>) -> [Subscription; 2] {
+        [
+            cx.observe_window_bounds(window, |_, window, cx| refit(window, cx)),
+            cx.observe_window_display(window, |_, window, cx| refit(window, cx)),
+        ]
+    }
+
+    fn refit(window: &mut Window, cx: &mut Context<AppShell>) {
+        if !window.is_fullscreen() {
+            return;
+        }
+        cx.spawn_in(window, async move |_, cx| {
+            // Fullscreen may have ended since, and a minimized window is fitted once it is back.
+            let hwnd = cx.update(|window, _| {
+                (window.is_fullscreen() && !super::minimized(window))
+                    .then(|| hwnd(window))
+                    .flatten()
+            });
+            // Outside the update: Windows reports the new size before SetWindowPos returns, and
+            // GPUI drops the report while the app is borrowed.
+            if let Ok(Some(hwnd)) = hwnd {
+                fit(hwnd);
+            }
+        })
+        .detach();
+    }
+
+    fn hwnd(window: &Window) -> Option<HWND> {
+        match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+            RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut _)),
+            _ => None,
+        }
+    }
+
+    fn fit(hwnd: HWND) {
+        let mut window = RECT::default();
+        let mut monitor = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: GPUI's window was open just before, on this thread; Windows rejects a stale
+        // handle. Both structures outlive the calls that fill them.
+        unsafe {
+            if GetWindowRect(hwnd, &mut window).is_err()
+                || !GetMonitorInfoW(
+                    MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                    &mut monitor,
+                )
+                .as_bool()
+            {
+                return;
+            }
+            if let Some(to) = fullscreen_refit(rect(window), rect(monitor.rcMonitor)) {
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    to.x,
+                    to.y,
+                    to.width,
+                    to.height,
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+            }
+        }
+    }
+
+    fn rect(rect: RECT) -> SurfaceRect {
+        SurfaceRect {
+            x: rect.left,
+            y: rect.top,
+            width: rect.right - rect.left,
+            height: rect.bottom - rect.top,
+        }
+    }
+}
+
 /// Dock Quit bypasses both the window's close callback and the keyboard shortcut.
-/// GPUI 0.3.9 exposes only the non-cancellable applicationWillTerminate notification.
+/// GPUI 0.3.0 exposes only the non-cancellable applicationWillTerminate notification.
 #[cfg(target_os = "macos")]
 pub(crate) mod native_quit {
     use crate::app::AppShell;

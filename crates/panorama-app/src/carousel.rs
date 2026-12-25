@@ -413,7 +413,7 @@ pub fn controls<V: 'static>(
                     moved(event.position, cx);
                 }
             });
-            window.on_mouse_event(move |event: &gpui::ScrollWheelEvent, phase, _, cx| {
+            window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, _, cx| {
                 if phase == DispatchPhase::Bubble {
                     track(event.position, cx);
                 }

@@ -7,8 +7,8 @@ use crate::{
     transition::Tween,
 };
 use gpui::{
-    Bounds, Context, Div, FocusHandle, MouseDownEvent, Pixels, ScrollWheelEvent, Stateful, Window,
-    div, prelude::*, px,
+    Bounds, Context, Div, FocusHandle, MouseDownEvent, Pixels, ScrollEvent, Stateful, Window, div,
+    prelude::*, px,
 };
 use std::time::Instant;
 
@@ -102,7 +102,7 @@ impl AccountMenu {
                 shell.menu.set_open(false);
                 cx.notify();
             }))
-            .on_scroll_wheel(cx.listener(|shell, _: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|shell, _: &ScrollEvent, _, cx| {
                 shell.menu.dismiss();
                 cx.notify();
             }))

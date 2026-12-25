@@ -160,7 +160,7 @@ pub(super) fn rail(
         // Only sideways gestures move the row, so scrolling down over it moves the page.
         .restrict_scroll_to_axis()
         .track_scroll(&carousel.scroll)
-        .on_scroll_wheel(cx.listener(move |film, _: &gpui::ScrollWheelEvent, _, cx| {
+        .on_scroll(cx.listener(move |film, _: &gpui::ScrollEvent, _, cx| {
             get(film).wheel();
             cx.notify();
         }))
