@@ -4,6 +4,7 @@
 
 mod catalog;
 mod details;
+mod fallback;
 mod genres;
 pub mod manage;
 mod sanitize;

@@ -3,11 +3,11 @@ use serde::{Deserialize, Serialize};
 use stremio_core::types::addon::{ResourcePath, ResourceResponse};
 
 use super::{
-    AddonClient, AddonKey, DetailsStream, FailureKind, FilmDetails, Kind, RESOURCE_SECONDS,
+    AddonClient, AddonKey, DetailsStream, FailureKind, FilmDetails, Installation, Kind,
     ResourceEvent, StreamGroup, StreamState, StreamsEvent, StreamsStream, SubtitleSource,
     VideoFile, delivery, sanitize, supports,
 };
-use crate::{store::Key, stremio::Descriptor};
+use crate::{net::Priority, store::Key, stremio::Descriptor};
 use std::{sync::Arc, time::Duration};
 
 /// Aggregating addons such as AIOStreams can take this long on a slow link; one answering
@@ -51,6 +51,8 @@ impl AddonClient {
 
     /// Delivers cached metadata then tries the explicit or persisted preferred addon,
     /// matching installed meta resources, and Cinemeta for IMDb IDs, with 15s deadlines.
+    /// With nothing cached, one that is silent does not hold up the next: see
+    /// [`Self::first_good`]. There is one `Fresh`, from the addon whose answer is cached.
     /// `kind` is the title's own type; the returned details carry its episodes.
     pub fn details(
         &self,
@@ -78,6 +80,7 @@ impl AddonClient {
                 };
                 let installed = client.installations(&addons).collect::<Vec<_>>();
                 let cinemeta = client.cinemeta();
+                let mut shown = false;
                 match client.read::<CachedMeta>(key.clone()).await {
                     Ok(Some(cached))
                         if cached.details.id == id
@@ -91,6 +94,7 @@ impl AddonClient {
                         {
                             return;
                         }
+                        shown = true;
                     }
                     _ => {}
                 }
@@ -118,63 +122,38 @@ impl AddonClient {
                 if id.starts_with("tt") && !plan.iter().any(|addon| addon.key == cinemeta.key) {
                     plan.push(cinemeta);
                 }
-                let mut failure = FailureKind::InvalidResponse;
-                for addon in plan {
-                    let result = client
-                        .request(&addon, path.clone(), RESOURCE_SECONDS)
-                        .await
-                        .and_then(|response| match response.core {
-                            ResourceResponse::Meta { meta } => sanitize::film(meta.preview, false)
-                                .filter(|details| details.id == id)
-                                .map(|mut details| {
-                                    if details.kind != Kind::Movie {
-                                        details.episodes = sanitize::episodes(
-                                            &meta.videos,
-                                            &addon.key,
-                                            &addon.descriptor.manifest.name,
-                                        );
-                                    }
-                                    if !response.credits.director.is_empty() {
-                                        details.director = response.credits.director;
-                                    }
-                                    if !response.credits.cast.is_empty() {
-                                        details.cast = response.credits.cast;
-                                    }
-                                    details.people = response.credits.people;
-                                    if let Some(credits) =
-                                        response.credits.previews.iter().find(|p| p.id == id)
-                                    {
-                                        if credits.country.is_some() {
-                                            details.origin_country.clone_from(&credits.country);
-                                        }
-                                        details.original_name.clone_from(&credits.original_name);
-                                    }
-                                    details
-                                })
-                                .ok_or(FailureKind::InvalidResponse),
-                            _ => Err(FailureKind::InvalidResponse),
-                        });
-                    match result {
-                        Ok(details) => {
-                            let cached = CachedMeta {
-                                addon: addon.key,
-                                details: details.clone(),
-                            };
-                            let saved = client.write(key, &cached).await;
-                            let _ = sender.send(ResourceEvent::Fresh(details)).await;
-                            if let Err(kind) = saved {
-                                let _ = sender.send(ResourceEvent::Failed(kind)).await;
-                            }
-                            return;
+                let plan = plan
+                    .into_iter()
+                    .map(|addon| (addon, path.clone()))
+                    .collect::<Vec<_>>();
+                // A page already shown, or a guess nobody waits for, is worth the preferred
+                // addon's whole deadline.
+                let patient = if shown || client.class.priority() == Priority::Speculative {
+                    plan.len()
+                } else {
+                    0
+                };
+                let found = client
+                    .first_good(&plan, patient, |place, response| {
+                        film(response, &plan[place].0, &id)
+                    })
+                    .await;
+                match found {
+                    Ok((place, details)) => {
+                        let cached = CachedMeta {
+                            addon: plan[place].0.key.clone(),
+                            details: details.clone(),
+                        };
+                        let saved = client.write(key, &cached).await;
+                        let _ = sender.send(ResourceEvent::Fresh(details)).await;
+                        if let Err(kind) = saved {
+                            let _ = sender.send(ResourceEvent::Failed(kind)).await;
                         }
-                        Err(FailureKind::Offline) => {
-                            failure = FailureKind::Offline;
-                        }
-                        Err(kind) if failure != FailureKind::Offline => failure = kind,
-                        Err(_) => {}
+                    }
+                    Err(kind) => {
+                        let _ = sender.send(ResourceEvent::Failed(kind)).await;
                     }
                 }
-                let _ = sender.send(ResourceEvent::Failed(failure)).await;
             }
             .boxed()
         })
@@ -386,4 +365,36 @@ impl AddonClient {
             .boxed()
         })
     }
+}
+
+/// The title `id` as `addon` answered it.
+fn film(
+    response: sanitize::Response,
+    addon: &Installation,
+    id: &str,
+) -> Result<FilmDetails, FailureKind> {
+    let ResourceResponse::Meta { meta } = response.core else {
+        return Err(FailureKind::InvalidResponse);
+    };
+    let mut details = sanitize::film(meta.preview, false)
+        .filter(|details| details.id == id)
+        .ok_or(FailureKind::InvalidResponse)?;
+    if details.kind != Kind::Movie {
+        details.episodes =
+            sanitize::episodes(&meta.videos, &addon.key, &addon.descriptor.manifest.name);
+    }
+    if !response.credits.director.is_empty() {
+        details.director = response.credits.director;
+    }
+    if !response.credits.cast.is_empty() {
+        details.cast = response.credits.cast;
+    }
+    details.people = response.credits.people;
+    if let Some(credits) = response.credits.previews.iter().find(|p| p.id == id) {
+        if credits.country.is_some() {
+            details.origin_country.clone_from(&credits.country);
+        }
+        details.original_name.clone_from(&credits.original_name);
+    }
+    Ok(details)
 }
