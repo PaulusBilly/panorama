@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 pub const KEY: &str = "subtitlePreferences";
 
 /// Font weight choices of the Appearance column.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum FontWeight {
     /// 400.
     Regular,
@@ -93,7 +93,7 @@ fn stepped(value: f64, min: f64, max: f64, step: f64) -> f64 {
 }
 
 /// One stepper of the Appearance column, in the TSX order.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Field {
     /// Text opacity, percent.
     TextOpacity,

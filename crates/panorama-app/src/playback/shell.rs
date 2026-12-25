@@ -7,12 +7,17 @@ pub struct ShellPlayerState {
 }
 
 impl ShellPlayerState {
-    pub fn update(state: &mut Option<Self>, model: &PlaybackModel, ui_settled: bool) -> bool {
+    pub fn update(
+        state: &mut Option<Self>,
+        model: &PlaybackModel,
+        ui_settled: bool,
+        fullscreen: bool,
+    ) -> bool {
         let next = Self {
             capture_ready: ui_settled
                 && model.has_reached_playable
                 && model.time.is_some_and(|time| time >= 1.0),
-            fullscreen: model.fullscreen,
+            fullscreen,
         };
         if state.as_ref() == Some(&next) {
             return false;
@@ -33,12 +38,12 @@ mod tests {
         let mut model = PlaybackModel::new("Film".into(), SourceRef::default());
         let mut state = None;
         model.apply(HostEvent::Loading);
-        assert!(ShellPlayerState::update(&mut state, &model, true));
+        assert!(ShellPlayerState::update(&mut state, &model, true, false));
         model.apply(HostEvent::Mpv(PlayerEvent::TimePos(Some(1.0))));
-        assert!(ShellPlayerState::update(&mut state, &model, true));
+        assert!(ShellPlayerState::update(&mut state, &model, true, false));
         for seconds in [1.1, 2.0, 60.0] {
             model.apply(HostEvent::Mpv(PlayerEvent::TimePos(Some(seconds))));
-            assert!(!ShellPlayerState::update(&mut state, &model, true));
+            assert!(!ShellPlayerState::update(&mut state, &model, true, false));
         }
         model.apply(HostEvent::Volume(50));
         model.apply(HostEvent::Muted(true));
@@ -52,9 +57,8 @@ mod tests {
             external: false,
             source: None,
         });
-        assert!(!ShellPlayerState::update(&mut state, &model, true));
-        model.fullscreen = true;
-        assert!(ShellPlayerState::update(&mut state, &model, true));
-        assert!(!ShellPlayerState::update(&mut state, &model, true));
+        assert!(!ShellPlayerState::update(&mut state, &model, true, false));
+        assert!(ShellPlayerState::update(&mut state, &model, true, true));
+        assert!(!ShellPlayerState::update(&mut state, &model, true, true));
     }
 }

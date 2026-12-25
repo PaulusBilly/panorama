@@ -89,8 +89,8 @@ impl Search {
         let state_observer = cx.observe(&state, |search, state, cx| {
             let state = state.read(cx);
             if !search.query.is_empty()
-                && (!Arc::ptr_eq(&search.asked.0, &state.installed)
-                    || search.asked.1 != state.account)
+                && (!Arc::ptr_eq(&search.asked.0, &state.account.installed)
+                    || search.asked.1 != state.account.status)
             {
                 search.load(cx);
             }
@@ -182,11 +182,15 @@ impl Search {
 
     fn load(&mut self, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
-        self.asked = (state.installed.clone(), state.account.clone());
+        self.asked = (
+            state.account.installed.clone(),
+            state.account.status.clone(),
+        );
         let Some(services) = &state.services else {
             return;
         };
-        let (job, mut receiver) = services.search(state.installed.clone(), self.query.clone());
+        let (job, mut receiver) =
+            services.search(state.account.installed.clone(), self.query.clone());
         if !self.loading {
             self.loading_since = Instant::now();
         }
@@ -447,7 +451,7 @@ impl Render for Search {
             let offset = Self::grid_top(view.width) - top;
             let services = self.state.read(cx).services.clone();
             let images = self.images.clone();
-            self.grid.quiet = self.state.read(cx).quiet.clone();
+            self.grid.quiet = self.state.read(cx).catalog.quiet.clone();
             self.grid.sync_rating();
             section = section.child(
                 self.grid

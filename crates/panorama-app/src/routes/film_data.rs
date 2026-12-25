@@ -259,7 +259,7 @@ impl Film {
     /// Take what the shared lookup has so far. One playable source is enough to show the page.
     pub(super) fn sync_sources(&mut self, state: &crate::app_state::AppState) {
         let Some(lookup) =
-            (self.target.as_ref()).and_then(|id| state.source_lookups.get(self.kind, id))
+            (self.target.as_ref()).and_then(|id| state.sources.lookups.get(self.kind, id))
         else {
             return;
         };
@@ -273,14 +273,14 @@ impl Film {
             .sources_seen
             .as_ref()
             .is_some_and(|seen| Arc::ptr_eq(seen, &lookup.groups))
-            && self.taste.sources == state.source_prefs
+            && self.taste.sources == state.sources.prefs
             && self.taste.seconds == seconds;
         if !seen {
             self.sources_seen = Some(lookup.groups.clone());
             self.groups = lookup.groups.clone();
             self.playable = crate::playback::selection::ranked(&self.groups).len();
             self.taste = crate::performance::Taste {
-                sources: state.source_prefs.clone(),
+                sources: state.sources.prefs.clone(),
                 ..state.taste(seconds)
             };
             // The source this video last played from, while its addon still offers it.

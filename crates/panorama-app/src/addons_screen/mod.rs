@@ -106,7 +106,7 @@ pub struct Addons {
 }
 
 fn signed_in(state: &AppState) -> bool {
-    matches!(state.account, Account::SignedIn(_))
+    matches!(state.account.status, Account::SignedIn(_))
 }
 
 impl Addons {
@@ -176,8 +176,9 @@ impl Addons {
         state.update(cx, |state, cx| {
             state.check_addons(std::time::Duration::ZERO, cx);
             if args.fixtures && signed_in(state) {
-                state.addon_health = fixture::health(args.addon_trouble).into_iter().collect();
-                state.stream_trouble = args.addon_trouble;
+                state.account.addon_health =
+                    fixture::health(args.addon_trouble).into_iter().collect();
+                state.account.stream_trouble = args.addon_trouble;
             }
         });
         let current = state.read(cx);
@@ -317,8 +318,10 @@ impl Render for Addons {
             self.handle(Slot::Remove(key), cx).focus(window, cx);
         }
         // A `stremio://` link someone opened: shown and previewed, never installed unasked.
-        if self.state.read(cx).addon_link.is_some() {
-            self.pending_input = self.state.update(cx, |state, _| state.addon_link.take());
+        if self.state.read(cx).account.addon_link.is_some() {
+            self.pending_input = self
+                .state
+                .update(cx, |state, _| state.account.addon_link.take());
             self.preview_pending = true;
         }
         if let Some(value) = self.pending_input.take() {

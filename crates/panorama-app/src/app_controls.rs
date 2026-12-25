@@ -141,7 +141,7 @@ impl AppShell {
             if !host {
                 party.preview_film(&film);
             }
-            state.party = Some(party);
+            state.party.live = Some(party);
         });
         let side = if let Some((_, selection)) = shared.filter(|_| host) {
             crate::party_lobby::Side::Host(Box::new(selection))
@@ -193,7 +193,7 @@ impl AppShell {
     /// After leaving from the lobby: a friend's player, opened under it, closes too.
     pub(crate) fn leave_party_route(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Route::Player { id } = self.history.current().clone() {
-            if let Some(host) = &self.state.read(cx).playback_host {
+            if let Some(host) = &self.state.read(cx).playback.host {
                 host.send(crate::playback::host::Command::Stop);
             }
             self.back_to_film(id, window, cx);

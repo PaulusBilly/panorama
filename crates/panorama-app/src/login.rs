@@ -46,7 +46,7 @@ impl LoginDialog {
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
         email.focus_handle(cx).focus(window, cx);
         let observer = cx.observe_in(&state, window, |dialog, state, window, cx| {
-            let signed_in = matches!(state.read(cx).account, Account::SignedIn(_));
+            let signed_in = matches!(state.read(cx).account.status, Account::SignedIn(_));
             if signed_in && !dialog.signed_in {
                 dialog.close(window, cx);
             }
@@ -67,7 +67,7 @@ impl LoginDialog {
             presence,
             scrim,
             closing: false,
-            signed_in: matches!(state.read(cx).account, Account::SignedIn(_)),
+            signed_in: matches!(state.read(cx).account.status, Account::SignedIn(_)),
             _account: observer,
         }
     }
@@ -97,7 +97,7 @@ impl LoginDialog {
             self.password.focus_handle(cx),
             self.submit.clone(),
         ];
-        if matches!(self.state.read(cx).account, Account::Authenticating) {
+        if matches!(self.state.read(cx).account.status, Account::Authenticating) {
             handles.pop();
         }
         let current = handles
@@ -109,7 +109,7 @@ impl LoginDialog {
         cx.stop_propagation();
     }
     fn sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.state.read(cx).account, Account::Authenticating) {
+        if matches!(self.state.read(cx).account.status, Account::Authenticating) {
             return;
         }
         let email = self.email.read(cx).value().to_string();
@@ -175,8 +175,8 @@ impl Render for LoginDialog {
         }
         let width = f32::from(window.viewport_size().width);
         let short = f32::from(window.viewport_size().height) < 560.0;
-        let busy = matches!(self.state.read(cx).account, Account::Authenticating);
-        let error = match &self.state.read(cx).account {
+        let busy = matches!(self.state.read(cx).account.status, Account::Authenticating);
+        let error = match &self.state.read(cx).account.status {
             Account::Error(message) => Some(message.clone()),
             _ => None,
         };

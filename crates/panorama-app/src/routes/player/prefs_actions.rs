@@ -4,13 +4,13 @@ use super::{
     edit::{Edit, Outcome, Target},
     picker::{Hsv, Part},
     prefs_ui::{OpenSelect, SelectId, apply_select, select_items},
-    subtitles::{Choice, Lang, Source},
+    subtitles::{Choice, Lang, Source, UserDelay, effective_delay},
 };
 use crate::playback::{
     host::Command,
     output::{self, PlaybackSettings},
     prefs::{self, Loaded},
-    subtitle_prefs::{self, Field, FontWeight, Rgb},
+    subtitle_prefs::{self, Field, FontWeight, Rgb, SubtitlePreferences},
     subtitle_render::{self, Renderer, SubtitleSetup, renderer_for},
     subtitle_timing::Timing,
 };
@@ -46,6 +46,7 @@ impl Player {
         if let Some(prefs) = self.args.subtitle_prefs.clone() {
             self.ui.prefs = prefs;
         }
+        self.ui.delay = UserDelay::new(self.ui.prefs.delay);
         self.ui.output = self.args.playback_settings.clone().unwrap_or(loaded.output);
         // Capture overrides must never reach the real store.
         self.ui.ephemeral =
@@ -63,7 +64,8 @@ impl Player {
 
     /// The renderer of the selected subtitle track.
     pub(super) fn renderer(&self) -> Renderer {
-        match self.model.subtitles.iter().find(|track| track.selected) {
+        let tracks = self.model.shown_subtitles();
+        match tracks.iter().find(|track| track.selected) {
             None => Renderer::Gpui,
             // A selected track of unknown codec is left to mpv.
             Some(track) => renderer_for(
@@ -83,9 +85,11 @@ impl Player {
         if !self.ui.loaded {
             return;
         }
-        let Some(state) =
-            subtitle_render::plan(self.ui.applied.as_ref(), &self.ui.prefs, self.renderer())
-        else {
+        let Some(state) = subtitle_render::plan(
+            self.ui.applied.as_ref(),
+            &self.shown_prefs(),
+            self.renderer(),
+        ) else {
             return;
         };
         let setup = SubtitleSetup {
@@ -151,15 +155,33 @@ impl Player {
         cx.notify();
     }
 
+    /// The timing of the track that shows, once the viewer asked about it.
+    pub(super) fn shown_timing(&self) -> Option<Timing> {
+        self.model.timings.get(&self.shown_subtitle()?).copied()
+    }
+
+    /// The preferences as they apply to the track that shows.
+    pub(super) fn shown_prefs(&self) -> SubtitlePreferences {
+        SubtitlePreferences {
+            delay: effective_delay(self.ui.delay, self.shown_timing()),
+            ..self.ui.prefs.clone()
+        }
+    }
+
     /// One minus or plus press on a stepper.
     pub(super) fn adjust(&mut self, field: Field, direction: i32, cx: &mut Context<Self>) {
-        self.ui.prefs.step(field, direction);
-        self.prefs_changed(field, cx);
+        let mut prefs = self.shown_prefs();
+        prefs.step(field, direction);
+        self.set_field(field, prefs.get(field), cx);
     }
 
     /// Set a stepper from a typed value.
     pub(super) fn set_field(&mut self, field: Field, value: f64, cx: &mut Context<Self>) {
-        self.ui.prefs.set(field, value);
+        if field == Field::Delay {
+            self.ui.delay.set(value, self.shown_timing());
+        } else {
+            self.ui.prefs.set(field, value);
+        }
         self.prefs_changed(field, cx);
     }
 
@@ -185,7 +207,7 @@ impl Player {
 
     /// Pick a language in the Language column.
     pub(super) fn choose_language(&mut self, choice: Choice, cx: &mut Context<Self>) {
-        let selection = self.ui.subs.choose(choice, &self.model.subtitles);
+        let selection = self.ui.subs.choose(choice, &self.model.shown_subtitles());
         if let Some(id) = selection {
             self.select_subtitle(id, cx);
         }
@@ -214,7 +236,7 @@ impl Player {
         if self.follows_host_subtitles(cx) {
             return;
         }
-        if let Some(id) = self.ui.subs.arrived(&self.model.subtitles) {
+        if let Some(id) = self.ui.subs.arrived(&self.model.shown_subtitles()) {
             self.select_subtitle(Some(id), cx);
             return;
         }
@@ -226,7 +248,7 @@ impl Player {
             lang,
             self.ui.prefs.secondary_language,
             source,
-            &self.model.subtitles,
+            &self.model.shown_subtitles(),
         ) {
             self.select_subtitle(Some(id), cx);
         }
@@ -266,7 +288,7 @@ impl Player {
             self.send_subtitles(cx);
             return;
         };
-        let addons = state.installed.clone();
+        let addons = state.account.installed.clone();
         let (kind, id) = (selection.film.kind, selection.video_id.clone());
         let runtime = services.runtime.clone();
         // A `Job`, so the lookup stops with the player or once the auto-pick stops waiting.
@@ -339,7 +361,7 @@ impl Player {
 
     /// Pick a track in the Track column.
     pub(super) fn choose_subtitle(&mut self, id: i64, cx: &mut Context<Self>) {
-        self.ui.subs.choose_track(id, &self.model.subtitles);
+        self.ui.subs.choose_track(id, &self.model.shown_subtitles());
         let source = self
             .model
             .subtitles
@@ -358,9 +380,11 @@ impl Player {
     /// and source for films watched alone.
     pub(super) fn follow_subtitle(&mut self, id: Option<i64>, cx: &mut Context<Self>) {
         match id {
-            Some(id) => self.ui.subs.choose_track(id, &self.model.subtitles),
+            Some(id) => self.ui.subs.choose_track(id, &self.model.shown_subtitles()),
             None => {
-                self.ui.subs.choose(Choice::Off, &self.model.subtitles);
+                self.ui
+                    .subs
+                    .choose(Choice::Off, &self.model.shown_subtitles());
             }
         }
         self.select_subtitle(id, cx);
@@ -368,19 +392,15 @@ impl Player {
     }
 
     fn select_subtitle(&mut self, id: Option<i64>, cx: &mut Context<Self>) {
-        for track in &mut self.model.subtitles {
-            track.selected = Some(track.id) == id;
-        }
-        // The old cue belongs to the old selection; mpv sends the next one.
-        self.model.cue = None;
+        self.model.ask_subtitle(id);
         self.send(Command::SelectSubtitle(id), cx);
-        self.settle_delay();
         self.sync_subtitles(cx);
     }
 
     pub(super) fn shown_subtitle(&self) -> Option<i64> {
-        let mut tracks = self.model.subtitles.iter();
-        tracks.find(|track| track.selected).map(|track| track.id)
+        let tracks = self.model.shown_subtitles();
+        let shown = tracks.iter().find(|track| track.selected);
+        shown.map(|track| track.id)
     }
 
     /// Correct the timing of the track that shows by the film's own subtitles.
@@ -398,16 +418,6 @@ impl Player {
     /// Drop the viewer's delay, as the track matches the film without it.
     pub(super) fn reset_delay(&mut self, cx: &mut Context<Self>) {
         self.set_field(Field::Delay, 0.0, cx);
-    }
-
-    /// Set the viewer's delay aside while a corrected track shows, and put it back once one
-    /// that isn't does. Needed whenever another track shows or a correction lands or goes.
-    pub(super) fn settle_delay(&mut self) {
-        let Some(id) = self.shown_subtitle() else {
-            return;
-        };
-        let corrected = matches!(self.model.timings.get(&id), Some(Timing::Fixed(_)));
-        self.ui.prefs.delay = self.delay_aside.follow(corrected, self.ui.prefs.delay);
     }
 
     /// Start editing a stepper's value.

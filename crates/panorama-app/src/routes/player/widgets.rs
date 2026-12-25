@@ -1,5 +1,5 @@
 //! Shared building blocks of the player chrome: control motion, focus handles, pills and buttons.
-use super::{Player, panel::PanelId};
+use super::{Player, focus::ControlFocus, panel::PanelId};
 use crate::{
     theme::{Theme, focus_ring, motion::EASE_OUT},
     transition::Tween,
@@ -68,8 +68,8 @@ pub struct Focuses {
     pub notice_dismiss: FocusHandle,
     /// The value or colour field being edited.
     pub edit: FocusHandle,
-    /// Stepper buttons, swatches, tabs and the settings controls, by `panel_widgets::slot`.
-    pub pool: Vec<FocusHandle>,
+    /// The controls inside the panels.
+    pub panels: ControlFocus,
 }
 
 impl Focuses {
@@ -84,9 +84,7 @@ impl Focuses {
             notice_sources: cx.focus_handle(),
             notice_dismiss: cx.focus_handle(),
             edit: cx.focus_handle(),
-            pool: (0..super::panel_widgets::slot::COUNT)
-                .map(|_| cx.focus_handle())
-                .collect(),
+            panels: ControlFocus::default(),
         }
     }
 

@@ -2,8 +2,9 @@
 use super::{
     Player,
     edit::Target,
+    focus::ControlId,
     measure::probe,
-    panel_widgets::{note, slot},
+    panel_widgets::note,
     widgets::{focus_theme, tabular},
 };
 use crate::theme::space;
@@ -20,7 +21,6 @@ impl Player {
         &self,
         field: Field,
         direction: i32,
-        slot: usize,
         disabled: bool,
         theme: Theme,
         keyboard: bool,
@@ -28,8 +28,20 @@ impl Player {
         cx: &mut gpui::Context<Self>,
     ) -> Stateful<Div> {
         let ink = theme.ink;
+        let control = if direction > 0 {
+            ControlId::StepUp(field)
+        } else {
+            ControlId::StepDown(field)
+        };
         let button = div()
-            .id(("stepper", slot))
+            .id((
+                if direction > 0 {
+                    "step-up"
+                } else {
+                    "step-down"
+                },
+                field as usize,
+            ))
             .role(gpui::Role::Button)
             .aria_label(field.action_label(direction > 0))
             .flex_shrink_0()
@@ -59,7 +71,7 @@ impl Player {
             );
         focus_ring(
             button,
-            &self.focus.pool[slot],
+            &self.focus.panels.focus_handle(control, cx),
             focus_theme(theme),
             !disabled,
             keyboard,
@@ -81,8 +93,7 @@ impl Player {
         cx: &mut gpui::Context<Self>,
     ) -> Div {
         let ink = theme.ink;
-        let value = self.ui.prefs.get(field);
-        let base = slot::STEPPERS + index * 3;
+        let value = self.shown_prefs().get(field);
         let editing = self
             .ui
             .edit
@@ -177,20 +188,9 @@ impl Player {
                     .flex()
                     .items_center()
                     .bg(ink.opacity(0.1))
-                    .child(
-                        self.stepper_button(field, -1, base, disabled, theme, keyboard, window, cx),
-                    )
+                    .child(self.stepper_button(field, -1, disabled, theme, keyboard, window, cx))
                     .child(middle)
-                    .child(self.stepper_button(
-                        field,
-                        1,
-                        base + 2,
-                        disabled,
-                        theme,
-                        keyboard,
-                        window,
-                        cx,
-                    )),
+                    .child(self.stepper_button(field, 1, disabled, theme, keyboard, window, cx)),
             )
     }
 }

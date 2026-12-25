@@ -1,4 +1,5 @@
 use super::*;
+use crate::playback::model::PlaybackModel;
 use crate::playback::model::{PlaybackError, Track};
 use panorama_core::addons::{AddonKey, FailureKind};
 
@@ -274,7 +275,10 @@ fn subtitle_rows_follow_the_view_and_explain_empty_columns() {
 #[test]
 fn audio_rows_mirror_the_track_list() {
     let mut model = PlaybackModel::new("Film".into(), SourceRef::default());
-    assert_eq!(audio(&model).empty, Some("No audio tracks"));
+    assert_eq!(
+        audio(&model.audio, model.status).empty,
+        Some("No audio tracks")
+    );
     model.audio = vec![
         Track {
             id: 3,
@@ -297,14 +301,14 @@ fn audio_rows_mirror_the_track_list() {
             source: None,
         },
     ];
-    let content = audio(&model);
+    let content = audio(&model.audio, model.status);
     assert_eq!(content.empty, None);
     assert_eq!(content.selected(), Some(1));
     assert_eq!(content.row(0).map(|row| row.key), Some(RowKey::Audio(3)));
     assert_eq!(content.error, None);
     model.status = Status::Error(PlaybackError::Decode);
     assert_eq!(
-        audio(&model).error.as_deref(),
+        audio(&model.audio, model.status).error.as_deref(),
         Some(PlaybackError::Decode.message())
     );
 }

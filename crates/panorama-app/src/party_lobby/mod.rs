@@ -272,7 +272,12 @@ impl PartyLobby {
     }
 
     fn party<'a>(&self, cx: &'a gpui::App) -> Option<&'a PartyView> {
-        self.state.read(cx).party.as_ref().map(|party| &party.view)
+        self.state
+            .read(cx)
+            .party
+            .live
+            .as_ref()
+            .map(|party| &party.view)
     }
 
     fn readiness(&self, cx: &gpui::App) -> Readiness {
@@ -286,9 +291,10 @@ impl PartyLobby {
             return Some(selection.film.clone());
         }
         let state = self.state.read(cx);
-        let media = state.party.as_ref().and_then(|party| party.media());
+        let media = state.party.live.as_ref().and_then(|party| party.media());
         state
             .playback
+            .selection
             .as_ref()
             .map(|playing| &playing.film)
             .filter(|film| media.is_some_and(|media| media.film_id == film.id))
@@ -298,7 +304,7 @@ impl PartyLobby {
 
     /// Which episode the party watches, when it is a show.
     fn header_episode(&self, film: Option<&FilmDetails>, cx: &gpui::App) -> Option<String> {
-        let media = || self.state.read(cx).party.as_ref()?.media();
+        let media = || self.state.read(cx).party.live.as_ref()?.media();
         match &self.side {
             Side::Host(selection) => episode_name(film, &selection.film.id, &selection.video_id),
             _ => {
@@ -315,7 +321,7 @@ impl PartyLobby {
         let Side::Host(selection) = &self.side else {
             return;
         };
-        let party = self.state.read(cx).party.as_ref();
+        let party = self.state.read(cx).party.live.as_ref();
         let shared = party.and_then(|party| party.shares(&selection.film.id));
         let Some(media) = media_of(selection, shared) else {
             return;
@@ -325,6 +331,7 @@ impl PartyLobby {
             let link = state.host_link(&selection.groups, selection.source);
             let preview = state
                 .party
+                .live
                 .as_ref()
                 .is_some_and(crate::party::Party::is_preview);
             state.party_media(media, at, link);
@@ -339,14 +346,15 @@ impl PartyLobby {
         let Side::Host(selection) = &self.side else {
             return;
         };
-        let live = (self.state.read(cx).party.as_ref()).is_some_and(|party| !party.is_preview());
+        let live =
+            (self.state.read(cx).party.live.as_ref()).is_some_and(|party| !party.is_preview());
         if !live || selection.selected().is_none() {
             return;
         }
         let selection = (**selection).clone();
         let id = selection.film.id.clone();
         self.state
-            .update(cx, |state, _| state.playback = Some(selection));
+            .update(cx, |state, _| state.playback.selection = Some(selection));
         let shell = self.shell.clone();
         window.defer(cx, move |window, cx| {
             let _ = shell.update(cx, |shell, cx| shell.preload_party_film(id, window, cx));
@@ -374,7 +382,8 @@ impl PartyLobby {
             && let Some(lookup) = self
                 .state
                 .read(cx)
-                .source_lookups
+                .sources
+                .lookups
                 .for_video(selection.film.kind, &selection.video_id)
         {
             for group in lookup.groups.iter() {
@@ -412,14 +421,15 @@ impl PartyLobby {
         }
         let started = !self.is_host()
             && self.party(cx).is_some_and(host_started)
-            && state.pending_play.is_none()
+            && state.party.pending_play.is_none()
             && state.party_blocked().is_none()
             && state
                 .party
+                .live
                 .as_ref()
                 .and_then(|party| party.media())
                 .is_some_and(|media| {
-                    state.playback.as_ref().is_some_and(|playing| {
+                    state.playback.selection.as_ref().is_some_and(|playing| {
                         playing.film.id == media.film_id && playing.video_id == media.video_id
                     }) && self
                         .shell
@@ -433,7 +443,7 @@ impl PartyLobby {
                 .shell
                 .upgrade()
                 .is_some_and(|shell| shell.read(cx).starts_party());
-        if self.state.read(cx).party.is_none() {
+        if self.state.read(cx).party.live.is_none() {
             self.leave_quietly(window, cx);
         } else if start {
             self.act(Command::StartWatching, window, cx);
@@ -495,7 +505,7 @@ impl PartyLobby {
             Exit::Hide => {
                 if let Side::Host(selection) = &self.side {
                     self.state.update(cx, |state, _| {
-                        if let Some(party) = state.party.as_mut() {
+                        if let Some(party) = state.party.live.as_mut() {
                             party.set_lobby_selection(Some(selection.clone()));
                         }
                     });
@@ -538,7 +548,7 @@ impl PartyLobby {
         self.state.update(cx, |state, _| {
             state.party_report(MemberState::Loading, at, None);
             state.party_start(anyway);
-            state.playback = Some(selection);
+            state.playback.selection = Some(selection);
         });
         let shell = self.shell.clone();
         let _ = shell.update(cx, |shell, cx| {
@@ -605,6 +615,7 @@ impl PartyLobby {
                     .state
                     .read(cx)
                     .party
+                    .live
                     .as_ref()
                     .is_some_and(|p| p.rejoin_invite().is_some())
             {
@@ -666,6 +677,7 @@ impl PartyLobby {
                     .is_some_and(|blocked| blocked != crate::party::Blocked::NoAddons)
                     || state
                         .party
+                        .live
                         .as_ref()
                         .is_some_and(|party| party.rejoin_invite().is_some())
                 {
@@ -757,18 +769,18 @@ impl PartyLobby {
 
     /// Host: the lobby is on a video file streamed from this computer.
     pub(super) fn shares(&self, cx: &gpui::App) -> bool {
-        let party = self.state.read(cx).party.as_ref();
+        let party = self.state.read(cx).party.live.as_ref();
         matches!(&self.side, Side::Host(_)) && party.is_some_and(crate::party::Party::is_sharing)
     }
 
     pub(super) fn opening_file(&self, cx: &gpui::App) -> bool {
-        let party = self.state.read(cx).party.as_ref();
+        let party = self.state.read(cx).party.live.as_ref();
         party.is_some_and(crate::party::Party::opening_file)
     }
 
     /// Member: whether they pass the host's file on, while the host shares one.
     pub(super) fn passes_on(&self, cx: &gpui::App) -> Option<bool> {
-        self.state.read(cx).party.as_ref()?.passes_on()
+        self.state.read(cx).party.live.as_ref()?.passes_on()
     }
 }
 

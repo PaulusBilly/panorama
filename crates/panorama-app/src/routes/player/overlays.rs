@@ -491,7 +491,7 @@ impl Player {
         if !matches!(self.model.status, Status::Ready | Status::Buffering) {
             return None;
         }
-        let playing = self.state.read(cx).playback.as_ref();
+        let playing = self.state.read(cx).playback.selection.as_ref();
         let video = playing.map_or_else(String::new, |selection| selection.video_id.clone());
         let (notice, copy) = self.source_problem(&video)?;
         let sources = self.text_button(

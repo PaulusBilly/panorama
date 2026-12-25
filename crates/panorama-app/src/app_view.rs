@@ -30,7 +30,7 @@ impl Render for AppShell {
         let keep = match (&self.zoom, self.history.current()) {
             (Some(zoom), _) => Some(zoom.card.film.id.clone()),
             (None, Route::Film { id, .. }) => Some(id.clone()),
-            _ => (self.state.read(cx).quiet.as_ref())
+            _ => (self.state.read(cx).catalog.quiet.as_ref())
                 .filter(|quiet| quiet.active())
                 .map(|quiet| quiet.id().to_owned()),
         };
@@ -50,14 +50,15 @@ impl Render for AppShell {
                     || self
                         .state
                         .read(cx)
-                        .player
+                        .playback
+                        .shell
                         .as_ref()
                         .is_some_and(|player| player.capture_ready)
             }
         };
         let capture_waiting = self.screenshot.is_some() && !self.capture_scheduled;
         let settling = self.zoom.is_some()
-            || (self.state.read(cx).quiet.as_ref()).is_some_and(crate::zoom::Quiet::active);
+            || (self.state.read(cx).catalog.quiet.as_ref()).is_some_and(crate::zoom::Quiet::active);
         crate::debug::frames::note(
             "shell",
             &[
@@ -67,7 +68,8 @@ impl Render for AppShell {
                 ("zoom", self.zoom.is_some()),
                 (
                     "quiet",
-                    (self.state.read(cx).quiet.as_ref()).is_some_and(crate::zoom::Quiet::active),
+                    (self.state.read(cx).catalog.quiet.as_ref())
+                        .is_some_and(crate::zoom::Quiet::active),
                 ),
             ],
         );
@@ -107,7 +109,7 @@ impl Render for AppShell {
             height: f32::from(window.viewport_size().height),
         };
         let route = self.history.current();
-        let account = self.state.read(cx).account.clone();
+        let account = self.state.read(cx).account.status.clone();
         let update = self.state.read(cx).updates.available.is_some();
         let in_party = self.state.read(cx).active_party().is_some();
         let sidebar = (route.has_sidebar() && !testing).then(|| {
@@ -120,7 +122,7 @@ impl Render for AppShell {
                     join: self.join.open,
                     in_party,
                     update,
-                    addon_trouble: self.state.read(cx).stream_trouble,
+                    addon_trouble: self.state.read(cx).account.stream_trouble,
                 },
                 view,
                 window,
@@ -221,7 +223,7 @@ impl Render for AppShell {
                     if let Some(crate::routes::player::keyboard::KeyAction::Close) = action
                         && !shell.ask_before_closing_film(window, cx)
                     {
-                        if let Some(host) = &shell.state.read(cx).playback_host {
+                        if let Some(host) = &shell.state.read(cx).playback.host {
                             host.send(crate::playback::host::Command::Stop);
                         }
                         if window.is_fullscreen() {

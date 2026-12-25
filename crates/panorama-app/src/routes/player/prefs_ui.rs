@@ -13,7 +13,7 @@ use crate::playback::{
 use gpui::Task;
 
 /// The three selects of the settings panel.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum SelectId {
     /// Audio output device.
     Device,
@@ -121,8 +121,11 @@ pub fn apply_select(
 pub struct PrefsUi {
     /// Language and track memory.
     pub subs: subtitles::State,
-    /// The live subtitle preferences.
+    /// The live subtitle preferences. Their delay is only the one they were read with; the
+    /// viewer's is in `delay`.
     pub prefs: SubtitlePreferences,
+    /// The delay the viewer set. What a track gets is [`subtitles::effective_delay`].
+    pub delay: subtitles::UserDelay,
     /// The live output settings.
     pub output: PlaybackSettings,
     /// The status line's notice.
@@ -161,6 +164,7 @@ impl PrefsUi {
         Self {
             subs: subtitles::State::default(),
             prefs: SubtitlePreferences::default(),
+            delay: Default::default(),
             output: PlaybackSettings::default(),
             notice: None,
             discord: None,

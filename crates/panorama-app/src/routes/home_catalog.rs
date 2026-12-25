@@ -29,8 +29,12 @@ impl Home {
         current(
             flat,
             self.switcher.pending.as_ref(),
-            state.remembered.as_ref(),
-            state.catalog.as_ref().and_then(|page| page.source.as_ref()),
+            state.catalog.remembered.as_ref(),
+            state
+                .catalog
+                .page
+                .as_ref()
+                .and_then(|page| page.source.as_ref()),
         )
     }
 
@@ -272,9 +276,9 @@ impl Home {
         }
         if self.switcher.awaiting {
             let state = self.state.read(cx);
-            if state.catalog.is_some() {
+            if state.catalog.page.is_some() {
                 self.switcher.arrived(true);
-            } else if !state.loading {
+            } else if !state.catalog.loading {
                 self.switcher.arrived(false);
             }
         }

@@ -310,7 +310,7 @@ impl Festival {
         let Some(services) = state.services.clone() else {
             return;
         };
-        let installed = state.installed.clone();
+        let installed = state.account.installed.clone();
         let task = cx.spawn(async move |entity, cx| {
             // An English title like "The Cry" is too common for an old film to make the first
             // page of results, so the original title ("Křik") is asked too.
@@ -826,7 +826,7 @@ impl Render for Festival {
             let top = -f32::from(self.scroll.offset().y);
             let offset = Self::grid_top(view) - top;
             let images = self.images.clone();
-            self.grid.quiet = self.state.read(cx).quiet.clone();
+            self.grid.quiet = self.state.read(cx).catalog.quiet.clone();
             self.grid.sync_rating();
             section = section.child(self.grid.render_rows(
                 offset,

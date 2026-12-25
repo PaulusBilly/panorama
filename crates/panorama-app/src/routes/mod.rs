@@ -34,7 +34,7 @@ pub fn create(
             .new(|cx| festival::Festival::new(shell, state, args, id, slug.clone(), *year, cx))
             .into(),
         Route::Player { id: film_id } => cx
-            .new(|cx| player::Player::new(film_id.clone(), id, shell, state, args, cx))
+            .new(|cx| player::Player::new(film_id.clone(), id, shell, state, args, window, cx))
             .into(),
         Route::Settings(tab) => cx
             .new(|cx| settings::Page::new(*tab, shell, state, id, cx))

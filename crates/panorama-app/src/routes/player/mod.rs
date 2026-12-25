@@ -3,11 +3,14 @@ pub(crate) mod content;
 mod controls;
 mod cue_view;
 mod edit;
+mod focus;
+mod follow;
 mod input;
 pub mod keyboard;
 mod language;
 mod measure;
 mod media;
+mod mirror;
 mod overlays;
 pub mod panel;
 mod panel_motion;
@@ -55,6 +58,7 @@ use content::Content;
 use futures::StreamExt;
 use gpui::{Context, Entity, ScrollHandle, Subscription, Task, WeakEntity, Window};
 use measure::Measures;
+use mirror::Mirror;
 use panel::Panels;
 use panel_motion::PanelMotion;
 use panorama_core::addons::StreamGroup;
@@ -90,7 +94,9 @@ pub struct Player {
     args: Args,
     entry: u64,
     id: String,
-    model: PlaybackModel,
+    /// What the playback host reports; only its events change it.
+    model: Mirror,
+    fullscreen: bool,
     mounted: bool,
     /// Mounted only to say no source was found; an addon still answering may change that.
     sourceless: bool,
@@ -172,7 +178,6 @@ pub struct Player {
     /// The addons' files wait for their answer about this very file, so a subtitle made for the
     /// release wins the auto-pick; cleared by that answer or after `MATCH_WAIT`.
     match_hold: bool,
-    delay_aside: subtitles::DelayAside,
     subtitle_match: Option<Task<()>>,
     media: media::Media,
     bounds: Option<Subscription>,
@@ -182,6 +187,8 @@ pub struct Player {
     blur: Option<Subscription>,
     edit_blur: Option<Subscription>,
     _shell: Subscription,
+    /// Runs [`Player::follow`] after every change to this player.
+    _follow: Subscription,
     _state: Subscription,
     _release: Subscription,
     _images: Subscription,
@@ -190,6 +197,7 @@ pub struct Player {
 fn current_selection(state: &AppState, id: &str, args: &Args) -> Option<PlaybackSelection> {
     state
         .playback
+        .selection
         .as_ref()
         .filter(|selection| selection.film.id == id)
         .cloned()
@@ -218,6 +226,7 @@ impl Player {
         shell: WeakEntity<AppShell>,
         state: Entity<AppState>,
         args: Args,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let observer = shell
@@ -232,6 +241,11 @@ impl Player {
             })
             .unwrap_or_else(|| cx.on_release(|_, _| {}));
         let release = cx.on_release(|player, cx| player.unmount(cx));
+        let follow = cx.observe_in(&cx.entity(), window, |player, _, window, cx| {
+            player.follow(window, cx);
+        });
+        // The shell is still opening this page, and the film may be picked right after.
+        cx.defer_in(window, Self::follow);
         let images = cx.observe(&state.read(cx).images.clone(), |_, _, cx| cx.notify());
         let streams = cx.observe(&state, |player, _, cx| {
             player.sync_groups(cx);
@@ -243,12 +257,12 @@ impl Player {
             cx.notify();
         });
         let selection = current_selection(state.read(cx), &id, &args);
-        let mut model = PlaybackModel::new(
+        let mut model = Mirror::new(PlaybackModel::new(
             selection
                 .as_ref()
                 .map(|selection| selection.film.name.clone())
                 .or_else(|| {
-                    let launch = state.read(cx).launch.as_ref();
+                    let launch = state.read(cx).playback.launch.as_ref();
                     launch.filter(|l| l.id == id).map(|l| l.film.name.clone())
                 })
                 .unwrap_or_default(),
@@ -256,7 +270,7 @@ impl Player {
                 .as_ref()
                 .map(|selection| selection.source)
                 .unwrap_or_default(),
-        );
+        ));
         model.apply(HostEvent::Resolving);
         let now = Instant::now();
         let people = gpui::AppContext::new(cx, |cx| party_view::People::new(state.clone(), cx));
@@ -268,6 +282,7 @@ impl Player {
             entry,
             id,
             model,
+            fullscreen: false,
             mounted: false,
             sourceless: false,
             external: None,
@@ -333,7 +348,6 @@ impl Player {
             subtitle_wait: None,
             subtitles_expected: 0,
             match_hold: false,
-            delay_aside: Default::default(),
             subtitle_match: None,
             media: Default::default(),
             bounds: None,
@@ -343,6 +357,7 @@ impl Player {
             blur: None,
             edit_blur: None,
             _shell: observer,
+            _follow: follow,
             _state: streams,
             _release: release,
             _images: images,
@@ -354,6 +369,7 @@ impl Player {
             .state
             .read(cx)
             .party
+            .live
             .as_ref()
             .is_some_and(|party| party.resumes_by_itself());
         matches!(
@@ -365,9 +381,15 @@ impl Player {
     /// Pause or resume, flashing the new state in the middle of the picture.
     fn toggle_pause(&mut self, cx: &mut Context<Self>) {
         // A friend without control asked for nothing that will happen: the toast says so.
-        let denied = self.state.read(cx).party.as_ref().is_some_and(|party| {
-            party.steers_playback() && !party.view.is_host() && !party.view.anyone_controls
-        });
+        let denied = self
+            .state
+            .read(cx)
+            .party
+            .live
+            .as_ref()
+            .is_some_and(|party| {
+                party.steers_playback() && !party.view.is_host() && !party.view.anyone_controls
+            });
         if !denied {
             self.flash = Some((self.toggle_will_play(cx), Instant::now()));
         }
@@ -379,7 +401,7 @@ impl Player {
         if self.route_through_party(&command, cx) {
             return;
         }
-        if let Some(host) = &self.state.read(cx).playback_host {
+        if let Some(host) = &self.state.read(cx).playback.host {
             host.send(command);
         }
     }
@@ -390,7 +412,7 @@ impl Player {
 
     /// Follow Film's stream delivery while the player is open.
     fn sync_groups(&mut self, cx: &mut Context<Self>) {
-        let Some((id, groups)) = self.state.read(cx).streams.clone() else {
+        let Some((id, groups)) = self.state.read(cx).sources.streams.clone() else {
             return;
         };
         if Arc::ptr_eq(&groups, &self.groups) {
@@ -400,6 +422,7 @@ impl Player {
             .state
             .read(cx)
             .playback
+            .selection
             .as_ref()
             .filter(|selection| selection.film.id == self.id)
             .map(|selection| &selection.video_id);
@@ -432,6 +455,7 @@ impl Player {
         let state = self.state.read(cx);
         let listed = state
             .playback
+            .selection
             .as_ref()
             .filter(|playing| playing.film.id == self.id && !playing.film.episodes.is_empty())
             .map(|playing| (playing.film.episodes.clone(), playing.video_id.clone()));
@@ -453,14 +477,19 @@ impl Player {
         };
         let playing = state
             .playback
+            .selection
             .as_ref()
             .filter(|selection| selection.film.id == self.id)
             .map(|selection| (selection.film.kind, &selection.video_id));
         let video = playing.or_else(|| {
-            let launch = state.launch.as_ref().filter(|launch| launch.id == self.id);
+            let launch = state
+                .playback
+                .launch
+                .as_ref()
+                .filter(|launch| launch.id == self.id);
             launch.map(|launch| (launch.film.kind, &launch.video_id))
         });
-        let lookup = video.and_then(|(kind, id)| state.source_lookups.for_video(kind, id));
+        let lookup = video.and_then(|(kind, id)| state.sources.lookups.for_video(kind, id));
         services
             .reports
             .lookup(lookup.map(|lookup| lookup.report()));
@@ -491,10 +520,6 @@ impl Player {
             HostEvent::SourceChanged(source) => Some(*source),
             _ => None,
         };
-        if self.volume_drag && matches!(event, HostEvent::Volume(_)) {
-            // An echo of an earlier step would snap the thumb back mid-drag.
-            return;
-        }
         match &event {
             HostEvent::Seeked(_) | HostEvent::Resolving | HostEvent::Closed => {
                 self.seek_target = None
@@ -533,13 +558,13 @@ impl Player {
         self.sync_reconnect(cx);
         if decoder_changed && let Some(label) = self.model.decoder_label() {
             self.state
-                .update(cx, |state, _| state.last_decoder = Some(label));
+                .update(cx, |state, _| state.playback.last_decoder = Some(label));
         }
         if drawing_changed && let Some(renderer) = self.model.renderer.clone() {
             let dropped = self.model.dropped;
             self.state.update(cx, |state, _| {
-                state.last_renderer = Some(renderer);
-                state.last_dropped = dropped;
+                state.playback.last_renderer = Some(renderer);
+                state.playback.last_dropped = dropped;
             });
         }
         if source_changed {
@@ -547,14 +572,10 @@ impl Player {
             self.audio_restored = false;
             self.health = Health::default();
             self.ui.subs.reset();
-            // Corrections go with the source.
-            self.ui.prefs.delay = self.delay_aside.put_back(self.ui.prefs.delay);
+            self.ui.delay.forget_corrections();
             self.party.followed = None;
             // mpv drops the old file's external tracks.
             self.subtitles_expected = 0;
-        }
-        if tracks || timing {
-            self.settle_delay();
         }
         if tracks || timing || source_changed {
             self.sync_subtitles(cx);
@@ -585,7 +606,7 @@ impl Player {
                 .capacity(std::time::Instant::now(), link, filling)
             {
                 self.state
-                    .update(cx, |state, _| state.capacity = Some(estimate));
+                    .update(cx, |state, _| state.sources.capacity = Some(estimate));
             }
             self.health.observe(
                 link,
@@ -651,6 +672,7 @@ impl Player {
         let failed = self
             .state
             .read(cx)
+            .playback
             .launch
             .as_ref()
             .filter(|launch| launch.id == self.id && launch.failed)
@@ -666,7 +688,7 @@ impl Player {
             return;
         };
         self.state.update(cx, |state, cx| {
-            state.source_lookups.give_up_on(film.kind, &video_id);
+            state.sources.lookups.give_up_on(film.kind, &video_id);
             state.launch(film, video_id, resume, Default::default(), cx)
         });
         self.mounted = false;
@@ -675,10 +697,12 @@ impl Player {
         cx.notify();
     }
 
+    /// Starts what this player is to play, once there is something to start. Does nothing while
+    /// it plays, so it may be asked at any time.
     fn mount(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // An addon answered after the player had said there was nothing to play.
         let found = |player: &Self| {
-            let launch = player.state.read(cx).launch.as_ref();
+            let launch = player.state.read(cx).playback.launch.as_ref();
             let choosing =
                 launch.is_some_and(|launch| launch.id == player.id && launch.choice.is_some());
             choosing || player.selection(cx).is_some()
@@ -725,17 +749,18 @@ impl Player {
                 if let Some(selection) = selection.filter(|_| guest) {
                     party_view::preview_copy(&mut party, &selection, kind == "choose");
                     party.preview_matching(sound.as_deref() == Some("by-hand"));
-                    if kind == "choose" && state.playback.is_none() {
-                        state.launch =
+                    if kind == "choose" && state.playback.selection.is_none() {
+                        state.playback.launch =
                             Some(crate::playback::launch::Launch::preview_choice(selection));
                     }
                 }
-                state.party = Some(party);
+                state.party.live = Some(party);
             });
         }
         if let Some(choice) = self
             .state
             .read(cx)
+            .playback
             .launch
             .as_ref()
             .filter(|launch| launch.id == self.id)
@@ -750,7 +775,7 @@ impl Player {
             return;
         }
         let Some(mut selection) = self.selection(cx) else {
-            let launch = self.state.read(cx).launch.as_ref();
+            let launch = self.state.read(cx).playback.launch.as_ref();
             match launch
                 .filter(|launch| launch.id == self.id)
                 .map(|l| l.failed)
@@ -787,7 +812,7 @@ impl Player {
         }
         // The host plays by this list, so the player's rows must point into the same one.
         self.groups = selection.groups.clone();
-        self.model.title.clone_from(&selection.film.name);
+        self.model.rename(&selection.film.name);
         self.name_episode(&selection.film.episodes, &selection.video_id);
         self.report_lookup(cx);
         // Files already found go through the same queue as late ones, after Start.
@@ -808,12 +833,12 @@ impl Player {
         };
         let file = self.args.play_file.clone();
         let receiver = self.state.update(cx, |state, _| {
-            if state.playback_host.is_none()
+            if state.playback.host.is_none()
                 && let Some(services) = state.services.clone()
             {
-                state.playback_host = Some(PlaybackHost::new(services, fixture, file));
+                state.playback.host = Some(PlaybackHost::new(services, fixture, file));
             }
-            state.playback_host.as_mut().and_then(PlaybackHost::events)
+            state.playback.host.as_mut().and_then(PlaybackHost::events)
         });
         if !self.use_internal
             && !self.args.fixtures
@@ -952,19 +977,19 @@ impl Player {
     pub(super) fn video_top(&self, window: &Window) -> f32 {
         crate::playback::surface::top_inset(
             f32::from(window.viewport_size().height),
-            self.model.fullscreen,
+            self.fullscreen,
         )
     }
 
     fn sync_surface(&mut self, window: &Window, cx: &mut gpui::App) {
-        self.model.fullscreen = window.is_fullscreen();
+        self.fullscreen = window.is_fullscreen();
         self.sync_shell(cx);
         #[cfg(any(windows, target_os = "macos"))]
         let rect = physical_rect(
             f32::from(window.viewport_size().width),
             f32::from(window.viewport_size().height),
             window.scale_factor(),
-            self.model.fullscreen,
+            self.fullscreen,
         );
         #[cfg(any(windows, target_os = "macos"))]
         if let Some(surface) = &self.surface {
@@ -1005,9 +1030,10 @@ impl Player {
     fn sync_shell(&self, cx: &mut gpui::App) {
         self.state.update(cx, |state, cx| {
             if crate::playback::shell::ShellPlayerState::update(
-                &mut state.player,
+                &mut state.playback.shell,
                 &self.model,
                 self.ui_settled,
+                self.fullscreen,
             ) {
                 cx.notify();
             }
@@ -1054,9 +1080,14 @@ impl Player {
         // Leaving while the sources are still being looked up stops the lookup.
         let id = self.id.clone();
         self.state.update(cx, |state, _| {
-            if state.launch.as_ref().is_some_and(|launch| launch.id == id) {
-                state.launch = None;
-                state.source_lookups.release();
+            if state
+                .playback
+                .launch
+                .as_ref()
+                .is_some_and(|launch| launch.id == id)
+            {
+                state.playback.launch = None;
+                state.sources.lookups.release();
             }
         });
         if std::mem::take(&mut self.trims_artwork) {

@@ -20,7 +20,7 @@ impl Home {
     ) -> gpui::Stateful<Div> {
         let signed_in = self.signed_in(cx);
         let cards = self.state.read(cx).continue_watching.read(cx).cards();
-        let quiet = self.state.read(cx).quiet.clone();
+        let quiet = self.state.read(cx).catalog.quiet.clone();
         self.grid.quiet = quiet.clone();
         self.row.quiet = quiet;
         let films = self.grid.films.clone();
@@ -153,7 +153,7 @@ impl Home {
             .child(content)
     }
     fn grid(&mut self, view: ViewSettings, window: &Window, cx: &mut Context<Self>) -> Div {
-        let skeletons = self.state.read(cx).loading;
+        let skeletons = self.state.read(cx).catalog.loading;
         let top = -f32::from(self.scroll.offset().y);
         let origin = self.fold;
         let opacity =
@@ -200,15 +200,15 @@ impl Render for Home {
         let first = self.first_viewport(view, window, cx);
         let state = self.state.read(cx);
         let runtime_error = state.runtime_error.clone();
-        let runtime_problem = state.runtime_problem;
+        let runtime_problem = state.playback.runtime_problem;
         let storage_reset = state
             .services
             .as_ref()
             .is_some_and(|services| services.storage_reset);
-        let error = state.catalog_error.clone();
-        let empty = state.catalog.is_some() && self.grid.films.is_empty();
-        let more = state.catalog.as_ref().is_some_and(|p| p.has_more);
-        let fetching = state.loading_more;
+        let error = state.catalog.error.clone();
+        let empty = state.catalog.page.is_some() && self.grid.films.is_empty();
+        let more = state.catalog.page.as_ref().is_some_and(|p| p.has_more);
+        let fetching = state.catalog.loading_more;
         let failed = error.is_some();
         let mut section = div()
             .in_column(view.column())
@@ -240,7 +240,7 @@ impl Render for Home {
                 view,
             ));
         }
-        if !self.grid.films.is_empty() || self.state.read(cx).loading {
+        if !self.grid.films.is_empty() || self.state.read(cx).catalog.loading {
             section = section.child(self.grid(view, window, cx));
         }
         // A failed page shows its alert instead of retrying on every frame.
@@ -268,7 +268,7 @@ impl Render for Home {
             ("grid", self.grid.moving(view.reduced)),
             ("row", self.row.moving(view.reduced)),
             ("trailer", self.hero_trailer.moving(view.reduced)),
-            ("loading", self.state.read(cx).loading),
+            ("loading", self.state.read(cx).catalog.loading),
             (
                 "debug",
                 self.args.bench_scroll

@@ -57,7 +57,7 @@ impl Player {
     /// After the model took `event`.
     pub(super) fn tap_party(&mut self, changed: Option<SourceRef>, cx: &mut Context<Self>) {
         self.sync_listening(cx);
-        let Some((host, steering, media)) = self.state.read(cx).party.as_ref().map(|party| {
+        let Some((host, steering, media)) = self.state.read(cx).party.live.as_ref().map(|party| {
             (
                 party.view.is_host(),
                 party.view.ended().is_none(),
@@ -114,7 +114,7 @@ impl Player {
             self.state.update(cx, |state, cx| {
                 // The source lookup's reason when it found nothing; a source that was found
                 // but won't play has none, and reads as its copy failing.
-                let trouble = (state.launch.as_ref())
+                let trouble = (state.playback.launch.as_ref())
                     .filter(|launch| launch.id == id && launch.failed)
                     .and_then(|launch| launch.problem.clone());
                 state.set_party_source_failed(failed, trouble, cx)
@@ -154,14 +154,14 @@ impl Player {
     /// others wait when it stalls.
     pub(super) fn sync_listening(&mut self, cx: &gpui::App) {
         let state = self.state.read(cx);
-        let wanted = state.party.as_ref().is_some_and(|p| p.needs_sound());
-        if state.playback_host.is_some() && self.party.listening != Some(wanted) {
+        let wanted = state.party.live.as_ref().is_some_and(|p| p.needs_sound());
+        if state.playback.host.is_some() && self.party.listening != Some(wanted) {
             self.party.listening = Some(wanted);
             self.send_direct(Command::Listen(wanted), cx);
         }
         let state = self.state.read(cx);
         let watching = state.active_party().is_some();
-        if state.playback_host.is_some() && self.party.in_party != Some(watching) {
+        if state.playback.host.is_some() && self.party.in_party != Some(watching) {
             self.party.in_party = Some(watching);
             self.send_direct(Command::InParty(watching), cx);
         }
@@ -181,12 +181,15 @@ impl Player {
             .state
             .read(cx)
             .party
+            .live
             .as_ref()
             .is_none_or(|party| party.media().is_none())
         {
             return;
         }
-        let Some(choice) = follow::choice_of(&self.model.audio, &self.model.subtitles) else {
+        let Some(choice) =
+            follow::choice_of(&self.model.shown_audio(), &self.model.shown_subtitles())
+        else {
             return;
         };
         let choice = choice.bounded();
@@ -212,7 +215,7 @@ impl Player {
             Some(followed) if followed.is(&choice, sync) => followed,
             _ => Followed::new(choice, sync),
         };
-        let plan = followed.step(&self.model.audio, &self.model.subtitles);
+        let plan = followed.step(&self.model.shown_audio(), &self.model.shown_subtitles());
         if let Some(id) = plan.audio {
             self.choose_audio(id, cx);
         }
@@ -232,7 +235,7 @@ impl Player {
 
     /// Member: the host's announced tracks and this install's sync setting.
     fn host_tracks(&self, cx: &Context<Self>) -> Option<(TrackChoice, PartySync)> {
-        let party = self.state.read(cx).party.as_ref()?;
+        let party = self.state.read(cx).party.live.as_ref()?;
         if party.view.is_host() || party.view.ended().is_some() {
             return None;
         }
@@ -316,6 +319,7 @@ impl Player {
             .state
             .read(cx)
             .party
+            .live
             .as_ref()
             .filter(|party| party.lobby_selection().is_none())
             .and_then(|party| party.media());
@@ -334,7 +338,7 @@ impl Player {
         };
         let state = self.state.read(cx);
         let link = state.host_link(groups, source);
-        let party = state.party.as_ref();
+        let party = state.party.live.as_ref();
         let shared = party.and_then(|party| party.shares(&selection.film.id));
         let media = PartyMedia {
             film_id: selection.film.id.clone(),
@@ -365,7 +369,8 @@ impl Player {
     /// Host: this player loads the party's pick under the open lobby, before Start.
     fn preloading(&self, cx: &gpui::App) -> bool {
         self.holds_lobby_pick(cx)
-            && (self.state.read(cx).party.as_ref()).is_some_and(|p| p.lobby_selection().is_none())
+            && (self.state.read(cx).party.live.as_ref())
+                .is_some_and(|p| p.lobby_selection().is_none())
     }
 
     /// Host: this player is on the party's pick while the party waits in the lobby, the
@@ -374,19 +379,21 @@ impl Player {
         let state = self.state.read(cx);
         let playing = state
             .playback
+            .selection
             .as_ref()
             .filter(|playing| playing.film.id == self.id);
         playing
-            .zip(state.party.as_ref())
+            .zip(state.party.live.as_ref())
             .is_some_and(|(playing, party)| party.in_lobby_with(&self.id, &playing.video_id))
     }
 
     /// Member: what the host plays, when this player is on the same film or episode.
     fn guest_media(&self, cx: &gpui::App) -> Option<PartyMedia> {
         let state = self.state.read(cx);
-        let video_id = match &state.playback {
+        let video_id = match &state.playback.selection {
             Some(playing) if playing.film.id == self.id => &playing.video_id,
             _ => state
+                .playback
                 .launch
                 .as_ref()
                 .filter(|launch| launch.id == self.id)
@@ -400,6 +407,7 @@ impl Player {
     pub(super) fn choosing(&self, cx: &gpui::App) -> bool {
         self.state
             .read(cx)
+            .playback
             .launch
             .as_ref()
             .is_some_and(|launch| launch.id == self.id && launch.choice.is_some())
@@ -511,14 +519,15 @@ impl Player {
         self.state.update(cx, |state, cx| {
             state.party_accept(mine, cx);
             let choice = state
+                .playback
                 .launch
                 .as_mut()
                 .and_then(|launch| launch.choice.take());
             if let Some(choice) = choice {
-                state.playback = Some(*choice);
+                state.playback.selection = Some(*choice);
             }
             // Opening this player again plays the copy chosen here.
-            if let Some(playing) = state.playback.as_mut() {
+            if let Some(playing) = state.playback.selection.as_mut() {
                 playing.groups = groups.clone();
                 playing.source = source;
             }
@@ -526,6 +535,7 @@ impl Player {
         if choosing {
             self.mounted = false;
             self.model.apply(HostEvent::Resolving);
+            cx.notify();
             self.back_to_lobby(window, cx);
         } else {
             self.pending_source = Some(source);
@@ -554,7 +564,12 @@ impl Player {
     /// The user's play, pause or seek, when a party decides it. `true` when the party took it.
     pub(super) fn route_through_party(&self, command: &Command, cx: &gpui::App) -> bool {
         let state = self.state.read(cx);
-        let Some(party) = state.party.as_ref().filter(|party| party.steers_playback()) else {
+        let Some(party) = state
+            .party
+            .live
+            .as_ref()
+            .filter(|party| party.steers_playback())
+        else {
             return false;
         };
         let Some(action) = user_action(command, &self.model, party.resumes_by_itself()) else {
@@ -566,14 +581,21 @@ impl Player {
 
     /// Straight to the playback host, never through the party.
     fn send_direct(&self, command: Command, cx: &gpui::App) {
-        if let Some(host) = &self.state.read(cx).playback_host {
+        if let Some(host) = &self.state.read(cx).playback.host {
             host.send(command);
         }
     }
 
     /// A party member never rolls into the next episode on its own.
     pub(super) fn up_next_allowed(&self, cx: &gpui::App) -> bool {
-        crate::party::up_next_allowed(self.state.read(cx).party.as_ref().map(|party| &party.view))
+        crate::party::up_next_allowed(
+            self.state
+                .read(cx)
+                .party
+                .live
+                .as_ref()
+                .map(|party| &party.view),
+        )
     }
 }
 

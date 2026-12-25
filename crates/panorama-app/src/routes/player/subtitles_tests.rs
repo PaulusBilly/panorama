@@ -720,29 +720,68 @@ fn a_correction_says_what_it_did_and_a_refusal_why() {
     );
 }
 
+const CORRECTED: Option<Timing> = Some(Timing::Fixed(Change::Cuts(1)));
+
 #[test]
-fn a_delay_set_by_hand_steps_aside_only_while_a_corrected_track_shows() {
-    let mut aside = DelayAside::default();
-    assert_eq!(aside.follow(false, -2.0), -2.0, "still being compared");
-    assert_eq!(aside.follow(true, -2.0), 0.0, "corrected");
-    assert_eq!(aside.follow(true, 0.0), 0.0, "another corrected one");
-    assert_eq!(aside.follow(false, 0.0), -2.0, "undone");
-    assert_eq!(aside.follow(false, 0.0), 0.0, "only once");
+fn a_correction_replaces_the_viewers_delay_and_undo_gives_it_back() {
+    let user = UserDelay::new(-2.0);
+    for timing in [
+        None,
+        Some(Timing::Checking),
+        Some(Timing::Right),
+        Some(Timing::Unfixed(Why::Unsure)),
+    ] {
+        assert_eq!(effective_delay(user, timing), -2.0, "{timing:?}");
+    }
+    assert_eq!(effective_delay(user, CORRECTED), 0.0);
+    assert_eq!(effective_delay(user, None), -2.0, "undone");
+}
 
-    // The viewer moved on before the correction landed, then came back to it.
-    assert_eq!(aside.follow(false, -2.0), -2.0, "another track shows");
-    assert_eq!(
-        aside.follow(true, -2.0),
-        0.0,
-        "never on top of the correction"
-    );
-    assert_eq!(aside.follow(false, 0.0), -2.0, "off to the other one again");
+#[test]
+fn checks_undos_and_track_switches_in_any_order_lose_nothing() {
+    let user = UserDelay::new(1.5);
+    let steps = [None, Some(Timing::Checking), CORRECTED, Some(Timing::Right)];
+    for first in steps {
+        for second in steps {
+            for timing in [first, second, first] {
+                let expected = if timing == CORRECTED { 0.0 } else { 1.5 };
+                assert_eq!(effective_delay(user, timing), expected);
+            }
+        }
+    }
+}
 
-    aside.follow(true, -2.0);
-    assert_eq!(aside.follow(true, 0.5), 0.5, "set on the corrected track");
-    assert_eq!(aside.follow(false, 0.5), 0.5, "and the latest word");
+#[test]
+fn a_delay_set_on_a_corrected_track_is_the_viewers_latest_word() {
+    let mut user = UserDelay::new(-2.0);
+    user.set(0.5, CORRECTED);
+    assert_eq!(effective_delay(user, CORRECTED), 0.5);
+    assert_eq!(effective_delay(user, None), 0.5, "undone");
+    assert_eq!(effective_delay(user, CORRECTED), 0.5, "corrected again");
+    // Nudged and put back: the delay from before still stands for the other tracks.
+    user.set(0.0, CORRECTED);
+    assert_eq!(effective_delay(user, CORRECTED), 0.0);
+    assert_eq!(effective_delay(user, None), -2.0);
+}
 
-    aside.follow(true, -2.0);
-    assert_eq!(aside.put_back(0.0), -2.0, "another source");
-    assert_eq!(aside.put_back(-2.0), -2.0);
+#[test]
+fn a_delay_set_on_an_uncorrected_track_never_adds_to_a_correction() {
+    let mut user = UserDelay::default();
+    user.set(0.5, CORRECTED);
+    user.set(1.0, Some(Timing::Right));
+    assert_eq!(effective_delay(user, None), 1.0);
+    assert_eq!(effective_delay(user, CORRECTED), 0.0);
+    user.set(0.0, None);
+    assert_eq!(effective_delay(user, None), 0.0, "reset");
+}
+
+#[test]
+fn another_source_keeps_the_delay_and_drops_what_was_set_on_a_correction() {
+    let mut user = UserDelay::new(-2.0);
+    user.forget_corrections();
+    assert_eq!(user, UserDelay::new(-2.0));
+    user.set(0.5, CORRECTED);
+    user.forget_corrections();
+    assert_eq!(effective_delay(user, None), 0.5);
+    assert_eq!(effective_delay(user, CORRECTED), 0.0);
 }

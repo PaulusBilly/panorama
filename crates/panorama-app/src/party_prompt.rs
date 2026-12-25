@@ -401,6 +401,7 @@ impl AppShell {
             .state
             .read(cx)
             .party
+            .live
             .as_ref()
             .is_some_and(|party| party.pulls_friend_away(&play.film().id, play.video_id()));
         if elsewhere {
@@ -421,6 +422,7 @@ impl AppShell {
             .state
             .read(cx)
             .party
+            .live
             .as_ref()
             .is_some_and(|party| !party.view.is_host() && party.view.ended().is_none());
         if in_friends_party {
@@ -443,15 +445,20 @@ impl AppShell {
 
     /// Whether the host would be cutting friends off by closing or ending now.
     fn host_with_friends(&self, cx: &gpui::App) -> bool {
-        self.state.read(cx).party.as_ref().is_some_and(|party| {
-            party.view.is_host()
-                && party.view.ended().is_none()
-                && party.view.roster.iter().any(|row| !row.member.is_host)
-        })
+        self.state
+            .read(cx)
+            .party
+            .live
+            .as_ref()
+            .is_some_and(|party| {
+                party.view.is_host()
+                    && party.view.ended().is_none()
+                    && party.view.roster.iter().any(|row| !row.member.is_host)
+            })
     }
 
     fn shares_file(&self, cx: &gpui::App) -> bool {
-        let party = self.state.read(cx).party.as_ref();
+        let party = self.state.read(cx).party.live.as_ref();
         party.is_some_and(crate::party::Party::is_sharing)
     }
 
@@ -489,6 +496,7 @@ impl AppShell {
                 .state
                 .read(cx)
                 .party
+                .live
                 .as_ref()
                 .is_some_and(|party| party.media().is_some());
         if asks {
@@ -541,7 +549,7 @@ impl AppShell {
     fn play_now(&mut self, play: Play, window: &mut Window, cx: &mut Context<Self>) {
         let id = play.film().id.clone();
         self.state.update(cx, |state, cx| match play {
-            Play::Selection(selection) => state.playback = Some(*selection),
+            Play::Selection(selection) => state.playback.selection = Some(*selection),
             Play::Launch {
                 film,
                 video_id,
@@ -584,7 +592,7 @@ impl AppShell {
             }
             // Only the film the party plays now; an older question launches nothing.
             Some(Ask::JoinFilm(next))
-                if (self.state.read(cx).party.as_ref())
+                if (self.state.read(cx).party.live.as_ref())
                     .and_then(|party| party.media())
                     .is_some_and(|media| joins(&next, &media.film_id, &media.video_id)) =>
             {

@@ -200,13 +200,13 @@ impl AppShell {
         shell.present(window, cx);
         if args.signed_out && args.fixtures {
             shell.state.update(cx, |state, cx| {
-                state.account = Account::SignedOut;
+                state.account.status = Account::SignedOut;
                 cx.notify();
             });
         }
         if let Some(problem) = args.runtime_problem {
             shell.state.update(cx, |state, cx| {
-                state.runtime_problem = Some(problem);
+                state.playback.runtime_problem = Some(problem);
                 cx.notify();
             });
         }
@@ -223,7 +223,7 @@ impl AppShell {
         }
         if args.open_report && args.fixtures {
             shell.state.update(cx, |state, _| {
-                state.report_preview = true;
+                state.diagnostics.report_preview = true;
                 if let Some(services) = &state.services {
                     crate::fixtures::playback_report(&services.reports);
                 }
@@ -231,7 +231,7 @@ impl AppShell {
         }
         if let Some(shown) = args.error_reporting.as_deref().filter(|_| args.fixtures) {
             shell.state.update(cx, |state, _| {
-                state.error_reporting_preview = Some(shown == "sample");
+                state.diagnostics.error_reporting_preview = Some(shown == "sample");
                 if let Some(services) = &state.services {
                     let allowed = crate::error_reporting::Consent {
                         errors: shown == "on",
@@ -243,8 +243,8 @@ impl AppShell {
         }
         if args.source_filters && args.fixtures {
             shell.state.update(cx, |state, _| {
-                state.source_prefs.max_gb = 10;
-                state.source_prefs.hide_torrents = true;
+                state.sources.prefs.max_gb = 10;
+                state.sources.prefs.hide_torrents = true;
             });
         }
         if args.test_playback {
@@ -281,7 +281,7 @@ impl AppShell {
         {
             let view = crate::party_lobby::preview(args.party_preview.as_deref() == Some("host"));
             shell.state.update(cx, |state, _| {
-                state.party = Some(crate::party::Party::preview(view));
+                state.party.live = Some(crate::party::Party::preview(view));
             });
         }
         if let Some(host) = args.open_party_lobby {
@@ -479,13 +479,13 @@ impl AppShell {
         use crate::party_lobby::Side;
         self.join.dismiss();
         let state = self.state.read(cx);
-        let Some(party) = state.party.as_ref() else {
+        let Some(party) = state.party.live.as_ref() else {
             return;
         };
         if party.view.is_host() && (party.lobby_selection().is_some() || party.media().is_none()) {
-            let selection = self
-                .state
-                .update(cx, |state, _| state.party.as_mut()?.take_lobby_selection());
+            let selection = self.state.update(cx, |state, _| {
+                state.party.live.as_mut()?.take_lobby_selection()
+            });
             self.open_party_lobby(
                 selection.map_or(Side::HostIdle, Side::Host),
                 None,
@@ -499,7 +499,7 @@ impl AppShell {
                 self.open_party_lobby_as_member(window, cx);
                 return;
             };
-            let moved_on = state.playback.as_ref().is_none_or(|playing| {
+            let moved_on = state.playback.selection.as_ref().is_none_or(|playing| {
                 playing.film.id != media.film_id || playing.video_id != media.video_id
             });
             if state.party_blocked() == Some(crate::party::Blocked::ChooseSource) {
@@ -517,6 +517,7 @@ impl AppShell {
         let state = self.state.read(cx);
         let Some(id) = state
             .playback
+            .selection
             .as_ref()
             .map(|playing| playing.film.id.clone())
         else {
@@ -536,7 +537,7 @@ impl AppShell {
     /// Guest: the player's Sources page, to choose a copy of what the party watches.
     pub(crate) fn open_player_sources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
-        let Some(id) = (state.party.as_ref())
+        let Some(id) = (state.party.live.as_ref())
             .and_then(|party| party.media())
             .map(|media| media.film_id.clone())
         else {
@@ -620,7 +621,7 @@ impl AppShell {
             player.update(cx, |player, cx| player.restart(cx));
         }
         self.state.update(cx, |state, cx| {
-            state.playback = Some(selection);
+            state.playback.selection = Some(selection);
             cx.notify();
         });
         self.navigate(Route::Player { id }, window, cx);
@@ -641,7 +642,7 @@ impl AppShell {
             }
             OpenedLink::Addon(link) => {
                 self.state
-                    .update(cx, |state, _| state.addon_link = Some(link));
+                    .update(cx, |state, _| state.account.addon_link = Some(link));
                 self.navigate(Route::Addons, window, cx);
             }
             OpenedLink::Magnet(magnet) => {
@@ -693,7 +694,7 @@ impl AppShell {
         {
             self.leave_party_route(window, cx);
             // Says why it ended; there is nothing to go on watching here.
-            if self.state.read(cx).party.is_some() && self.lobby.is_none() {
+            if self.state.read(cx).party.live.is_some() && self.lobby.is_none() {
                 self.open_party_lobby_as_member(window, cx);
             }
         }
@@ -707,15 +708,16 @@ impl AppShell {
         }
         if !self.invite_written
             && let Some(path) = self.args.party_invite_file.clone()
-            && let Some(invite) = self
-                .state
-                .read(cx)
-                .party
-                .as_ref()
-                .and_then(|party| match &party.view.role {
-                    crate::party::Role::Host { invite, .. } => invite.clone(),
-                    crate::party::Role::Member => None,
-                })
+            && let Some(invite) =
+                self.state
+                    .read(cx)
+                    .party
+                    .live
+                    .as_ref()
+                    .and_then(|party| match &party.view.role {
+                        crate::party::Role::Host { invite, .. } => invite.clone(),
+                        crate::party::Role::Member => None,
+                    })
         {
             self.invite_written =
                 crate::party::handoff::write_private(&path, invite.as_str()).is_ok();
@@ -751,7 +753,7 @@ impl AppShell {
         };
         let browsing = !matches!(self.history.current(), Route::Player { .. })
             && self.lobby.is_none()
-            && (self.state.read(cx).party.as_ref()).is_some_and(|party| !party.view.is_host());
+            && (self.state.read(cx).party.live.as_ref()).is_some_and(|party| !party.view.is_host());
         if browsing {
             // Until they say yes, the party starts without them.
             self.state

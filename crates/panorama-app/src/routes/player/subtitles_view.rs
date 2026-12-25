@@ -2,8 +2,9 @@
 use super::{
     Player,
     content::{Content, Section},
+    focus::ControlId,
     panel_view::caption,
-    panel_widgets::{INSET, color, detail, note, slot},
+    panel_widgets::{INSET, color, detail, note},
     subtitles::{Tab, TimingAction, timing_line},
 };
 use crate::assets::Weighted;
@@ -141,15 +142,15 @@ impl Player {
     ) -> Option<Div> {
         let line = self.shown_subtitle().and_then(|id| {
             let line = timing_line(
-                &self.model.subtitles,
-                self.model.timings.get(&id).copied(),
+                &self.model.shown_subtitles(),
+                self.shown_timing(),
                 self.model.can_compare_subtitles,
-                self.ui.prefs.delay,
+                self.shown_prefs().delay,
             );
             line.map(|(text, button)| (id, gpui::SharedString::from(text), button))
         });
         // A check can end with nothing left to press: the keys go back to the panel.
-        let focus = &self.focus.pool[slot::TIMING];
+        let focus = self.focus.panels.focus_handle(ControlId::Timing, cx);
         if focus.is_focused(window) && line.as_ref().is_none_or(|(.., button)| button.is_none()) {
             let (focus, panel) = (focus.clone(), self.focus.panel.clone());
             window.defer(cx, move |window, cx| {
@@ -163,7 +164,7 @@ impl Player {
             Button::glass("subtitle-timing", label)
                 .compact()
                 .reduced_motion(self.reduced)
-                .focus(&self.focus.pool[slot::TIMING], keyboard)
+                .focus(&focus, keyboard)
                 .on_click(cx.listener(move |player, _, _, cx| match action {
                     TimingAction::Match => player.match_timing(id, cx),
                     TimingAction::Undo => player.undo_timing(id, cx),
@@ -244,7 +245,10 @@ impl Player {
                 .child(*label);
             crate::theme::focus_ring(
                 item,
-                &self.focus.pool[super::panel_widgets::slot::TABS + index],
+                &self
+                    .focus
+                    .panels
+                    .focus_handle(ControlId::SubtitleTab(tab), cx),
                 super::widgets::focus_theme(theme),
                 true,
                 keyboard,

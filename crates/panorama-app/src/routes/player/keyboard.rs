@@ -1,5 +1,5 @@
 use super::range::RangeId;
-use crate::playback::{host::Command, model::PlaybackModel};
+use crate::playback::host::Command;
 use gpui::KeyDownEvent;
 
 /// What the shell does after offering a key to the player.
@@ -80,14 +80,14 @@ pub fn panel_key(key: &str, button: bool) -> PanelKey {
 }
 
 /// The shortcut for a key, mirroring `handleShortcut` in `PlayerDialog.tsx`.
-pub fn shortcut(key: &str, model: &PlaybackModel, seek_step: f64) -> Option<Shortcut> {
+pub fn shortcut(key: &str, volume: u8, muted: bool, seek_step: f64) -> Option<Shortcut> {
     let command = match key {
         "space" | " " | "k" => Command::TogglePause,
         "left" => Command::SeekRelative(-seek_step),
         "right" => Command::SeekRelative(seek_step),
-        "m" => Command::SetMuted(!model.muted),
-        "up" => Command::SetVolume(model.volume.saturating_add(10).min(100)),
-        "down" => Command::SetVolume(model.volume.saturating_sub(10)),
+        "m" => Command::SetMuted(!muted),
+        "up" => Command::SetVolume(volume.saturating_add(10).min(100)),
+        "down" => Command::SetVolume(volume.saturating_sub(10)),
         "f" => return Some(Shortcut::Fullscreen),
         _ => return None,
     };
@@ -97,12 +97,12 @@ pub fn shortcut(key: &str, model: &PlaybackModel, seek_step: f64) -> Option<Shor
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::playback::selection::SourceRef;
 
-    fn command(key: &str, model: &PlaybackModel) -> Option<String> {
+    fn command(key: &str, volume: u8, muted: bool) -> Option<String> {
         match shortcut(
             key,
-            model,
+            volume,
+            muted,
             crate::playback::controls::Controls::default().seek_step(false),
         )? {
             Shortcut::Command(Command::TogglePause) => Some("pause".into()),
@@ -146,14 +146,13 @@ mod tests {
 
     #[test]
     fn shift_seeks_by_the_configured_amount_in_both_directions() {
-        let model = PlaybackModel::new("Film".into(), SourceRef::default());
         let controls = crate::playback::controls::Controls {
             shift_seek_seconds: 2,
             ..Default::default()
         };
         for (key, expected) in [("left", -2.), ("right", 2.)] {
             assert!(matches!(
-                shortcut(key, &model, controls.seek_step(true)),
+                shortcut(key, 100, false, controls.seek_step(true)),
                 Some(Shortcut::Command(Command::SeekRelative(amount))) if amount == expected
             ));
         }
@@ -161,8 +160,6 @@ mod tests {
 
     #[test]
     fn shortcuts() {
-        let mut model = PlaybackModel::new("Film".into(), SourceRef::default());
-        model.volume = 95;
         for (key, expected) in [
             ("space", "pause"),
             ("k", "pause"),
@@ -173,12 +170,10 @@ mod tests {
             ("down", "volume 85"),
             ("f", "fullscreen"),
         ] {
-            assert_eq!(command(key, &model).as_deref(), Some(expected), "{key}");
+            assert_eq!(command(key, 95, false).as_deref(), Some(expected), "{key}");
         }
-        assert_eq!(command("x", &model), None);
-        model.muted = true;
-        assert_eq!(command("m", &model).as_deref(), Some("mute false"));
-        model.volume = 3;
-        assert_eq!(command("down", &model).as_deref(), Some("volume 0"));
+        assert_eq!(command("x", 95, false), None);
+        assert_eq!(command("m", 95, true).as_deref(), Some("mute false"));
+        assert_eq!(command("down", 3, true).as_deref(), Some("volume 0"));
     }
 }

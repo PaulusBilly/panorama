@@ -1,6 +1,6 @@
 //! Controls of the subtitle and settings panels: stepper, swatches, segmented control,
 //! checkbox and select trigger.
-use super::{Player, measure::probe, prefs_ui::SelectId, widgets::focus_theme};
+use super::{Player, focus::ControlId, measure::probe, prefs_ui::SelectId, widgets::focus_theme};
 use crate::assets::Weighted;
 use crate::theme::space;
 use crate::{
@@ -9,54 +9,8 @@ use crate::{
 };
 use gpui::{Div, Stateful, Window, div, prelude::*, px, rgb, svg};
 
-/// Slots of `Focuses::pool`: three per stepper, then the other controls.
 /// Horizontal inset of everything inside a player panel: titles, rows, notes and rules.
 pub(super) const INSET: gpui::Rems = space::LG;
-
-pub(super) mod slot {
-    pub const STEPPERS: usize = 0;
-    pub const SWATCHES: usize = 30;
-    pub const CHOOSE: usize = 35;
-    pub const WEIGHTS: usize = 36;
-    pub const TABS: usize = 39;
-    pub const SELECTS: usize = 42;
-    pub const PASSTHROUGH: usize = 45;
-    pub const DISCORD: usize = 46;
-    pub const PARTY_PRIMARY: usize = 47;
-    pub const PARTY_WAIT: usize = 48;
-    pub const PARTY_CONTROL: usize = 49;
-    pub const PARTY_EXIT: usize = 50;
-    pub const PARTY_FOLLOW_SUBTITLES: usize = 51;
-    pub const PARTY_FOLLOW_AUDIO: usize = 52;
-    pub const AUDIO_SYNC: usize = 53;
-    pub const CLOCK: usize = 56;
-    pub const STATS: usize = 57;
-    /// Four steps, then Reset.
-    pub const PARTY_OFFSET: usize = 58;
-    pub const COPY_PLAY: usize = 63;
-    pub const COPY_CANCEL: usize = 64;
-    pub const PARTY_SOUND: usize = 65;
-    pub const PARTY_SOUND_AGAIN: usize = 66;
-    /// Let in, then Turn away, for each knock shown.
-    pub const PARTY_DOOR: usize = 67;
-    pub const PARTY_NEW_CODE: usize = 75;
-    pub const NIGHT: usize = 76;
-    pub const BOOST: usize = 77;
-    pub const PARTY_FIGURES: usize = 78;
-    pub const PARTY_PLAY_ON: usize = 79;
-    pub const PARTY_THROUGH_ONE: usize = 80;
-    pub const PARTY_NO_WAIT: usize = 81;
-    pub const PARTY_PASS_ON: usize = 82;
-    /// Host: a switch for each friend offered the shared video, up to a full party.
-    pub const PARTY_STREAMS: usize = 83;
-    pub const TIMING: usize = 90;
-    /// One for each codec a receiver may take.
-    pub const RECEIVER: usize = 91;
-    pub const DEINTERLACE: usize = 96;
-    pub const MONITOR_PROFILE: usize = 97;
-    pub const DISPLAY_SYNC: usize = 98;
-    pub const COUNT: usize = 99;
-}
 
 /// The text colour presets (`textColors`).
 pub(super) const SWATCHES: [(&str, Rgb); 5] = [
@@ -139,7 +93,7 @@ impl Player {
                 );
             focus_ring(
                 swatch,
-                &self.focus.pool[slot::SWATCHES + index],
+                &self.focus.panels.focus_handle(ControlId::Swatch(index), cx),
                 focus_theme(theme),
                 !disabled,
                 keyboard,
@@ -188,7 +142,7 @@ impl Player {
         );
         let wheel = focus_ring(
             wheel,
-            &self.focus.pool[slot::CHOOSE],
+            &self.focus.panels.focus_handle(ControlId::CustomColor, cx),
             focus_theme(theme),
             !disabled,
             keyboard,
@@ -236,7 +190,10 @@ impl Player {
             .child(capitalised(weight.name()));
             focus_ring(
                 item,
-                &self.focus.pool[slot::WEIGHTS + index],
+                &self
+                    .focus
+                    .panels
+                    .focus_handle(ControlId::Weight(weight), cx),
                 focus_theme(theme),
                 !disabled,
                 keyboard,
@@ -257,7 +214,7 @@ impl Player {
     pub(super) fn checkbox(
         &self,
         id: impl Into<gpui::ElementId>,
-        slot: usize,
+        control: ControlId,
         label: impl Into<gpui::SharedString>,
         checked: bool,
         disabled: bool,
@@ -287,7 +244,7 @@ impl Player {
             .child(crate::ui::switch(checked));
         focus_ring(
             row,
-            &self.focus.pool[slot],
+            &self.focus.panels.focus_handle(control, cx),
             focus_theme(theme),
             !disabled,
             keyboard,
@@ -345,7 +302,10 @@ impl Player {
             );
         focus_ring(
             row,
-            &self.focus.pool[slot::SELECTS + index],
+            &self
+                .focus
+                .panels
+                .focus_handle(ControlId::Select(select), cx),
             focus_theme(theme),
             true,
             keyboard,

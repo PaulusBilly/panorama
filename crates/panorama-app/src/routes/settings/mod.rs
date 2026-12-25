@@ -247,16 +247,20 @@ impl Page {
                     page.player = player;
                     page.has_log = log;
                     page.ready = true;
-                    if page
-                        .shell
-                        .upgrade()
-                        .is_some_and(|shell| shell.read(cx).state.read(cx).report_preview)
-                    {
+                    if page.shell.upgrade().is_some_and(|shell| {
+                        shell.read(cx).state.read(cx).diagnostics.report_preview
+                    }) {
                         page.preview(cx);
                     }
                     if let Some(services) = &page.services
                         && page.shell.upgrade().is_some_and(|shell| {
-                            shell.read(cx).state.read(cx).error_reporting_preview == Some(true)
+                            shell
+                                .read(cx)
+                                .state
+                                .read(cx)
+                                .diagnostics
+                                .error_reporting_preview
+                                == Some(true)
                         })
                     {
                         page.error_sample = Some(services.error_reporting.sample());
@@ -361,15 +365,15 @@ impl Page {
                     // Film pages left open pick again by the new preferences.
                     let _ = page.shell.update(cx, |shell, cx| {
                         shell.state.update(cx, |state, cx| {
-                            let updated = if state.saving_orders {
-                                let mut merged = state.source_prefs.clone();
+                            let updated = if state.sources.saving_orders {
+                                let mut merged = state.sources.prefs.clone();
                                 merged.choose(sources);
                                 merged
                             } else {
                                 sources
                             };
-                            if state.source_prefs != updated {
-                                state.source_prefs = updated;
+                            if state.sources.prefs != updated {
+                                state.sources.prefs = updated;
                                 cx.notify();
                             }
                             if limited {

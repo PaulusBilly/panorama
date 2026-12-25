@@ -50,7 +50,7 @@ impl Player {
     pub(super) fn sync_media(&mut self, cx: &gpui::App) {
         // A party friend goes where the host goes, so Next would do nothing.
         let can_next = self.next.is_some() && self.up_next_allowed(cx);
-        let artwork = (self.state.read(cx).playback.as_ref())
+        let artwork = (self.state.read(cx).playback.selection.as_ref())
             .filter(|selection| selection.film.id == self.id)
             .and_then(|selection| artwork(&selection.film));
         let Some(session) = self.media.session.as_mut() else {
