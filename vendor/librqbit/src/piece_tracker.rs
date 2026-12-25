@@ -64,6 +64,8 @@ pub struct Claimed {
 
 /// Panorama: added. What a peer that must send all of a piece has to show for it, see `is_stuck`.
 const MIN_HEADWAY: Duration = Duration::from_secs(2);
+/// Panorama: added. One that will send the rest within this time may do so.
+const SOON_ENOUGH: Duration = Duration::from_secs(30);
 
 /// Parameters for acquiring a piece.
 pub struct AcquireRequest<'a, I, P, S>
@@ -321,7 +323,9 @@ impl PieceTracker {
             return true;
         }
         let left = elapsed.as_secs_f64() * (chunks - arrived) as f64 / arrived as f64;
-        per_chunk.is_some_and(|mine| left > 2.0 * mine.as_secs_f64() * chunks as f64)
+        // What a peer takes for a chunk is a guess, made while it sent a few at a time.
+        left > SOON_ENOUGH.as_secs_f64()
+            && per_chunk.is_some_and(|mine| left > 4.0 * mine.as_secs_f64() * chunks as f64)
     }
 
     /// The piece, if this peer may be asked for chunks of it.
