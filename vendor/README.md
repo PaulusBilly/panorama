@@ -30,8 +30,8 @@ only on macOS in 0.3.0.
 ## librqbit
 
 Copied unmodified from the `librqbit` 9.1.0 package on crates.io (Apache-2.0, see `LICENSE-APACHE`
-beside it), without its lockfile, readme, `webui`, `examples` and `resources`, except for three
-files. Each change is marked with a `Panorama:` comment.
+beside it), without its lockfile, readme, `webui`, `examples` and `resources`, except for the
+files below. Each change is marked with a `Panorama:` comment. These wake idle peers:
 
 - `src/torrent_state/streaming.rs`: when a stream begins to wait for a piece, `poll_read` notifies
   `new_pieces_notify`. `register_waker` returns whether the wait is new, and `set_position` clears
@@ -50,6 +50,31 @@ While a piece's hash is checked, another peer can reserve it again. Upstream nev
 reservation, so idle peers steal the piece from each other and download it anew, for as long as the
 torrent runs; woken peers would do so before they fetch what the reader waits for.
 
+These let several peers send one piece:
+
+- `src/chunk_claims.rs` is new: which peers were asked for which chunks of a piece.
+- `src/piece_tracker.rs`: peers claim chunks, first of a piece a stream waits for, then of their own
+  piece, and with no piece left to reserve, of the pieces of others. A chunk that does not come is
+  asked of another peer too. Pieces are stolen only when they must come from one peer.
+- `src/torrent_state/live/mod.rs`: `acquire_next_chunk` replaces `acquire_next_piece`, a chunk is
+  accepted once, from any peer it was asked of, and `PeerFlowControl` keeps the requests of a peer
+  to what it delivers in about half a second.
+- `src/torrent_state/live/peer/mod.rs`: one request can be cancelled, and requests know when they
+  were sent.
+- `src/torrent_state/streaming.rs`: `awaited_pieces`, and reaching another piece wakes idle peers.
+
+Upstream asks one peer for all of a piece, and a stream can read nothing of a piece before all of it
+is there and its hash is right. Large films have pieces of 8 and 16 MiB, so the first byte and every
+seek waited for one home upload. As a stream wants only the 32 MiB ahead, two to four peers were
+busy while the others idled.
+
+If the hash of a piece from several peers is wrong, one peer sends all of it again, and comparing the
+two tells which peers sent wrong chunks. Those are disconnected, and then get whole pieces only.
+
+`cargo test` can't run the crate's own tests from here: copy it elsewhere, add an empty
+`[workspace]` and an empty `resources/ubuntu-21.04-desktop-amd64.iso.torrent`, and run
+`cargo test --lib tracker`.
+
 The workspace `[patch.crates-io]` section applies only to 9.1.0: when librqbit is updated, copy the
-crate again or drop the patch, and run `torrent::tests::seek`, which covers all of this. Remove this
-directory once upstream wakes peers for streams and ends such reservations.
+crate again or drop the patch, and run `torrent::tests::seek` and `torrent::tests::crowd`, which cover
+this. Remove this directory once upstream does the same.
