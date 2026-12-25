@@ -1,5 +1,5 @@
 use super::*;
-use crate::debug::settle::Step;
+use crate::debug::settle::{self, Step};
 
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -75,9 +75,20 @@ impl Render for AppShell {
             ],
         );
         let loading = self.state.read(cx).images.read(cx).loading();
-        let busy = moving || settling || !playback_ready || loading;
+        let least = if self.args.live {
+            settle::LIVE
+        } else if real_playback || testing {
+            settle::LIMIT
+        } else {
+            std::time::Duration::ZERO
+        };
         let step = match capture_waiting {
-            true => self.settle.drawn(now.duration_since(self.launched), busy),
+            true => self.settle.drawn(
+                now.duration_since(self.launched),
+                least,
+                playback_ready && !moving,
+                settling || loading,
+            ),
             false => Step::Sleep,
         };
         if let Step::Look(after) = step {
@@ -94,8 +105,6 @@ impl Render for AppShell {
             window.request_animation_frame();
         }
         if step == Step::Capture
-            && !moving
-            && playback_ready
             && let Some(path) = self.screenshot.take()
         {
             self.capture_scheduled = true;

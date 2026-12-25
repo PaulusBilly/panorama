@@ -178,7 +178,7 @@ impl AppShell {
             launched: Instant::now(),
             screenshot: args.screenshot.clone(),
             capture_scheduled: false,
-            settle: debug::settle::Settle::new(args.live),
+            settle: debug::settle::Settle::default(),
             player_transparent: false,
             outcome,
             _party: party_observer,
