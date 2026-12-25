@@ -406,7 +406,10 @@ async fn films_opened_one_after_another_keep_only_the_latest_paused() {
         sources.push(source);
     }
     let host = engine.host_for_test().await;
-    let kept = host.shared.state.lock().await.torrents.len();
+    let mut state = host.shared.state.lock().await;
+    let kept = state.torrents.len();
+    state.retired().await;
+    drop(state);
     // The two closed before the last, and the last.
     assert_eq!(kept, 3);
     let root = &host.shared.directory.path;
