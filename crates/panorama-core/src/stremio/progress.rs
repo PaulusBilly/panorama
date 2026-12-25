@@ -254,10 +254,14 @@ fn watched_ids(state: &LibraryItemState, episodes: &[Episode]) -> HashSet<String
     let Some(field) = watched_field(state, &ordered) else {
         return HashSet::new();
     };
+    // The field is laid out over `ordered`. An id listed twice is read at its first place, the
+    // only one the core marks.
+    let mut seen = HashSet::new();
     ordered
         .into_iter()
-        .filter(|episode| field.get_video(&episode.id))
-        .map(|episode| episode.id.clone())
+        .enumerate()
+        .filter(|(index, episode)| seen.insert(&episode.id) && field.get(*index))
+        .map(|(_, episode)| episode.id.clone())
         .collect()
 }
 
@@ -529,6 +533,7 @@ impl CoreSession {
 mod watched_tests {
     use super::*;
     use proptest::prelude::*;
+    use std::time::Instant;
 
     fn video(id: &str, number: u32, numbered: bool) -> Episode {
         Episode {
@@ -582,6 +587,54 @@ mod watched_tests {
         assert_eq!(
             watched,
             HashSet::from(["bonus".to_owned(), "e2".to_owned()])
+        );
+    }
+
+    #[test]
+    fn an_id_listed_twice_is_read_at_its_first_place() {
+        let read = |bits: [bool; 3]| {
+            let ids = ["e1", "e1", "e2"].map(String::from).to_vec();
+            let field = WatchedBitField::construct_from_array(bits.to_vec(), ids);
+            let state = LibraryItemState {
+                watched: Some(field.into()),
+                ..Default::default()
+            };
+            let episodes = [
+                video("e1", 1, true),
+                video("e1", 2, true),
+                video("e2", 3, true),
+            ];
+            watched_ids(&state, &episodes)
+        };
+        assert_eq!(read([false, true, true]), HashSet::from(["e2".to_owned()]));
+        assert_eq!(read([true, false, false]), HashSet::from(["e1".to_owned()]));
+    }
+
+    /// Guards each episode's bit being looked up by a search through the whole show.
+    #[test]
+    fn a_long_show_is_read_in_about_the_time_it_takes_to_lay_out() {
+        let episodes: Vec<_> = (1..=10_000)
+            .map(|number| video(&format!("tt0386676:1:{number}"), number, true))
+            .collect();
+        let ids = episodes.iter().map(|episode| episode.id.clone()).collect();
+        let field = WatchedBitField::construct_from_array(vec![true; episodes.len()], ids);
+        let state = LibraryItemState {
+            watched: Some(field.into()),
+            ..Default::default()
+        };
+        let quickest = |work: &dyn Fn() -> bool| {
+            let timed = (0..5).map(|_| {
+                let started = Instant::now();
+                assert!(work());
+                started.elapsed()
+            });
+            timed.min().unwrap()
+        };
+        let lay_out = quickest(&|| watched_field(&state, &core_order(&episodes)).is_some());
+        let read = quickest(&|| watched_ids(&state, &episodes).len() == episodes.len());
+        assert!(
+            read < lay_out * 30,
+            "reading took {read:?}, laying out {lay_out:?}"
         );
     }
 
