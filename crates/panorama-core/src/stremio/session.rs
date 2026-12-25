@@ -249,7 +249,12 @@ impl CoreSession {
 
     /// Returns whether the current profile has an authenticated account.
     pub fn is_signed_in(&self) -> bool {
-        self.profile().is_signed_in()
+        // Read in place: the player asks on every position it reports, and `profile` copies
+        // every addon's manifest.
+        self.running.as_ref().is_some_and(|running| {
+            let model = running.runtime.model().unwrap_or_else(|p| p.into_inner());
+            model.ctx.inner.profile.auth.is_some()
+        })
     }
 
     /// Returns debug-redacted descriptors in account order.

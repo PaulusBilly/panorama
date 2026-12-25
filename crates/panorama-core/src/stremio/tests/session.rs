@@ -1,9 +1,13 @@
-use std::{fs, sync::atomic::Ordering};
+use std::{
+    fs,
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
 
 use serde_json::json;
 use stremio_core::{
     constants::*,
-    runtime::Env,
+    runtime::{Env, msg::ActionCtx},
     types::{
         library::{LibraryBucket, LibraryItem, LibraryItemState},
         profile::Profile as CoreProfile,
@@ -17,7 +21,9 @@ use super::{
 };
 use crate::{
     store::{Key, Store},
-    stremio::{CoreChange, CoreErrorKind, CoreSession, env::PanoramaEnv, model},
+    stremio::{
+        CoreChange, CoreError, CoreErrorKind, CoreSession, Profile, env::PanoramaEnv, model,
+    },
 };
 
 #[test]
@@ -540,4 +546,103 @@ mod rehydration_properties {
             prop_assert_eq!(&ctx.dismissed_events.uid, &uid(kept(7)));
         }
     }
+}
+
+async fn sign_in(session: &mut CoreSession) -> Result<Profile, CoreError> {
+    session.sign_in(EMAIL.into(), PASSWORD.into()).await
+}
+
+/// What the session answers, checked against the profile it is read from.
+fn signed_in(session: &CoreSession) -> bool {
+    let answer = session.is_signed_in();
+    assert_eq!(answer, session.profile().is_signed_in());
+    answer
+}
+
+#[test]
+fn signed_in_agrees_with_the_profile_in_every_state() {
+    let api = MockApi::start();
+    let fixture = TestEnv::memory(Some(api.base.clone()));
+    fixture.runtime.block_on(async {
+        let mut session = CoreSession::start().await.unwrap();
+        assert!(!signed_in(&session), "never signed in");
+        sign_in(&mut session).await.unwrap();
+        assert!(signed_in(&session));
+
+        api.stall_login.store(true, Ordering::Relaxed);
+        let waited = Duration::from_millis(50);
+        let login = tokio::time::timeout(waited, sign_in(&mut session)).await;
+        assert!(login.is_err());
+        assert!(!signed_in(&session), "a sign-in was left part way");
+        api.stall_login.store(false, Ordering::Relaxed);
+        sign_in(&mut session).await.unwrap();
+        assert!(signed_in(&session));
+
+        api.stall_logout.store(true, Ordering::Relaxed);
+        let logout = tokio::time::timeout(waited, session.sign_out()).await;
+        assert!(logout.is_err());
+        assert!(!signed_in(&session), "a sign-out was left part way");
+        api.stall_logout.store(false, Ordering::Relaxed);
+        session.sign_out().await.unwrap();
+        assert!(!signed_in(&session));
+
+        // The API refuses the stored key: the account stays until the core logs it out, which
+        // it does in place, with the session still running.
+        sign_in(&mut session).await.unwrap();
+        api.reject_addons.store(true, Ordering::Relaxed);
+        drop(session);
+        let session = CoreSession::start().await.unwrap();
+        assert!(signed_in(&session), "a refused key is still an account");
+        session.running().unwrap().dispatch(ActionCtx::Logout);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while session.is_signed_in() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the core's own logout must be seen");
+        assert!(!signed_in(&session));
+    });
+}
+
+/// The player asks on every position it reports, so the answer must not cost a copy of the
+/// account's addons.
+#[test]
+fn asking_who_is_signed_in_does_not_copy_the_addons() {
+    let api = MockApi::start();
+    let genres: Vec<_> = (0..30).map(|genre| format!("Genre {genre}")).collect();
+    let catalogs: Vec<_> = (0..10)
+        .map(|id| {
+            json!({"id": format!("catalog-{id}"), "type": "movie", "name": "Catalog",
+                "extra": [{"name": "genre", "options": genres}]})
+        })
+        .collect();
+    *api.collection.lock().unwrap() = (0..50)
+        .map(|id| {
+            let mut addon = addon(&format!("addon-{id}"));
+            addon["manifest"]["catalogs"] = catalogs.clone().into();
+            addon
+        })
+        .collect();
+    let fixture = TestEnv::memory(Some(api.base.clone()));
+    fixture.runtime.block_on(async {
+        let mut session = CoreSession::start().await.unwrap();
+        session
+            .sign_in(EMAIL.into(), PASSWORD.into())
+            .await
+            .unwrap();
+        assert_eq!(session.installed_addons().len(), 50);
+        // The quickest of many, so a busy machine slows neither side of the comparison.
+        let quickest = |work: &dyn Fn()| {
+            let timed = (0..50).map(|_| {
+                let started = Instant::now();
+                work();
+                started.elapsed()
+            });
+            timed.min().unwrap()
+        };
+        let copy = quickest(&|| drop(std::hint::black_box(session.profile())));
+        let ask = quickest(&|| assert!(session.is_signed_in()));
+        assert!(ask * 10 < copy, "asking took {ask:?}, a copy {copy:?}");
+    });
 }
