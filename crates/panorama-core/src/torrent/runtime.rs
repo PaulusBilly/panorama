@@ -334,6 +334,7 @@ async fn run(listener: tokio::net::TcpListener, shared: Arc<Shared>) -> Result<(
         let _ = (&mut server).await;
     }
     let mut state = shared.state.lock().await;
+    state.retired().await;
     lock(&shared.routes).clear();
     let sessions: Vec<_> = [state.session.take(), state.tracker_session.take()]
         .into_iter()
@@ -345,7 +346,6 @@ async fn run(listener: tokio::net::TcpListener, shared: Arc<Shared>) -> Result<(
             .map(|session| tokio::time::timeout(Duration::from_secs(3), session.stop())),
     )
     .await;
-    state.retired().await;
     for entry in state.torrents.values() {
         entry.cache.retire()?;
     }
