@@ -325,13 +325,12 @@ fn named_languages(label: &str) -> Vec<Language> {
             .filter_map(|mark| line.find(mark))
             .min()
             .map_or(line.as_str(), |at| &line[..at]);
-        let flags = flags(spoken);
+        let flags = sound_flags(spoken);
         let words: Vec<&str> = words(spoken).collect();
         let spoken_word = |at: usize| {
-            let next = words.get(at + 1);
-            !next.is_some_and(|next| {
-                ["SUB", "SUBS", "SUBBED", "SUBTITLE", "SUBTITLES"].contains(next)
-            })
+            !words
+                .get(at + 1)
+                .is_some_and(|next| SUB_WORDS.contains(next))
         };
         for language in Language::ALL {
             let (_, _, tags, countries) = language.names();
@@ -341,6 +340,37 @@ fn named_languages(label: &str) -> Vec<Language> {
                 found.push(language);
             }
         }
+    }
+    found
+}
+
+const SUB_WORDS: [&str; 5] = ["SUB", "SUBS", "SUBBED", "SUBTITLE", "SUBTITLES"];
+
+/// The flags in an upper-case `line` that stand for sound: all but a row written right beside a
+/// word for subtitles, as in "🇰🇷 Korean Subs". A "/" or "|" between them parts the two.
+fn sound_flags(line: &str) -> Vec<String> {
+    let regional = |c: char| ('\u{1F1E6}'..='\u{1F1FF}').contains(&c);
+    let bare = |word: &str| word.trim_matches(|c: char| !c.is_alphanumeric()).to_owned();
+    let language = |word: &str| {
+        word == "MULTI" || (Language::ALL.iter()).any(|it| it.names().2.contains(&word))
+    };
+    let mut found = vec![];
+    let mut rest = line;
+    while let Some(start) = rest.find(regional) {
+        let (before, from) = rest.split_at(start);
+        let end = from
+            .find(|c: char| !regional(c) && !c.is_whitespace())
+            .unwrap_or(from.len());
+        let (row, after) = from.split_at(end);
+        let led =
+            (before.split_whitespace().next_back()).is_some_and(|word| SUB_WORDS.contains(&word));
+        let followed = (after.split_whitespace().map(bare))
+            .find(|word| !language(word))
+            .is_some_and(|word| SUB_WORDS.contains(&word.as_str()));
+        if !led && !followed {
+            found.extend(flags(row));
+        }
+        rest = after;
     }
     found
 }
@@ -549,6 +579,11 @@ mod tests {
             ("🌎 English 📝 French", vec![English]),
             ("Languages: English | Subtitles: German", vec![English]),
             ("Film 1080p Korean Subs", vec![]),
+            ("Film 1080p 🇰🇷 Korean Subs", vec![]),
+            ("Film 1080p Subs 🇰🇷", vec![]),
+            ("🎧 🇬🇧 / 🇫🇷", vec![English, French]),
+            ("🎧 🇬🇧 / 🇰🇷 Subs", vec![English]),
+            ("Multi Subs / 🇬🇧 / 🇫🇷", vec![English, French]),
             ("Film.VOSTFR.1080p", vec![]),
             // Words that only contain a tag, and two letters that may be one.
             ("England Indiana Spartan es it de", vec![]),

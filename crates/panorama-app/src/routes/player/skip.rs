@@ -28,6 +28,16 @@ impl Online {
         (self.asked.as_ref())
             .is_some_and(|(id, length)| id == video_id && (length - duration).abs() <= SAME_CUT)
     }
+
+    /// Drops the last video's timings. The video counts as asked for only with a `lookup` to
+    /// start, so one whose episode is named late is still looked up.
+    fn begin<T>(&mut self, video_id: &str, duration: f64, lookup: Option<T>) -> Option<T> {
+        *self = Self {
+            asked: lookup.is_some().then(|| (video_id.to_owned(), duration)),
+            ..Self::default()
+        };
+        lookup
+    }
 }
 
 impl Player {
@@ -51,25 +61,23 @@ impl Player {
         };
         let film = &selection.film;
         let title = SkipTitle::of(film.kind, &film.id, &selection.video_id, episode(selection));
-        let job = (state.services.as_ref())
+        let lookup = (state.services.as_ref())
             .filter(|services| services.skips.is_some())
-            .zip(title)
-            .map(|(services, title)| services.skips(title, duration));
-        self.online = Online {
-            asked: Some((selection.video_id.clone(), duration)),
-            timed: vec![],
-            // Another video replaces this task, so a late answer never reaches it.
-            lookup: job.map(|mut job| {
-                cx.spawn(async move |player, cx| {
-                    let found = (&mut job.0).await.unwrap_or_default();
-                    let _ = player.update(cx, |player, cx| {
-                        player.online.lookup = None;
-                        player.online.timed = found.into_iter().map(Timed::from).collect();
-                        cx.notify();
-                    });
-                })
-            }),
-        };
+            .zip(title);
+        let video_id = selection.video_id.clone();
+        let lookup = self.online.begin(&video_id, duration, lookup);
+        let job = lookup.map(|(services, title)| services.skips(title, duration));
+        // Another video replaces this task, so a late answer never reaches it.
+        self.online.lookup = job.map(|mut job| {
+            cx.spawn(async move |player, cx| {
+                let found = (&mut job.0).await.unwrap_or_default();
+                let _ = player.update(cx, |player, cx| {
+                    player.online.lookup = None;
+                    player.online.timed = found.into_iter().map(Timed::from).collect();
+                    cx.notify();
+                });
+            })
+        });
     }
 
     pub(super) fn skip_button(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -119,5 +127,18 @@ mod tests {
         assert!(!online.covers("tt1:1:2", 1400.0));
         assert!(!online.covers("tt1:1:1", 1490.0));
         assert!(!Online::default().covers("tt1:1:1", 1400.0));
+    }
+
+    #[test]
+    fn a_video_counts_as_asked_only_once_a_lookup_starts() {
+        let mut online = Online {
+            asked: Some(("tt1:1:1".into(), 1400.0)),
+            ..Default::default()
+        };
+        assert_eq!(online.begin("tt1:1:2", 1400.0, None::<()>), None);
+        assert!(!online.covers("tt1:1:1", 1400.0));
+        assert!(!online.covers("tt1:1:2", 1400.0));
+        assert_eq!(online.begin("tt1:1:2", 1400.0, Some(())), Some(()));
+        assert!(online.covers("tt1:1:2", 1400.0));
     }
 }

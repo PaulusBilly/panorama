@@ -566,34 +566,73 @@ fn readiness(source: &StreamSource) -> u8 {
     }
 }
 
-/// `order` with each file once, at its first copy's place: that copy, unless a later one can
-/// start sooner. Only the order loses entries, so every [`SourceRef`] still names its source.
-fn distinct(groups: &[StreamGroup], order: Vec<SourceRef>) -> Vec<SourceRef> {
+/// The copies of one file: the one to list, and every identity any of them gives.
+struct Copies {
+    at: SourceRef,
+    readiness: u8,
+    ids: Vec<FileId>,
+}
+
+/// `order` by file. A copy that shares identities with several groups shows they are one file, so
+/// they join at the earliest of their places.
+fn copies(groups: &[StreamGroup], order: Vec<SourceRef>) -> Vec<Copies> {
     let mut places: HashMap<FileId, usize> = HashMap::new();
-    let mut distinct: Vec<(SourceRef, u8)> = vec![];
+    // A group that joined an earlier one leaves a gap, so the places of the rest hold.
+    let mut copies: Vec<Option<Copies>> = vec![];
     for at in order {
         let Some(source) = source_at(groups, at) else {
             continue;
         };
         let ids: Vec<FileId> = file_ids(source).collect();
+        let mut matched: Vec<usize> = ids
+            .iter()
+            .filter_map(|id| places.get(id).copied())
+            .collect();
+        matched.sort_unstable();
+        matched.dedup();
         let readiness = readiness(source);
-        let place = match ids.iter().find_map(|id| places.get(id)) {
-            Some(&place) => {
-                if distinct[place].1 < readiness {
-                    distinct[place] = (at, readiness);
-                }
-                place
-            }
+        let place = matched.first().copied().unwrap_or(copies.len());
+        let mut file = match copies.get_mut(place).and_then(Option::take) {
+            Some(file) => file,
             None => {
-                distinct.push((at, readiness));
-                distinct.len() - 1
+                copies.push(None);
+                Copies {
+                    at,
+                    readiness,
+                    ids: vec![],
+                }
             }
         };
-        for id in ids {
-            places.entry(id).or_insert(place);
+        for &other in matched.iter().skip(1) {
+            let Some(other) = copies[other].take() else {
+                continue;
+            };
+            if file.readiness < other.readiness {
+                (file.at, file.readiness) = (other.at, other.readiness);
+            }
+            for id in other.ids {
+                places.insert(id.clone(), place);
+                file.ids.push(id);
+            }
         }
+        if file.readiness < readiness {
+            (file.at, file.readiness) = (at, readiness);
+        }
+        for id in ids {
+            if places.insert(id.clone(), place).is_none() {
+                file.ids.push(id);
+            }
+        }
+        copies[place] = Some(file);
     }
-    distinct.into_iter().map(|(at, _)| at).collect()
+    copies.into_iter().flatten().collect()
+}
+
+/// `order` with each file once, at its first copy's place: that copy, unless a later one can
+/// start sooner. Only the order loses entries, so every [`SourceRef`] still names its source.
+fn distinct(groups: &[StreamGroup], order: Vec<SourceRef>) -> Vec<SourceRef> {
+    let copies = copies(groups, order);
+    copies.into_iter().map(|file| file.at).collect()
 }
 
 /// Puts `chosen` in the place of its duplicate in `shown`, so a list says which copy plays.
@@ -602,8 +641,16 @@ pub fn show_chosen_copy(groups: &[StreamGroup], shown: &mut [SourceRef], chosen:
         return;
     };
     let ids: Vec<FileId> = file_ids(source).collect();
+    // The listed copy may share nothing with `chosen` but through a third.
+    let Some(file) = copies(groups, ranked(groups))
+        .into_iter()
+        .find(|file| file.ids.iter().any(|id| ids.contains(id)))
+    else {
+        return;
+    };
     let copy = shown.iter_mut().find(|at| {
-        source_at(groups, **at).is_some_and(|other| file_ids(other).any(|id| ids.contains(&id)))
+        source_at(groups, **at)
+            .is_some_and(|other| file_ids(other).any(|id| file.ids.contains(&id)))
     });
     if let Some(copy) = copy {
         *copy = chosen;
@@ -620,7 +667,9 @@ fn kept(groups: &[StreamGroup], taste: &Taste) -> Vec<SourceRef> {
     let language = prefs.spoken();
     let points = |source: &StreamSource, direct| {
         let video = Traits::of(source);
-        let spoken = language.is_some_and(|language| language.spoken_in(source));
+        // Wrong colours cost more than the right language is worth.
+        let spoken = !off_colour(video, taste)
+            && language.is_some_and(|language| language.spoken_in(source));
         score(source, video, direct, taste.seconds, taste.budget)
             + preference(video, taste)
             + if spoken { SPOKEN } else { 0 }
@@ -1259,6 +1308,60 @@ mod ranking {
         let placed = keep_places(&first, Arc::new(late));
         assert_eq!(placed[..2], first[..]);
         assert_eq!(recommended(&placed, &taste), [at(0, 0)]);
+    }
+
+    /// A torrent that names its file and size as well as its hash.
+    fn named_torrent(hash: char, label: &str, name: &str, size: u64) -> StreamSource {
+        let hints = serde_json::json!({"filename": name, "videoSize": size});
+        let hash = hash.to_string().repeat(40);
+        source(
+            serde_json::json!({"infoHash": hash, "fileIdx": 1, "behaviorHints": hints}),
+            label,
+        )
+    }
+
+    #[test]
+    fn a_copy_that_links_two_listed_files_makes_them_one() {
+        let sources = groups(vec![vec![
+            at_file('a', Some(1), "1080p 👤 90"),
+            file("1080p", "Film.mkv", 900),
+            named_torrent('a', "1080p 👤 5", "Film.mkv", 900),
+            file("1080p", "Other.mkv", 900),
+        ]]);
+        let kept = recommended(&sources, &once());
+        assert_eq!(kept.len(), 2);
+        assert!(kept.contains(&at(0, 3)));
+    }
+
+    #[test]
+    fn a_chosen_copy_is_placed_through_an_identity_only_a_third_copy_shares() {
+        let fetch = StreamSource {
+            name: Some("[RD download]".into()),
+            ..file("1080p", "Film.mkv", 900)
+        };
+        let sources = groups(vec![vec![
+            named_torrent('a', "1080p 👤 0", "Film.mkv", 900),
+            at_file('a', Some(1), "1080p 👤 90"),
+            fetch,
+        ]]);
+        let mut shown = recommended(&sources, &once());
+        assert_eq!(shown, [at(0, 1)]);
+        show_chosen_copy(&sources, &mut shown, at(0, 2));
+        assert_eq!(shown, [at(0, 2)]);
+    }
+
+    #[test]
+    fn a_language_never_lifts_wrong_colours_over_right_ones() {
+        let mut taste = Taste {
+            legacy_renderer: true,
+            ..Default::default()
+        };
+        taste.sources.language = Some("fr".into());
+        let labels = ["Film 2160p DV FRENCH", "Film 720p SDR\n💾 60 GB"];
+        assert_eq!(best(&labels, &taste), labels[1]);
+        // Among colours that come out right, the language still counts.
+        let compatible = ["Film 1080p SDR", "Film 720p SDR FRENCH"];
+        assert_eq!(best(&compatible, &taste), compatible[1]);
     }
 
     pub(super) fn playing(groups: Vec<StreamGroup>, at: SourceRef) -> LastSource {

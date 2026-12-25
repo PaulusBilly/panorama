@@ -218,6 +218,11 @@ fn titles_are_asked_about_by_the_ids_their_addons_use() {
         of(Kind::Series, SHOW, "tvdb:55", Some((1, 2))),
         Some(episode())
     );
+    // One shaped like an IMDb episode id is still not one.
+    assert_eq!(
+        of(Kind::Series, SHOW, "tvdb:55:6", Some((1, 2))),
+        Some(episode())
+    );
     let film = SkipTitle::Film {
         imdb: "tt0133093".into(),
     };

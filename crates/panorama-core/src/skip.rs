@@ -91,7 +91,8 @@ impl SkipTitle {
             })
         };
         let imdb = || {
-            if let Some((imdb, place)) = episode_id(video_id) {
+            // Another database's numbers in an id say nothing IntroDB knows.
+            if let Some((imdb, place)) = episode_id(video_id).filter(|(id, _)| is_imdb(id)) {
                 return episode(imdb, place);
             }
             if let Some(place) = numbered {
