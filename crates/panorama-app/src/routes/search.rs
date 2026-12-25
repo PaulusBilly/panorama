@@ -253,7 +253,8 @@ impl Search {
 
     /// Put the latest results in the grid. A slow addon's can land before cards already on
     /// screen, so they wait while one of those is lifted or zooming, and the page scrolls by
-    /// the rows added above the focused card, or else above the first one in view.
+    /// the rows added above a lifted card, or else the focused one, or else the first in view.
+    /// Before the grid reaches the top of the window, new films push the others along.
     fn land(&mut self, view: ViewSettings, window: &Window, cx: &mut Context<Self>) {
         if !self.may_land(cx) {
             return;
@@ -265,7 +266,7 @@ impl Search {
         let past = -f32::from(self.scroll.offset().y) - Self::grid_top(view.width);
         let anchor = self
             .grid
-            .focused(window)
+            .held(window)
             .filter(|index| {
                 let y = (index / grid.columns) as f32 * grid.stride() - past;
                 y + grid.height() > 0.0 && y < view.height

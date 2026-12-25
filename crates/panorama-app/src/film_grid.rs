@@ -206,15 +206,18 @@ impl FilmGrid {
         self.films = films;
         self.notes = Arc::from([]);
     }
-    /// Whether a card is lifted, or settling back, whose place `films` gives to another film.
-    pub fn lifted_moves(&self, films: &[FilmDetails]) -> bool {
+    /// The cards lifted or settling back.
+    fn lifted(&self) -> impl Iterator<Item = usize> {
         let open = match self.preview {
             Preview::Open { index, .. } if !self.pinned => Some(index),
             _ => None,
         };
+        open.into_iter().chain(self.fading.map(|(index, _)| index))
+    }
+    /// Whether a card is lifted, or settling back, whose place `films` gives to another film.
+    pub fn lifted_moves(&self, films: &[FilmDetails]) -> bool {
         let id = |films: &[FilmDetails], index: usize| films.get(index).map(|f| f.id.clone());
-        open.into_iter()
-            .chain(self.fading.map(|(index, _)| index))
+        self.lifted()
             .any(|index| id(&self.films, index) != id(films, index))
     }
     /// Replace the films with a list that may put new ones between them: keyboard focus stays
@@ -234,9 +237,12 @@ impl FilmGrid {
         self.films = films;
         self.notes = Arc::from([]);
     }
-    /// The card that has keyboard focus.
-    pub fn focused(&self, window: &Window) -> Option<usize> {
-        self.cards.iter().position(|card| card.is_focused(window))
+    /// The card to keep in place when films land around it: a lifted one, or else the one that
+    /// has keyboard focus.
+    pub fn held(&self, window: &Window) -> Option<usize> {
+        self.lifted()
+            .next()
+            .or_else(|| self.cards.iter().position(|card| card.is_focused(window)))
     }
     /// Replace the films with a note over each title.
     pub fn set_films_with_notes(
