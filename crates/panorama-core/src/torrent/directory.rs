@@ -22,6 +22,15 @@ struct Directory {
     claim: Option<std::fs::File>,
 }
 
+/// When to delete what dead launches left, which takes seconds for gigabytes of blocks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sweep {
+    /// Before the session begins, which may need the space.
+    First,
+    /// Beside the session, on a thread of its own. The next launch sweeps what it did not finish.
+    Beside,
+}
+
 /// A live session holds this file locked, so a sweep never clears its directory.
 const CLAIM: &str = ".claim";
 
@@ -39,7 +48,7 @@ impl OwnedDir {
     /// Treats `path` as a persistent root: creates or opens it without following
     /// links, sweeps stale token-named children left by dead launches, and
     /// creates a fresh exclusive per-launch child that this value owns.
-    pub fn create_session(path: &Path) -> Result<Self, TorrentError> {
+    pub fn create_session(path: &Path, sweep: Sweep) -> Result<Self, TorrentError> {
         let path = std::path::absolute(path)?;
         let name = path
             .file_name()
@@ -56,7 +65,17 @@ impl OwnedDir {
         }
         let root = Directory::open(parent, name)?;
         root.verify()?;
-        root.sweep();
+        let beside = sweep == Sweep::Beside
+            && Directory::open(root.parent.try_clone()?, root.name.clone())
+                .and_then(|root| {
+                    std::thread::Builder::new()
+                        .name("panorama-torrent-sweep".into())
+                        .spawn(move || root.sweep())
+                })
+                .is_ok();
+        if !beside {
+            root.sweep();
+        }
         let mut attempts = 0;
         loop {
             let token = session_token()?;
@@ -337,7 +356,7 @@ mod tests {
     fn creates_root_and_removes_child_then_empty_root() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("cache");
-        let owned = OwnedDir::create_session(&root).unwrap();
+        let owned = OwnedDir::create_session(&root, Sweep::First).unwrap();
         assert_eq!(owned.path.parent().unwrap(), root);
         assert!(is_session_token(
             owned.path.file_name().unwrap().to_str().unwrap()
@@ -369,7 +388,7 @@ mod tests {
         );
         #[cfg(unix)]
         std::os::unix::fs::symlink(&target, &root).unwrap();
-        assert!(OwnedDir::create_session(&root).is_err());
+        assert!(OwnedDir::create_session(&root, Sweep::First).is_err());
         assert_eq!(std::fs::read(target.join("sentinel")).unwrap(), b"keep");
         assert!(stale.join("junk").exists());
         assert_eq!(std::fs::read_dir(&target).unwrap().count(), 2);
@@ -464,7 +483,7 @@ mod tests {
             for op in ops {
                 match op {
                     Op::Create => {
-                        let session = OwnedDir::create_session(&root).unwrap();
+                        let session = OwnedDir::create_session(&root, Sweep::First).unwrap();
                         prop_assert!(live.iter().all(|other| other.path != session.path));
                         std::fs::write(session.path.join("marker"), b"live").unwrap();
                         live.push(session);

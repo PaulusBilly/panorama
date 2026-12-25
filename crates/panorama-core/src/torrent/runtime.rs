@@ -1,7 +1,7 @@
 use super::{
     TorrentError, TorrentOptions,
-    cache::Budget,
-    directory::OwnedDir,
+    cache::{Budget, is_roomy},
+    directory::{OwnedDir, Sweep},
     lock, server,
     stream::{Entry, Playback},
 };
@@ -45,7 +45,21 @@ pub(super) struct State {
     pub session: Option<Arc<Session>>,
     pub tracker_session: Option<Arc<Session>>,
     pub torrents: HashMap<String, Arc<Entry>>,
+    /// Closed torrents whose blocks are being deleted, by hash.
+    pub retiring: HashMap<String, JoinHandle<()>>,
     pub idle_since: Instant,
+}
+
+impl State {
+    /// Waits until the blocks of all closed torrents are gone. Returns whether any were left.
+    pub async fn retired(&mut self) -> bool {
+        let jobs = std::mem::take(&mut self.retiring);
+        let any = !jobs.is_empty();
+        for job in jobs.into_values() {
+            let _ = job.await;
+        }
+        any
+    }
 }
 
 pub(super) struct Shared {
@@ -165,7 +179,12 @@ impl Host {
                     .build()
                     .map_err(|_| TorrentError::Engine)?;
                 let result = runtime.block_on(async {
-                    let directory = Arc::new(OwnedDir::create_session(&options.cache_dir)?);
+                    let sweep = if is_roomy(&options.cache_dir, options.max_cache_bytes) {
+                        Sweep::Beside
+                    } else {
+                        Sweep::First
+                    };
+                    let directory = Arc::new(OwnedDir::create_session(&options.cache_dir, sweep)?);
                     let mut options = options;
                     options.cache_dir = directory.path.clone();
                     let setup = async {
@@ -181,6 +200,7 @@ impl Host {
                                 session: None,
                                 tracker_session: None,
                                 torrents: HashMap::new(),
+                                retiring: HashMap::new(),
                                 idle_since: Instant::now(),
                             }),
                             routes: Mutex::new(HashMap::new()),
@@ -314,6 +334,7 @@ async fn run(listener: tokio::net::TcpListener, shared: Arc<Shared>) -> Result<(
         let _ = (&mut server).await;
     }
     let mut state = shared.state.lock().await;
+    state.retired().await;
     lock(&shared.routes).clear();
     let sessions: Vec<_> = [state.session.take(), state.tracker_session.take()]
         .into_iter()
