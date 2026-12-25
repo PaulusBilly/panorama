@@ -27,6 +27,64 @@ function tmdb(respond: () => Response = () => Response.json({ id: 1, title: "Sta
   });
 }
 
+const WRITER = { name: "Writer", jobs: [{ job: "Writer", episode_count: 8 }] };
+const ROTATING = {
+  name: "Rotating",
+  jobs: [
+    { job: "Writer", episode_count: 2 },
+    { job: "Director", episode_count: 3 },
+  ],
+};
+const SECOND = { name: "Second", jobs: [{ job: "Director", episode_count: 1 }] };
+/** Who `credits` names, for a show whose episodes carry no credits yet. */
+const FALLBACK = { name: "Fallback", job: "Director", department: "Directing" };
+
+const EPISODE = {
+  season_number: 1,
+  episode_number: 1,
+  name: "Pilot",
+  overview: "It begins.",
+  still_path: "/still.jpg",
+  air_date: "2008-01-20",
+  runtime: 58,
+};
+
+/** Every field `panorama-core` reads from a show, among the parts it doesn't. */
+const SHOW = {
+  id: 1396,
+  name: "Show",
+  original_name: "Шоу",
+  original_language: "ru",
+  origin_country: ["RU"],
+  production_countries: [{ iso_3166_1: "RU" }],
+  backdrop_path: "/backdrop.jpg",
+  poster_path: "/poster.jpg",
+  alternative_titles: { results: [{ iso_3166_1: "RU", title: "Shou", type: "transliterated title" }] },
+  aggregate_credits: {
+    cast: [{ name: "Actor" }],
+    crew: [WRITER, ROTATING, { name: "Gaffer", jobs: [] }, SECOND],
+  },
+  credits: {
+    cast: [{ name: "Actor" }],
+    crew: [{ name: "Producer", job: "Executive Producer" }, FALLBACK],
+  },
+  "season/1": {
+    name: "Season 1",
+    episodes: [
+      { ...EPISODE, crew: [FALLBACK], guest_stars: [{ name: "Guest" }] },
+      { ...EPISODE, episode_number: 2, crew: [], guest_stars: [] },
+    ],
+  },
+  "season/2": { episodes: [] },
+};
+
+const TRIMMED = {
+  ...SHOW,
+  aggregate_credits: { crew: [ROTATING, SECOND] },
+  credits: { crew: [FALLBACK] },
+  "season/1": { name: "Season 1", episodes: [EPISODE, { ...EPISODE, episode_number: 2 }] },
+};
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -91,6 +149,45 @@ describe("GET /v1/tmdb/...", () => {
     expect(upstream.pathname).toBe(`/3/movie/${id}`);
     expect(upstream.searchParams.get("api_key")).toBe(KEY);
     expect(upstream.searchParams.get("append_to_response")).toBe("alternative_titles");
+  });
+
+  it("cuts what the app never reads, on the first answer and the cached one", async () => {
+    const fetch = tmdb(() => Response.json(SHOW));
+    const path = `tv/${freshId()}?language=en-US&append_to_response=alternative_titles,aggregate_credits,credits,season/1,season/2`;
+    const first = await call(path);
+    expect(await first.text()).toBe(JSON.stringify(TRIMMED));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const again = await call(path);
+    expect(await again.text()).toBe(JSON.stringify(TRIMMED));
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("passes a body with nothing to cut byte for byte", async () => {
+    // Spacing and `8.0` would not survive being written out again.
+    const film = `{ "id": 1, "vote_average": 8.0, "cast": [1], "crew": [{ "job": "Writer" }] }`;
+    tmdb(() => new Response(film));
+    const response = await call(`movie/${freshId()}?language=en-US&append_to_response=alternative_titles`);
+    expect(await response.text()).toBe(film);
+  });
+
+  it("passes odd shapes through", async () => {
+    for (const body of [
+      `null`,
+      `[{ "credits": { "cast": [] } }]`,
+      `"text"`,
+      `{ "credits": null, "aggregate_credits": [], "season/1": null, "season/2": [] }`,
+      `{ "credits": { "cast": null, "crew": {} }, "season/1": { "episodes": {} } }`,
+      `{ "season/1": { "episodes": [null, 1, []] }, "season/2": {} }`,
+    ]) {
+      tmdb(() => new Response(body));
+      const response = await call(`tv/${freshId()}?append_to_response=credits,season/1`);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe(body);
+      vi.restoreAllMocks();
+    }
+    tmdb(() => new Response(`{"credits":{"crew":[null,{"jobs":{}},{"jobs":[null]},{"job":"Director"}]}}`));
+    const response = await call(`tv/${freshId()}?append_to_response=credits`);
+    expect(await response.text()).toBe(`{"credits":{"crew":[{"job":"Director"}]}}`);
   });
 
   it("asks TMDB once and serves repeats from the edge cache", async () => {
