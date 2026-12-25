@@ -23,6 +23,25 @@ git diff --check
 
 Set `PANORAMA_LIBMPV_DIR` to the staged runtime to include the mpv integration tests. Add a focused regression test for any reproducible logic bug. GitHub Actions runs these checks on Windows x64 (with staged libmpv) and macOS (without libmpv, so real-player macOS tests still run locally).
 
+## Working on a small machine
+
+A build of every dependency takes about 18 minutes and 4 GB of disk on an 8 GB Mac, and swaps while it runs. These habits avoid repeating it. They apply to people and coding agents alike.
+
+- **Run one Cargo command at a time.** A second one waits for the first or competes with it for memory. Add `-j 4` if the machine is in use.
+- **Share one target directory between worktrees.** Run `export CARGO_TARGET_DIR=<main checkout>/target` in each worktree. One worktree's own directory grew to 32 GB, and the disk ran out.
+- **Run the narrowest test while editing**, then the required checks once before pushing:
+
+  ```sh
+  cargo test --locked -p panorama-core --lib media::proxy
+  cargo test --locked -p panorama-app --lib routes::player
+  ```
+
+  Pass `--lib` or `--test <name>`. Without either, Cargo also links every example.
+- **Keep the same package selection.** `-p panorama-core` resolves different dependency features from `-p panorama-app` or `--workspace`, so its first run compiles much of the dependency tree again. After that, both sets stay cached until the lockfile or the toolchain changes.
+- **Let CI run the full matrix.** Push the branch instead of repeating the whole workspace locally.
+- **Wait for a build's exit, not on a timer.** Run it in the foreground, or in the background with a notification, and don't poll it with `sleep` or `pgrep`.
+- **Free space with `cargo clean --workspace`.** It removes only Panorama's own crates, usually most of the directory, and keeps the compiled dependencies. After a toolchain change, the old dependencies are dead weight, so run a full `cargo clean`.
+
 ## Packaging
 
 ```sh
