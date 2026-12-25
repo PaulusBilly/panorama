@@ -4,6 +4,7 @@ pub mod controls;
 pub mod debug;
 mod diagnostics;
 pub mod external;
+pub(crate) mod facts;
 pub mod fake;
 pub mod file_info;
 pub mod habits;
