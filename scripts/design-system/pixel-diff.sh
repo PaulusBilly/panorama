@@ -11,6 +11,8 @@ mkdir -p "$b/diff"
 for shot in "$a"/*.png; do
   name="$(basename "$shot")"
   [ -f "$b/$name" ] || { echo "missing  $name"; changed=1; continue; }
+  # Most cases are the same file, which needs no decoding.
+  if cmp -s "$shot" "$b/$name"; then rm -f "$b/diff/$name"; continue; fi
   n="$(magick compare -metric AE -fuzz 1% "$shot" "$b/$name" "$b/diff/$name" 2>&1 >/dev/null | cut -d' ' -f1 || true)"
   if [ "$n" != "0" ]; then echo "changed  $name  $n px"; changed=1; else rm -f "$b/diff/$name"; fi
 done

@@ -184,15 +184,14 @@ names=$(cut -d'|' -f1 <<< "$cases" | tr '\n' ' ')
 } > "$manifest.new"
 mv "$manifest.new" "$manifest"
 
-# A case identical to another case at the same size didn't reach its state.
+# A case identical to another case at the same size didn't reach its state. The same picture is
+# written as the same bytes, so the files are compared without decoding them.
 hollow=0
-if command -v magick >/dev/null; then
-  for size in $sizes; do
-    dupes=$(cd "$out/$size" && ls ./*.png >/dev/null 2>&1 && magick identify -format "%# %f\n" ./*.png | sort \
-      | awk '{ if ($1 == prev) print "HOLLOW " size " " $2 " renders the same as " pf; prev = $1; pf = $2 }' size="$size")
-    if [[ -n "$dupes" ]]; then echo "$dupes"; hollow=$((hollow + $(wc -l <<< "$dupes"))); fi
-  done
-fi
+for size in $sizes; do
+  dupes=$(cd "$out/$size" && ls ./*.png >/dev/null 2>&1 && shasum -a 256 ./*.png | sort \
+    | awk '{ sub(/^\.\//, "", $2); if ($1 == prev) print "HOLLOW " size " " $2 " renders the same as " pf; prev = $1; pf = $2 }' size="$size") || true
+  if [[ -n "$dupes" ]]; then echo "$dupes"; hollow=$((hollow + $(wc -l <<< "$dupes"))); fi
+done
 
 # Contact sheet: one section per size, the compared label's capture on the left when given.
 {
