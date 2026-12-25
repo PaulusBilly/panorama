@@ -899,10 +899,13 @@ impl TorrentStateLive {
     }
 
     fn disconnect_all_peers_that_have_full_torrent(&self) {
+        // Panorama: added.
+        let mut gone = Vec::new();
         for mut pe in self.peers.states.iter_mut() {
             if let PeerState::Live(l) = pe.value().get_state()
                 && l.has_full_torrent(self.lengths.total_pieces() as usize)
             {
+                gone.push(*pe.key());
                 let prev = pe.value_mut().set_not_needed(&self.peers);
                 let _ = prev
                     .take_live_no_counters()
@@ -911,6 +914,14 @@ impl TorrentStateLive {
                     .send(WriterRequest::Disconnect(Ok(())));
             }
         }
+        // Panorama: on_peer_died() does nothing for peers that are not needed, so what they were
+        // asked for would stay theirs.
+        if let Ok(pieces) = self.lock_write("release_claims").get_pieces_mut() {
+            for peer in gone {
+                pieces.release_claims(peer);
+            }
+        }
+        self.new_pieces_notify.notify_waiters();
     }
 
     pub(crate) fn reconnect_all_not_needed_peers(&self) {
@@ -1058,6 +1069,12 @@ impl PeerFlowControl {
         self.delivers_in
             .map_or(Duration::from_secs(2), |d| d * 2)
             .max(Duration::from_millis(500))
+    }
+
+    // Panorama: added. The time between two chunks from this peer.
+    fn per_chunk(&self) -> Option<Duration> {
+        #[allow(clippy::cast_possible_truncation)]
+        self.delivers_in.map(|d| d / self.pace.max(1) as u32)
     }
 }
 
@@ -1486,7 +1503,10 @@ impl PeerHandler {
             return Ok(NextChunk::None { awaited: false });
         }
 
-        let patience = self.lock_flow_control("patience").patience();
+        let (patience, per_chunk) = {
+            let flow = self.lock_flow_control("patience");
+            (flow.patience(), flow.per_chunk())
+        };
 
         // Steal info to process after releasing the peer lock
         let mut steal_info: Option<(SocketAddr, ValidPieceIndex)> = None;
@@ -1509,7 +1529,17 @@ impl PeerHandler {
                 let pieces = pieces.as_mut().ok_or(Error::ChunkTrackerEmpty)?;
                 let awaited = self.state.streams.awaited_pieces(lengths);
 
-                let mut found = pieces.claim_awaited(self.addr, &awaited, patience, has);
+                let can_steal = |p: ValidPieceIndex| {
+                    self.state.per_piece_locks[p.get_usize()]
+                        .try_write()
+                        .is_some()
+                };
+                let mut found = pieces
+                    .claim_awaited(self.addr, &awaited, patience, per_chunk, has, can_steal)
+                    .map(|claimed| {
+                        steal_info = claimed.taken_from.map(|peer| (peer, claimed.piece));
+                        (claimed.piece, claimed.chunk)
+                    });
                 if found.is_none()
                     && let Some(piece) = *current
                 {
@@ -1523,11 +1553,7 @@ impl PeerHandler {
                         file_priorities,
                         file_infos: &self.state.metadata.file_infos,
                         peer_has_piece: has,
-                        can_steal: |p| {
-                            self.state.per_piece_locks[p.get_usize()]
-                                .try_write()
-                                .is_some()
-                        },
+                        can_steal,
                     });
                     let piece = match result {
                         AcquireResult::Reserved(piece) => {
@@ -1547,6 +1573,7 @@ impl PeerHandler {
                         None => pieces.claim_anywhere(
                             self.addr,
                             self.state.streams.iter_next_pieces(lengths),
+                            patience * 4,
                             has,
                         ),
                     };
@@ -1833,7 +1860,7 @@ impl PeerHandler {
                 .get_pieces_mut()?
                 .chunk_sent(self.addr, chunk.piece_index, chunk.chunk_index)
             {
-                // Someone else delivered it, or took the piece.
+                // Someone else delivered it or took the piece, or the peer choked us meanwhile.
                 continue;
             }
             self.state
@@ -1854,7 +1881,16 @@ impl PeerHandler {
 
     fn on_i_am_choked(&self) {
         self.lock_flow_control("i_am_choked = true").i_am_choked = true;
-        self.notify_request_slots_changed();
+        // Panorama: added. Upstream kept waiting for what the peer no longer sends.
+        self.state
+            .peers
+            .with_live_mut(self.addr, "drop_inflight_requests", |live| {
+                live.drop_inflight_requests();
+                if let Ok(pieces) = self.state.lock_write("release_claims").get_pieces_mut() {
+                    pieces.release_claims(self.addr);
+                }
+            });
+        self.state.new_pieces_notify.notify_waiters();
     }
 
     fn on_peer_interested(&self) {

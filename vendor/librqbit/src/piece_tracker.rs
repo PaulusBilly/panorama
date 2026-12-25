@@ -33,6 +33,10 @@ pub struct InflightPiece {
     // Panorama: added. Whether peers other than the one above may be asked for its chunks.
     pub shareable: bool,
     pub claims: ChunkClaims,
+    // Panorama: added. Its peer left or stopped sending, with part of the piece here already.
+    pub orphaned: bool,
+    // Panorama: added. How often it was taken from a peer that made too little headway.
+    pub taken: u32,
 }
 
 /// Result of attempting to acquire a piece.
@@ -48,6 +52,18 @@ pub enum AcquireResult {
     /// No pieces are available for this peer.
     NoneAvailable,
 }
+
+/// Panorama: added. A chunk to ask a peer for.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Claimed {
+    pub piece: ValidPieceIndex,
+    pub chunk: u32,
+    /// The peer the piece was taken from for it. The caller must call `peers.on_steal()`.
+    pub taken_from: Option<PeerHandle>,
+}
+
+/// Panorama: added. What a peer that must send all of a piece has to show for it, see `is_stuck`.
+const MIN_HEADWAY: Duration = Duration::from_secs(2);
 
 /// Parameters for acquiring a piece.
 pub struct AcquireRequest<'a, I, P, S>
@@ -149,6 +165,10 @@ impl PieceTracker {
         // 2. Try reserve from priority_pieces then queued pieces
         // First check priority pieces that aren't already downloaded or in-flight
         for piece in &mut req.priority_pieces {
+            // Panorama: the rest of a piece whose peer left.
+            if (req.peer_has_piece)(piece) && self.adopt(piece, req.peer) {
+                return AcquireResult::Reserved(piece);
+            }
             if !self.chunks.is_piece_have(piece)
                 && !self.inflight.contains_key(&piece)
                 && !self.checking.contains(&piece)
@@ -171,6 +191,19 @@ impl PieceTracker {
             }
         }
 
+        // Panorama: added, as above.
+        let orphans: Vec<_> = self
+            .inflight
+            .iter()
+            .filter(|(_, info)| info.orphaned)
+            .map(|(p, _)| *p)
+            .collect();
+        for piece in orphans {
+            if (req.peer_has_piece)(piece) && self.adopt(piece, req.peer) {
+                return AcquireResult::Reserved(piece);
+            }
+        }
+
         // 3. Try steal with 3x threshold (moderately slow peer)
         if let Some(result) = self.try_steal(&req, 3.0) {
             return result;
@@ -189,6 +222,8 @@ impl PieceTracker {
                 started: Instant::now(),
                 shareable: self.may_share(piece, peer),
                 claims: ChunkClaims::new(self.chunks_in(piece)),
+                orphaned: false,
+                taken: 0,
             },
         );
         AcquireResult::Reserved(piece)
@@ -227,14 +262,7 @@ impl PieceTracker {
         }
 
         // Update ownership (piece stays in inflight, just changes owner)
-        // Panorama: all of such a piece must come from one peer, so it starts over.
-        self.chunks.mark_piece_broken_if_not_have(piece);
-        self.chunks.reserve_needed_piece(piece);
-        let claims = ChunkClaims::new(self.chunks_in(piece));
-        let info = self.inflight.get_mut(&piece)?;
-        info.claims = claims;
-        info.peer = req.peer;
-        info.started = Instant::now();
+        self.start_over(piece, req.peer);
 
         Some(AcquireResult::Stolen {
             piece,
@@ -253,6 +281,49 @@ impl PieceTracker {
         !self.liars.contains(&peer) && !self.wrong.contains_key(&piece)
     }
 
+    /// Gives a piece that must come from one peer to another, which sends all of it.
+    fn start_over(&mut self, piece: ValidPieceIndex, peer: PeerHandle) {
+        self.chunks.mark_piece_broken_if_not_have(piece);
+        self.chunks.reserve_needed_piece(piece);
+        let claims = ChunkClaims::new(self.chunks_in(piece));
+        if let Some(info) = self.inflight.get_mut(&piece) {
+            info.claims = claims;
+            info.peer = peer;
+            info.started = Instant::now();
+            info.taken += 1;
+        }
+    }
+
+    /// Hands a peer the rest of a piece that was left behind.
+    fn adopt(&mut self, piece: ValidPieceIndex, peer: PeerHandle) -> bool {
+        let Some(info) = self.open_to(piece, peer) else {
+            return false;
+        };
+        if !info.orphaned || !info.claims.any_free() {
+            return false;
+        }
+        info.orphaned = false;
+        info.peer = peer;
+        true
+    }
+
+    /// Whether a piece that must come from one peer would be here much sooner from this one, even
+    /// from the start. `try_steal` can't tell while peers share their pieces, as it goes by how
+    /// long whole ones took. Each time the piece is taken, the next peer gets longer to show what
+    /// it can do, so that two of them don't take it from each other for ever.
+    fn is_stuck(info: &InflightPiece, per_chunk: Option<Duration>) -> bool {
+        let elapsed = info.started.elapsed();
+        if elapsed < MIN_HEADWAY * (1 << info.taken.min(5)) {
+            return false;
+        }
+        let (chunks, arrived) = info.claims.progress();
+        if arrived == 0 {
+            return true;
+        }
+        let left = elapsed.as_secs_f64() * (chunks - arrived) as f64 / arrived as f64;
+        per_chunk.is_some_and(|mine| left > 2.0 * mine.as_secs_f64() * chunks as f64)
+    }
+
     /// The piece, if this peer may be asked for chunks of it.
     fn open_to(&mut self, piece: ValidPieceIndex, peer: PeerHandle) -> Option<&mut InflightPiece> {
         let liar = self.liars.contains(&peer);
@@ -262,13 +333,16 @@ impl PieceTracker {
     }
 
     /// Claims a chunk of a piece a stream waits for, reserving the piece if nobody has.
+    /// `per_chunk` is what the peer takes for a chunk, if known.
     pub fn claim_awaited(
         &mut self,
         peer: PeerHandle,
         awaited: &[ValidPieceIndex],
         patience: Duration,
+        per_chunk: Option<Duration>,
         peer_has_piece: impl Fn(ValidPieceIndex) -> bool,
-    ) -> Option<(ValidPieceIndex, u32)> {
+        can_steal: impl Fn(ValidPieceIndex) -> bool,
+    ) -> Option<Claimed> {
         for piece in awaited.iter().copied().filter(|p| peer_has_piece(*p)) {
             if !self.chunks.is_piece_have(piece)
                 && !self.inflight.contains_key(&piece)
@@ -276,13 +350,28 @@ impl PieceTracker {
             {
                 self.reserve_piece(piece, peer);
             }
+            let mut taken_from = None;
+            if !self.liars.contains(&peer)
+                && let Some(info) = self.inflight.get(&piece)
+                && !info.shareable
+                && info.peer != peer
+                && Self::is_stuck(info, per_chunk)
+                && can_steal(piece)
+            {
+                taken_from = Some(info.peer);
+                self.start_over(piece, peer);
+            }
             if let Some(info) = self.open_to(piece, peer)
                 && let Some(chunk) = info
                     .claims
                     .claim_share(peer)
                     .or_else(|| info.claims.claim_again(peer, patience))
             {
-                return Some((piece, chunk));
+                return Some(Claimed {
+                    piece,
+                    chunk,
+                    taken_from,
+                });
             }
         }
         None
@@ -292,17 +381,20 @@ impl PieceTracker {
     pub fn claim_in(&mut self, peer: PeerHandle, piece: ValidPieceIndex) -> Option<u32> {
         let info = self.open_to(piece, peer)?;
         if info.peer == peer {
+            info.orphaned = false;
             info.claims.claim(peer)
         } else {
             info.claims.claim_share(peer)
         }
     }
 
-    /// Claims a chunk of any piece other peers are working on, for a peer with nothing to reserve.
+    /// Claims a chunk of any piece other peers are working on, for a peer with nothing to reserve:
+    /// a free one, or else one that has not come for `patience`.
     pub fn claim_anywhere(
         &mut self,
         peer: PeerHandle,
         priority_pieces: impl Iterator<Item = ValidPieceIndex>,
+        patience: Duration,
         peer_has_piece: impl Fn(ValidPieceIndex) -> bool,
     ) -> Option<(ValidPieceIndex, u32)> {
         let selected: Vec<_> = self
@@ -311,10 +403,20 @@ impl PieceTracker {
             .copied()
             .filter(|p| self.chunks.get_selected_pieces()[p.get_usize()])
             .collect();
-        priority_pieces
+        let pieces: Vec<_> = priority_pieces
             .chain(selected)
-            .filter(|p| peer_has_piece(*p))
-            .find_map(|p| Some((p, self.claim_in(peer, p)?)))
+            .filter(|p| self.inflight.contains_key(p) && peer_has_piece(*p))
+            .collect();
+        if let Some(free) = pieces
+            .iter()
+            .find_map(|p| Some((*p, self.claim_in(peer, *p)?)))
+        {
+            return Some(free);
+        }
+        pieces.into_iter().find_map(|p| {
+            let info = self.open_to(p, peer)?;
+            Some((p, info.claims.claim_again(peer, patience)?))
+        })
     }
 
     /// See [`ChunkClaims::sent`].
@@ -402,30 +504,53 @@ impl PieceTracker {
     /// Moves all pieces owned by the peer from IN_FLIGHT back to QUEUED.
     /// Returns the number of pieces released.
     pub fn release_pieces_owned_by(&mut self, peer: PeerHandle) -> usize {
-        // Panorama: a piece other peers are still sending goes to one of them.
-        for info in self.inflight.values_mut() {
-            info.claims.release(peer);
-            if info.peer == peer
-                && let Some(other) = info.claims.holders().next()
-            {
-                info.peer = other;
-            }
-        }
+        // Panorama: added.
+        let left = self.release_claims(peer);
 
         // Collect pieces to release (can't modify while iterating)
         let pieces_to_release: Vec<_> = self
             .inflight
             .iter()
-            .filter(|(_, info)| info.peer == peer)
+            .filter(|(_, info)| info.peer == peer && !info.orphaned)
             .map(|(p, _)| *p)
             .collect();
 
-        let count = pieces_to_release.len();
+        let count = left + pieces_to_release.len();
         for piece in pieces_to_release {
             self.inflight.remove(&piece);
             self.chunks.mark_piece_broken_if_not_have(piece);
         }
         count
+    }
+
+    /// Panorama: added. Lets others have what the peer was asked for and did not deliver. A piece
+    /// it shares goes to another peer that is sending it, or waits for one with what arrived of
+    /// it. One that must come from this peer alone stays with it, until `is_stuck`. Returns how
+    /// many pieces were left to nobody.
+    pub fn release_claims(&mut self, peer: PeerHandle) -> usize {
+        let mut left = 0;
+        let mut untouched = Vec::new();
+        for (piece, info) in &mut self.inflight {
+            info.claims.release(peer);
+            if info.peer != peer || !info.shareable {
+                continue;
+            }
+            if let Some(other) = info.claims.holders().next() {
+                info.peer = other;
+                info.orphaned = false;
+            } else if info.claims.progress().1 > 0 {
+                info.orphaned = true;
+                left += 1;
+            } else {
+                untouched.push(*piece);
+            }
+        }
+        left += untouched.len();
+        for piece in untouched {
+            self.inflight.remove(&piece);
+            self.chunks.mark_piece_broken_if_not_have(piece);
+        }
+        left
     }
 
     // === QUERIES ===
@@ -1026,11 +1151,82 @@ mod tests {
     }
 
     // Panorama: added.
+    fn piece_of(tracker: &mut PieceTracker, chunks: usize, owner: PeerHandle) -> ValidPieceIndex {
+        let lengths = tracker.chunks().get_lengths();
+        let piece = lengths.validate_piece_index(0).unwrap();
+        tracker.reserve_piece(piece, owner);
+        tracker.inflight.get_mut(&piece).unwrap().claims = ChunkClaims::new(chunks);
+        piece
+    }
+
+    // Panorama: added.
+    #[test]
+    fn test_what_arrived_of_a_piece_outlives_its_only_peer() {
+        let mut tracker = PieceTracker::new(make_test_chunk_tracker(1));
+        let piece = piece_of(&mut tracker, 3, peer(1));
+        assert_eq!(tracker.claim_in(peer(1), piece), Some(0));
+        assert_eq!(tracker.claim_in(peer(1), piece), Some(1));
+        assert!(
+            tracker
+                .chunk_arrived(piece, 0, arrived(peer(1), 1))
+                .is_some()
+        );
+        assert_eq!(tracker.release_pieces_owned_by(peer(1)), 1);
+
+        assert!(tracker.adopt(piece, peer(2)));
+        assert!(!tracker.adopt(piece, peer(3)));
+        assert_eq!(tracker.claim_in(peer(2), piece), Some(1));
+        assert_eq!(tracker.claim_in(peer(2), piece), Some(2));
+        assert_eq!(tracker.claim_in(peer(2), piece), None);
+    }
+
+    // Panorama: added.
+    #[test]
+    fn test_a_chunk_that_was_never_sent_is_asked_of_another_peer() {
+        let mut tracker = PieceTracker::new(make_test_chunk_tracker(1));
+        let piece = piece_of(&mut tracker, 1, peer(1));
+        assert_eq!(tracker.claim_in(peer(1), piece), Some(0));
+        let mut ask = |patience| {
+            let claimed =
+                tracker.claim_awaited(peer(2), &[piece], patience, None, |_| true, |_| true);
+            claimed.map(|c| c.chunk)
+        };
+        assert_eq!(ask(Duration::from_secs(60)), None);
+        assert_eq!(ask(Duration::ZERO), Some(0));
+    }
+
+    // Panorama: added.
+    #[test]
+    fn test_a_piece_from_one_peer_is_taken_from_it_only_if_it_crawls() {
+        let mut tracker = PieceTracker::new(make_test_chunk_tracker(1));
+        let piece = piece_of(&mut tracker, 100, peer(1));
+        // After ten seconds, 10 of 100 chunks: the rest takes 90 more.
+        let info = tracker.inflight.get_mut(&piece).unwrap();
+        info.shareable = false;
+        info.started = Instant::now().checked_sub(Duration::from_secs(10)).unwrap();
+        for chunk in 0..10 {
+            info.claims.claim(peer(1));
+            info.claims.arrived(chunk, arrived(peer(1), 1));
+        }
+        let ask = |tracker: &mut PieceTracker, by, per_chunk| {
+            tracker.claim_awaited(by, &[piece], Duration::ZERO, per_chunk, |_| true, |_| true)
+        };
+        let (as_slow, fast) = (Duration::from_secs(1), Duration::from_millis(100));
+        assert_eq!(ask(&mut tracker, peer(2), None), None);
+        assert_eq!(ask(&mut tracker, peer(2), Some(as_slow)), None);
+        let taken = ask(&mut tracker, peer(2), Some(fast)).unwrap();
+        assert_eq!((taken.chunk, taken.taken_from), (0, Some(peer(1))));
+        // The next one gets time to begin.
+        assert_eq!(ask(&mut tracker, peer(3), Some(fast)), None);
+    }
+
+    // Panorama: added.
     #[test]
     fn test_chunk_is_accepted_once() {
         let mut claims = ChunkClaims::new(1);
         assert_eq!(claims.claim(peer(1)), Some(0));
-        assert!(claims.claim_again(peer(2), Duration::ZERO).is_none());
+        let patience = Duration::from_secs(60);
+        assert!(claims.claim_again(peer(2), patience).is_none());
         assert!(claims.sent(peer(1), 0));
         assert_eq!(claims.claim_again(peer(2), Duration::ZERO), Some(0));
         assert_eq!(claims.arrived(0, arrived(peer(3), 1)), None);
