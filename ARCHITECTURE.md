@@ -196,6 +196,11 @@ border overlays because GPUI drop shadows fill transparent control interiors.
 UI thread, then call async `load` and `clear` in a Tokio runtime. Decoding, resizing,
 and cache I/O run on blocking workers. Same-URL loads share acquisition and decode;
 dropping the last interested future cancels a pending download.
+At most six originals are read, decoded or held at full size at once, and nothing waits for
+the network while it holds one of those places, so a silent host never delays pictures on
+disk. Each host gets at most six downloads (`max_concurrent`) and all hosts together 18, so
+one or two silent hosts leave room for the rest. `load_as` with `Priority::Selected`, used
+for the page being opened, skips that line.
 
 The dedicated cache stores original encoded bytes at
 `<cache_dir>/<first two hash digits>/<SHA-256(normalized URL)>`. Same-directory
@@ -287,8 +292,9 @@ films and their details. `film_grid` virtualizes fixed-height rows; `hero`,
 `continue_row` and `film_card` paint the artwork layouts. `home_layout` fits grid
 columns to the content column.
 
-`image_cache` requests physical sizes rounded up to 64 px, allows six visible
-loads, and cancels futures that leave the viewport. Its shared 160 MiB pixel LRU
+`image_cache` requests physical sizes rounded up to 64 px, starts every visible
+picture's load at once (up to 128; the loader limits downloads and memory), and
+cancels futures that leave the viewport. Its shared 160 MiB pixel LRU
 calls `cx.drop_image` on replacement, eviction, and teardown. Disk originals use
 `<store directory>/cache/images` with a 512 MiB budget. RGBA pixels are converted
 to **straight BGRA8**, retaining alpha: GPUI's `src/assets.rs` documents

@@ -1,7 +1,10 @@
 use crate::services::{Job, Services};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{Context, Hsla, RenderImage, Task, Window};
-use panorama_core::images::{DecodedImage, ImageError, ImageRequest, ImageTarget, ImageUrl};
+use panorama_core::{
+    images::{DecodedImage, ImageError, ImageRequest, ImageTarget, ImageUrl},
+    net::Priority,
+};
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet, VecDeque},
@@ -10,8 +13,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Loads under way at once, beyond those another page asked for.
-const LOADING: usize = 6;
+/// Loads under way at once, beyond those another page asked for: more than a page draws, so
+/// pictures waiting for a silent host leave those on disk alone. The loader itself limits how
+/// many download and how many are in memory, and takes them in the order they were drawn.
+const LOADING: usize = 128;
 /// How often a page that keeps drawing gives back the textures it scrolled past.
 const SWEEP: Duration = Duration::from_millis(250);
 /// How long the window stays out of sight before its own textures go too, so a quick switch
@@ -340,7 +345,7 @@ impl Held {
     }
 }
 
-/// Byte-bounded pixel LRU and up to six cancellable visible image loads.
+/// Byte-bounded pixel LRU and up to 128 cancellable visible image loads.
 pub struct ImageCache {
     lru: ByteLru<Key, Held>,
     /// What the computer allows, in bytes, while nothing plays.
@@ -658,7 +663,8 @@ impl ImageCache {
         if self.failed.contains(&key) || self.pending.contains_key(&key) {
             return stale;
         }
-        if self.pending.len() >= LOADING && !self.prefetched.contains(&key) {
+        let opened = self.prefetched.contains(&key);
+        if self.pending.len() >= LOADING && !opened {
             self.waiting = true;
             return stale;
         }
@@ -680,8 +686,14 @@ impl ImageCache {
                         max_height: key.height,
                     },
                 };
+                // The page about to open goes before the rest of the one it opens from.
+                let priority = if opened {
+                    Priority::Selected
+                } else {
+                    Priority::Visible
+                };
                 Job(services.runtime.spawn(async move {
-                    let result = match loader.load(request).await {
+                    let result = match loader.load_as(request, priority).await {
                         Ok(decoded) => {
                             tokio::task::spawn_blocking(move || prepare(decoded, look, bounds))
                                 .await
@@ -1020,11 +1032,25 @@ mod tests {
         assert!(Arc::ptr_eq(&unused[0], &evicted));
         assert!(cache.borrowed.is_empty());
     }
+    /// Else pictures of a host that never answers could keep one on disk from loading.
+    #[test]
+    fn a_4k_window_full_of_cards_loads_at_once() {
+        let grid = crate::home_layout::Grid::fit(crate::theme::Column::at(3840.0));
+        // Rows cut off at the top and bottom.
+        let rows = (2160.0 / grid.stride()).ceil() as usize + 1;
+        assert!(rows * grid.columns < LOADING);
+    }
     #[test]
     fn a_loading_picture_asks_for_no_frames_until_a_slot_frees_for_another() {
-        let (mut cache, keys) = holding(8);
+        let mut cache = ImageCache::default();
+        let keys: Vec<_> = (0..LOADING)
+            .map(|index| {
+                let url = format!("https://example.com/{index}.jpg");
+                cache.key(&url, (512.0, 512.0), 1.0).unwrap()
+            })
+            .collect();
         cache.begin_frame();
-        for key in &keys[..LOADING] {
+        for key in &keys {
             cache.pending.insert(key.clone(), Task::ready(()));
             cache.visible.insert(key.clone());
         }

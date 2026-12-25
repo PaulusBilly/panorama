@@ -255,6 +255,19 @@ impl Class {
         }
     }
 
+    /// Waits until the work is something the user chose, which may never happen.
+    pub(crate) async fn selected(&self) {
+        loop {
+            let changed = self.network.0.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.priority() == Priority::Selected {
+                return;
+            }
+            changed.await;
+        }
+    }
+
     /// Waits for this request's turn. Hold the permit until the response has been read; drop
     /// the future to give up the place in line.
     pub async fn admit(&self) -> Permit {

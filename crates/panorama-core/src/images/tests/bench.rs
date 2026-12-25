@@ -11,9 +11,8 @@ use super::*;
 
 /// About half of what a full cache of card artwork holds.
 const CACHED: usize = 1500;
-/// A screen of cards, and how many the app loads at once.
+/// A screen of cards, which the app asks for all at once.
 const PAGE: usize = 12;
-const AT_ONCE: usize = 6;
 
 /// Milliseconds until each card of a page was ready, counted from the page's first request.
 async fn page(loader: &ImageLoader, server: &server::Server, first: usize) -> Vec<f64> {
@@ -27,7 +26,7 @@ async fn page(loader: &ImageLoader, server: &server::Server, first: usize) -> Ve
                 start.elapsed().as_secs_f64() * 1e3
             }
         })
-        .buffer_unordered(AT_ONCE)
+        .buffer_unordered(PAGE)
         .collect()
         .await;
     ready.sort_by(f64::total_cmp);
