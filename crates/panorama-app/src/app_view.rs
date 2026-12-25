@@ -57,8 +57,7 @@ impl Render for AppShell {
             }
         };
         let capture_waiting = self.screenshot.is_some() && !self.capture_scheduled;
-        let settling = self.zoom.is_some()
-            || (self.state.read(cx).catalog.quiet.as_ref()).is_some_and(crate::zoom::Quiet::active);
+        let settling = self.settling(cx);
         crate::debug::frames::note(
             "shell",
             &[

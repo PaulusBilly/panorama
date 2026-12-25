@@ -5,7 +5,7 @@ use crate::{
     app_state::{Account, AppState},
     args::Args,
     assets::Weighted,
-    film_grid::{FilmGrid, GridHost, reveal},
+    film_grid::{FilmGrid, GridHost, reveal, rows_moved},
     home_layout::{Grid, ViewSettings},
     image_cache::ImageCache,
     router::Route,
@@ -38,6 +38,8 @@ pub struct Search {
     /// Last submitted query; equals the route's query.
     query: String,
     grid: FilmGrid,
+    /// The latest results, until [`Search::land`] puts them in the grid.
+    arrived: Option<Arc<[FilmDetails]>>,
     trailer_pacer: crate::trailer_preview::TrailerPacer,
     /// Films opened lately, shown while the field is empty; read again each time the page shows.
     recent: Vec<FilmDetails>,
@@ -45,6 +47,7 @@ pub struct Search {
     showing_recent: Option<usize>,
     /// Whether `recent` was read for this visit; the store opens after the first frames.
     recent_read: bool,
+    /// Nothing to show yet, and an addon may still answer.
     loading: bool,
     /// When the running search started, which sets the loader's phase.
     loading_since: Instant,
@@ -109,6 +112,7 @@ impl Search {
             input,
             query,
             grid: FilmGrid::new(args.hover_first_card, cx),
+            arrived: None,
             trailer_pacer: Default::default(),
             recent: Vec::new(),
             showing_recent: None,
@@ -166,6 +170,7 @@ impl Search {
         self.request = None;
         self.loading = false;
         self.error = None;
+        self.arrived = None;
         self.grid.set_films(Arc::from([]), cx);
         self.showing_recent = None;
         self.focus_field(window, cx);
@@ -197,13 +202,13 @@ impl Search {
         self.loading = true;
         self.error = None;
         // Drop the previous query's cards so the loader shows this search is running.
+        self.arrived = None;
         self.grid.set_films(Arc::from([]), cx);
         self.showing_recent = None;
         self.request = Some(cx.spawn(async move |entity, cx| {
             let _job = job;
             while let Some(event) = receiver.next().await {
                 let updated = entity.update(cx, |search, cx| {
-                    search.loading = false;
                     match event {
                         ResourceEvent::CacheHit(films) | ResourceEvent::Fresh(films) => {
                             let mut films = films
@@ -211,9 +216,13 @@ impl Search {
                                 .filter(|film| !film.name.trim().is_empty())
                                 .collect::<Vec<_>>();
                             panorama_core::addons::only_released(&mut films);
-                            search.grid.set_films(films.into(), cx);
+                            // More may come after an empty list: details that give a film its
+                            // name or date. The end of the search says there are none.
+                            search.loading = films.is_empty();
+                            search.arrived = Some(films.into());
                         }
                         ResourceEvent::Failed(kind) => {
+                            search.loading = false;
                             search.error = Some(
                                 match kind {
                                     FailureKind::Offline => {
@@ -231,11 +240,60 @@ impl Search {
                     cx.notify();
                 });
                 if updated.is_err() {
-                    break;
+                    return;
                 }
             }
+            let _ = entity.update(cx, |search, cx| {
+                search.loading = false;
+                cx.notify();
+            });
         }));
         cx.notify();
+    }
+
+    /// Put the latest results in the grid. A slow addon's can land before cards already on
+    /// screen, so they wait while one of those is lifted or zooming, and the page scrolls by
+    /// the rows added above the focused card, or else above the first one in view.
+    fn land(&mut self, view: ViewSettings, window: &Window, cx: &mut Context<Self>) {
+        if !self.may_land(cx) {
+            return;
+        }
+        let Some(films) = self.arrived.take() else {
+            return;
+        };
+        let grid = Grid::fit(view.column());
+        let past = -f32::from(self.scroll.offset().y) - Self::grid_top(view.width);
+        let anchor = self
+            .grid
+            .focused(window)
+            .filter(|index| {
+                let y = (index / grid.columns) as f32 * grid.stride() - past;
+                y + grid.height() > 0.0 && y < view.height
+            })
+            .or_else(|| (past > 0.0).then(|| (past / grid.stride()) as usize * grid.columns));
+        let moved = anchor
+            .and_then(|anchor| rows_moved(&self.grid.films, &films, anchor, grid.columns))
+            .unwrap_or(0);
+        self.grid.grow(films, cx);
+        if moved != 0 {
+            let offset = self.scroll.offset();
+            let y = f32::from(offset.y) - moved as f32 * grid.stride();
+            self.scroll.set_offset(point(offset.x, px(y.min(0.0))));
+        }
+    }
+
+    /// Whether the cards on screen may move for the results that arrived.
+    fn may_land(&self, cx: &Context<Self>) -> bool {
+        let settling = self
+            .shell
+            .upgrade()
+            .is_some_and(|shell| shell.read(cx).settling(cx));
+        self.grid.is_empty()
+            || (!settling
+                && !self
+                    .arrived
+                    .as_ref()
+                    .is_some_and(|films| self.grid.lifted_moves(films)))
     }
 
     fn settings(&self, window: &Window, cx: &Context<Self>) -> ViewSettings {
@@ -371,6 +429,7 @@ impl Render for Search {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = self.settings(window, cx);
         self.sync_recent(view, cx);
+        self.land(view, window, cx);
         let theme = view.theme;
         let col = view.column();
         if view.active {
@@ -477,6 +536,8 @@ impl Render for Search {
                 .update(cx, |images, cx| images.finish_frame(window, cx));
         }
         if self.loading
+            // A card just settled back, so what waited for it can land.
+            || (self.arrived.is_some() && self.may_land(cx))
             || self.grid.moving(view.reduced)
             || (!view.reduced && view.active && self.images.read(cx).moving())
         {

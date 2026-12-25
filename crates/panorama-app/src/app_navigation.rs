@@ -273,6 +273,11 @@ impl AppShell {
         }
     }
 
+    /// A card is growing into its film page, or the page has just shrunk back onto its card.
+    pub fn settling(&self, cx: &gpui::App) -> bool {
+        self.zoom.is_some()
+            || (self.state.read(cx).catalog.quiet.as_ref()).is_some_and(Quiet::active)
+    }
     /// Whether an entry owns the active route controls.
     pub fn is_current(&self, id: u64) -> bool {
         self.history.current_id() == id
