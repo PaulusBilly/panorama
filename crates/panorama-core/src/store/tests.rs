@@ -147,6 +147,16 @@ fn key_formats_and_classes() {
             KeyClass::Cache,
         ),
         (Key::pref("theme").unwrap(), "pref:theme", KeyClass::Pref),
+        (
+            Key::genre_catalog("com.linvo.cinemeta", "series", "top", "Sci-Fi").unwrap(),
+            "catalog:com.linvo.cinemeta|genre1|series|top|Sci-Fi",
+            KeyClass::Cache,
+        ),
+        (
+            Key::tmdb_person("Agnès | Varda/").unwrap(),
+            "meta:person1|agnesvarda",
+            KeyClass::Cache,
+        ),
     ];
     for (key, expected, class) in cases {
         assert_eq!(key.as_str(), expected);
@@ -176,6 +186,7 @@ fn key_components_are_validated_in_every_constructor() {
         assert!(Key::pref(invalid).is_err());
         assert!(Key::catalog(invalid, "valid").is_err());
         assert!(Key::catalog("valid", invalid).is_err());
+        assert!(Key::genre_catalog("valid", "movie", "valid", invalid).is_err());
     }
     assert!(Key::meta(&"é".repeat(256)).is_ok());
     assert!(Key::awards(&"é".repeat(256)).is_ok());

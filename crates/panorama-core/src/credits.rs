@@ -187,6 +187,32 @@ pub(crate) fn text(value: &Value) -> Option<String> {
     (!value.is_empty()).then(|| value.chars().take(200).collect())
 }
 
+/// Letters, digits and nothing else, lowercased and without accents, so "Křik" is "Krik".
+pub fn fold_name(text: &str) -> String {
+    text.chars()
+        .map(unaccent)
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// The bare letter under a Latin accented one, from U+00C0 to U+017F; others pass through.
+fn unaccent(c: char) -> char {
+    /// U+00C0 to U+00FF; a space stands for × and ÷, which fold then drops.
+    const LATIN_1: &str = "AAAAAAACEEEEIIIIDNOOOOO OUUUUYTsaaaaaaaceeeeiiiidnooooo ouuuuyty";
+    /// U+0100 to U+017F, Latin Extended-A.
+    const EXTENDED_A: &str = "AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIiJjJjKkkLlLlLlLlLlNnNnNnnNnOoOoOoOoRrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs";
+    let (table, start) = match c {
+        '\u{00C0}'..='\u{00FF}' => (LATIN_1, 0xC0),
+        '\u{0100}'..='\u{017F}' => (EXTENDED_A, 0x100),
+        _ => return c,
+    };
+    table
+        .as_bytes()
+        .get(c as usize - start)
+        .map_or(c, |&base| char::from(base))
+}
+
 /// Directors, then the cast in billing order, then writers, from a metadata addon's
 /// `app_extras`; one entry per person, with every role they had.
 pub fn people_from_extras(extras: &Value) -> Vec<Person> {
@@ -279,6 +305,14 @@ pub fn awards_from_sparql(results: &Value) -> Vec<Award> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn folding_drops_accents_case_and_punctuation() {
+        assert_eq!(fold_name("Křik"), "krik");
+        assert_eq!(fold_name("Věra Chytilová"), "verachytilova");
+        assert_eq!(fold_name("Ø × Ÿ: Ł!"), "oyl");
+        assert_eq!(fold_name("東京物語"), "東京物語");
+    }
 
     #[test]
     fn people_list_directors_cast_then_writers_once_each() {

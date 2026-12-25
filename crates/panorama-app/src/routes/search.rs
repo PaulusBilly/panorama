@@ -357,6 +357,11 @@ impl GridHost for Search {
     ) {
         super::home::zoom_film(&self.state, &self.shell, film, card, window, cx);
     }
+    fn follow(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self
+            .shell
+            .update(cx, |shell, cx| shell.navigate(route, window, cx));
+    }
     fn play_film(&mut self, film: FilmDetails, window: &mut Window, cx: &mut Context<Self>) {
         super::home::play_film(&self.state, &self.shell, film, None, window, cx);
     }

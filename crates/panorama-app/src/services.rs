@@ -10,6 +10,8 @@ use panorama_core::{
     },
 };
 use std::sync::Arc;
+#[path = "services_explore.rs"]
+mod explore;
 #[path = "services_search.rs"]
 mod search;
 use tokio::{

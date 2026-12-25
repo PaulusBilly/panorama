@@ -1,0 +1,232 @@
+//! The control at the end of Explore's filters: which catalog and kinds the grid lists, or how
+//! the directors are sorted.
+use super::*;
+use crate::{catalog_switcher::step, filmography::DirectorSort, ui::menu};
+use gpui::{KeyDownEvent, Transformation, deferred, svg};
+
+/// Room the control keeps beside the pills.
+pub(super) const WIDTH: f32 = 176.0;
+const MENU: f32 = 260.0;
+
+/// What a row of the menu does.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Pick {
+    Catalog(String),
+    Kind(Option<Kind>),
+    Sort(DirectorSort),
+}
+
+/// One group of rows: its name, then each row's label, whether it is in force, and its pick.
+type Group = (&'static str, Vec<(String, bool, Pick)>);
+
+fn sort_label(sort: DirectorSort) -> &'static str {
+    match sort {
+        DirectorSort::Titles => "Number of titles",
+        DirectorSort::Name => "A–Z",
+    }
+}
+
+impl Explore {
+    fn menu_groups(&self) -> Vec<Group> {
+        if self.tab == ExploreTab::Directors {
+            let rows = [DirectorSort::Titles, DirectorSort::Name]
+                .map(|sort| (sort_label(sort).into(), self.sort == sort, Pick::Sort(sort)));
+            return vec![("Sort by", rows.into())];
+        }
+        let shown = self.choice().map(|choice| choice.label);
+        let catalogs = self
+            .choices()
+            .into_iter()
+            .map(|choice| {
+                let selected = shown.as_ref() == Some(&choice.label);
+                (choice.label.clone(), selected, Pick::Catalog(choice.label))
+            })
+            .collect::<Vec<_>>();
+        let kinds = [
+            ("All", None),
+            ("Films", Some(Kind::Movie)),
+            ("Series", Some(Kind::Series)),
+        ]
+        .map(|(label, kind)| (label.into(), self.kind == kind, Pick::Kind(kind)));
+        [("Catalog", catalogs), ("Show", kinds.into())]
+            .into_iter()
+            .filter(|(_, rows)| !rows.is_empty())
+            .collect()
+    }
+
+    fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu.set_open(false);
+        self.menu.trigger.focus(window, cx);
+        match pick {
+            Pick::Catalog(label) => {
+                self.catalog = Some(label);
+                self.load(cx);
+            }
+            Pick::Kind(kind) => {
+                self.kind = kind;
+                self.retitle(cx);
+                self.load(cx);
+            }
+            Pick::Sort(sort) => {
+                self.sort = sort;
+                self.list_directors(cx);
+            }
+        }
+        self.scroll.set_offset(point(px(0.0), px(0.0)));
+        cx.notify();
+    }
+
+    fn toggle_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu.toggle();
+        if self.menu.open {
+            self.menu.active = self
+                .menu_groups()
+                .iter()
+                .flat_map(|(_, rows)| rows)
+                .position(|(_, selected, _)| *selected)
+                .unwrap_or(0);
+            self.menu.menu.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn control(
+        &self,
+        view: ViewSettings,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = view.theme;
+        let label = if self.tab == ExploreTab::Directors {
+            sort_label(self.sort).to_owned()
+        } else {
+            let catalog = self.choice().map(|choice| choice.label);
+            match (catalog, self.kind) {
+                (Some(catalog), _) => catalog,
+                (None, Some(Kind::Series)) => "Series".into(),
+                (None, Some(_)) => "Films".into(),
+                (None, None) => "All".into(),
+            }
+        };
+        let progress = self.menu.presence.value(Instant::now(), view.reduced);
+        let trigger = focus_ring(
+            div()
+                .id("explore-control")
+                .role(gpui::Role::Button)
+                .aria_label(match self.tab {
+                    ExploreTab::Directors => format!("Sort by: {label}"),
+                    ExploreTab::FilmsAndSeries => format!("Catalog: {label}"),
+                })
+                .aria_expanded(self.menu.open)
+                .max_w_full()
+                .h(px(CONTROLS))
+                .flex()
+                .items_center()
+                .gap(space::XS)
+                .cursor_pointer()
+                .label()
+                .text_color(theme.ink)
+                .on_click(cx.listener(|explore, _, window, cx| explore.toggle_menu(window, cx)))
+                .child(div().min_w_0().truncate().child(label))
+                .child(
+                    svg()
+                        .path("chevron-down-thin.svg")
+                        .flex_none()
+                        .size(px(16.0))
+                        .text_color(theme.ink)
+                        .when(!view.reduced, |icon| {
+                            icon.with_transformation(Transformation::rotate(gpui::radians(
+                                std::f32::consts::PI * progress,
+                            )))
+                        }),
+                ),
+            &self.menu.trigger,
+            theme,
+            view.active,
+            view.keyboard,
+            0.0,
+            window,
+        );
+        div()
+            .relative()
+            .flex_none()
+            .w(px(WIDTH))
+            .flex()
+            .justify_end()
+            .child(trigger)
+            .when(self.menu.visible(view.reduced), |slot| {
+                slot.child(deferred(self.menu_panel(progress, view, cx)).with_priority(1))
+            })
+    }
+
+    fn menu_panel(
+        &self,
+        progress: f32,
+        view: ViewSettings,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let rise = if view.reduced {
+            0.0
+        } else {
+            -6.0 * (1.0 - progress)
+        };
+        let mut panel = menu::panel()
+            .id("explore-menu")
+            .role(gpui::Role::Menu)
+            .aria_label("Explore options")
+            .absolute()
+            .top(px(CONTROLS + 4.0 + rise))
+            .right_0()
+            .w(px(MENU))
+            .max_h(px(420.0))
+            .overflow_y_scroll()
+            .opacity(progress)
+            .track_focus(&self.menu.menu)
+            .on_mouse_down_out(cx.listener(|explore, _, _, cx| {
+                explore.menu.set_open(false);
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(|explore, event: &KeyDownEvent, window, cx| {
+                let rows = explore
+                    .menu_groups()
+                    .into_iter()
+                    .flat_map(|(_, rows)| rows)
+                    .collect::<Vec<_>>();
+                let active = explore.menu.active;
+                match event.keystroke.key.as_str() {
+                    "escape" => {
+                        explore.menu.set_open(false);
+                        explore.menu.trigger.focus(window, cx);
+                    }
+                    "up" => explore.menu.active = step(rows.len(), active, -1),
+                    "down" => explore.menu.active = step(rows.len(), active, 1),
+                    "enter" | "space" => {
+                        if let Some((_, _, pick)) = rows.get(active).cloned() {
+                            explore.pick(pick, window, cx);
+                        }
+                    }
+                    _ => return,
+                }
+                cx.notify();
+                cx.stop_propagation();
+            }));
+        let mut index = 0;
+        for (name, rows) in self.menu_groups() {
+            panel = panel.child(menu::group(name));
+            for (label, selected, pick) in rows {
+                let row = div()
+                    .id(("explore-option", index))
+                    .role(gpui::Role::MenuItem)
+                    .aria_label(label.clone());
+                let active = self.menu.active == index;
+                panel = panel.child(menu::item(row, label, selected, active).on_click(
+                    cx.listener(move |explore, _, window, cx| {
+                        explore.pick(pick.clone(), window, cx)
+                    }),
+                ));
+                index += 1;
+            }
+        }
+        panel
+    }
+}

@@ -7,6 +7,7 @@ use crate::{
     home_layout::{Grid, TILE_RATIO, ViewSettings},
     image_cache::{CachedImage, ImageCache},
     ratings::Rating,
+    router::Route,
     services::Services,
     theme::{Column, Theme, motion::*},
     ticket,
@@ -111,6 +112,8 @@ pub trait GridHost: Sized + 'static {
     ) {
         self.open_film(film, window, cx);
     }
+    /// Go to the page of a director or genre picked on a lifted card.
+    fn follow(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>);
     /// Open the film and let it start playback.
     fn play_film(&mut self, film: FilmDetails, window: &mut Window, cx: &mut Context<Self>);
 }
@@ -593,13 +596,28 @@ impl FilmGrid {
             let choose = choose.clone();
             cx.defer_in(window, move |host, window, cx| choose(host, window, cx));
         }
+        let open_from_details = choose.clone();
         let art =
             art.on_click(cx.listener(move |host: &mut V, _, window, cx| choose(host, window, cx)));
+        // A link takes its own click, so the ticket around it doesn't open the film as well.
+        let link = |route: Route, text: gpui::Stateful<Div>| {
+            text.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |host: &mut V, _, window, cx| {
+                    cx.stop_propagation();
+                    host.film_grid().leave_preview(index);
+                    host.follow(route.clone(), window, cx);
+                }))
+        };
 
         let play = film.clone();
         // Fields over the perforation, then the stub: Watch where a ticket has its code, and the
         // synopsis as the fine print beside it.
         let details = div()
+            .id(("film-preview-details", index))
+            .cursor_pointer()
+            .on_click(
+                cx.listener(move |host: &mut V, _, window, cx| open_from_details(host, window, cx)),
+            )
             .w(px(full))
             // design-system: centres the wider ticket on the card it grows from
             .ml(px(-(full - width) / 2.0))
@@ -613,6 +631,7 @@ impl FilmGrid {
                 &self.ratings,
                 view.reduced || !self.rating_for.is_some_and(|(_, late)| late),
                 theme,
+                &link,
             ))
             .child(
                 div()
@@ -630,6 +649,7 @@ impl FilmGrid {
                                 .aria_label(format!("Watch {}", film.name))
                                 .focus(&self.watch, view.keyboard)
                                 .on_click(cx.listener(move |host: &mut V, _, window, cx| {
+                                    cx.stop_propagation();
                                     host.play_film(play.clone(), window, cx)
                                 })),
                         ),

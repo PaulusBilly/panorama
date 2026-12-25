@@ -48,6 +48,26 @@ impl Key {
         Ok(Self(format!("catalog:{addon_id}|{kind}|{catalog_id}")))
     }
 
+    /// Identifies a catalog's first page for one genre, beside its whole list and under the same
+    /// addon prefix, so removing the addon removes it too. `genre1` is the format.
+    pub fn genre_catalog(
+        addon_id: &str,
+        kind: &str,
+        catalog_id: &str,
+        genre: &str,
+    ) -> Result<Self, StoreError> {
+        Self::catalog(addon_id, catalog_id)?;
+        validate(genre)?;
+        if genre.contains('|') {
+            return Err(StoreError::InvalidKey {
+                reason: "catalog components cannot contain |",
+            });
+        }
+        Ok(Self(format!(
+            "catalog:{addon_id}|genre1|{kind}|{catalog_id}|{genre}"
+        )))
+    }
+
     /// Identifies cached film details; supports 200 Unicode characters (800 bytes). The `|`
     /// separates the per-film families under `meta:` and the `/` a show's from a film's, so a
     /// film id cannot carry either.
@@ -116,6 +136,14 @@ impl Key {
         let Self(meta) = Self::meta(film_id)?;
         let id = &meta["meta:".len()..];
         Ok(Self(format!("meta:ratings2|{kind}/{id}")))
+    }
+
+    /// Identifies a person's cached TMDB page by their folded name, under `meta:` as
+    /// [`Key::awards`] is. `person1` is the format.
+    pub fn tmdb_person(name: &str) -> Result<Self, StoreError> {
+        let folded: String = crate::credits::fold_name(name).chars().take(100).collect();
+        validate(&folded)?;
+        Ok(Self(format!("meta:person1|{folded}")))
     }
 
     /// Identifies a series' cached TMDB episodes, under `meta:` so they age out with the cache.

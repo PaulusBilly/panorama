@@ -1,0 +1,67 @@
+//! A person's portrait: black and white, so photos shot every which way read as one set, with
+//! their initials in its place when there is no photo.
+use crate::theme::{Theme, typography::TypeStyle};
+use gpui::{Div, ObjectFit, RenderImage, StyledImage, div, img, prelude::*, px};
+use std::sync::Arc;
+
+/// What a portrait has to show.
+pub enum Photo {
+    Ready(Arc<RenderImage>),
+    /// On its way: the frame stays blank, so initials never flash before a photo.
+    Coming,
+    None,
+}
+
+/// First and last initials, in capitals.
+pub fn initials(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    [words.first(), words.last().filter(|_| words.len() > 1)]
+        .into_iter()
+        .flatten()
+        .filter_map(|word| word.chars().next())
+        .flat_map(char::to_uppercase)
+        .collect()
+}
+
+/// `size` wide and high; `style` sets the initials.
+pub fn portrait(name: &str, photo: Photo, size: (f32, f32), style: TypeStyle) -> Div {
+    let theme = Theme::default();
+    let frame = div()
+        .flex_none()
+        .w(px(size.0))
+        .h(px(size.1))
+        .overflow_hidden()
+        .bg(theme.surface_strong)
+        .flex()
+        .items_center()
+        .justify_center();
+    match photo {
+        Photo::Ready(image) => frame.child(
+            img(image)
+                .size_full()
+                .object_fit(ObjectFit::Cover)
+                .grayscale(true),
+        ),
+        Photo::Coming => frame,
+        Photo::None => frame.child(
+            style
+                .apply(div())
+                .text_color(theme.ink_muted)
+                .child(initials(name)),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::initials;
+
+    #[test]
+    fn initials_take_the_first_and_last_names() {
+        assert_eq!(initials("Wim Wenders"), "WW");
+        assert_eq!(initials("Florian Henckel von Donnersmarck"), "FD");
+        assert_eq!(initials("Celia Rowlson-Hall"), "CR");
+        assert_eq!(initials("madonna"), "M");
+        assert_eq!(initials("  "), "");
+    }
+}

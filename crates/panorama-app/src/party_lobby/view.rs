@@ -426,7 +426,7 @@ impl PartyLobby {
                             SUBHEADING.apply(div()).truncate().child(episode.to_owned())
                         }))
                         .when_some(film, |block, film| {
-                            block.child(crate::hero::credits(film, 10.0))
+                            block.child(crate::hero::credits(film, 10.0, None))
                         }),
                 )
             })

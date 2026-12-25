@@ -3,7 +3,8 @@ use crate::theme::space;
 use crate::{
     home_layout::ViewSettings,
     theme::{
-        DURATION_DELIBERATE, DURATION_STANDARD, EASE_EDITORIAL, focus_ring, typography::HEADING,
+        DURATION_DELIBERATE, DURATION_STANDARD, EASE_EDITORIAL, RING_ROOM, focus_ring,
+        typography::HEADING,
     },
     transition::{Tween, bezier},
 };
@@ -25,6 +26,8 @@ const BAR: f32 = 3.0;
 const PAGER: f32 = 28.0;
 /// Between the column's edge and a paging button in the margin.
 const PAGER_GAP: f32 = 16.0;
+/// Room a [`pills`] row needs beside it for a paging button, before whatever follows.
+pub const PAGER_ROOM: f32 = 2.0 * PAGER_GAP + PAGER;
 /// Under a label: the space down to its bar, then the bar.
 const UNDER: f32 = space::px(space::MD) + BAR;
 /// Where a label's line of text centres down a tab, so the paging buttons sit level with it.
@@ -63,6 +66,23 @@ impl Slide {
     }
 }
 
+/// Notes where item `index` sits, for the row to bring it into view and the bar to slide from.
+fn span(slide: &Slide, index: usize) -> impl IntoElement + use<> {
+    let spans = slide.spans.clone();
+    canvas(
+        move |bounds, _, _| {
+            let mut spans = spans.borrow_mut();
+            if spans.len() <= index {
+                spans.resize(index + 1, (0.0, 0.0));
+            }
+            spans[index] = (f32::from(bounds.origin.x), f32::from(bounds.size.width));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
 /// A tab, its label set in capitals like a section heading.
 #[allow(clippy::too_many_arguments)]
 pub fn tab(
@@ -76,19 +96,6 @@ pub fn tab(
     window: &Window,
 ) -> Stateful<Div> {
     let theme = view.theme;
-    let spans = slide.spans.clone();
-    let measure = canvas(
-        move |bounds, _, _| {
-            let mut spans = spans.borrow_mut();
-            if spans.len() <= index {
-                spans.resize(index + 1, (0.0, 0.0));
-            }
-            spans[index] = (f32::from(bounds.origin.x), f32::from(bounds.size.width));
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .inset_0();
     let bar = selected.then(|| {
         let bar = div()
             .absolute()
@@ -133,7 +140,7 @@ pub fn tab(
                     .relative()
                     .pb(px(UNDER))
                     .child(label.to_string())
-                    .child(measure),
+                    .child(span(slide, index)),
             )
             .children(bar),
         focus,
@@ -145,6 +152,66 @@ pub fn tab(
     )
 }
 
+/// One filter in a [`pills`] row.
+#[allow(clippy::too_many_arguments)]
+pub fn pill(
+    id: impl Into<ElementId>,
+    index: usize,
+    label: &str,
+    selected: bool,
+    slide: &Slide,
+    focus: &FocusHandle,
+    view: ViewSettings,
+    window: &Window,
+) -> Stateful<Div> {
+    if selected {
+        slide.select(index);
+    }
+    let element = div()
+        .id(id)
+        .role(gpui::Role::Tab)
+        .aria_selected(selected)
+        .aria_label(label.to_owned());
+    focus_ring(
+        crate::ui::pill::pill(element, label.to_owned(), selected).child(span(slide, index)),
+        focus,
+        view.theme,
+        view.active,
+        view.keyboard,
+        crate::ui::pill::HEIGHT / 2.0,
+        window,
+    )
+}
+
+/// Filters in a row `width` wide that scrolls and pages as [`strip`] does, without its rule.
+/// Leave [`PAGER_ROOM`] beside it for the paging button.
+pub fn pills(
+    id: &'static str,
+    label: &'static str,
+    width: f32,
+    view: ViewSettings,
+    slide: &Slide,
+    window: &Window,
+    pills: impl IntoIterator<Item = Stateful<Div>>,
+) -> Div {
+    let height = crate::ui::pill::HEIGHT + 2.0 * RING_ROOM;
+    let shape = Shape {
+        height,
+        gap: space::SM,
+        middle: height / 2.0,
+    };
+    // design-system: gives back the room the clipping row keeps for the focus ring
+    scroller(id, label, width, shape, view, slide, window, pills).my(px(-RING_ROOM))
+}
+
+/// Where a scrolling row's items sit in it.
+struct Shape {
+    height: f32,
+    gap: gpui::Rems,
+    /// Where the paging buttons centre down the row.
+    middle: f32,
+}
+
 /// The tabs in a row across `width`, over a hairline the selected tab's bar rests on. A row
 /// longer than the column scrolls sideways under a sideways gesture, and a button in the margin
 /// beside each clipped end pages it for a mouse with only a vertical wheel.
@@ -153,6 +220,27 @@ pub fn strip(
     id: &'static str,
     label: &'static str,
     width: f32,
+    view: ViewSettings,
+    slide: &Slide,
+    window: &Window,
+    tabs: impl IntoIterator<Item = Stateful<Div>>,
+) -> Div {
+    let shape = Shape {
+        height: ROW,
+        gap: space::XXL,
+        middle: LABEL_MIDDLE,
+    };
+    scroller(id, label, width, shape, view, slide, window, tabs)
+        .border_b_1()
+        .border_color(view.theme.rule)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scroller(
+    id: &'static str,
+    label: &'static str,
+    width: f32,
+    shape: Shape,
     view: ViewSettings,
     slide: &Slide,
     window: &Window,
@@ -192,11 +280,12 @@ pub fn strip(
         .aria_label(label)
         .w(px(width))
         // A scroll container takes no height from its row; this is one tab.
-        .h(px(ROW))
+        .h(px(shape.height))
         .overflow_x_scroll()
         .track_scroll(&scroll)
         .flex()
-        .gap(space::XXL)
+        .items_center()
+        .gap(shape.gap)
         // Only sideways gestures move the row, so scrolling down over it moves the page.
         .restrict_scroll_to_axis()
         .on_scroll(move |_: &ScrollEvent, window, _| {
@@ -271,7 +360,7 @@ pub fn strip(
     let pager_at = |forward: bool| {
         div()
             .absolute()
-            .top(px(LABEL_MIDDLE - PAGER / 2.0))
+            .top(px(shape.middle - PAGER / 2.0))
             .map(|slot| {
                 if forward {
                     slot.left(px(width + PAGER_GAP))
@@ -284,8 +373,6 @@ pub fn strip(
     div()
         .relative()
         .w(px(width))
-        .border_b_1()
-        .border_color(theme.rule)
         .child(row)
         .when(position > 1.0, |strip| strip.child(pager_at(false)))
         .when(position < max - 1.0, |strip| strip.child(pager_at(true)))

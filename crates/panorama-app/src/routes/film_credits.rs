@@ -1,15 +1,18 @@
 //! Cast & Crew and Awards & Festivals, the sections under the film page's hero.
 use super::*;
+pub(super) use crate::grid_page::{columns, span};
 use crate::theme::Place;
 use crate::theme::space;
 use crate::{
     carousel::Carousel,
+    router::Route,
     theme::{
         Theme, Typography, focus_ring,
         typography::{BODY, CAPTION, HEADING, SUBHEADING, TITLE, TypeStyle},
     },
+    ui::portrait::{Photo, portrait},
 };
-use gpui::{Div, ObjectFit, StyledImage, div, img, prelude::*, px, svg};
+use gpui::{Div, ObjectFit, Stateful, StyledImage, div, img, prelude::*, px, svg};
 use panorama_core::credits::{Award, AwardResult, Event, Person};
 
 /// Between the hero and the first section.
@@ -28,25 +31,6 @@ const MARK_HEIGHT: f32 = 36.0;
 /// Each mark fits inside this box, small and nearly square like MUBI's, so a wide wordmark
 /// reads no louder than a narrow emblem.
 const MARK: (f32, f32) = (44.0, 32.0);
-
-/// How many `min`-wide items fit across `width`, at least two and at most `max`.
-pub(super) fn columns(width: f32, min: f32, gap: f32, max: usize) -> usize {
-    (((width + gap) / (min + gap)).floor() as usize).clamp(2, max)
-}
-
-pub(super) fn span(width: f32, count: usize, gap: f32) -> f32 {
-    (width - gap * (count - 1) as f32) / count as f32
-}
-
-fn initials(name: &str) -> String {
-    let words: Vec<&str> = name.split_whitespace().collect();
-    [words.first(), words.last().filter(|_| words.len() > 1)]
-        .into_iter()
-        .flatten()
-        .filter_map(|word| word.chars().next())
-        .flat_map(char::to_uppercase)
-        .collect()
-}
 
 /// Room for a two-line event name.
 const NAME_HEIGHT: f32 = 16.0 * 1.3 * 2.0;
@@ -259,8 +243,9 @@ impl Film {
         self.people_rail.settle(card + gap, view.reduced);
         let cards: Vec<gpui::AnyElement> = all
             .iter()
-            .map(|person| {
-                self.person_card(person, card, view, window, cx)
+            .enumerate()
+            .map(|(index, person)| {
+                self.person_card(index, person, card, view, window, cx)
                     .flex_shrink_0()
                     .into_any_element()
             })
@@ -284,44 +269,42 @@ impl Film {
     }
 
     fn person_card(
-        &self,
+        &mut self,
+        index: usize,
         person: &Person,
         width: f32,
         view: ViewSettings,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let theme = view.theme;
         let height = (width * PHOTO_RATIO).round();
         let image = person
             .photo
             .as_ref()
             .and_then(|url| self.image(url, (width, height), view, window, cx).0);
-        let photo = div()
-            .w(px(width))
-            .h(px(height))
-            .overflow_hidden()
-            .bg(theme.surface_strong)
-            .flex()
-            .items_center()
-            .justify_center();
-        let photo = match image {
-            // Black and white, so portraits shot every which way read as one set.
-            Some(image) => photo.child(
-                img(image.image)
-                    .size_full()
-                    .object_fit(ObjectFit::Cover)
-                    .grayscale(true),
-            ),
-            None if person.photo.is_some() => photo,
-            None => photo.child(
-                TITLE
-                    .apply(div())
-                    .text_color(theme.ink_muted)
-                    .child(initials(&person.name)),
-            ),
-        };
-        div().w(px(width)).flex().flex_col().child(photo).child(
+        let photo = portrait(
+            &person.name,
+            match image {
+                Some(image) => Photo::Ready(image.image),
+                None if person.photo.is_some() => Photo::Coming,
+                None => Photo::None,
+            },
+            (width, height),
+            TITLE,
+        );
+        let route = Route::person(&person.name, &person.role);
+        let focus = self.link_focus(("film-person", index), cx);
+        let card = div()
+            .id(("film-person", index))
+            .group("film-person")
+            .role(gpui::Role::Link)
+            .aria_label(format!("{}, {}", person.name, person.role))
+            .cursor_pointer()
+            .on_click(
+                cx.listener(move |film, _, window, cx| film.follow(route.clone(), window, cx)),
+            );
+        let card = card.w(px(width)).flex().flex_col().child(photo).child(
             div()
                 // Hugs the name and role; the row stretches every card to its tallest, so a
                 // wrapped name lengthens the set together.
@@ -338,6 +321,7 @@ impl Film {
                         .apply(div())
                         .text_color(theme.ink)
                         .line_clamp(2)
+                        .group_hover("film-person", |style| style.underline())
                         .child(person.name.clone()),
                 )
                 .child(
@@ -347,7 +331,8 @@ impl Film {
                         .truncate()
                         .child(person.role.clone()),
                 ),
-        )
+        );
+        focus_ring(card, &focus, theme, view.active, view.keyboard, 0.0, window)
     }
 
     fn awards_section(
@@ -614,8 +599,6 @@ mod tests {
         assert_eq!(columns(1240.0, CARD_MIN, 24.0, CARDS_MAX), 5);
         assert_eq!(columns(1720.0, CARD_MIN, 24.0, CARDS_MAX), 8);
         assert_eq!(columns(400.0, CARD_MIN, 24.0, CARDS_MAX), 2);
-        assert_eq!(initials("Celia Rowlson-Hall"), "CR");
-        assert_eq!(initials("Madonna"), "M");
         let award = |body: &str, year, result| Award {
             body: body.into(),
             category: None,

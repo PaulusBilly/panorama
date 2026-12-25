@@ -3,11 +3,12 @@
 use crate::theme::space;
 use crate::{
     ratings::Rating,
+    router::Route,
     theme::{DURATION_DELIBERATE, Theme, Typography, motion::EASE_OUT, typography},
     transition::bezier,
     ui,
 };
-use gpui::{Animation, AnimationExt, Div, div, prelude::*, px};
+use gpui::{Animation, AnimationExt, Div, Stateful, div, prelude::*, px};
 use panorama_core::addons::FilmDetails;
 
 /// Field label over each value, and the value: the caption and body roles, whose sizes the
@@ -147,15 +148,37 @@ fn field(name: &str, value: Div, theme: Theme) -> Div {
 }
 
 /// The fields in two rows: director, date and runtime, then genre and up to three ratings.
-pub fn fields(film: &FilmDetails, ratings: &[Rating], instant: bool, theme: Theme) -> Div {
-    let genre = (!film.genres.is_empty()).then(|| {
-        film.genres
-            .iter()
-            .take(2)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ")
-    });
+/// `link` makes a director's name or a genre open its page.
+pub fn fields(
+    film: &FilmDetails,
+    ratings: &[Rating],
+    instant: bool,
+    theme: Theme,
+    link: &dyn Fn(Route, Stateful<Div>) -> Stateful<Div>,
+) -> Div {
+    let linked = |id: (&'static str, usize), shown: String, label: &str, route: Route| {
+        let text = ui::text_link(id, shown, label.to_owned());
+        link(route, VALUE.apply(text))
+            .text_color(theme.ink)
+            .max_w_full()
+            .truncate()
+    };
+    let genre = if film.genres.is_empty() {
+        text(None, theme)
+    } else {
+        let shown = film.genres.iter().take(2).enumerate();
+        let last = film.genres.len().min(2) - 1;
+        div().flex().children(shown.map(|(index, genre)| {
+            let comma = if index < last { "," } else { "" };
+            linked(
+                ("ticket-genre", index),
+                format!("{genre}{comma}"),
+                genre,
+                Route::genre(genre),
+            )
+            .when(index > 0, |genre| genre.ml(space::XS))
+        }))
+    };
     // Ratings still being asked for stay out of sight, then fade in whole unless `instant`.
     let ratings = ratings.iter().enumerate().map(|(index, rating)| {
         let rating = rating_field(rating, theme).w(px(RATING_WIDTH)).flex_none();
@@ -175,14 +198,24 @@ pub fn fields(film: &FilmDetails, ratings: &[Rating], instant: bool, theme: Them
     let row = || div().flex().gap(px(COLUMN_GAP));
     // The first row takes the directors' height, so the second stays level with the perforation.
     let first = first_row(film);
-    let names = directors(film);
-    let director = if names.is_empty() {
+    let lines = directors(film);
+    let names = crate::series_directors::names(film).unwrap_or_default();
+    let director = if lines.is_empty() {
         text(None, theme)
     } else {
-        div().flex().flex_col().children(
-            names
+        div().flex().flex_col().items_start().children(
+            lines
                 .into_iter()
-                .map(|name| text(Some(name), theme).truncate()),
+                .zip(names.iter())
+                .enumerate()
+                .map(|(index, (line, name))| {
+                    linked(
+                        ("ticket-director", index),
+                        line,
+                        name,
+                        Route::person(name, "Director"),
+                    )
+                }),
         )
     };
     div()
@@ -208,16 +241,14 @@ pub fn fields(film: &FilmDetails, ratings: &[Rating], instant: bool, theme: Them
                 ),
         )
         .child(
-            row()
-                .child(field("Genre", text(genre, theme).truncate(), theme).flex_1())
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(RATINGS_WIDTH))
-                        .flex()
-                        .gap(px(COLUMN_GAP))
-                        .children(ratings),
-                ),
+            row().child(field("Genre", genre, theme).flex_1()).child(
+                div()
+                    .flex_none()
+                    .w(px(RATINGS_WIDTH))
+                    .flex()
+                    .gap(px(COLUMN_GAP))
+                    .children(ratings),
+            ),
         )
 }
 

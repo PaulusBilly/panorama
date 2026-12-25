@@ -209,6 +209,12 @@ fn fill_gaps(film: &mut FilmDetails, details: FilmDetails) {
     if film.description.is_none() {
         film.description = details.description;
     }
+    if film.cast.is_empty() {
+        film.cast = details.cast;
+    }
+    if film.people.is_empty() {
+        film.people = details.people;
+    }
     if film.runtime.is_none() {
         film.runtime = details.runtime;
     }

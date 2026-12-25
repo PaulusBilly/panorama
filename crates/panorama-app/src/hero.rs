@@ -169,7 +169,7 @@ pub fn render(
                 .child(crate::ui::film_title(&film.name)),
         );
     }
-    title = title.child(byline(film));
+    title = title.child(byline(film, None));
 
     let compact = compact(view.width);
     let size = |button: Button| if compact { button.compact() } else { button };
@@ -270,7 +270,8 @@ pub fn render(
 /// Everything under a film's display title, shared by the home hero and the film page: the
 /// original-language title when it differs, then director, origin and year. The credit rows keep
 /// their height while empty, so details arriving after the catalog card never move the title.
-pub fn byline(film: &panorama_core::addons::FilmDetails) -> Div {
+/// `directors` replaces the plain names, for a page that links them.
+pub fn byline(film: &panorama_core::addons::FilmDetails, directors: Option<Div>) -> Div {
     let original = film
         .original_name
         .as_deref()
@@ -295,11 +296,11 @@ pub fn byline(film: &panorama_core::addons::FilmDetails) -> Div {
             ("kern".into(), 1),
         ])))
         .children(original)
-        .child(credits(film, credits_gap))
+        .child(credits(film, credits_gap, directors))
 }
 
 /// Director, then origin and year, `gap` under whatever sits above them.
-pub fn credits(film: &panorama_core::addons::FilmDetails, gap: f32) -> Div {
+pub fn credits(film: &panorama_core::addons::FilmDetails, gap: f32, directors: Option<Div>) -> Div {
     let line = |style: TypeStyle| px(style.size * style.line_height);
     let year = crate::film_card::first_year(film);
     let country = film
@@ -328,7 +329,10 @@ pub fn credits(film: &panorama_core::addons::FilmDetails, gap: f32) -> Div {
                 .gap(space::SM)
                 .when_some(crate::series_directors::names(film), |row, names| {
                     row.child(BODY.apply(div()).child("Directed by"))
-                        .child(SUBHEADING.apply(div()).child(names.join(", ")))
+                        .child(SUBHEADING.apply(match directors {
+                            Some(linked) => linked,
+                            None => div().child(names.join(", ")),
+                        }))
                 }),
         )
         .child(

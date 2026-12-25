@@ -8,7 +8,11 @@ use crate::{
 };
 use gpui::{Context, Entity, FocusHandle, ScrollHandle, Subscription, Task, WeakEntity, Window};
 use panorama_core::addons::{Episode, FilmDetails, Kind, StreamGroup};
-use std::{collections::HashSet, sync::Arc, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Instant,
+};
 
 #[path = "film_actions.rs"]
 mod actions;
@@ -65,6 +69,8 @@ pub struct Film {
     award_tiles: Vec<FocusHandle>,
     /// One per tile shown, for its "+N More".
     award_more: Vec<FocusHandle>,
+    /// One per director, genre and person that opens a page, by the row it is in.
+    links: HashMap<(&'static str, usize), FocusHandle>,
     /// Tiles opened past their first lines, by index.
     awards_expanded: std::collections::HashSet<usize>,
     /// The banner's trailer, handed on from the card that opened the page or its own.
@@ -258,6 +264,7 @@ impl Film {
             awards_rail: Default::default(),
             award_tiles: vec![],
             award_more: vec![],
+            links: HashMap::new(),
             awards_expanded,
             banner_trailer: Default::default(),
             trailer_pacer: Default::default(),

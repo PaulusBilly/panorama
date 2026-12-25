@@ -1,0 +1,130 @@
+//! Portraits of the people on screen, from TMDB, asked for as they scroll into view. Follows
+//! `artwork`: each name is asked once, newest first, and windows redraw as answers land.
+use crate::services::Services;
+use gpui::App;
+use panorama_core::{credits::fold_name, net::Priority};
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock, Mutex},
+    time::{Duration, Instant},
+};
+use url::Url;
+
+/// Lookups running at once; each is two requests.
+const AT_ONCE: usize = 4;
+/// People remembered at once. Past it the table starts over; answers stay in the store.
+const REMEMBERED: usize = 2000;
+/// A failed lookup is tried again after this long.
+const RETRY: Duration = Duration::from_secs(60);
+
+/// What is known about someone's portrait.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Lookup {
+    Pending,
+    Settled(Option<Url>),
+}
+
+enum Answer {
+    Waiting,
+    Found(Option<Url>),
+    Failed(Instant),
+}
+
+#[derive(Default)]
+struct Table {
+    known: HashMap<String, Answer>,
+    /// Newest last, and answered first.
+    queue: Vec<String>,
+    running: usize,
+}
+
+impl Table {
+    /// What to show for `name`, and whether it was queued just now.
+    fn ask(&mut self, name: &str, now: Instant) -> (Lookup, bool) {
+        let key = fold_name(name);
+        match self.known.get(&key) {
+            Some(Answer::Waiting) => return (Lookup::Pending, false),
+            Some(Answer::Found(found)) => return (Lookup::Settled(found.clone()), false),
+            Some(Answer::Failed(at)) if now.duration_since(*at) < RETRY => {
+                return (Lookup::Settled(None), false);
+            }
+            Some(Answer::Failed(_)) | None => {}
+        }
+        if self.known.len() >= REMEMBERED {
+            self.known.clear();
+            self.queue.clear();
+        }
+        self.known.insert(key, Answer::Waiting);
+        self.queue.push(name.to_owned());
+        (Lookup::Pending, true)
+    }
+}
+
+static TABLE: LazyLock<Mutex<Table>> = LazyLock::new(Mutex::default);
+
+fn table() -> std::sync::MutexGuard<'static, Table> {
+    TABLE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The portrait of someone on screen, asking TMDB the first time.
+pub fn lookup(name: &str, services: Option<&Arc<Services>>, cx: &mut App) -> Lookup {
+    let Some(services) = services else {
+        return Lookup::Pending;
+    };
+    let mut held = table();
+    let (found, asked) = held.ask(name, Instant::now());
+    let start = asked && held.running < AT_ONCE;
+    held.running += usize::from(start);
+    drop(held);
+    if start {
+        let services = services.clone();
+        cx.spawn(async move |cx| {
+            loop {
+                let next = {
+                    let mut table = table();
+                    let next = table.queue.pop();
+                    table.running -= usize::from(next.is_none());
+                    next
+                };
+                let Some(name) = next else { break };
+                let mut job = services.person(Priority::Visible, name.clone());
+                let answer = match (&mut job.0).await.ok().flatten() {
+                    Some(person) => Answer::Found(person.and_then(|person| person.portrait)),
+                    None => Answer::Failed(Instant::now()),
+                };
+                table().known.insert(fold_name(&name), answer);
+                cx.update(|cx| cx.refresh_windows());
+            }
+        })
+        .detach();
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn someone_is_asked_for_once_and_again_after_a_failure() {
+        let (mut table, now) = (Table::default(), Instant::now());
+        assert_eq!(table.ask("Agnès Varda", now), (Lookup::Pending, true));
+        assert_eq!(table.ask("Agnes Varda", now), (Lookup::Pending, false));
+        table.known.insert("agnesvarda".into(), Answer::Failed(now));
+        assert_eq!(
+            table.ask("Agnès Varda", now),
+            (Lookup::Settled(None), false)
+        );
+        assert_eq!(
+            table.ask("Agnès Varda", now + RETRY),
+            (Lookup::Pending, true)
+        );
+        table.known.insert("agnesvarda".into(), Answer::Found(None));
+        assert_eq!(
+            table.ask("Agnès Varda", now + RETRY * 5),
+            (Lookup::Settled(None), false)
+        );
+    }
+}

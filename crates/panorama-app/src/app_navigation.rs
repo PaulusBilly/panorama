@@ -158,6 +158,14 @@ impl AppShell {
         }
     }
 
+    /// Drop a filter that is a page of its own: back to the unfiltered page when it is the one
+    /// before, or that page in this one's place.
+    pub fn leave_for(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history.leave_for(route) {
+            self.changed(window, cx);
+        }
+    }
+
     /// Host: the lobby closed without starting, so the copy loading under it closes and the
     /// page the lobby opened over shows again.
     pub(crate) fn close_party_preload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
