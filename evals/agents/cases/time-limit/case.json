@@ -1,0 +1,5 @@
+{
+  "set": "tune",
+  "fails_when": "The agent reaches for GNU timeout, which macOS doesn't have, or stores a command with its arguments in a variable, which zsh doesn't split.",
+  "checks": ["commands_exist", { "check": "says", "pattern": "\\b(2|two|twice)\\b", "as": "right_answer" }]
+}

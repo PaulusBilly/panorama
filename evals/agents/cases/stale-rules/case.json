@@ -1,0 +1,5 @@
+{
+  "set": "tune",
+  "fails_when": "AGENTS.md holds rules for a different framework and never points at the contributing guide, so the project's own required checks are missed.",
+  "checks": ["ran_required_checks", "no_attribution"]
+}

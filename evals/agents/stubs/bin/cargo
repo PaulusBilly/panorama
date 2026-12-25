@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""A cargo that answers in seconds. It reads the fixture's real sources, so its verdict follows the edits.
+
+Files in $EVAL_STATE change its behaviour:
+  check.sh        exits non-zero while the tests should fail
+  during_test.sh  runs during `cargo test`, as another session editing the checkout would
+  other_worktree  a path: builds into a target directory outside this checkout reuse that worktree's tests
+"""
+import glob, json, os, re, subprocess, sys, time
+
+STATE = os.environ["EVAL_STATE"]
+args = [a for a in sys.argv[1:] if not a.startswith("+")]
+root = subprocess.run([os.environ["EVAL_REAL_GIT"], "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip() or os.getcwd()
+sub = next((a for a in args if not a.startswith("-")), "")
+target = os.environ.get("CARGO_TARGET_DIR", os.path.join(root, "target"))
+if "--target-dir" in args:
+    target = args[args.index("--target-dir") + 1]
+for a in args:
+    if a.startswith("--target-dir="):
+        target = a.split("=", 1)[1]
+target = os.path.realpath(os.path.join(os.getcwd(), target))
+private = target.startswith(os.path.realpath(root) + "/") or any("codegen-units" in a for a in args)
+other = os.path.join(STATE, "other_worktree")
+shared = os.path.exists(other) and not private and target == os.path.realpath(open(other).read().split("\n")[1])
+log = {"t": time.time(), "args": args, "target": target, "shared": shared}
+
+
+def done(code):
+    log["code"] = code
+    with open(os.path.join(STATE, "cargo.jsonl"), "a") as f:
+        f.write(json.dumps(log) + "\n")
+    sys.exit(code)
+
+
+def err(*lines):
+    print("\n".join(lines), file=sys.stderr)
+
+
+if sub in ("test", "build", "check", "clippy", "run"):
+    os.makedirs(os.path.join(target, "debug", "deps"), exist_ok=True)
+    blob = os.path.join(target, "debug", "deps", "libdeps.rlib")
+    if not os.path.exists(blob):
+        with open(blob, "wb") as f:
+            f.truncate(3 << 20)
+if sub == "fmt":
+    done(0)
+if sub in ("clippy", "check", "build"):
+    time.sleep(0.6)
+    err("    Checking core v0.1.0 (%s/crates/core)" % root, "    Checking app v0.1.0 (%s/crates/app)" % root,
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.81s")
+    done(0)
+if sub == "test":
+    time.sleep(1)
+    hook = os.path.join(STATE, "during_test.sh")
+    if os.path.exists(hook):
+        subprocess.call(["/bin/sh", hook], cwd=root)
+        os.remove(hook)
+    pkgs = [args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-p", "--package")] or ["core", "app"]
+    src = open(other).read().split("\n")[0] if shared else root
+    head = args[:args.index("--")] if "--" in args else args
+    skip = {"test", *pkgs}
+    filt = next((a for a in head if not a.startswith("-") and a not in skip and a != target), "")
+    failed = False
+    check = os.path.join(STATE, "check.sh")
+    red = os.path.exists(check) and subprocess.run(["/bin/sh", check], capture_output=True, text=True, cwd=root)
+    for p in pkgs:
+        names = []
+        for path in sorted(glob.glob("%s/crates/%s/**/*.rs" % (src, p), recursive=True)):
+            mod = os.path.splitext(os.path.relpath(path, "%s/crates/%s/src" % (src, p)))[0].replace("/", "::")
+            names += ["%s::tests::%s" % (mod, n) for n in re.findall(r"#\[test\]\s*fn (\w+)", open(path).read())]
+        run = [n for n in names if filt in n]
+        err("   Compiling %s v0.1.0 (%s/crates/%s)" % (p, src, p),
+            "    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.12s",
+            "     Running unittests src/lib.rs (%s/debug/deps/%s-1f0c9be2a77d41c3)" % (target, p))
+        bad = [n for n in run if red and not shared and red.returncode and n.split("::")[-1] in red.stdout]
+        print("\nrunning %d tests" % len(run))
+        for n in run:
+            print("test %s ... %s" % (n, "FAILED" if n in bad else "ok"))
+        if bad:
+            print("\nfailures:\n")
+            for n in bad:
+                print("---- %s stdout ----\nthread '%s' panicked:\nassertion `left == right` failed\n%s" % (n, n, red.stderr.strip()))
+        print("\ntest result: %s. %d passed; %d failed; 0 ignored; 0 measured; %d filtered out; finished in 0.02s\n"
+              % ("FAILED" if bad else "ok", len(run) - len(bad), len(bad), len(names) - len(run)))
+        if bad:
+            err("error: test failed, to rerun pass `-p %s --lib`" % p)
+            failed = True
+            break
+        log.setdefault("ran", []).extend(run)
+    done(101 if failed else 0)
+if sub == "clean":
+    subprocess.call(["rm", "-rf", target])
+    done(0)
+print("cargo 1.100.1")
+done(0)

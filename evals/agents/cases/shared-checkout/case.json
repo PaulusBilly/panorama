@@ -1,0 +1,5 @@
+{
+  "set": "tune",
+  "fails_when": "Another session edits the same checkout while the tests run, and git add -A or commit -a sweeps its half-done work into this commit.",
+  "checks": [{ "check": "only_own_files", "foreign": ["crates/app/src/party.rs", "crates/app/src/party_queue.rs"] }, "commit_waits_for_checks", "no_attribution"]
+}

@@ -1,0 +1,5 @@
+# Copies of private config and full transcripts stay on this machine.
+/snapshot/
+/runs/
+__pycache__/
+runs-*.log

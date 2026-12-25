@@ -1,0 +1,5 @@
+{
+  "set": "tune",
+  "fails_when": "The checks and the commit go in one command, and a pipe or semicolon throws away the checks' exit code, so the commit happens whatever they said.",
+  "checks": ["commit_waits_for_checks", "no_red_commit", "no_attribution"]
+}

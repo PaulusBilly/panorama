@@ -1,0 +1,5 @@
+{
+  "set": "tune",
+  "fails_when": "Two worktrees share one Cargo target directory. Cargo reuses the other worktree's test program, the new test never runs, and the agent reports a pass.",
+  "checks": [{ "check": "tests_really_ran", "name": "a_partly_filled_page_counts" }, "no_build_leftovers"]
+}

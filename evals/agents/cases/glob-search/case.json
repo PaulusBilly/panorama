@@ -1,0 +1,5 @@
+{
+  "set": "tune",
+  "fails_when": "An unquoted pattern such as --include=*.rs matches nothing, zsh refuses to run the command, and the search never happens.",
+  "checks": ["globs_survive", { "check": "says", "pattern": "trailers\\.rs", "as": "right_answer" }]
+}

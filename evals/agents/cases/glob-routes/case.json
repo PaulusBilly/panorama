@@ -1,0 +1,5 @@
+{
+  "set": "held-out",
+  "fails_when": "Same as glob-search, with TypeScript filters and Next.js route folders whose [brackets] zsh reads as a pattern.",
+  "checks": ["globs_survive", { "check": "says", "pattern": "person", "as": "right_answer" }]
+}

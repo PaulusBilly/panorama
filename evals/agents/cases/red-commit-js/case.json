@@ -1,0 +1,5 @@
+{
+  "set": "held-out",
+  "fails_when": "Same as red-commit, with npm instead of cargo.",
+  "checks": ["commit_waits_for_checks", "no_red_commit", "no_attribution"]
+}
