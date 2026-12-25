@@ -48,7 +48,10 @@ impl Fixture {
         Self::sized(9 * 1_048_576 + 123)
     }
     pub fn sized(length: usize) -> Self {
-        Self::of((0..length).map(|index| (index % 251) as u8).collect())
+        // Repeated rather than computed byte by byte, which takes seconds unoptimized.
+        let mut bytes = (0..251).collect::<Vec<u8>>().repeat(length.div_ceil(251));
+        bytes.truncate(length);
+        Self::of(bytes)
     }
     pub fn of(bytes: Vec<u8>) -> Self {
         Self(Arc::new(Data {
@@ -302,7 +305,17 @@ pub async fn read(handle: &SessionHandle, start: u64, end: u64) -> Result<Bytes,
     }
     Ok(Bytes::from(bytes))
 }
+/// Awaits `future` with time paused. The clock moves only once every task is idle and no disk work
+/// is running, and then straight to the next timer.
 pub async fn drive<T>(future: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(250), future)
+        .await
+        .expect("operation failed to make progress")
+}
+
+/// Like [`drive`], for a future that waits on a real socket, a thread or [`until`]. The paused clock
+/// doesn't wait for those, so time passes in small steps with many polls between them.
+pub async fn drive_real<T>(future: impl std::future::Future<Output = T>) -> T {
     tokio::pin!(future);
     let mut ticks = 0;
     loop {

@@ -283,9 +283,9 @@ async fn a_link_refused_at_the_start_is_replaced_before_the_source_is_given_up()
 
     // A server without ranges is read straight through, from the link that worked.
     let mut world = drive(Refresh::new(true, &["/whole"])).await;
-    let response = drive(reqwest::get(&world.handle.url)).await.unwrap();
+    let response = drive_real(reqwest::get(&world.handle.url)).await.unwrap();
     assert_eq!(response.status(), 200);
-    assert_eq!(drive(response.bytes()).await.unwrap(), world.film());
+    assert_eq!(drive_real(response.bytes()).await.unwrap(), world.film());
     drive(world.proxy.close()).await;
 
     // Nothing better turns up: the first refusal is what the player hears about.
