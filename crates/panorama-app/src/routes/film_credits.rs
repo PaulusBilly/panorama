@@ -479,7 +479,7 @@ impl Film {
                 // every tile has one. A logo still loading keeps its row empty.
                 let logo = ceremony.event.and_then(|event| event.logo.as_ref());
                 let (image, failed) = match logo {
-                    Some(url) => self.image(url, MARK, view, window, cx),
+                    Some(url) => self.logo(url, MARK, view, window, cx),
                     None => (None, true),
                 };
                 let mark = match (image, failed) {

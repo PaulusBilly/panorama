@@ -666,31 +666,23 @@ impl Render for Festival {
         }
         let services = self.state.read(cx).services.clone();
         let hero_height = Self::hero_height(view);
-        let image = |url: Option<&url::Url>,
-                     bounds: (f32, f32),
-                     this: &mut Self,
-                     cx: &mut Context<Self>| {
-            let (url, services) = (url?, services.as_ref()?);
-            if !view.active {
-                return None;
-            }
-            this.images.update(cx, |images, cx| {
-                images.request(url.as_str(), bounds, services, window, cx)
-            })
-        };
         let event = self.event.clone();
-        let cover = image(
-            event.as_ref().and_then(|event| event.event.cover.as_ref()),
-            (view.width, hero_height),
-            self,
-            cx,
-        );
-        let logo = image(
-            event.as_ref().and_then(|event| event.event.logo.as_ref()),
-            LOGO,
-            self,
-            cx,
-        );
+        let (cover, logo) = match (&event, &services) {
+            (Some(event), Some(services)) if view.active => self.images.update(cx, |images, cx| {
+                let cover = event.event.cover.as_ref().and_then(|url| {
+                    let bounds = (view.width, hero_height);
+                    images.request(url.as_str(), bounds, services, window, cx)
+                });
+                let logo = event.event.logo.as_ref().and_then(|url| {
+                    let services = Some(services);
+                    images
+                        .request_logo(url.as_str(), LOGO, services, window, cx)
+                        .0
+                });
+                (cover, logo)
+            }),
+            _ => (None, None),
+        };
 
         let mut hero = div()
             .relative()

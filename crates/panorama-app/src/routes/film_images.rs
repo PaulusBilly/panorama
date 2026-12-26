@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    artwork::{self, Lookup},
-    hero::FILM_LOGO,
-};
+use crate::artwork::{self, Lookup};
 
 impl Film {
     pub(super) fn image(
@@ -29,10 +26,11 @@ impl Film {
         });
         (image, false)
     }
-    /// The title's logo, and whether it failed.
+    /// A title's or an award's logo, and whether it failed.
     pub(super) fn logo(
         &self,
         url: &url::Url,
+        bounds: (f32, f32),
         view: ViewSettings,
         window: &Window,
         cx: &mut Context<Self>,
@@ -42,7 +40,7 @@ impl Film {
         }
         let services = self.state.read(cx).services.clone();
         self.images.update(cx, |images, cx| {
-            images.request_logo(url.as_str(), FILM_LOGO, services.as_ref(), window, cx)
+            images.request_logo(url.as_str(), bounds, services.as_ref(), window, cx)
         })
     }
     /// The card's artwork comes before the details', so the banner never changes under the page,

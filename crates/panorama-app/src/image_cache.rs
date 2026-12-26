@@ -676,8 +676,8 @@ impl ImageCache {
         };
         self.fetch(key, services, window, cx)
     }
-    /// A title's logo without the empty space at its sides, and whether it failed, so the title
-    /// is set in type instead.
+    /// A logo that stands over left-aligned copy, without the empty space at its sides, and
+    /// whether it failed.
     pub fn request_logo(
         &mut self,
         url: &str,
