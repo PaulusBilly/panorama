@@ -1,0 +1,3 @@
+# Agents write bash-style patterns such as --include=*.rs. When one matches no file, zsh drops that
+# command. Pass it through as written instead, as bash does. Only in Claude Code's shells.
+[[ -n $CLAUDECODE ]] && setopt no_nomatch
