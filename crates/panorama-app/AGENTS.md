@@ -25,3 +25,6 @@ Checks to run after UI changes, one at a time (this machine has 8 GB of RAM):
    Open the contact sheet and look at every screen you touched. UI work is done only when
    you've checked the screenshots.
 3. For a change that must not alter the look: `scripts/design-system/pixel-diff.sh <a> <b>`.
+
+To use the running app as a person would (click, type, press keys, play a file) on macOS, follow
+`.claude/skills/verify/SKILL.md`.

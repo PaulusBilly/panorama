@@ -7,7 +7,10 @@
 /.impeccable/
 /.ai-artifacts/
 /ai-artifacts/
-/.claude/
+/.claude/*
+!/.claude/skills/
+/.claude/skills/*
+!/.claude/skills/verify/
 /.codex/
 /.cursor/
 /.continue/

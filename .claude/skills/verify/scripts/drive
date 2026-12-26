@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# Starts, drives and quits one Panorama window for an agent. Run without arguments for the commands.
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'EOF'
+drive launch [app flags]           start the app on a new, empty data directory
+drive status                       check the running session is worth driving
+drive tree [--all]                 print the window's accessibility tree
+drive focus                        print the element with keyboard focus; only while the app is in front
+drive find <name> [--role R]       print the elements with this name
+drive wait <name> [seconds]        wait until an element has this name (default 15)
+drive click <name|x,y> [--role R] [--nth N] [--double] [--right]
+drive hover <name|x,y> [--role R] [--nth N]
+drive press <name> [--role R] [--nth N]   the accessibility press, as VoiceOver does it
+drive type <text>                  type into what has keyboard focus
+drive key <key>...                 enter, escape, tab, shift-tab, left, cmd-a, /, ...
+drive scroll <dy> [dx] [--at x,y]  scroll by points; positive goes down
+drive shot <file.png> [--full]     screenshot at one pixel per point, or at full resolution
+drive log                          print what the app logged
+drive quit                         quit the app and delete its data directory
+EOF
+  exit 2
+}
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+root="$(git -C "$here" rev-parse --show-toplevel)"
+# One session per user, whichever worktree starts it.
+session="${TMPDIR:-/tmp}/panorama-drive"
+helper="$session/helper-$(shasum "$here/drive.swift" | cut -c1-12)"
+
+die() { echo "drive: $*" >&2; exit 1; }
+
+build_helper() {
+  [[ -x "$helper" ]] && return
+  mkdir -p "$session"
+  rm -f "$session"/helper-*
+  swiftc -O "$here/drive.swift" -o "$helper" || die "could not compile drive.swift; install the Xcode Command Line Tools"
+}
+
+# The pid counts only while it still is the process this script started: its command line names
+# the session's own data directory.
+running() {
+  [[ -f "$session/pid" && -f "$session/data" ]] || return 1
+  [[ "$(ps -ww -o args= -p "$(<"$session/pid")" 2>/dev/null)" == *"--data-dir $(<"$session/data")"* ]]
+}
+
+need_session() { running || die "no session; run: drive launch"; build_helper; }
+
+awake() {
+  [[ "$(ioreg -n Root -d1 2>/dev/null)" != *'"CGSSessionScreenIsLocked"=Yes'* ]]
+}
+
+launch() {
+  running && die "already running (pid $(<"$session/pid")); run: drive quit"
+  local arg bin common data libmpv pid previous
+  for arg in "$@"; do
+    [[ "$arg" != --data-dir ]] || die "launch picks the data directory itself"
+  done
+  bin="${PANORAMA_BIN:-${CARGO_TARGET_DIR:-$root/target}/debug/panorama}"
+  [[ -x "$bin" ]] || die "no binary at $bin; build it first: cargo build --locked -j 4 -p panorama-app"
+  awake || die "the screen is locked; the app draws nothing until it is unlocked"
+  build_helper
+  "$helper" 1 trusted || die "ask the user to allow this; do not change system settings"
+  common="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)"
+  for libmpv in "${PANORAMA_LIBMPV_DIR:-}" "$root/target/libmpv" "$(dirname "$common")/target/libmpv"; do
+    [[ -f "$libmpv/libmpv.2.dylib" ]] && break
+  done
+  [[ -f "$libmpv/libmpv.2.dylib" ]] || echo "drive: no libmpv, so nothing will play; run scripts/stage-macos-libmpv.sh" >&2
+  data="$(mktemp -d "$session/data.XXXXXX")"
+  previous="$("$helper" 1 front)"
+  PANORAMA_LIBMPV_DIR="$libmpv" nohup "$bin" "$@" --data-dir "$data" >"$session/log" 2>&1 </dev/null &
+  pid=$!
+  echo "$pid" >"$session/pid"
+  echo "$data" >"$session/data"
+  for _ in $(seq 200); do
+    running || { cat "$session/log" >&2; die "the app exited while starting"; }
+    "$helper" "$pid" window >/dev/null 2>&1 && break
+    sleep 0.1
+  done
+  "$helper" "$pid" window >/dev/null || die "no window after 20 seconds"
+  # The app comes to the front as it opens. Give the keyboard back to whoever had it.
+  for _ in $(seq 10); do
+    [[ "$("$helper" 1 front)" != "$pid" ]] || break
+    sleep 0.1
+  done
+  [[ "$previous" == 0 ]] || "$helper" "$previous" activate
+  "$helper" "$pid" warm
+  status
+}
+
+status() {
+  running || die "no session; run: drive launch"
+  local id width height
+  read -r id width height < <("$helper" "$(<"$session/pid")" window)
+  echo "running: pid $(<"$session/pid"), window $id, ${width}x${height} points"
+  echo "binary:  $(ps -ww -o comm= -p "$(<"$session/pid")")"
+  echo "data:    $(<"$session/data")"
+  awake || die "the screen is locked; the app draws nothing until it is unlocked"
+}
+
+shot() {
+  local file="${1:-}" id width height
+  [[ -n "$file" ]] || usage
+  "$helper" "$(<"$session/pid")" draw
+  read -r id width height < <("$helper" "$(<"$session/pid")" window)
+  screencapture -x -o -l"$id" "$file"
+  [[ "${2:-}" == --full ]] || sips -z "$height" "$width" "$file" >/dev/null
+  echo "$file"
+}
+
+wait_for() {
+  local name="${1:?}" deadline=$((SECONDS + ${2:-15}))
+  until "$helper" "$(<"$session/pid")" find "$name" 2>/dev/null; do
+    running || die "the app exited"
+    ((SECONDS < deadline)) || die "'$name' did not appear"
+    sleep 0.3
+  done
+}
+
+quit() {
+  if running; then
+    build_helper
+    local pid
+    pid="$(<"$session/pid")"
+    "$helper" "$pid" menu "Quit Panorama" || true
+    for _ in $(seq 50); do running || break; sleep 0.2; done
+    if running; then
+      echo "drive: the app did not quit when asked; stopping it" >&2
+      kill "$pid"
+      for _ in $(seq 25); do running || break; sleep 0.2; done
+      ! running || kill -9 "$pid"
+    fi
+  fi
+  # Only ever a directory `launch` made.
+  if [[ -f "$session/data" && "$(<"$session/data")" == "$session"/data.* ]]; then rm -rf "$(<"$session/data")"; fi
+  rm -f "$session/pid" "$session/data"
+  echo "no session running"
+}
+
+command="${1:-}"
+[[ -n "$command" ]] || usage
+shift
+case "$command" in
+  launch) launch "$@" ;;
+  quit) quit ;;
+  status) need_session; status ;;
+  wait) need_session; wait_for "$@" ;;
+  shot) need_session; shot "$@" ;;
+  log) cat "$session/log" ;;
+  tree | focus | find | click | hover | press | type | key | scroll) need_session; "$helper" "$(<"$session/pid")" "$command" "$@" ;;
+  *) usage ;;
+esac
