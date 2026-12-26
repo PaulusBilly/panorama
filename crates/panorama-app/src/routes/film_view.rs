@@ -15,7 +15,7 @@ use crate::{
     titlebar::SAFE_TOP,
     transition::bezier,
 };
-use gpui::{Div, Render, div, img, point, prelude::*, px, relative, svg};
+use gpui::{Div, Render, div, img, point, prelude::*, px, relative};
 
 /// Space above the genre, ratings and quality lines, so each sits evenly under the last.
 const GENRE_GAP: gpui::Rems = space::MD;
@@ -35,8 +35,6 @@ const REVEAL_LIMIT: Duration = Duration::from_secs(4);
 /// A text title wraps here. On wide windows it has its own row, so it never moves the synopsis.
 const TITLE_WIDTH: f32 = 560.0;
 use crate::ui::badge::HEIGHT as BADGE;
-/// The clock glyph's disc is 20 of the icon's 24 units, so the icon is drawn this much larger.
-const CLOCK_INSET: f32 = 24.0 / 20.0;
 
 impl Film {
     fn metadata_content(
@@ -154,12 +152,7 @@ impl Film {
                     .flex()
                     .items_center()
                     .gap(space::XS)
-                    .child(
-                        svg()
-                            .path("clock-filled.svg")
-                            .size(px(BADGE * CLOCK_INSET))
-                            .text_color(theme.ink_muted),
-                    )
+                    .child(crate::ui::badge::clock())
                     .id("film-runtime")
                     .spoken(film_display::runtime(runtime))
                     .child(film_display::runtime(runtime)),

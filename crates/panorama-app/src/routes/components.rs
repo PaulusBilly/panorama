@@ -629,7 +629,8 @@ impl Components {
         let badges = specimens()
             .child(specimen("Quality", badge(quality)))
             .child(specimen("4K", badge("4K")))
-            .child(specimen("Label", badge("Built in")));
+            .child(specimen("Label", badge("Built in")))
+            .child(specimen("Clock", ui::badge::clock()));
         let words = if self.worst {
             [
                 "Checking every installed addon",
