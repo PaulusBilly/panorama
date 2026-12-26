@@ -2,6 +2,7 @@
  * `GET /v1/tmdb/...`: the few TMDB lookups the app makes, answered with Panorama's own key so
  * users need none. Only those lookups pass, rebuilt from validated parts, and answers are cached
  * at the edge, so the key can't be borrowed for anything else and TMDB sees few requests.
+ * The parts of an answer the app never reads are cut before it is cached.
  */
 
 export const TMDB_API = "https://api.themoviedb.org/3";
@@ -53,7 +54,7 @@ export function tmdbRequest(path: string, query: URLSearchParams): { path: strin
 
 /**
  * TMDB's answer to a lookup: from the edge cache when it holds one, otherwise from TMDB, kept
- * for next time. Only TMDB's body passes through.
+ * for next time. Only TMDB's body, trimmed, passes through.
  */
 export async function tmdbLookup(
   lookup: { path: string; ttl: number },
@@ -96,16 +97,64 @@ export async function tmdbLookup(
     await response.body?.cancel();
     return { ok: false, error: "unavailable" };
   }
-  const body = await response.text();
+  let body = await response.text();
+  let parsed: unknown;
   try {
-    JSON.parse(body);
+    parsed = JSON.parse(body);
   } catch {
     return { ok: false, error: "unavailable" };
   }
+  // An answer with nothing to cut keeps TMDB's own bytes.
+  if (trim(parsed)) body = JSON.stringify(parsed);
   ctx.waitUntil(
     cache.put(cacheKey, new Response(body, { headers: { "Content-Type": "application/json", ...cached(lookup.ttl) } })),
   );
   return { ok: true, body };
+}
+
+/**
+ * Cuts, in place, what `panorama-core`'s `tmdb.rs` never reads from a show's details: the cast
+ * and the crew other than directors in its credits, and each episode's crew and guest stars.
+ * Whether anything went.
+ */
+function trim(details: unknown): boolean {
+  if (!isObject(details)) return false;
+  let trimmed = false;
+  const drop = (from: Record<string, unknown>, field: string) => {
+    if (!Array.isArray(from[field])) return;
+    delete from[field];
+    trimmed = true;
+  };
+  for (const [name, part] of Object.entries(details)) {
+    if (!isObject(part)) continue;
+    if (name === "credits" || name === "aggregate_credits") {
+      drop(part, "cast");
+      const crew = part.crew;
+      if (!Array.isArray(crew)) continue;
+      const directors = crew.filter(directed);
+      if (directors.length === crew.length) continue;
+      part.crew = directors;
+      trimmed = true;
+    } else if (name.startsWith("season/") && Array.isArray(part.episodes)) {
+      for (const episode of part.episodes) {
+        if (!isObject(episode)) continue;
+        drop(episode, "crew");
+        drop(episode, "guest_stars");
+      }
+    }
+  }
+  return trimmed;
+}
+
+/** A film's credits name one `job`; a show's aggregate credits list `jobs`. */
+function directed(member: unknown): boolean {
+  if (!isObject(member)) return false;
+  const director = (job: unknown) => isObject(job) && job.job === "Director";
+  return director(member) || (Array.isArray(member.jobs) && member.jobs.some(director));
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function cached(seconds: number): Record<string, string> {
