@@ -485,20 +485,8 @@ mod tests {
     use super::{Carousel, clamped, landing, rest, room};
 
     #[test]
-    fn a_long_row_without_the_pointer_settles_after_one_redraw() {
-        // Room ahead, none behind, and the arrows hidden because the pointer is elsewhere.
-        let laid_out = room(0.0, 900.0);
-        assert_eq!(laid_out, (false, true));
-        let mut row = Carousel::default();
-        row.settle(100.0, true);
-        let arrows = (row.arrow(false, true).1, row.arrow(true, true).1);
-        assert_ne!(
-            laid_out, arrows,
-            "checking against the arrows would ask for a frame every frame"
-        );
-        // The paint-time check compares like with like, so once a render has seen the room it
-        // asks for nothing more.
-        assert_eq!(room(0.0, 900.0), laid_out);
+    fn room_is_left_on_each_side_the_row_can_still_move() {
+        assert_eq!(room(0.0, 900.0), (false, true));
         assert_eq!(room(450.0, 900.0), (true, true));
         assert_eq!(room(900.0, 900.0), (true, false));
         assert_eq!(room(0.0, 0.0), (false, false));

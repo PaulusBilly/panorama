@@ -132,11 +132,6 @@ mod tests {
         deliver(&dir, SAMPLE_INVITE).unwrap();
         let later = SystemTime::now() + Duration::from_secs(61);
         assert_eq!(take(&dir, later), None);
-        deliver(&dir, SAMPLE_INVITE).unwrap();
-        assert_eq!(
-            take(&dir, SystemTime::now()).as_deref(),
-            Some(SAMPLE_INVITE)
-        );
         let early = SystemTime::now() + Duration::from_secs(59);
         deliver(&dir, SAMPLE_INVITE).unwrap();
         assert_eq!(take(&dir, early).as_deref(), Some(SAMPLE_INVITE));

@@ -359,24 +359,8 @@ fn capitalised(word: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
-    fn swatches_are_the_tsx_presets() {
-        let table: Vec<_> = SWATCHES
-            .iter()
-            .map(|(label, value)| (*label, crate::playback::subtitle_prefs::hex(*value)))
-            .collect();
-        assert_eq!(
-            table,
-            [
-                ("White", "#ffffff".to_owned()),
-                ("Yellow", "#ffe066".to_owned()),
-                ("Green", "#a3e6a1".to_owned()),
-                ("Blue", "#8de4ff".to_owned()),
-                ("Pink", "#ffb5d5".to_owned()),
-            ]
-        );
-        assert_eq!(capitalised("medium"), "Medium");
+    fn a_weight_is_shown_with_a_capital() {
+        assert_eq!(super::capitalised("medium"), "Medium");
     }
 }

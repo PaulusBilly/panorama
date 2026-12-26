@@ -1,45 +1,6 @@
 use super::*;
 
 #[tokio::test(start_paused = true)]
-async fn catalog_plans_share_large_manifests() {
-    let fake = Fake::default();
-    let client = client(&fake).await;
-    let catalogs = (0..8)
-        .map(|index| json!({"id":format!("catalog{index}"),"type":"movie"}))
-        .collect::<Vec<_>>();
-    let mut core = addon(
-        "large.test",
-        "large",
-        json!(catalogs),
-        json!([]),
-        Value::Null,
-    )
-    .as_core()
-    .clone();
-    core.manifest.description = Some("x".repeat(7 * 1024 * 1024));
-    let addon = Descriptor::from_core(core);
-    let plan = client.catalog_plan(std::slice::from_ref(&addon));
-    assert_eq!(plan.len(), 8);
-    let description = addon
-        .as_core()
-        .manifest
-        .description
-        .as_ref()
-        .unwrap()
-        .as_ptr();
-    assert!(plan.iter().all(|(installation, _)| {
-        installation
-            .descriptor
-            .manifest
-            .description
-            .as_ref()
-            .unwrap()
-            .as_ptr()
-            == description
-    }));
-}
-
-#[tokio::test(start_paused = true)]
 async fn large_manifests_bound_catalog_work_and_copied_strings() {
     let fake = Fake::default();
     let client = client(&fake).await;

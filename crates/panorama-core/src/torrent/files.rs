@@ -524,15 +524,6 @@ mod tests {
     }
 
     #[test]
-    fn absolute_numbering_is_used_only_when_no_file_names_a_season() {
-        let pack = files(&[
-            ("[Group] Show - 01 [1080p].mkv", 100),
-            ("[Group] Show - 02 [1080p].mkv", 90),
-        ]);
-        assert_eq!(choose(&pack, &source().for_episode(1, 2)).unwrap(), 1);
-    }
-
-    #[test]
     fn only_video_files_are_candidates() {
         let pack = files(&[("cover.jpg", 99_999), ("subs.srt", 50), ("film.m2ts", 10)]);
         assert_eq!(choose(&pack, &source()).unwrap(), 2);

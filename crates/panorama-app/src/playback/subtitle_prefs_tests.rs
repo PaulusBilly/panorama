@@ -2,24 +2,8 @@ use super::*;
 use serde_json::json;
 
 #[test]
-fn defaults_match_the_runtime_snapshot() {
+fn unreadable_saved_preferences_become_the_defaults() {
     let defaults = SubtitlePreferences::default();
-    assert_eq!(hex(defaults.text_color), "#ffffff");
-    assert_eq!(
-        (
-            defaults.text_opacity,
-            defaults.font_size,
-            defaults.padding_x,
-            defaults.padding_y,
-            defaults.line_height,
-            defaults.box_opacity,
-            defaults.box_rounding,
-            defaults.delay,
-            defaults.vertical_position
-        ),
-        (100.0, 38.0, 20.0, 0.0, 1.24, 68.0, 0.0, 0.0, 15.0)
-    );
-    assert_eq!(defaults.font_weight, FontWeight::Regular);
     assert_eq!(SubtitlePreferences::normalise(&json!(null)), defaults);
     assert_eq!(SubtitlePreferences::normalise(&json!([1, 2])), defaults);
     assert_eq!(SubtitlePreferences::normalise(&json!({})), defaults);

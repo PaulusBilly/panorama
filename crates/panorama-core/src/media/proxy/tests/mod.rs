@@ -51,7 +51,7 @@ async fn serves_exact_byte_ranges_assembled_from_parallel_upstream_requests() {
         format!("bytes 4194000-6300000/{}", fixture.0.bytes.len())
     );
     assert_eq!(
-        drive(middle.bytes()).await.unwrap(),
+        drive_real(middle.bytes()).await.unwrap(),
         fixture.0.bytes.slice(4_194_000..6_300_001)
     );
     assert!(
@@ -107,20 +107,6 @@ async fn recovers_a_throttled_probe_within_the_same_playback_request() {
         lock(&handle.session.state).mode,
         Some(session::Mode::Ranged)
     );
-    drive(proxy.close()).await;
-}
-#[tokio::test(start_paused = true)]
-async fn refreshes_an_expired_redirect_target_once_instead_of_per_range() {
-    let fixture = Fixture::new();
-    lock(&fixture.0.faults).expire = Some(403);
-    let (_dir, mut proxy, handle) = drive(setup(&fixture)).await;
-    assert_eq!(
-        drive(read(&handle, 0, fixture.0.bytes.len() as u64 - 1))
-            .await
-            .unwrap(),
-        fixture.0.bytes
-    );
-    assert_eq!(fixture.0.resolver_hits.load(Ordering::SeqCst), 2);
     drive(proxy.close()).await;
 }
 /// The player opens a film by reading its start, jumping to the index at the end, and

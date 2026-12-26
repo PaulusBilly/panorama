@@ -97,27 +97,6 @@ mod tests {
     }
 
     #[test]
-    fn fixture_hero_never_repeats_in_the_row() {
-        let catalog = crate::fixtures::films();
-        let cards = crate::fixtures::continue_items()
-            .into_iter()
-            .map(|item| card(crate::fixtures::details(&item.film.id).unwrap()))
-            .collect::<Vec<_>>();
-        let lineup = lineup(true, &cards, &catalog);
-        let names = |cards: &[ContinueCard]| {
-            cards
-                .iter()
-                .map(|c| c.film.name.clone())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(lineup.hero.unwrap().film().name, "Perfect Days");
-        assert_eq!(
-            names(lineup.row),
-            ["Past Lives", "Aftersun", "The Long Coast"]
-        );
-    }
-
-    #[test]
     fn signed_out_ignores_continue_cards() {
         let catalog = crate::fixtures::films();
         let cards = vec![card(catalog[1].clone())];

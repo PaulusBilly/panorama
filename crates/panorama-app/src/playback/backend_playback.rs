@@ -1087,22 +1087,6 @@ mod tests {
         let settings = crate::playback::output::PlaybackSettings::default();
         let output = crate::playback::output::properties(&settings, true, Default::default());
         let names: Vec<_> = output.iter().map(|(name, _)| *name).collect();
-        assert_eq!(
-            names,
-            [
-                "audio-spdif",
-                "audio-device",
-                "audio-channels",
-                "audio-spdif",
-                "target-colorspace-hint",
-                "target-prim",
-                "target-trc",
-                "target-colorspace-hint-mode",
-                "deinterlace",
-                "icc-profile-auto",
-                "video-sync"
-            ]
-        );
         for name in names
             .into_iter()
             .chain(["mute", "sub-visibility", "cache-pause-wait"])

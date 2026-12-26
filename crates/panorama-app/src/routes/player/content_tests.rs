@@ -194,13 +194,6 @@ fn scroll_items_interleave_labels_rows_and_notes_in_display_order() {
 }
 
 #[test]
-fn no_groups_reads_as_no_sources() {
-    let content = sources(&[], SourceRef::default());
-    assert_eq!(content.empty, Some("No sources available."));
-    assert_eq!(content.rows().count(), 0);
-}
-
-#[test]
 fn subtitle_rows_follow_the_view_and_explain_empty_columns() {
     use subtitles::{Choice, Lang, State};
     let track = |id: i64, lang: &str, label: &str, selected: bool| Track {

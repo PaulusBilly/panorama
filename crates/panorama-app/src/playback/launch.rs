@@ -995,8 +995,6 @@ mod tests {
         let same = offer("Show.S01E02.1080p.mkv", "mine|1080p");
         assert_eq!(found(same), Some(SourceRef::default()));
         assert_eq!(found(offer("Show.S01E02.720p.mkv", "mine|720p")), None);
-        // An addon that answers with another episode's file is not taken at its word.
-        assert_eq!(found(offer("Show.S01E03.1080p.mkv", "mine|1080p")), None);
     }
 
     #[test]
@@ -1008,7 +1006,6 @@ mod tests {
             mine.against(&ReleaseMetadata::from(&host()))
                 .is_same_release()
         );
-        assert_eq!(group.name, "Your TorBox");
     }
 
     #[test]

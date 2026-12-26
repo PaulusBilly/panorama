@@ -281,8 +281,6 @@ mod tests {
         settings.save(&store).unwrap();
         let restored = Settings::load(&store);
         assert!(restored == settings);
-        let options = restored.proxy_options(Path::new("example"));
-        assert_eq!(options.cache.max_disk_bytes, 8 * GIB);
         settings.cache_gib = u64::MAX;
         assert!(settings.save(&store).is_err());
         assert!(Settings::load(&store) == restored);

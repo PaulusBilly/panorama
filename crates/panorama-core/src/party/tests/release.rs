@@ -14,6 +14,13 @@ fn source(stream: Value, title: &str) -> StreamSource {
     }
 }
 
+fn first(group: &StreamGroup) -> &StreamSource {
+    let StreamState::Ready(streams) = &group.state else {
+        unreachable!()
+    };
+    &streams[0]
+}
+
 fn torrent(hash: &str, file_idx: u64, title: &str) -> StreamSource {
     source(json!({ "infoHash": hash, "fileIdx": file_idx }), title)
 }
@@ -47,10 +54,7 @@ fn of_reads_manifest_torrent_label_and_binge_group() {
             "Film 1080p",
         )],
     );
-    let StreamState::Ready(streams) = &host.state else {
-        unreachable!()
-    };
-    let release = PartyRelease::of(&host, &streams[0]);
+    let release = PartyRelease::of(&host, first(&host));
     assert_eq!(release.addon, "com.stremio.sourcebox.addon");
     assert_eq!(
         release.torrent,
@@ -69,10 +73,7 @@ fn salted_addon_suffix_is_ignored() {
         "org.debrid#aaaa",
         vec![link("https://debrid.test/a?token=1", "Film", None)],
     );
-    let StreamState::Ready(streams) = &host.state else {
-        unreachable!()
-    };
-    let release = PartyRelease::of(&host, &streams[0]);
+    let release = PartyRelease::of(&host, first(&host));
     let member = [group(
         "org.debrid#ffff",
         vec![link("https://debrid.test/a?token=1", "Film", None)],
@@ -87,10 +88,7 @@ fn salted_addon_suffix_is_ignored() {
 #[test]
 fn torrent_matches_from_any_addon() {
     let host = group("com.sourcebox#1", vec![torrent(HASH, 1, "Sourcebox label")]);
-    let StreamState::Ready(streams) = &host.state else {
-        unreachable!()
-    };
-    let release = PartyRelease::of(&host, &streams[0]);
+    let release = PartyRelease::of(&host, first(&host));
     let member = vec![
         group("com.sourcebox#2", vec![torrent(HASH, 2, "Sourcebox label")]),
         group("com.other#3", vec![torrent(HASH, 1, "Another label")]),
@@ -99,10 +97,7 @@ fn torrent_matches_from_any_addon() {
 }
 
 fn against(release: &PartyRelease, group: &StreamGroup) -> Compatibility {
-    let StreamState::Ready(streams) = &group.state else {
-        unreachable!()
-    };
-    ReleaseMetadata::of(group, &streams[0]).against(&release.into())
+    ReleaseMetadata::of(group, first(group)).against(&release.into())
 }
 
 /// How a member's link labelled `yours` lines up with a host's labelled `host`, from
@@ -159,10 +154,7 @@ fn a_label_or_binge_group_is_never_exact() {
         "org.debrid#1",
         vec![link("https://d.test/old", "Film 2160p", Some("d|2160p"))],
     );
-    let StreamState::Ready(streams) = &host.state else {
-        unreachable!()
-    };
-    let release = PartyRelease::of(&host, &streams[0]);
+    let release = PartyRelease::of(&host, first(&host));
     let same_label = group(
         "org.debrid#2",
         vec![link("https://d.test/new", "Film 2160p", Some("d|2160p"))],
@@ -280,10 +272,7 @@ fn names_that_leave_the_cut_open_need_the_members_word() {
 #[test]
 fn a_different_episode_cannot_be_confirmed_even_in_the_same_pack() {
     let host = group("a#1", vec![torrent(HASH, 1, "Show.S01E01")]);
-    let StreamState::Ready(streams) = &host.state else {
-        unreachable!()
-    };
-    let release = PartyRelease::of(&host, &streams[0]);
+    let release = PartyRelease::of(&host, first(&host));
     let other = group("a#2", vec![torrent(HASH, 2, "Show.S01E02")]);
     assert!(against(&release, &other).blocked());
 }
@@ -309,10 +298,7 @@ fn a_title_is_not_a_cut() {
 fn resolution_reads_the_encode_not_the_disc() {
     let of = |label: &str| {
         let group = group("a#1", vec![link("https://cdn.test/1", label, None)]);
-        let StreamState::Ready(streams) = &group.state else {
-            unreachable!()
-        };
-        ReleaseMetadata::of(&group, &streams[0]).resolution()
+        ReleaseMetadata::of(&group, first(&group)).resolution()
     };
     assert_eq!(of("Film UHD BluRay 1080p"), Some(1080));
     assert_eq!(of("Film 4K"), Some(2160));
@@ -365,10 +351,7 @@ fn a_debrid_file_of_the_same_name_and_size_is_exact_however_its_label_reads() {
     const NAME: &str = "The.Film.2026.1080p.BluRay.x264-GRP.mkv";
     let hosts = |name, size| {
         let group = debrid("\u{26A1} Bluray \u{2605} 4d", name, size);
-        let StreamState::Ready(streams) = &group.state else {
-            unreachable!()
-        };
-        PartyRelease::of(&group, &streams[0])
+        PartyRelease::of(&group, first(&group))
     };
     let mine = [debrid("Bluray 5d", Some(NAME), Some(16_428_000_000))];
     let same = hosts(Some(NAME), Some(16_428_000_000));
@@ -463,18 +446,12 @@ mod properties {
 
     fn metadata(copy: &Copy) -> ReleaseMetadata {
         let group = streams(copy);
-        let StreamState::Ready(streams) = &group.state else {
-            unreachable!()
-        };
-        ReleaseMetadata::of(&group, &streams[0])
+        ReleaseMetadata::of(&group, first(&group))
     }
 
     fn released(copy: &Copy) -> PartyRelease {
         let group = streams(copy);
-        let StreamState::Ready(streams) = &group.state else {
-            unreachable!()
-        };
-        PartyRelease::of(&group, &streams[0])
+        PartyRelease::of(&group, first(&group))
     }
 
     /// Whether the two provably name one file: by torrent and file in it, or by the file's

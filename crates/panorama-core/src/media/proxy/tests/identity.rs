@@ -172,11 +172,10 @@ async fn start(
     cut: Cut,
     replaced: bool,
 ) -> (tempfile::TempDir, MediaProxy, SessionHandle) {
-    let dir = tempfile::tempdir().unwrap();
-    let mut options = ProxyOptions::default();
-    options.cache.directory = dir.path().to_owned();
-    options.cache.reserve_free_bytes = 0;
-    options.stall_timeout = Duration::from_millis(300);
+    let options = ProxyOptions {
+        stall_timeout: Duration::from_millis(300),
+        ..ProxyOptions::default()
+    };
     let fetch = Edges(Arc::new(Host {
         fixture: fixture.clone(),
         tag,
@@ -185,11 +184,7 @@ async fn start(
         responses: AtomicUsize::new(0),
         cut_done: AtomicBool::new(false),
     }));
-    let mut proxy = MediaProxy::with_fetch(options, Arc::new(fetch), None)
-        .await
-        .unwrap();
-    let handle = proxy.create_session(Fixture::source()).await.unwrap();
-    (dir, proxy, handle)
+    set_up(fetch, options, None).await
 }
 
 /// A session on `fixture` that already holds the start of the file, as a playing one does.

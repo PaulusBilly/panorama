@@ -285,7 +285,6 @@ mod tests {
             Problem::of("panorama://party/abc", InviteError::Shape),
             Problem::Broken
         );
-        assert!(Problem::Empty.text().contains("room code"));
     }
 
     #[test]

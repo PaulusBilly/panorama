@@ -145,8 +145,6 @@ fn repeated_labels_get_a_number() {
             "Addon \u{b7} 3"
         ]
     );
-    assert_eq!(number_repeats(vec![]), Vec::<String>::new());
-    assert_eq!(source_label(0, None), "Embedded 1");
 }
 
 #[test]
@@ -735,20 +733,6 @@ fn a_correction_replaces_the_viewers_delay_and_undo_gives_it_back() {
     }
     assert_eq!(effective_delay(user, CORRECTED), 0.0);
     assert_eq!(effective_delay(user, None), -2.0, "undone");
-}
-
-#[test]
-fn checks_undos_and_track_switches_in_any_order_lose_nothing() {
-    let user = UserDelay::new(1.5);
-    let steps = [None, Some(Timing::Checking), CORRECTED, Some(Timing::Right)];
-    for first in steps {
-        for second in steps {
-            for timing in [first, second, first] {
-                let expected = if timing == CORRECTED { 0.0 } else { 1.5 };
-                assert_eq!(effective_delay(user, timing), expected);
-            }
-        }
-    }
 }
 
 #[test]

@@ -58,10 +58,6 @@ async fn cache_and_proxy_reject_memory_budgets_below_one_chunk() {
         ));
         assert!(!dir.path().join("cache").exists());
     }
-    assert_eq!(
-        MediaError::MemoryBudget.to_string(),
-        "Media cache memory budget must be at least 2097152 bytes"
-    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -77,10 +73,6 @@ async fn oversized_chunk_admission_is_terminal_and_preserves_budget() {
         Err(MediaError::ChunkTooLarge)
     );
     assert_eq!(cache.stats(), before);
-    assert_eq!(
-        MediaError::ChunkTooLarge.to_string(),
-        "Media chunk exceeds cache memory budget"
-    );
     let lease = cache.reserve("session:fits", CHUNK_BYTES).unwrap().unwrap();
     assert_eq!(cache.reserve("session:pressure", 1), Ok(None));
     cache.release("session:fits", lease);

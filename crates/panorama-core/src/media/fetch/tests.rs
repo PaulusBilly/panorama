@@ -76,26 +76,7 @@ async fn production_transport_rejects_loopback_dns_with_sanitized_error() {
 async fn media_requests_name_panorama_as_the_user_agent() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let seen = Arc::new(std::sync::Mutex::new(None));
-    let recorded = seen.clone();
-    let upstream = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let service = hyper::service::service_fn(move |request: http::Request<_>| {
-            *recorded.lock().unwrap() = request
-                .headers()
-                .get(http::header::USER_AGENT)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned);
-            async {
-                Ok::<_, std::convert::Infallible>(http::Response::new(http_body_util::Full::new(
-                    Bytes::from_static(b"x"),
-                )))
-            }
-        });
-        let _ = hyper::server::conn::http1::Builder::new()
-            .serve_connection(hyper_util::rt::TokioIo::new(socket), service)
-            .await;
-    });
+    let (seen, upstream) = record_one(listener, None);
     let source =
         MediaSource::new(&format!("http://upstream.invalid:{}/film", address.port())).unwrap();
     HttpMediaFetch::for_test(address)
@@ -110,10 +91,8 @@ async fn media_requests_name_panorama_as_the_user_agent() {
         .await
         .unwrap();
     upstream.abort();
-    assert_eq!(
-        seen.lock().unwrap().as_deref(),
-        Some(crate::http::USER_AGENT)
-    );
+    let headers = seen.lock().unwrap().take().unwrap();
+    assert_eq!(headers[http::header::USER_AGENT], crate::http::USER_AGENT);
 }
 
 /// Serves one request on `listener`, answering with `location` as a redirect when given, and

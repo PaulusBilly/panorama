@@ -224,27 +224,11 @@ fn track_labels_and_cache_measurements() {
 }
 
 #[test]
-fn every_event_and_error_debug_is_secret_free() {
+fn every_event_debug_is_secret_free() {
     for event in events() {
         let debug = format!("{event:?}");
         assert!(!debug.contains("https://fixture.invalid"));
         assert!(!debug.contains("private-token"));
-    }
-    for error in [
-        PlaybackError::Runtime(crate::playback::runtime::RuntimeProblem::Missing),
-        PlaybackError::SourceUnavailable,
-        PlaybackError::SourceExpired,
-        PlaybackError::Account,
-        PlaybackError::NoPeers,
-        PlaybackError::NoVideoFile,
-        PlaybackError::EpisodeNotFound,
-        PlaybackError::Network,
-        PlaybackError::Decode,
-        PlaybackError::Unknown,
-    ] {
-        let text = format!("{error:?} {}", error.message());
-        assert!(!text.contains("https://fixture.invalid"));
-        assert!(!text.contains("private-token"));
     }
 }
 

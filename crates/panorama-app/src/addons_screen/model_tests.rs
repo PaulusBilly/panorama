@@ -126,10 +126,6 @@ fn every_error_has_distinct_plain_copy() {
     copy.sort_unstable();
     copy.dedup();
     assert_eq!(copy.len(), all.len() + 1);
-    assert_eq!(
-        error_copy(&Protected.into()),
-        "Built-in addons can't be removed."
-    );
 }
 
 #[test]

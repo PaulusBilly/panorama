@@ -7,17 +7,9 @@ use tokio::time::Instant;
 const MIB: u64 = 1_048_576;
 
 async fn session(fixture: &Fixture) -> (tempfile::TempDir, MediaProxy, SessionHandle) {
-    let dir = tempfile::tempdir().unwrap();
-    let mut options = ProxyOptions::default();
-    options.cache.directory = dir.path().to_owned();
-    options.cache.reserve_free_bytes = 0;
     // Twelve megabytes a second on each connection.
     lock(&fixture.0.faults).part_time = Duration::from_millis(5);
-    let mut proxy = MediaProxy::with_fetch(options, Arc::new(fixture.clone()), None)
-        .await
-        .unwrap();
-    let handle = proxy.create_session(Fixture::source()).await.unwrap();
-    (dir, proxy, handle)
+    setup(fixture).await
 }
 
 /// An 8 Mbps film, one megabyte a second.
@@ -190,21 +182,11 @@ async fn a_full_disk_keeps_the_read_ahead_within_memory() {
 async fn a_single_connection_budget_holds() {
     let fixture = Fixture::sized(24 * MIB as usize);
     lock(&fixture.0.faults).delay = true;
-    let dir = tempfile::tempdir().unwrap();
-    let mut options = ProxyOptions::default();
-    options.cache.directory = dir.path().to_owned();
-    options.cache.reserve_free_bytes = 0;
-    options.connections = 1;
-    let mut proxy = drive(MediaProxy::with_fetch(
-        options,
-        Arc::new(fixture.clone()),
-        None,
-    ))
-    .await
-    .unwrap();
-    let handle = drive(proxy.create_session(Fixture::source()))
-        .await
-        .unwrap();
+    let options = ProxyOptions {
+        connections: 1,
+        ..ProxyOptions::default()
+    };
+    let (_dir, mut proxy, handle) = drive(set_up(fixture.clone(), options, None)).await;
     let size = fixture.0.bytes.len() as u64;
     // The probe's response is the first chunk's, so it may overlap the next request.
     drive(read(&handle, 0, CHUNK_BYTES - 1)).await.unwrap();

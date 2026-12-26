@@ -294,48 +294,6 @@ mod tests {
         );
     }
 
-    /// Fills a cache on the volume `PANORAMA_CACHE_PROBE_DIR` names, the way a torrent writes
-    /// pieces, and reports what each block physically took. Run on demand against real
-    /// volumes: `PANORAMA_CACHE_PROBE_DIR=/Volumes/X cargo test -p panorama-core
-    /// cache_probe -- --ignored --nocapture`.
-    #[test]
-    #[ignore = "a probe of a real volume, not a check"]
-    fn cache_probe() {
-        let root = PathBuf::from(std::env::var("PANORAMA_CACHE_PROBE_DIR").unwrap());
-        let dir = tempfile::tempdir_in(&root).unwrap();
-        let budget = Budget::new(dir.path(), BLOCK * 256).unwrap();
-        let granularity = lock(&budget).granularity;
-        let cache = Cache::new(dir.path().join("probe"), budget.clone()).unwrap();
-        let piece = vec![7u8; 16 * 1024];
-        let mut written = 0u64;
-        let outcome = (|| {
-            for index in 0..256u64 {
-                for part in 0..4u64 {
-                    cache.write(0, index * BLOCK + part * 16 * 1024, &piece)?;
-                }
-                written += 1;
-            }
-            Ok::<_, TorrentError>(())
-        })();
-        let sizes: std::collections::BTreeMap<u64, usize> = fs::read_dir(&cache.path)
-            .unwrap()
-            .map(|entry| {
-                File::open(entry.unwrap().path())
-                    .unwrap()
-                    .allocated_size()
-                    .unwrap()
-            })
-            .fold(Default::default(), |mut sizes, size| {
-                *sizes.entry(size).or_default() += 1;
-                sizes
-            });
-        println!(
-            "granularity {granularity}, charge {}, blocks written {written}/256, outcome {outcome:?}, physical sizes {sizes:?}",
-            lock(&budget).block_charge()
-        );
-        cache.retire().unwrap();
-    }
-
     #[test]
     fn a_chunk_arriving_after_a_pause_still_lands_in_the_cache() {
         let dir = tempfile::tempdir().unwrap();

@@ -56,19 +56,12 @@ impl MediaFetch for Failing {
 
 /// How long each request for the second chunk waited after the one before it failed.
 async fn waits(faults: &[Fault]) -> Vec<Duration> {
-    let dir = tempfile::tempdir().unwrap();
-    let mut options = ProxyOptions::default();
-    options.cache.directory = dir.path().to_owned();
-    options.cache.reserve_free_bytes = 0;
     let failing = Failing {
         fixture: Fixture::new(),
         faults: faults.to_vec(),
         asked: Default::default(),
     };
-    let mut proxy = MediaProxy::with_fetch(options, Arc::new(failing.clone()), None)
-        .await
-        .unwrap();
-    let handle = proxy.create_session(Fixture::source()).await.unwrap();
+    let (_dir, mut proxy, handle) = set_up(failing.clone(), ProxyOptions::default(), None).await;
     let bytes = read(&handle, CHUNK_BYTES, 2 * CHUNK_BYTES - 1)
         .await
         .unwrap();

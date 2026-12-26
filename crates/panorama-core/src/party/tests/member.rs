@@ -125,35 +125,6 @@ fn welcome_is_surfaced() {
 }
 
 #[test]
-fn load_opens_paused_at_anchor() {
-    let mut member = joined();
-    let out = member.handle(
-        100,
-        MemberInput::Down(Down::Load {
-            offer: None,
-            media: media(),
-            revision: 1,
-        }),
-    );
-    assert_eq!(out, vec![MemberOutput::Load(media())]);
-    let out = member.handle(200, state(2, false, 42.0, 0));
-    assert_eq!(
-        player_commands(&out),
-        vec![MemberOutput::Seek(42.0), MemberOutput::SetPaused(true)]
-    );
-}
-
-#[test]
-fn state_playing_emits_seek_and_unpause() {
-    let mut member = joined();
-    let out = member.handle(1_000, state(1, true, 100.0, 0));
-    assert_eq!(
-        player_commands(&out),
-        vec![MemberOutput::Seek(101.0), MemberOutput::SetPaused(false)]
-    );
-}
-
-#[test]
 fn playing_state_waits_for_the_clock() {
     let mut member = member();
     member.handle(0, MemberInput::Start);

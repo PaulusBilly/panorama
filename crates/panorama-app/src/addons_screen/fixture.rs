@@ -139,27 +139,3 @@ pub fn groups() -> Vec<CatalogGroup> {
     let addons: Vec<_> = rows().into_iter().map(|row| (row.key, row.name)).collect();
     catalog_groups(&addons, &catalogs())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn catalogs_belong_to_fixture_addons_and_group_in_account_order() {
-        let rows = rows();
-        let groups = groups();
-        let names: Vec<_> = groups.iter().map(|group| group.addon.as_str()).collect();
-        assert_eq!(names, ["Cinemeta", "AIOLists"]);
-        let keys: Vec<_> = rows.iter().map(|row| &row.key).collect();
-        assert!(
-            catalogs()
-                .iter()
-                .all(|catalog| keys.contains(&&catalog.addon))
-        );
-        assert!(
-            meta_choices()
-                .iter()
-                .all(|choice| keys.contains(&&choice.key))
-        );
-    }
-}

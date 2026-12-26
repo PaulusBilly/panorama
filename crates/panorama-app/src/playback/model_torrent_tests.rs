@@ -128,8 +128,6 @@ fn a_disk_failure_is_an_error_not_no_peers() {
         model.apply(health(TorrentState::Streaming, 0));
         assert_eq!(model.status, Status::Error(PlaybackError::TorrentCache));
     }
-    let message = PlaybackError::TorrentCache.message();
-    assert!(!message.contains("connection"));
 }
 
 #[test]

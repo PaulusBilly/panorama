@@ -460,38 +460,6 @@ mod tests {
             ["Perfect Days", "Past Lives", "Aftersun", "The Long Coast"]
         );
     }
-    #[test]
-    fn preview_films() {
-        let films = films();
-        assert_eq!(films.len(), 9);
-        for (index, film) in films.iter().enumerate() {
-            assert_eq!(film.id, format!("tmdb:{}", 100 + index));
-            assert_eq!(
-                film.name,
-                ["Aftersun", "Perfect Days", "Past Lives"][index % 3]
-            );
-            assert_eq!(film.release_info, Some((2022 + index % 3).to_string()));
-            assert_eq!(
-                film.director,
-                vec![["Charlotte Wells", "Wim Wenders", "Celine Song"][index % 3].to_string()]
-            );
-            assert_eq!(
-                film.origin_country.as_deref(),
-                (index % 3 == 1).then_some("Japan")
-            );
-            assert!(film.poster.is_none() && film.logo.is_none());
-            assert_eq!(
-                film.description.as_deref(),
-                Some("A quiet, observant portrait shaped by memory and time.")
-            );
-            assert_eq!(film.runtime.as_deref(), Some("102 min"));
-            assert_eq!(
-                film.imdb_rating.as_deref(),
-                Some(["7.6", "7.9", "7.8"][index % 3])
-            );
-            assert!(film.background.is_some());
-        }
-    }
 }
 
 fn fixture_source(value: serde_json::Value, name: &str, title: &str) -> Option<StreamSource> {

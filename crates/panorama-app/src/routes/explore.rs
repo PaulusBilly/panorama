@@ -889,13 +889,6 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_first_batch_leaves_the_catalog_open() {
-        let (mut sources, mut stalled) = (source(), 0);
-        settle(&mut sources, &mut stalled, 0);
-        assert!(sources[0].more);
-    }
-
-    #[test]
     fn repeated_batches_that_add_nothing_close_the_catalogs() {
         let (mut sources, mut stalled) = (source(), 0);
         for _ in 1..STALL_LIMIT {

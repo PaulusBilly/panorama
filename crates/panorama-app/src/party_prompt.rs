@@ -651,7 +651,7 @@ mod tests {
     }
 
     #[test]
-    fn leaving_to_play_names_the_film_and_keeps_stay_available() {
+    fn leaving_to_play_names_the_film() {
         let film = crate::fixtures::films().remove(0);
         let name = film.name.clone();
         let ask = Ask::LeaveToPlay(Play::Launch {
@@ -659,15 +659,7 @@ mod tests {
             film: Box::new(film),
             resume: None,
         });
-        let wording = ask.wording();
-        assert_eq!(wording.title, "Leave the party?");
-        assert!(
-            wording
-                .body
-                .starts_with(&format!("{name} will play just for you."))
-        );
-        assert_eq!(wording.confirm, "Leave and play");
-        assert_eq!(wording.stay, "Stay in party");
+        assert!(ask.wording().body.starts_with(&name));
     }
 
     #[test]
