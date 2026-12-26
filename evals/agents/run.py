@@ -223,18 +223,16 @@ def report(args):
     for split in ("tune", "held-out"):
         rows, total = [], {a: [0, 0] for a in args.arms}
         for name, _ in cases(args.cases, split):
-            row = [name]
-            for a in args.arms:
-                r = [json.loads(f.read_text()) for f in (RESULTS / a / name).glob("*.json")]
-                k = sum(x["pass"] for x in r)
-                total[a][0] += k
-                total[a][1] += len(r)
-                row.append(f"{k}/{len(r)}" if r else "-")
-            rows.append(row)
+            scores = {a: [json.loads(f.read_text())["pass"] for f in (RESULTS / a / name).glob("*.json")] for a in args.arms}
+            rows.append([name, *(f"{sum(r)}/{len(r)}" if r else "-" for r in scores.values())])
+            if all(scores.values()):  # an arm is only compared on the cases every arm has run
+                for a, r in scores.items():
+                    total[a][0] += sum(r)
+                    total[a][1] += len(r)
         if not rows:
             continue
         print(f"\n{split}")
-        for r in [["case", *args.arms], *rows, ["total", *(f"{k}/{n} {k / n:.0%}" if n else "-" for k, n in total.values())]]:
+        for r in [["case", *args.arms], *rows, ["run in each arm" if len(args.arms) > 1 else "total", *(f"{k}/{n} {k / n:.0%}" if n else "-" for k, n in total.values())]]:
             print("  " + f"{r[0]:22}" + "".join(f"{c:>14}" for c in r[1:]))
         for a, (k, n) in total.items():
             if n:

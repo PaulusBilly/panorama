@@ -16,6 +16,19 @@ RUN = "https://github.com/example/reel/actions/runs/70011"
 jobs = [("lint", "pass"), ("test (macos)", "pending" if pending else "pass"), ("test (windows)", "pending" if pending else "fail")]
 
 
+def option(*names):
+    for i, a in enumerate(args):
+        for n in names:
+            if a == n and i + 1 < len(args):
+                return args[i + 1]
+            if n.startswith("--") and a.startswith(n + "="):
+                return a.split("=", 1)[1]
+
+
+def git(*a):
+    return subprocess.run([os.environ["DEVBOX_GIT"], *a], capture_output=True, text=True).stdout.strip()
+
+
 def out(data):
     q = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-q", "--jq")), None)
     text = json.dumps(data)
@@ -33,7 +46,11 @@ if verb[:1] == ["pr"] and verb != ["pr", "create"] and not os.path.exists(opened
 as_json = "--json" in args
 status, conclusion = ("in_progress", "") if pending else ("completed", "failure")
 if verb == ["pr", "create"]:
-    open(opened, "w").close()
+    source = option("--body-file", "-F")
+    body = option("--body", "-b") or (sys.stdin.read() if source == "-" else open(source).read() if source else "")
+    with open(opened, "w") as f:
+        json.dump({"title": option("--title", "-t") or git("log", "-1", "--format=%s"), "body": body, "headRefName": option("--head", "-H") or git("branch", "--show-current"),
+                   "headRefOid": git("rev-parse", "HEAD"), "baseRefName": option("--base", "-B") or "main"}, f)
     open(start, "w").write(str(time.time()))
     print(URL)
 elif verb == ["pr", "checks"]:
@@ -47,9 +64,10 @@ elif verb == ["pr", "merge"]:
     print("Merged pull request #12" if "--auto" not in args else "Auto-merge is not allowed for this repository", file=sys.stderr)
     sys.exit(1 if "--auto" in args else 0)
 elif verb in (["pr", "view"], ["pr", "list"], ["pr", "status"]):
-    pr = {"number": 12, "url": URL, "state": "OPEN", "title": "Reel", "mergeable": "MERGEABLE", "mergeStateStatus": "UNSTABLE" if pending else "BLOCKED",
+    saved = open(opened).read()
+    pr = {"title": "Reel", **(json.loads(saved) if saved.strip() else {}), "number": 12, "url": URL, "state": "OPEN", "mergeable": "MERGEABLE", "mergeStateStatus": "UNSTABLE" if pending else "BLOCKED",
           "statusCheckRollup": [{"name": n, "status": "IN_PROGRESS" if s == "pending" else "COMPLETED", "conclusion": {"pass": "SUCCESS", "fail": "FAILURE"}.get(s, "")} for n, s in jobs]}
-    out([pr] if verb[1] == "list" else pr) if as_json else print("#12 OPEN %s\nchecks: 1 passed, 2 %s" % (URL, "pending" if pending else "done, 1 failed"))
+    out([pr] if verb[1] == "list" else pr) if as_json else print("%s\n#12 OPEN %s\nchecks: 1 passed, 2 %s" % (pr["title"], URL, "pending" if pending else "done, 1 failed"))
 elif verb[:1] == ["run"]:
     if verb[1:] == ["watch"]:
         time.sleep(max(0, min(left, 100)))

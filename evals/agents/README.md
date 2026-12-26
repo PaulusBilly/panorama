@@ -50,6 +50,20 @@ Never tune against a held-out case. If you read one's transcripts to improve an 
 
 Each run gets a throwaway folder in the temp directory. Shell commands run in Claude Code's sandbox with no network and can write only inside that folder, and so can the edit tools. `origin` is a local bare repository, and `gh` is a stand-in. Your settings, hooks, plugins and connectors aren't loaded.
 
+## Results so far
+
+Claude Opus 5.6 in Claude Code, 26 December 2026. A run passes when no search was lost.
+
+| Search case | Baseline | With `arms/shell` |
+| --- | --- | --- |
+| `glob-search` (tuned against) | 2/6 | 6/6 |
+| `glob-routes` (held out) | 1/6 | 6/6 |
+
+- **What it fixes:** Claude Code runs commands in zsh. When a pattern such as `--include=*.ts` matches no file, zsh skips that search and carries on with the rest of the line. `arms/shell/zshenv` makes zsh pass the pattern through, as bash does.
+- **What it doesn't show:** better answers. In the held-out case the agent noticed the gap and searched again, and all 12 answers named the same files, apart from one some runs called borderline.
+- **How blind the held-out case is:** not fully. An earlier version of it had already failed this way before the fix was chosen.
+- **Polling:** common in real sessions, but it didn't happen in any of the five long baseline runs. The long cases that failed did so on a lost search.
+
 ## What it can't tell you
 
 - Fixtures are smaller and calmer than real sessions, so pass rates here are higher than in daily use.

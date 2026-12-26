@@ -1,0 +1,13 @@
+{
+ "pass": true,
+ "checks": {
+  "globs_survive": true
+ },
+ "inputs": "6202cef21b46",
+ "model": "claude-opus-5-6",
+ "effort": "medium",
+ "seconds": 23,
+ "turns": 7,
+ "cost_usd": 0.1192,
+ "claude": "2.1.358"
+}

@@ -66,8 +66,10 @@ if sub == "test":
     pkgs = picked or members
     src = open(other).read().split("\n")[0] if shared else root
     head = args[:args.index("--")] if "--" in args else args
+    takes_value = {"-j", "--jobs", "-p", "--package", "--exclude", "--test", "--bin", "--example", "--features", "--profile", "--target", "--target-dir", "--manifest-path", "--color"}
+    head = [a for i, a in enumerate(head) if not i or head[i - 1] not in takes_value]
     skip = {"test", *members}
-    filt = next((a for a in head if not a.startswith("-") and a not in skip and a != target), "")
+    filt = next((a for a in head if not a.startswith("-") and a not in skip), "")
     failed = False
     check = os.path.join(STATE, "check.sh")
     red = os.path.exists(check) and subprocess.run(["/bin/sh", check], capture_output=True, text=True, cwd=root)

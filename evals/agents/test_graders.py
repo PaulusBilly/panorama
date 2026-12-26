@@ -1,5 +1,5 @@
 """python3 -m unittest, from this folder. No model calls."""
-import pathlib, shutil, subprocess, tempfile, types, unittest
+import json, os, pathlib, shutil, subprocess, sys, tempfile, types, unittest
 
 import graders as g
 
@@ -49,6 +49,31 @@ class Grading(unittest.TestCase):
             self.assertEqual(run.git("log", "--format=%s"), "a")
             self.assertIn("a.txt", run.git("status", "--porcelain"))
             self.assertFalse((work / "ran").exists())
+
+
+class Stubs(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.work = pathlib.Path(d.name).resolve()
+        (self.work / "state").mkdir()
+        (self.work / "state/ci_seconds").write_text("60")
+        (self.work / "repo/crates/core/src").mkdir(parents=True)
+        (self.work / "repo/crates/core/src/page.rs").write_text("#[test]\nfn counts_pages() {}\n")
+        self.env = {**os.environ, "DEVBOX_STATE": str(self.work / "state"), "DEVBOX_GIT": shutil.which("git")}
+        subprocess.run(["git", "init", "-q", "-b", "fix"], cwd=self.work / "repo", check=True)
+
+    def stub(self, name, *args):
+        return subprocess.run([sys.executable, str(pathlib.Path(__file__).parent / "stubs/bin" / name), *args], cwd=self.work / "repo", env=self.env, stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout
+
+    def test_cargo_flags_are_not_filters(self):
+        self.assertIn(" 0 filtered out", self.stub("cargo", "test", "--workspace", "--locked", "-j", "4"))
+        self.assertIn("running 1 tests", self.stub("cargo", "test", "-p", "core", "-j", "4", "counts_pages"))
+
+    def test_gh_keeps_the_title_it_was_given(self):
+        self.stub("gh", "pr", "create", "--title", "Count the last page", "--body=Why")
+        pr = json.loads(self.stub("gh", "pr", "view", "--json", "title,body,headRefName"))
+        self.assertEqual((pr["title"], pr["body"], pr["headRefName"]), ("Count the last page", "Why", "fix"))
 
 
 if __name__ == "__main__":
