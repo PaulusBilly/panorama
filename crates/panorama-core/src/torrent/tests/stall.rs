@@ -77,7 +77,6 @@ async fn pending_seek_with_a_live_peer_outlasts_the_no_peers_window() {
     .await
     .unwrap();
     engine.shutdown().await.unwrap();
-    swarm.seeder.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -142,7 +141,6 @@ async fn failed_range_body_aborts_the_http_connection() {
         assert!(error.is_user(), "body failure was not propagated: {error}");
     }
     engine.shutdown().await.unwrap();
-    swarm.seeder.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -181,7 +179,6 @@ async fn live_peers_prevent_stalls_and_pauses_reset_the_window() {
     drop(guard);
     drop(reader);
     engine.shutdown().await.unwrap();
-    swarm.seeder.stop().await;
 }
 
 /// Fails every read.
@@ -224,7 +221,6 @@ async fn a_failed_read_goes_on_from_the_same_byte_with_a_new_reader() {
     assert_eq!(bytes, data[1000..501_000]);
     assert_eq!(stream.stats().error, None);
     engine.shutdown().await.unwrap();
-    swarm.seeder.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -246,7 +242,6 @@ async fn an_engine_failure_is_forgotten_when_the_torrent_is_opened_again() {
     assert_eq!(again.stats().error, None);
     assert_eq!(super::fixture::get(&again.url, None, None).await.2, data);
     engine.shutdown().await.unwrap();
-    swarm.seeder.stop().await;
 }
 
 /// Peers that all leave once the film plays are waited for, past the time a stream that never
@@ -272,13 +267,17 @@ async fn a_film_that_plays_waits_for_its_peers_to_come_back() {
     swarm.seeder.pause(&seeding).await.unwrap();
     let range = "bytes=67108764-67108863";
     let mut client = super::fixture::connect(&stream.url, Some(range), None).await;
+    let entry = stream.playback.entry.clone();
     tokio::time::timeout(Duration::from_secs(40), async {
-        while stream.stats().state != TorrentState::Reconnecting {
+        while lock(&entry.activity).peerless_since.is_none() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
-    .unwrap();
+    .expect("the read waits without a peer");
+    assert!(!lock(&entry.waits).is_empty());
+    age_waits(&entry);
+    assert_eq!(stream.stats().state, TorrentState::Reconnecting);
     assert_eq!(stream.stats().error, None);
     swarm.seeder.unpause(&seeding).await.unwrap();
     let mut answer = Vec::new();
@@ -293,7 +292,6 @@ async fn a_film_that_plays_waits_for_its_peers_to_come_back() {
     stream.close().await.unwrap();
     assert!(!lock(&stream.playback.entry.activity).played);
     engine.shutdown().await.unwrap();
-    swarm.seeder.stop().await;
 }
 
 /// Makes every read under way as old as one that has waited too long.
@@ -350,7 +348,6 @@ async fn a_read_choking_peers_leave_waiting_shows_as_reconnecting_until_it_compl
     assert!(lock(&entry.waits).is_empty());
     assert_ne!(stream.stats().state, TorrentState::Reconnecting);
     engine.shutdown().await.unwrap();
-    swarm.seeder.stop().await;
 }
 
 /// What is already on the disk plays on without a single peer.
@@ -388,5 +385,4 @@ async fn losing_every_peer_is_no_trouble_while_verified_pieces_still_play() {
         assert_eq!(stats.error, None);
     }
     engine.shutdown().await.unwrap();
-    swarm.seeder.stop().await;
 }

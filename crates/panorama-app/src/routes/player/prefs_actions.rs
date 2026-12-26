@@ -14,6 +14,7 @@ use crate::playback::{
     subtitle_render::{self, Renderer, SubtitleSetup, renderer_for},
     subtitle_timing::Timing,
 };
+use futures::StreamExt;
 use gpui::{Context, Window};
 use std::sync::Arc;
 
@@ -266,7 +267,8 @@ impl Player {
 
     /// Ask the subtitle addons again, telling them what file plays, and put what they answer
     /// ahead of the others, as Stremio does once a video has loaded. Those hold until then,
-    /// so the auto-pick can be a file made for this release; a slow answer is let go.
+    /// so the auto-pick can be a file made for this release. A slow addon's are listed when they
+    /// come, but no longer waited for.
     pub(super) fn match_subtitles(
         &mut self,
         file: panorama_core::addons::VideoFile,
@@ -290,24 +292,17 @@ impl Player {
         };
         let addons = state.account.installed.clone();
         let (kind, id) = (selection.film.kind, selection.video_id.clone());
-        let runtime = services.runtime.clone();
-        // A `Job`, so the lookup stops with the player or once the auto-pick stops waiting.
-        let mut lookup = crate::services::Job(runtime.spawn(async move {
-            let Some(client) = &services.addons else {
-                return vec![];
-            };
-            let chosen = services
-                .network
-                .class(panorama_core::net::Priority::Selected);
-            client
-                .at(chosen)
-                .subtitles_for(&addons, kind, &id, &file)
-                .await
-        }));
+        let chosen = services
+            .network
+            .class(panorama_core::net::Priority::Selected);
+        let mut found = match &services.addons {
+            Some(client) => client.at(chosen).subtitles_for(&addons, kind, &id, &file),
+            None => futures::stream::empty().boxed(),
+        };
         self.subtitle_match = Some(cx.spawn(async move |entity, cx| {
             let timer = cx.background_executor().timer(MATCH_WAIT);
-            let matched = match futures::future::select(&mut lookup.0, Box::pin(timer)).await {
-                futures::future::Either::Left((Ok(files), _)) => files,
+            let matched = match futures::future::select(found.next(), Box::pin(timer)).await {
+                futures::future::Either::Left((Some(files), _)) => files,
                 _ => vec![],
             };
             let _ = entity.update(cx, |player, cx| {
@@ -315,6 +310,12 @@ impl Player {
                 player.ui.subs.offer_first(matched);
                 player.send_subtitles(cx);
             });
+            while let Some(late) = found.next().await {
+                let _ = entity.update(cx, |player, cx| {
+                    player.ui.subs.offer_first(late);
+                    player.send_subtitles(cx);
+                });
+            }
         }));
     }
 

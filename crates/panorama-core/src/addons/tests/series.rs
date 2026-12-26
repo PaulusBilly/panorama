@@ -282,7 +282,10 @@ async fn stream_and_subtitle_requests_carry_the_kind_and_the_video_id_untouched(
         events.last(),
         Some(StreamsEvent::Groups(groups)) if groups.len() == 1
     ));
-    let subtitles = client.subtitles(&addons, Kind::Series, "tt1:1:2").await;
+    let subtitles = client
+        .subtitles(&addons, Kind::Series, "tt1:1:2")
+        .concat()
+        .await;
     assert_eq!(subtitles.len(), 1);
     assert_eq!(subtitles[0].lang, "eng");
     assert_eq!(

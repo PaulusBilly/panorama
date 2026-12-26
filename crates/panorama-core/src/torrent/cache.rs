@@ -22,6 +22,11 @@ pub(super) struct Budget {
     pub free_override: Option<u64>,
 }
 
+/// Whether the volume has room for a full cache beside what is on it now.
+pub(super) fn is_roomy(path: &Path, limit: u64) -> bool {
+    fs4::available_space(path).is_ok_and(|free| free >= limit.saturating_add(RESERVE_FREE_BYTES))
+}
+
 impl Budget {
     pub fn new(path: &Path, limit: u64) -> Result<Arc<Mutex<Self>>, TorrentError> {
         let stats = fs4::statvfs(path).map_err(TorrentError::from)?;

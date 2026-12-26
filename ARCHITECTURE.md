@@ -96,14 +96,16 @@ Torrent engine (PR 4.1):
 
 ## Addon data for PR 2.4
 
-`panorama_core::addons` contains `mod.rs` (client, installation identity, blocking storage and cancellable delivery), `catalog.rs` (Home selection and fallback), `search.rs` (concurrent search and enrichment), `details.rs` (metadata chain and stream groups), `transport.rs` (core transport adapter), `sanitize.rs` (untrusted response validation), and `types.rs` (screen data and events). Tests live under `addons/tests/`; the production transport also has a local HTTPS test under `stremio/tests/addons.rs`.
+`panorama_core::addons` contains `mod.rs` (client, installation identity, blocking storage and cancellable delivery), `catalog.rs` (Home selection and fallback), `search.rs` (concurrent search and enrichment), `details.rs` (metadata chain and stream groups), `fallback.rs` (asking addons in order of preference, for Home and Film), `transport.rs` (core transport adapter), `sanitize.rs` (untrusted response validation), and `types.rs` (screen data and events). Tests live under `addons/tests/`; the production transport also has a local HTTPS test under `stremio/tests/addons.rs`.
 
 After installing `PanoramaEnv`, construct `AddonClient::new(Arc::clone(&store), CoreAddonTransport).await?` on Tokio. Construction is async and fallible because the salt is initialized atomically on a blocking worker. The client retains that runtime handle so subsequent screen calls can run on a UI thread without a Tokio context; keep the runtime alive. For each screen request, pass `CoreSession::installed_addons()` when signed in, or `&[]` when signed out to use Cinemeta alone. The client never retains the installation list between calls.
 
 - Home: `catalogs(&addons)` lists movie catalogs without required extras in account order, considering at most 100 declared catalogs per addon. Descriptors share their manifests through `Arc`; copied catalog IDs are limited to 512 bytes and display names to 300 characters. `catalog(&addons, remembered)` emits `ResourceEvent::CacheHit(Page)` before network work when a usable cached page exists, followed by `Fresh(Page)` or `Failed(FailureKind)`. It tries the selected catalog first (a removed selection uses the first current catalog), then the other catalogs in account order, then Cinemeta `top`. Each source has an 8-second deadline; failures, malformed responses and zero usable items advance the chain. Cache read failures act as misses. A cached fallback page is also available offline. `Page.catalog` identifies the actual source.
-- Search: `search(&addons, query)` trims and caps queries at 100 Unicode characters; an empty query emits an empty result without requests. Planning considers at most 100 declared catalogs per addon and stops after four eligible catalogs, respecting required extras and the 512-byte catalog ID limit. Those catalogs run concurrently. Results merge in account order and de-duplicate by opaque film ID. Cards missing a name, artwork, director, origin or release information among the first 20 results receive the missing fields through `details()` with at most four active chains. Each arriving cached or fresh detail updates its original position; unnamed cards are withheld until resolved. Search snapshots are `ResourceEvent::Fresh(Vec<FilmDetails>)`; queries themselves are uncached.
+- Search: `search(&addons, query)` trims and caps queries at 100 Unicode characters; an empty query emits an empty result without requests. Planning considers at most 100 declared catalogs per addon and takes four eligible movie catalogs, four of shows and four of other kinds, respecting required extras and the 512-byte catalog ID limit. Those catalogs are all asked at once, and each answer emits the results so far, merged in account order and de-duplicated by opaque film ID, so a later answer can put cards before those already sent. An empty list, or `Failed` when no catalog answered, is emitted only once every catalog is done. Cards missing a name, artwork, director, origin or release information among the first 20 results receive the missing fields through `details()` with at most four active chains, once every catalog has answered or two seconds after the first results; a catalog that answers later still has its own thin cards among the first 20 filled, at up to 20 further requests. Each arriving cached or fresh detail updates its original position; unnamed cards are withheld until resolved. Search snapshots are `ResourceEvent::Fresh(Vec<FilmDetails>)`; queries themselves are uncached.
 - Film: `details(&addons, id, preferred)` emits cached metadata, then tries the explicit preferred installation (or JSON-serialized `AddonKey` in `pref:metaAddon`), matching installed movie `meta` resources in account order, then Cinemeta for IDs starting with `tt`. Each request has an 8-second deadline and must return the requested ID and a nonempty name. `FilmDetails` includes bounded display fields, HTTPS images, HTTP(S) links and credits. Legacy director/cast fields are captured within the request before core parsing discards them.
 - Playback choices: `streams(&addons, id)` queries every matching movie `stream` resource concurrently with individual 15-second deadlines. `StreamsEvent::Groups` contains account-ordered `StreamGroup`s with `Ready`, `Empty` or `Failed` states; failures are isolated. `StreamSource.stream` retains the core playback source and behavior hints, with bounded display fields and redacted debug output. Links are uncached. An unrecognized film emits `NoSources`, independently of metadata. If every stream source is offline, the only event is `Failed(Offline)`.
+
+Home and Film ask addons in that order, but with nothing cached to show a silent one does not hold up the next. The next is asked when the last one asked fails or has said nothing for two seconds, up to six at once. A less preferred answer is used once every addon before it has had five seconds, so a slow preferred addon still wins until then; the rest are cancelled, and there is one `Fresh`, whose source is the one cached. On Home a silent addon is asked for no further catalog until it answers, and one that timed out for none at all. Each addon keeps its whole deadline alone when a cached copy was delivered, for speculative details, and for a Home catalog other than the first movie one, which the user must have picked.
 
 Consume streams with `futures::StreamExt`. Keep cache hits visible when a later failure arrives, display retry on `Failed`, and retry by calling the same method again. Cache read errors allow Home and details to continue fetching; cache write errors follow fresh data as `Failed(Storage)`. Dropping a stream cancels its background request task and any outstanding enrichment chains. Drop screen request streams before signing out. `store.clear_on_sign_out()` advances a shared cache generation under the store lock: pending writes from earlier addon requests, including search enrichment, are discarded. Already-running writes finish before clearing, and subsequent screen requests can cache normally. No separate addon invalidation hook is needed. Transport connection errors are reported as `Offline`; fallback continues through all candidates because one unreachable addon does not establish that every source is offline.
 
@@ -194,6 +196,11 @@ border overlays because GPUI drop shadows fill transparent control interiors.
 UI thread, then call async `load` and `clear` in a Tokio runtime. Decoding, resizing,
 and cache I/O run on blocking workers. Same-URL loads share acquisition and decode;
 dropping the last interested future cancels a pending download.
+At most six originals are read, decoded or held at full size at once, and nothing waits for
+the network while it holds one of those places, so a silent host never delays pictures on
+disk. Each host gets at most six downloads (`max_concurrent`) and all hosts together 18, so
+one or two silent hosts leave room for the rest. `load_as` with `Priority::Selected`, used
+for the page being opened, skips that line.
 
 The dedicated cache stores original encoded bytes at
 `<cache_dir>/<first two hash digits>/<SHA-256(normalized URL)>`. Same-directory
@@ -228,6 +235,11 @@ logging or file work on the UI thread, as established by Phase 0 Gate 2.
 `tint::dominant` runs in the same off-thread step as that conversion and each
 `CachedImage` keeps its result. `ImageCache::tint` reads it by URL, so the film page
 opens on its card's color while the backdrop loads. Tints live and die with the LRU.
+
+Search shows results as addons answer, so a slow one can put cards before those on screen.
+`Search::land` scrolls by the rows added above the focused card, or else above the first row in
+view, and holds the new list while a card that would move is lifted or zooming. The loader stays
+until there is a film to show or the search has ended.
 
 Clicking a Home, Search or festival card grows its artwork to the window over the mounted grid
 (`zoom.rs`) and mounts the page when it lands, on the same frame as the page's own backdrop. Back returns
@@ -280,8 +292,9 @@ films and their details. `film_grid` virtualizes fixed-height rows; `hero`,
 `continue_row` and `film_card` paint the artwork layouts. `home_layout` fits grid
 columns to the content column.
 
-`image_cache` requests physical sizes rounded up to 64 px, allows six visible
-loads, and cancels futures that leave the viewport. Its shared 160 MiB pixel LRU
+`image_cache` requests physical sizes rounded up to 64 px, starts every visible
+picture's load at once (up to 128; the loader limits downloads and memory), and
+cancels futures that leave the viewport. Its shared 160 MiB pixel LRU
 calls `cx.drop_image` on replacement, eviction, and teardown. Disk originals use
 `<store directory>/cache/images` with a 512 MiB budget. RGBA pixels are converted
 to **straight BGRA8**, retaining alpha: GPUI's `src/assets.rs` documents
@@ -563,7 +576,7 @@ bootstrap traffic. No public tracker or bootstrap endpoint is used in tests.
 ### Download policy and installed `librqbit` source evidence
 
 Paths below are relative to the Cargo registry's `librqbit` directory,
-not upstream HEAD:
+not upstream HEAD or our patched copy in `vendor/librqbit`:
 
 | Source | Behavior used |
 | --- | --- |
@@ -586,7 +599,9 @@ availability probe and mpv's first request. Multiple readers have independent
 positions and 32 MiB lookaheads. Reader changes retain a healthy live generation;
 pausing during librqbit's piece verification can strand a received piece before
 it is marked verified. Its piece requester observes the updated stream queues
-on subsequent requests or its five-second idle wake. With no connected or connecting
+on subsequent requests, its five-second idle wake, or as soon as a reader waits
+for a piece. That and several peers sending one piece are changes of ours, see
+`vendor/README.md`. With no connected or connecting
 peers, the monitor also retries at most every 500 ms without extending the
 no-peers deadline. Pieces can overlap neighboring files, and seeks,
 failed pieces, and in-flight requests retain work from earlier windows. This is

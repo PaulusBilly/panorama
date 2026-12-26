@@ -5,6 +5,7 @@ mod decode;
 mod destination;
 mod fetch;
 mod process;
+mod queue;
 mod server;
 
 use std::{io::Cursor, path::Path, time::Duration};

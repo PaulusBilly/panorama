@@ -67,27 +67,7 @@ const SEEDER_WORDS: [&str; 3] = ["seeders", "seeds", "seeder"];
 /// number over six digits, or one followed by a separator or letter ("1,234", "12.5k"), is
 /// ignored, and the earliest marker in the text wins.
 pub fn split_seeders(text: &str) -> (String, Option<u32>) {
-    let end = text
-        .char_indices()
-        .nth(SCAN_LIMIT)
-        .map_or(text.len(), |(index, _)| index);
-    // ASCII lowercasing keeps byte offsets identical to `text`.
-    let lower = text[..end].to_ascii_lowercase();
-    let found = (SEEDER_SIGNS.iter().map(|sign| (*sign, false)))
-        .chain(SEEDER_WORDS.iter().map(|word| (*word, true)))
-        .filter_map(|(marker, word)| {
-            let mut from = 0;
-            while let Some(at) = lower[from..].find(marker) {
-                let start = from + at;
-                if let Some((count, stop)) = digits_after(&lower, start + marker.len(), word) {
-                    return Some((start, stop, count));
-                }
-                from = start + marker.len();
-            }
-            None
-        })
-        .min_by_key(|(start, ..)| *start);
-    let Some((start, stop, count)) = found else {
+    let Some((start, stop, count)) = find_seeders(text) else {
         return (text.to_owned(), None);
     };
     let blank = |c: char| matches!(c, ' ' | '\t' | '\u{a0}');
@@ -104,9 +84,33 @@ pub fn split_seeders(text: &str) -> (String, Option<u32>) {
     (format!("{before}{after}"), Some(count))
 }
 
+/// The seeders count and where its token starts and ends.
+fn find_seeders(text: &str) -> Option<(usize, usize, u32)> {
+    let end = text
+        .char_indices()
+        .nth(SCAN_LIMIT)
+        .map_or(text.len(), |(index, _)| index);
+    // ASCII lowercasing keeps byte offsets identical to `text`.
+    let lower = text[..end].to_ascii_lowercase();
+    (SEEDER_SIGNS.iter().map(|sign| (*sign, false)))
+        .chain(SEEDER_WORDS.iter().map(|word| (*word, true)))
+        .filter_map(|(marker, word)| {
+            let mut from = 0;
+            while let Some(at) = lower[from..].find(marker) {
+                let start = from + at;
+                if let Some((count, stop)) = digits_after(&lower, start + marker.len(), word) {
+                    return Some((start, stop, count));
+                }
+                from = start + marker.len();
+            }
+            None
+        })
+        .min_by_key(|(start, ..)| *start)
+}
+
 /// The seeders count alone.
 pub fn parse_seeders(text: &str) -> Option<u32> {
-    split_seeders(text).1
+    find_seeders(text).map(|(.., count)| count)
 }
 
 /// The seeders a source prints anywhere in its labels.

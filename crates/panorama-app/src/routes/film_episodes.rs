@@ -296,6 +296,7 @@ impl Film {
             self.sources_error = false;
             self.sources_seen = None;
             self.groups = Arc::default();
+            self.reading = Default::default();
             self.selected = None;
             self.playable = 0;
         }

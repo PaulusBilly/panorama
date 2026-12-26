@@ -192,6 +192,10 @@ pub(super) async fn open(
                 .await
                 .map_err(|_| TorrentError::MetadataTimeout)?;
             make_room(shared, &mut state, size).await?;
+            // Its directory has the same name.
+            if let Some(job) = state.retiring.remove(&source.hash) {
+                let _ = job.await;
+            }
             let budget = shared.budget.clone();
             let directory = shared.directory.clone();
             let hash = source.hash.clone();
@@ -238,8 +242,11 @@ pub(super) async fn open(
         .map_err(|_| TorrentError::NoPeers)??;
     let mut first = [0; 1];
     let result = timeout_at(payload_deadline, reader.inner.read_exact(&mut first)).await;
-    if result.as_ref().is_ok_and(|read| read.is_ok()) && lock(&entry.anchor).is_none() {
-        let mut anchor: std::pin::Pin<Box<dyn super::stream::MediaRead>> = Box::pin(
+    let anchored = lock(&entry.anchor).as_ref().map(|anchor| anchor.index);
+    if result.as_ref().is_ok_and(|read| read.is_ok()) && anchored != Some(index) {
+        // It gives its stream permit back before the next one is asked for.
+        lock(&entry.anchor).take();
+        let mut stream: std::pin::Pin<Box<dyn super::stream::MediaRead>> = Box::pin(
             entry
                 .torrent
                 .clone()
@@ -248,10 +255,13 @@ pub(super) async fn open(
                 .map_err(|_| TorrentError::Engine)?,
         );
         // At byte 0 it only repeated what the player asks for anyway.
-        let _ = anchor
+        let _ = stream
             .seek(std::io::SeekFrom::Start(tail_start(size)))
             .await;
-        lock(&entry.anchor).get_or_insert(anchor);
+        *lock(&entry.anchor) = Some(super::stream::Anchor {
+            index,
+            _stream: stream,
+        });
     }
     drop(reader);
     entry.monitor(shared.options.no_peers_timeout).await;
@@ -285,7 +295,7 @@ pub(super) async fn open(
 const KEEP_PAUSED: usize = 2;
 
 /// Deletes closed torrents beyond the latest [`KEEP_PAUSED`], then as many more, oldest first,
-/// as it takes to fit `size`.
+/// as it takes to fit `size`. It waits for blocks to be deleted only when it needs their room.
 async fn make_room(shared: &Shared, state: &mut State, size: u64) -> Result<(), TorrentError> {
     let required = size
         .clamp(BLOCK, 32 * 1024 * 1024)
@@ -305,22 +315,33 @@ async fn make_room(shared: &Shared, state: &mut State, size: u64) -> Result<(), 
         .collect();
     inactive.sort_by_key(|(_, last)| *last);
     let surplus = inactive.len().saturating_sub(KEEP_PAUSED);
-    for (oldest, (hash, _)) in inactive.into_iter().enumerate() {
-        if oldest >= surplus {
-            match check_room(shared, required).await {
-                Ok(()) => break,
-                Err(TorrentError::Disk(DiskError::Full)) => {}
-                Err(error) => return Err(error),
-            }
+    let mut oldest = inactive.into_iter().map(|(hash, _)| hash);
+    for hash in oldest.by_ref().take(surplus) {
+        forget(state, hash).await?;
+    }
+    loop {
+        match check_room(shared, required).await {
+            Err(TorrentError::Disk(DiskError::Full)) => {}
+            result => return result,
         }
-        if let Some(entry) = state.torrents.remove(&hash) {
-            session_delete(&entry).await?;
-            tokio::task::spawn_blocking(move || entry.cache.retire())
-                .await
-                .map_err(|_| TorrentError::Engine)??;
+        if !state.retired().await {
+            let hash = oldest.next().ok_or(TorrentError::Disk(DiskError::Full))?;
+            forget(state, hash).await?;
         }
     }
-    check_room(shared, required).await
+}
+
+/// Takes a closed torrent out of the engine and begins to delete its blocks.
+async fn forget(state: &mut State, hash: String) -> Result<(), TorrentError> {
+    if let Some(entry) = state.torrents.remove(&hash) {
+        session_delete(&entry).await?;
+        let job = tokio::task::spawn_blocking(move || {
+            // What it fails to delete goes with the session's directory.
+            let _ = entry.cache.retire();
+        });
+        state.retiring.insert(hash, job);
+    }
+    Ok(())
 }
 
 async fn check_room(shared: &Shared, required: u64) -> Result<(), TorrentError> {

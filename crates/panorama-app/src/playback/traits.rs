@@ -68,8 +68,16 @@ pub fn printed(source: &StreamSource) -> String {
     .join("\n")
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many sources this test has read.
+    pub(super) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Traits {
     pub fn of(source: &StreamSource) -> Self {
+        #[cfg(test)]
+        READS.set(READS.get() + 1);
         Self::parse(&printed(source))
     }
 
@@ -286,27 +294,27 @@ impl Language {
         }
     }
 
-    /// Whether `source` says it has sound in this language. One that names none isn't known to
-    /// lack it.
-    pub fn spoken_in(self, source: &StreamSource) -> bool {
-        self.named_in(&printed(source))
+    /// Every language `source` says it has sound in. One that names none isn't known to lack any.
+    pub fn all_in(source: &StreamSource) -> Vec<Self> {
+        Self::named_in(&printed(source))
     }
 
-    fn named_in(self, label: &str) -> bool {
-        let named = named_languages(label);
+    fn named_in(label: &str) -> Vec<Self> {
+        let mut named = named_languages(label);
         // Anime's "Dual Audio" is Japanese beside English; elsewhere the label says which two.
         let dual = named
             .iter()
-            .all(|it| matches!(it, Self::English | Self::Japanese));
-        named.contains(&self)
-            || dual
-                && matches!(self, Self::English | Self::Japanese)
-                && label.lines().any(|line| {
-                    let line = line.to_uppercase();
-                    let words: Vec<&str> = words(&line).collect();
-                    words.contains(&"DUALAUDIO")
-                        || words.windows(2).any(|pair| pair == ["DUAL", "AUDIO"])
-                })
+            .all(|it| matches!(it, Self::English | Self::Japanese))
+            && label.lines().any(|line| {
+                let line = line.to_uppercase();
+                let words: Vec<&str> = words(&line).collect();
+                words.contains(&"DUALAUDIO")
+                    || words.windows(2).any(|pair| pair == ["DUAL", "AUDIO"])
+            });
+        if dual {
+            named.extend([Self::English, Self::Japanese]);
+        }
+        named
     }
 }
 
@@ -592,7 +600,7 @@ mod tests {
         ] {
             let found: Vec<_> = Language::ALL
                 .into_iter()
-                .filter(|language| language.named_in(label))
+                .filter(|language| Language::named_in(label).contains(language))
                 .collect();
             assert_eq!(found, spoken, "{label}");
         }

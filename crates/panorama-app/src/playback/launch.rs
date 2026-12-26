@@ -1,8 +1,8 @@
 //! Play straight from Home: the player opens at once, and its loader covers the source and
 //! subtitle lookups the film page used to run before handing over.
 use super::selection::{
-    LastSource, PlaybackSelection, SourceRef, StartMode, SubtitleLookup, automatic, binge_source,
-    binge_sources, keep_places, ranked,
+    LastSource, PlaybackSelection, SourceRef, StartMode, SubtitleBatch, SubtitleLookup,
+    any_playable, automatic, binge_source, binge_sources, keep_places,
 };
 use crate::{
     app_state::AppState,
@@ -15,7 +15,7 @@ use gpui::{AsyncApp, Context, Task, WeakEntity};
 use panorama_core::{
     addons::{
         AddonKey, FilmDetails, Kind, ResourceEvent, StreamGroup, StreamSource, StreamState,
-        StreamsEvent,
+        StreamsEvent, SubtitlesStream,
     },
     debrid::{ApiKey, FileHint, TorBox},
     net::Priority,
@@ -344,19 +344,23 @@ pub fn subtitle_lookup(
     kind: Kind,
     id: String,
 ) -> SubtitleLookup {
-    let lookup = services.clone();
-    let mut job = Job(services.runtime.clone().spawn(async move {
-        match &lookup.addons {
-            Some(client) => {
-                let chosen = lookup.network.class(Priority::Selected);
-                client.at(chosen).subtitles(&addons, kind, &id).await
-            }
-            None => vec![],
+    batches(match &services.addons {
+        Some(client) => {
+            let chosen = services.network.class(Priority::Selected);
+            client.at(chosen).subtitles(&addons, kind, &id)
         }
-    }));
-    async move { (&mut job.0).await.unwrap_or_default() }
-        .boxed()
-        .shared()
+        None => futures::stream::empty().boxed(),
+    })
+}
+
+fn batches(mut found: SubtitlesStream) -> SubtitleLookup {
+    async move {
+        let files = found.next().await?;
+        let rest = batches(found);
+        Some(SubtitleBatch { files, rest })
+    }
+    .boxed()
+    .shared()
 }
 
 impl AppState {
@@ -564,7 +568,7 @@ impl AppState {
                             fallback = Some(source);
                         }
                         cx.notify();
-                        let playable = !ranked(latest).is_empty();
+                        let playable = any_playable(latest);
                         if fallback.is_none() && !playable {
                             if let Some(launch) =
                                 state.playback.launch.as_mut().filter(|l| l.id == id)
@@ -679,7 +683,7 @@ impl AppState {
                             if source.is_none()
                                 && wait_until.is_none()
                                 && let Some(patience) = pick.holds_out()
-                                && !ranked(&groups).is_empty()
+                                && any_playable(&groups)
                             {
                                 wait_until = Some(Instant::now() + patience);
                             }
@@ -706,7 +710,7 @@ impl AppState {
                                     .host_source()
                                     .is_some_and(|source| source.lent.is_some())
                             });
-                            let settles = !ranked(&latest).is_empty() || host.is_some() && lent;
+                            let settles = any_playable(&latest) || host.is_some() && lent;
                             if let Some(launch) =
                                 state.playback.launch.as_mut().filter(|l| l.id == id)
                             {
@@ -837,6 +841,31 @@ mod tests {
             panorama_core::party::find_exact(&host(), std::slice::from_ref(&group)),
             Some((0, 0))
         );
+    }
+
+    #[test]
+    fn a_subtitle_lookup_gives_each_batch_to_the_film_page_and_the_player() {
+        let batch = |name: &str| {
+            let url = format!("https://subs.example/{name}.srt");
+            vec![panorama_core::addons::SubtitleSource {
+                url: url::Url::parse(&url).unwrap(),
+                lang: "eng".into(),
+                addon: name.into(),
+            }]
+        };
+        let page = batches(futures::stream::iter(["a", "b"].map(batch)).boxed());
+        let mut player = page.clone();
+        let first = page.now_or_never().flatten().expect("a batch");
+        assert_eq!(first.files, batch("a"));
+        // The player takes over from what the page already has, or starts from the beginning.
+        let rest = first.rest.now_or_never().flatten().expect("a batch");
+        assert_eq!(rest.files, batch("b"));
+        let mut found = vec![];
+        while let Some(batch) = player.now_or_never().flatten() {
+            found.extend(batch.files);
+            player = batch.rest;
+        }
+        assert_eq!(found, ["a", "b"].map(batch).concat());
     }
 
     /// What keeps these links out of the store goes by the addon key.

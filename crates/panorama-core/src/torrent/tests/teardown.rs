@@ -162,7 +162,6 @@ async fn library_runtime_and_blocking_threads_suppress_private_tracker_tracing()
     engine.shutdown().await.unwrap();
     assert!(!captured.load(Ordering::Acquire));
     stream.close().await.unwrap();
-    swarm.seeder.stop().await;
 }
 
 // Host::start only binds a loopback listener; no librqbit session (and so no
@@ -189,7 +188,9 @@ async fn start_sweeps_a_crashed_launch_and_keeps_foreign_entries() {
     let host = Host::start(host_options(&root), Network::default(), &starts)
         .await
         .unwrap();
-    assert!(!stale.exists());
+    while stale.exists() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     assert_eq!(std::fs::read(foreign.join("sentinel")).unwrap(), b"keep");
     let child = host.shared.directory.path.clone();
     assert_eq!(child.parent().unwrap(), root);
@@ -197,6 +198,28 @@ async fn start_sweeps_a_crashed_launch_and_keeps_foreign_entries() {
     host.shutdown().await.unwrap();
     assert!(!child.exists());
     assert!(foreign.exists());
+}
+
+/// Deleting the blocks of a whole film takes seconds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn start_does_not_wait_for_the_sweep_of_a_crashed_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("cache");
+    let stale = root.join("0123456789abcdef");
+    std::fs::create_dir_all(&stale).unwrap();
+    for block in 0..5000 {
+        std::fs::write(stale.join(block.to_string()), b"").unwrap();
+    }
+    let starts = Mutex::new(Vec::new());
+    let host = Host::start(host_options(&root), Network::default(), &starts)
+        .await
+        .unwrap();
+    assert!(stale.exists());
+    // A session can end before the sweep does.
+    host.shutdown().await.unwrap();
+    while stale.exists() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

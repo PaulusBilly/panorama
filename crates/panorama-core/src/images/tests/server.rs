@@ -116,10 +116,22 @@ impl Server {
     }
 
     pub fn loader(&self, options: ImageLoaderOptions) -> ImageLoader {
+        self.loader_beside(&[], options)
+    }
+
+    /// A loader that also finds each of `others` at its address.
+    pub fn loader_beside(
+        &self,
+        others: &[(&str, SocketAddr)],
+        options: ImageLoaderOptions,
+    ) -> ImageLoader {
         let client = GuardedClient::build(SafeDns::offline(), None, || {
-            client_builder()
+            let builder = client_builder()
                 .resolve("localhost", self.address)
-                .add_root_certificate(self.cert.clone())
+                .add_root_certificate(self.cert.clone());
+            others.iter().fold(builder, |builder, (host, address)| {
+                builder.resolve(host, *address)
+            })
         });
         ImageLoader::with_client(options, client.unwrap()).unwrap()
     }
