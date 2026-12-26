@@ -175,9 +175,19 @@ impl Reporting {
         self.live().consent
     }
 
-    /// Reporting is off, but the saved choice may still say otherwise.
+    /// Something was turned off, but the saved choice may still say otherwise.
     pub fn unsaved(&self) -> bool {
         self.live().unsaved
+    }
+
+    /// The choice after the performance switch is used: off again while turning it off is yet to
+    /// be saved.
+    pub(crate) fn performance_toggled(&self) -> Consent {
+        let live = self.live();
+        Consent {
+            performance: !(live.consent.performance || live.unsaved),
+            ..live.consent
+        }
     }
 
     /// Follows and saves a new choice. Less takes effect before it is saved, more only after.
