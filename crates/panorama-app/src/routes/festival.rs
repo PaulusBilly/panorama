@@ -36,7 +36,7 @@ use panorama_core::{
 use std::{collections::HashMap, sync::Arc};
 
 /// Height of the darker foot of the hero, behind the years.
-const YEARS_SCRIM: f32 = 160.0;
+const YEARS_SCRIM: f32 = 240.0;
 /// The festival's white logo is drawn inside this box, as large as MUBI's.
 const LOGO: (f32, f32) = (360.0, 140.0);
 const GRID_GAP: f32 = 56.0;
