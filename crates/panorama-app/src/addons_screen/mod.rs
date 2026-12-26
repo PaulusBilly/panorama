@@ -150,6 +150,20 @@ impl Addons {
                 }
             });
         let account = cx.observe(&state, |this, state, cx| {
+            // Opened while Panorama couldn't start, and it has since.
+            if this.backend.is_none()
+                && let Some(services) = state.read(cx).services.clone()
+            {
+                this.backend = Some(Backend::new(
+                    services.session.clone(),
+                    services.runtime.clone(),
+                ));
+                let saved = |key: &key_view::SavedKey, value: Option<String>| {
+                    key_view::SavedKey::new(key.input.clone(), value.as_deref())
+                };
+                this.tmdb = saved(&this.tmdb, services.tmdb_key());
+                this.mdblist = saved(&this.mdblist, services.mdblist_key());
+            }
             let now = signed_in(state.read(cx));
             if now != this.signed_in {
                 this.signed_in = now;
