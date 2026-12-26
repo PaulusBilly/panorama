@@ -7,7 +7,7 @@ use crate::{
     net::Class,
 };
 use serde_json::Value;
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, future::Future, time::Duration};
 use url::Url;
 
 const API: &str = "https://api.mubi.com/v4";
@@ -142,13 +142,8 @@ impl MubiClient {
     /// so they come from the festival's web page.
     pub async fn festival(&self, slug: &str) -> Result<Festival, CreditsError> {
         let slug = valid_slug(slug)?;
-        let mut festival =
-            festival_from_json(&self.api(endpoint(&["industry_events", slug])?).await?)
-                .ok_or(CreditsError::Invalid)?;
-        // Without its years the page cannot pick or switch an edition, so a failure here is
-        // the festival's failure, retried with it.
-        festival.years = self.years(slug).await?;
-        Ok(festival)
+        let url = endpoint(&["industry_events", slug])?;
+        festival_with_years(self.api(url), self.years(slug)).await
     }
 
     /// One page of a festival edition's lineup.
@@ -232,6 +227,19 @@ fn valid_slug(slug: &str) -> Result<&str, CreditsError> {
     } else {
         Err(CreditsError::Invalid)
     }
+}
+
+/// The festival from its API answer and its web page's years, both asked for at once.
+async fn festival_with_years(
+    event: impl Future<Output = Result<Value, CreditsError>>,
+    years: impl Future<Output = Result<Vec<i32>, CreditsError>>,
+) -> Result<Festival, CreditsError> {
+    let event = async { festival_from_json(&event.await?).ok_or(CreditsError::Invalid) };
+    // Without its years the page cannot pick or switch an edition, so a failure here is
+    // the festival's failure, retried with it.
+    let (mut festival, years) = futures::try_join!(event, years)?;
+    festival.years = years;
+    Ok(festival)
 }
 
 /// Lowercase with the common Latin accents folded, so "Lluís" and "Lluis" meet.
@@ -483,7 +491,23 @@ fn years_from_page(html: &str) -> Vec<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::{Network, Priority};
+    use futures::FutureExt;
     use serde_json::json;
+    use std::{
+        pin::pin,
+        sync::atomic::{AtomicBool, Ordering},
+    };
+    use tokio::{sync::oneshot, time::Instant};
+
+    /// A request held at a gate: it notes that it was sent, and answers when told to.
+    async fn gated<T>(
+        sent: &AtomicBool,
+        answer: oneshot::Receiver<Result<T, CreditsError>>,
+    ) -> Result<T, CreditsError> {
+        sent.store(true, Ordering::Relaxed);
+        answer.await.expect("the gate is answered or left shut")
+    }
 
     fn fixture(text: &str) -> Value {
         serde_json::from_str(text).unwrap()
@@ -647,6 +671,73 @@ mod tests {
         );
         assert!(festival.event.logo.is_some() && festival.years.is_empty());
         assert!(festival_from_json(&json!({"name": "X"})).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_festival_and_its_years_are_asked_for_at_once() {
+        let event = fixture(include_str!("mubi_fixtures/event.json"));
+        let (api_sent, page_sent) = (AtomicBool::new(false), AtomicBool::new(false));
+        let (api, api_gate) = oneshot::channel();
+        let (page, page_gate) = oneshot::channel();
+        let mut festival = pin!(festival_with_years(
+            gated(&api_sent, api_gate),
+            gated(&page_sent, page_gate)
+        ));
+        assert!(festival.as_mut().now_or_never().is_none());
+        assert!(api_sent.load(Ordering::Relaxed) && page_sent.load(Ordering::Relaxed));
+        page.send(Ok(vec![2026, 2025])).unwrap();
+        api.send(Ok(event)).unwrap();
+        let festival = festival.await.unwrap();
+        assert_eq!(festival.name, "Tribeca Film Festival");
+        assert_eq!(festival.years, [2026, 2025]);
+    }
+
+    #[tokio::test]
+    async fn either_request_failing_fails_the_festival_without_the_other() {
+        let sent = AtomicBool::new(false);
+        let api_answers = [
+            (Err(CreditsError::Network), CreditsError::Network),
+            (Ok(json!({"name": "X"})), CreditsError::Invalid),
+        ];
+        for (answer, expected) in api_answers {
+            let (api, api_gate) = oneshot::channel();
+            let (_page, page_gate) = oneshot::channel();
+            api.send(answer).unwrap();
+            let festival = festival_with_years(gated(&sent, api_gate), gated(&sent, page_gate));
+            assert_eq!(festival.now_or_never(), Some(Err(expected)));
+        }
+        let (_api, api_gate) = oneshot::channel();
+        let (page, page_gate) = oneshot::channel();
+        page.send(Err(CreditsError::Network)).unwrap();
+        let festival = festival_with_years(gated(&sent, api_gate), gated(&sent, page_gate));
+        assert_eq!(festival.now_or_never(), Some(Err(CreditsError::Network)));
+    }
+
+    /// Time to open a festival when each request takes 100 ms and waits its turn as `class`.
+    async fn time_to_open(class: &Class) -> Duration {
+        async fn request<T>(class: &Class, answer: T) -> Result<T, CreditsError> {
+            let _permit = class.admit().await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            Ok(answer)
+        }
+        let event = fixture(include_str!("mubi_fixtures/event.json"));
+        let start = Instant::now();
+        festival_with_years(request(class, event), request(class, vec![2026]))
+            .await
+            .unwrap();
+        start.elapsed()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_requests_take_turns_when_only_one_may_run() {
+        let network = Network::default();
+        let class = network.class(Priority::Visible);
+        let idle = time_to_open(&class).await;
+        let _play = network.play();
+        let urgent = time_to_open(&class).await;
+        println!("festival: idle {idle:?}, film urgent {urgent:?}");
+        assert_eq!(idle, Duration::from_millis(100));
+        assert_eq!(urgent, Duration::from_millis(200));
     }
 
     #[test]
