@@ -25,6 +25,8 @@ const CREDITS_GAP: f32 = space::px(space::LG);
 /// The credits' gap under a foreign title, which belongs with them more than the title does.
 const CREDITS_GAP_AFTER_ORIGINAL: f32 = space::px(space::SM);
 const PLACE_GAP: f32 = space::px(space::XXS);
+/// Where a long list of directors goes on to a second line, as in the film page's column.
+const DIRECTORS_WIDTH: f32 = 472.0;
 const ACTIONS_GAP: f32 = space::px(space::XL);
 /// The band between the hero and the first row.
 pub const ROW_GAP: f32 = space::px(space::X3L);
@@ -100,7 +102,8 @@ pub fn height(view: ViewSettings) -> f32 {
         + line(SUBHEADING)
         + CREDITS_GAP
         + line(SUBHEADING)
-        + 2.0 * (PLACE_GAP + line(BODY))
+        + PLACE_GAP
+        + line(BODY)
         + ACTIONS_GAP
         + if compact(view.width) {
             Size::Compact
@@ -181,16 +184,6 @@ pub fn render(
         );
     }
     title = title.child(byline(film, None, view.reduced));
-    if film.kind != panorama_core::addons::Kind::Movie {
-        // Kept while empty: a show's episodes arrive after its card.
-        title = title.child(
-            BODY.apply(div())
-                .mt(px(PLACE_GAP))
-                .min_h(px(BODY.size * BODY.line_height))
-                .line_clamp(1)
-                .children(featured.about().map(crate::a11y::said)),
-        );
-    }
 
     let compact = compact(view.width);
     let size = |button: Button| if compact { button.compact() } else { button };
@@ -377,6 +370,7 @@ pub fn credits(
                 })
                 .flex()
                 .flex_wrap()
+                .when(directors.is_none(), |row| row.max_w(px(DIRECTORS_WIDTH)))
                 .items_baseline()
                 .gap_x(space::XS)
                 .opacity(crate::series_directors::arrived(film, reduced))

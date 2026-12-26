@@ -467,7 +467,8 @@ preferences put it.
 | States | Rest: `input_border` edge. Hover: `ink_muted`. Focused: `ink`, for mouse and keyboard alike, since typing needs to show where the caret is. Error: `danger`, over every other state |
 | Caller owns | Width, placeholder, content type, aria label, what submit does |
 
-**`ui::badge(text)`**. A small fact beside content: a source's `4K` and `5.1`, an addon that
+**`ui::badge(text)`**. A small fact beside content: a source's `4K`,
+`Dolby Vision`, `Dolby Atmos` and `7.1`, an addon that
 is `Built in`. 18 high, `XS` horizontal padding, 1px `input_border` edge, `caption` text in
 `ink_muted`. Square, because full radius marks what can be pressed. Never coloured: a state
 with a colour is a `status`. `badge::clock()` stands before a running time: an 18 ring with hands

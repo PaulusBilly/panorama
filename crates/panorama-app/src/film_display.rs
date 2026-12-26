@@ -177,27 +177,40 @@ pub fn all_hidden(episode: bool) -> String {
 pub struct Quality {
     /// Resolution label, if recognized.
     pub video: Option<&'static str>,
-    /// Whether the source advertises six-channel audio.
-    pub surround: bool,
+    /// Dolby Vision, HDR10+ or HDR.
+    pub range: Option<&'static str>,
+    /// The best sound format it names, if better than ordinary surround.
+    pub sound: Option<&'static str>,
+    /// `7.1` or `5.1`.
+    pub channels: Option<&'static str>,
 }
 impl Quality {
-    /// The badges, `4K` then `5.1`, as the film page and the hover ticket draw them.
+    /// The badges, picture then sound: `4K`, `Dolby Vision`, `Dolby Atmos`, `7.1`.
     pub fn badges(self) -> impl Iterator<Item = gpui::Div> {
         self.video
             .into_iter()
-            .chain(self.surround.then_some("5.1"))
+            .chain(self.range)
+            .chain(self.sound)
+            .chain(self.channels)
             .map(crate::ui::badge::badge)
     }
     /// Parse bounded addon display names, titles and behavior-hint values.
     pub fn parse(text: &str) -> Self {
         let upper = text.to_uppercase();
+        let traits = Traits::parse(text);
         Self {
-            video: match Traits::parse(text).height {
+            video: match traits.height {
                 Some(2160..) => Some("4K"),
                 Some(720..) => Some("HD"),
                 _ => None,
             },
-            surround: names_surround(&upper) || upper.contains("6CH"),
+            range: traits.range.and_then(|range| range.badge()),
+            sound: sound(&upper),
+            channels: if names_channels(&upper, "7.1") || upper.contains("8CH") {
+                Some("7.1")
+            } else {
+                (names_channels(&upper, "5.1") || upper.contains("6CH")).then_some("5.1")
+            },
         }
     }
     /// Inspect names, titles, filenames and additional display hints without logging them.
@@ -206,9 +219,32 @@ impl Quality {
     }
 }
 
-/// Whether `upper` names 5.1 sound, rather than a size or a longer number: "5.1 GB", "15.1".
-fn names_surround(upper: &str) -> bool {
-    upper.match_indices("5.1").any(|(at, found)| {
+/// The best sound format `upper` names. A file often holds several, the lesser as fallbacks.
+fn sound(upper: &str) -> Option<&'static str> {
+    let words: Vec<&str> = upper
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let has = |name: &[&str]| words.windows(name.len()).any(|found| found == name);
+    // Channel counts run on from a name: "TRUEHD7".
+    let truehd = words.iter().any(|word| word.starts_with("TRUEHD"));
+    if words.iter().any(|word| word.starts_with("ATMOS")) {
+        Some("Dolby Atmos")
+    } else if has(&["DTS", "X"]) || has(&["DTSX"]) {
+        Some("DTS:X")
+    } else if truehd {
+        Some("Dolby TrueHD")
+    } else if has(&["DTS", "HD"]) || has(&["DTSHD"]) {
+        Some("DTS-HD")
+    } else {
+        None
+    }
+}
+
+/// Whether `upper` names sound in `channels`, rather than a size or a longer number: "5.1 GB",
+/// "15.1".
+fn names_channels(upper: &str, channels: &str) -> bool {
+    upper.match_indices(channels).any(|(at, found)| {
         let digit = |c: char| c.is_ascii_digit();
         let after = &upper[at + found.len()..];
         let unit = after.trim_start();
@@ -443,14 +479,49 @@ mod tests {
             assert_eq!(Quality::parse(text).video, Some("HD"));
         }
         for text in ["5.1", "DD5.1", "DDP5.1", "6CH", "ddp5.1"] {
-            assert!(Quality::parse(text).surround);
+            assert_eq!(Quality::parse(text).channels, Some("5.1"));
         }
         assert_eq!(Quality::parse("480p stereo"), Quality::default());
         for text in ["AAC 2.0 5.1 GB", "💾 15.1 GB", "5.1gib", "5.15 Mbps"] {
-            assert!(!Quality::parse(text).surround, "{text}");
+            assert_eq!(Quality::parse(text).channels, None, "{text}");
         }
         for text in ["5.1 GB DDP5.1", "AAC.5.1", "DTS 5.1.2", "TrueHD 5.1 24 GB"] {
-            assert!(Quality::parse(text).surround, "{text}");
+            assert_eq!(Quality::parse(text).channels, Some("5.1"), "{text}");
+        }
+        for (text, range, sound, channels) in [
+            (
+                "2160p.BluRay.REMUX.DV.HDR10.TrueHD.7.1.Atmos",
+                Some("Dolby Vision"),
+                Some("Dolby Atmos"),
+                Some("7.1"),
+            ),
+            (
+                "2160p HDR10+ DTS-HD MA 5.1",
+                Some("HDR10+"),
+                Some("DTS-HD"),
+                Some("5.1"),
+            ),
+            (
+                "2160p HDR DTS:X 7.1",
+                Some("HDR"),
+                Some("DTS:X"),
+                Some("7.1"),
+            ),
+            ("1080p DTS x264", None, None, None),
+            (
+                "1080p TrueHD7.1 7.1 GB",
+                None,
+                Some("Dolby TrueHD"),
+                Some("7.1"),
+            ),
+            ("1080p SDR AAC 7.1 GB", None, None, None),
+        ] {
+            let quality = Quality::parse(text);
+            assert_eq!(
+                (quality.range, quality.sound, quality.channels),
+                (range, sound, channels),
+                "{text}"
+            );
         }
     }
     #[test]

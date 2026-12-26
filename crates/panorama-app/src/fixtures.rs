@@ -486,7 +486,7 @@ mod search_tests {
         };
         let source = crate::film_display::first_playable(&groups).expect("playable");
         let quality = crate::film_display::Quality::from_source(&source);
-        assert_eq!((quality.video, quality.surround), (Some("HD"), true));
+        assert_eq!((quality.video, quality.channels), (Some("HD"), Some("5.1")));
         assert!(matches!(
             super::streams(true),
             panorama_core::addons::StreamsEvent::NoSources
