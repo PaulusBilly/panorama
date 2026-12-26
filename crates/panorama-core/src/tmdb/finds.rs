@@ -15,6 +15,9 @@ use tokio::{sync::OnceCell, time::Instant};
 const REMEMBERED: usize = 500;
 /// How long an answer is reused, so a title TMDB adds or changes shows in a long session.
 const FRESH: Duration = Duration::from_secs(60 * 60);
+/// The same for a title without artwork: long enough for one page's lookups. The app saves that
+/// there was none for weeks, so it must not be told so by an old answer.
+const FRESH_BARE: Duration = Duration::from_secs(60);
 
 /// The film and the show TMDB lists under one IMDb id; usually only one of them is there.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -42,6 +45,14 @@ impl Found {
         Self {
             movie: first("movie_results"),
             show: first("tv_results"),
+        }
+    }
+
+    fn fresh_for(&self) -> Duration {
+        if self.movie.artwork.is_some() || self.show.artwork.is_some() {
+            FRESH
+        } else {
+            FRESH_BARE
         }
     }
 }
@@ -89,7 +100,12 @@ impl Finds {
         let now = Instant::now();
         let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         entries.retain(|entry| {
-            now.duration_since(entry.asked) < FRESH && !matches!(entry.answer.get(), Some(Err(_)))
+            let fresh = match entry.answer.get() {
+                Some(Ok(found)) => found.fresh_for(),
+                Some(Err(_)) => return false,
+                None => FRESH,
+            };
+            now.duration_since(entry.asked) < fresh
         });
         if let Some(entry) = entries
             .iter()
@@ -125,7 +141,7 @@ mod tests {
         Found {
             movie: Listed {
                 id: Some(id),
-                artwork: None,
+                artwork: Some(Artwork::default()),
             },
             ..Found::default()
         }
@@ -303,6 +319,22 @@ mod tests {
         drop(play);
         assert_eq!(guess.await.unwrap(), Ok(film(1)));
         assert_eq!(asking.sent(), 1, "the guess found the answer waiting");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_title_without_artwork_is_soon_asked_again() {
+        let asking = Asking::default();
+        let ask = async |answer: Found| {
+            let answer = ready(Ok(answer));
+            let found = asking.ask(Priority::Visible, &TmdbAccess::Shared, "tt1", answer);
+            found.await.unwrap()
+        };
+        assert_eq!(ask(Found::default()).await, Found::default());
+        tokio::time::advance(FRESH_BARE - Duration::from_secs(1)).await;
+        assert_eq!(ask(film(1)).await, Found::default(), "shared by one page");
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(ask(film(1)).await, film(1), "added since");
+        assert_eq!(asking.sent(), 2);
     }
 
     #[tokio::test(start_paused = true)]
