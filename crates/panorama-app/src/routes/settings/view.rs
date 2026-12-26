@@ -417,7 +417,6 @@ impl Render for Page {
                     view,
                     window,
                 )
-                .aria_selected(self.tab == tab)
                 .on_click(cx.listener(move |page, _, _, cx| page.select(tab, cx))),
             );
         }
