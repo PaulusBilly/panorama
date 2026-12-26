@@ -81,8 +81,8 @@ def prepare(name, arm, work):
     shared = {k: env[k] for k in ("PATH", "DEVBOX_STATE", "DEVBOX_GIT", "GIT_CONFIG_GLOBAL", *extra)}
     zshrc = "".join(f"export {k}='{v}'\n" for k, v in shared.items())
     (work / "zsh/.zshrc").write_text(zshrc)
-    if (over / "zshenv").exists():
-        shutil.copy(over / "zshenv", work / "zsh/.zshenv")
+    # ZDOTDIR already keeps the real ~/.zshenv out. Say zsh's default outright, so "before" can't pick up the fix.
+    (work / "zsh/.zshenv").write_text((over / "zshenv").read_text() if (over / "zshenv").exists() else "setopt nomatch\n")
 
     # The global file sits one level above the checkout: Claude Code reads it on the way up.
     (work / "CLAUDE.md").write_text(edited(over / "global.py", (SNAP / "CLAUDE.md").read_text()))
