@@ -35,6 +35,8 @@ use panorama_core::{
 };
 use std::{collections::HashMap, sync::Arc};
 
+/// Height of the darker foot of the hero, behind the years.
+const YEARS_SCRIM: f32 = 160.0;
 /// The festival's white logo is drawn inside this box, as large as MUBI's.
 const LOGO: (f32, f32) = (360.0, 140.0);
 const GRID_GAP: f32 = 56.0;
@@ -717,7 +719,9 @@ impl Render for Festival {
         hero = hero
             .child(scrim(theme, Edge::Top, relative(0.3), 0.6))
             .child(scrim(theme, Edge::Left, relative(0.6), 0.85))
-            .child(scrim(theme, Edge::Bottom, relative(0.55), 1.0));
+            .child(scrim(theme, Edge::Bottom, relative(0.55), 1.0))
+            // Nearly black behind the years, whose row fades into the page at its ends.
+            .child(scrim(theme, Edge::Bottom, px(YEARS_SCRIM), 1.0));
 
         let title = event.as_ref().map(|event| match self.year {
             Some(year) => format!("{} {year}", event.name),

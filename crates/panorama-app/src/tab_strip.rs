@@ -10,7 +10,7 @@ use crate::{
 };
 use gpui::{
     Animation, AnimationExt, Div, ElementId, FocusHandle, ScrollEvent, ScrollHandle, Stateful,
-    Window, canvas, div, point, prelude::*, px, svg,
+    Window, canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, svg,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -22,15 +22,19 @@ use std::{
 const ROW: f32 = 44.0;
 /// The selected tab's bar, which sits on the strip's hairline.
 const BAR: f32 = 3.0;
-/// The buttons that page a row longer than the column.
-const PAGER: f32 = 28.0;
-/// Between the column's edge and a paging button in the margin.
-const PAGER_GAP: f32 = 16.0;
-/// Room a [`pills`] row needs beside it for a paging button, before whatever follows.
-pub const PAGER_ROOM: f32 = 2.0 * PAGER_GAP + PAGER;
+/// Where a row longer than the column fades into the page at a clipped end. All of it is the
+/// button that pages the row that way.
+const FADE: f32 = 88.0;
+/// The share of the fade that is solid page, behind the chevron.
+const SOLID: f32 = 0.45;
+/// The row scrolls this far before the fade over that end is fully there.
+const FADE_IN: f32 = 32.0;
+const CHEVRON: f32 = 20.0;
+/// Names a fade's hover group, which lights its chevron.
+const PAGER: &str = "tab-pager";
 /// Under a label: the space down to its bar, then the bar.
 const UNDER: f32 = space::px(space::MD) + BAR;
-/// Where a label's line of text centres down a tab, so the paging buttons sit level with it.
+/// Where a label's line of text centres down a tab, so the chevrons sit level with it.
 const LABEL_MIDDLE: f32 = ROW - UNDER - HEADING.size * HEADING.line_height / 2.0;
 
 type Spans = Rc<RefCell<Vec<(f32, f32, String)>>>;
@@ -200,7 +204,6 @@ pub fn pill(
 }
 
 /// Filters in a row `width` wide that scrolls and pages as [`strip`] does, without its rule.
-/// Leave [`PAGER_ROOM`] beside it for the paging button.
 pub fn pills(
     id: &'static str,
     label: &'static str,
@@ -224,13 +227,14 @@ pub fn pills(
 struct Shape {
     height: f32,
     gap: gpui::Rems,
-    /// Where the paging buttons centre down the row.
+    /// Where the chevrons centre down the row.
     middle: f32,
 }
 
 /// The tabs in a row across `width`, over a hairline the selected tab's bar rests on. A row
-/// longer than the column scrolls sideways under a sideways gesture, and a button in the margin
-/// beside each clipped end pages it for a mouse with only a vertical wheel.
+/// longer than the column scrolls sideways under a sideways gesture. It fades into the page at
+/// each clipped end, as MUBI's does, and the fade pages it for a mouse with only a vertical
+/// wheel. The page behind has to be `canvas` there.
 #[allow(clippy::too_many_arguments)]
 pub fn strip(
     id: &'static str,
@@ -331,18 +335,33 @@ fn scroller(
             .absolute()
             .size_0()
         });
-    let pager = |forward: bool| {
+    let pager = |forward: bool, hidden: f32| {
         let (scroll, glide) = (scroll.clone(), glide.clone());
+        // From clear to the page's own colour, toward the end it covers.
+        let (angle, solid) = (if forward { 90.0 } else { 270.0 }, 1.0 - SOLID);
         div()
             .id((id, usize::from(forward)))
-            .flex_none()
-            .size(px(PAGER))
-            .map(crate::ui::arrow::frost)
-            .hover(crate::ui::arrow::frost_hover)
+            .group(PAGER)
+            .absolute()
+            .top_0()
+            .h(px(shape.height))
+            .w(px(FADE))
+            .map(|fade| {
+                if forward {
+                    fade.right_0().justify_end()
+                } else {
+                    fade.left_0()
+                }
+            })
+            .opacity((hidden / FADE_IN).min(1.0))
+            .bg(linear_gradient(
+                angle,
+                linear_color_stop(theme.canvas.opacity(0.0), 0.0),
+                linear_color_stop(theme.canvas, solid),
+            ))
+            .occlude()
             .cursor_pointer()
             .flex()
-            .items_center()
-            .justify_center()
             .role(gpui::Role::Button)
             .aria_label(if forward {
                 "Later tabs"
@@ -371,31 +390,22 @@ fn scroller(
                     } else {
                         "chevron-left.svg"
                     })
-                    .size(px(16.0))
-                    .text_color(theme.ink),
+                    .relative()
+                    .top(px(shape.middle - CHEVRON / 2.0))
+                    .size(px(CHEVRON))
+                    .text_color(theme.ink_muted)
+                    .group_hover(PAGER, |icon| icon.text_color(theme.ink)),
             )
     };
-    // The buttons sit just outside the column, in its margins, so the row keeps the column's
-    // exact width and left edge whether or not they show, and a reveal lands where aimed.
-    let pager_at = |forward: bool| {
-        div()
-            .absolute()
-            .top(px(shape.middle - PAGER / 2.0))
-            .map(|slot| {
-                if forward {
-                    slot.left(px(width + PAGER_GAP))
-                } else {
-                    slot.left(px(-PAGER_GAP - PAGER))
-                }
-            })
-            .child(pager(forward))
-    };
+    // The fades lie over the row, inside the column, so its ends stay on the page's edges.
     div()
         .relative()
         .w(px(width))
         .child(row)
-        .when(position > 1.0, |strip| strip.child(pager_at(false)))
-        .when(position < max - 1.0, |strip| strip.child(pager_at(true)))
+        .when(position > 1.0, |strip| strip.child(pager(false, position)))
+        .when(position < max - 1.0, |strip| {
+            strip.child(pager(true, max - position))
+        })
 }
 
 /// The scroll offset that brings tab `index` wholly into a row `width` wide, from the labels'
@@ -418,12 +428,12 @@ fn revealing(
 }
 
 /// How far a row `width` wide should have scrolled to show a tab starting `along` it and `w`
-/// wide, moving as little as it can from `shown`.
+/// wide clear of the fades, moving as little as it can from `shown`.
 fn reveal(along: f32, w: f32, shown: f32, width: f32) -> f32 {
-    if along < shown {
-        along
-    } else if along + w > shown + width {
-        along + w - width
+    if along < shown + FADE {
+        along - FADE
+    } else if along + w > shown + width - FADE {
+        along + w + FADE - width
     } else {
         shown
     }
@@ -435,15 +445,15 @@ mod tests {
 
     #[test]
     fn a_reveal_moves_the_row_only_as_far_as_the_tab_needs() {
-        use super::reveal;
+        use super::{FADE, reveal};
         assert_eq!(
             reveal(1900.0, 60.0, 0.0, 1100.0),
-            860.0,
-            "off the right end"
+            860.0 + FADE,
+            "off the right end, and clear of its fade"
         );
         assert_eq!(
             reveal(100.0, 60.0, 400.0, 1100.0),
-            100.0,
+            100.0 - FADE,
             "off the left end"
         );
         assert_eq!(reveal(500.0, 60.0, 400.0, 1100.0), 400.0, "already in view");

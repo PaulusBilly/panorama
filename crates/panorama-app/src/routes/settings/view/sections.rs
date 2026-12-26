@@ -458,6 +458,20 @@ impl Controls<'_, '_> {
             .child(section("Episodes"))
             .child(row(
                 v,
+                "Skip button",
+                "Offers to skip intros, recaps and credits.",
+                self.switch(
+                    "skip-button",
+                    "Skip button",
+                    c.skip_button,
+                    Action::Controls(controls::Controls {
+                        skip_button: !c.skip_button,
+                        ..c
+                    }),
+                ),
+            ))
+            .child(row(
+                v,
                 "Autoplay next episode",
                 "",
                 self.switch(

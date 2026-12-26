@@ -23,9 +23,9 @@ use crate::{
     app_state::{Account, AppState},
     args::Args,
     image_cache::ImageCache,
-    theme::{Column, Typography},
+    theme::Column,
     transition::Tween,
-    ui::empty_state::EmptyState,
+    ui::{empty_state::EmptyState, page_header},
 };
 use backend::{Backend, Token};
 use gpui::{
@@ -354,15 +354,10 @@ impl Render for Addons {
         };
         let current = screen(is_signed_in, self.loading, self.load_failed);
         let col = Column::at(view.width);
-        let mut page = div().in_column(col).page_ends().child(
-            div()
-                .id("addons-title")
-                .title()
-                .text_color(theme.ink)
-                .role(gpui::Role::Heading)
-                .aria_label("Addons")
-                .child("Addons"),
-        );
+        let mut page = div()
+            .in_column(col)
+            .page_ends()
+            .child(page_header(view.width, "Addons"));
         if let Some(message) = runtime_error {
             let focus = self.handle(Slot::Retry, cx);
             page =

@@ -21,10 +21,12 @@ pub enum Control {
     Settings,
     Play,
     Party,
+    /// Skip intro and the like.
+    Skip,
 }
 
 impl Control {
-    pub const COUNT: usize = 9;
+    pub const COUNT: usize = 10;
     /// The trigger of a panel.
     pub fn trigger(panel: PanelId) -> Self {
         match panel {
@@ -76,8 +78,6 @@ pub struct Focuses {
     /// Play now or Keep watching, and Cancel or Close, on the Up Next card.
     pub up_next_play: FocusHandle,
     pub up_next_stop: FocusHandle,
-    /// Skip intro and the like.
-    pub skip: FocusHandle,
     /// The value or colour field being edited.
     pub edit: FocusHandle,
     /// The controls inside the panels.
@@ -97,7 +97,6 @@ impl Focuses {
             notice_dismiss: cx.focus_handle(),
             up_next_play: cx.focus_handle(),
             up_next_stop: cx.focus_handle(),
-            skip: cx.focus_handle(),
             edit: cx.focus_handle(),
             panels: ControlFocus::default(),
         }
@@ -114,7 +113,6 @@ impl Focuses {
                 &self.notice_dismiss,
                 &self.up_next_play,
                 &self.up_next_stop,
-                &self.skip,
             ])
             .any(|handle| handle.is_focused(window))
     }

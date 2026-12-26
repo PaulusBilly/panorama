@@ -4,8 +4,8 @@ use super::*;
 use crate::{catalog_switcher::step, filmography::DirectorSort, ui::menu};
 use gpui::{KeyDownEvent, Transformation, deferred, svg};
 
-/// Room the control keeps beside the pills.
-pub(super) const WIDTH: f32 = 176.0;
+/// The control grows with its label to this much.
+const WIDTH: f32 = 360.0;
 const MENU: f32 = 260.0;
 
 /// What a row of the menu does.
@@ -34,7 +34,7 @@ fn child_of(groups: &[usize], active: usize) -> usize {
 
 fn sort_label(sort: DirectorSort) -> &'static str {
     match sort {
-        DirectorSort::Titles => "Number of titles",
+        DirectorSort::Titles => "Most popular",
         DirectorSort::Name => "A–Z",
     }
 }
@@ -46,13 +46,13 @@ impl Explore {
                 .map(|sort| (sort_label(sort).into(), self.sort == sort, Pick::Sort(sort)));
             return vec![("Sort by", rows.into())];
         }
-        let choices = self.choices();
-        let selected_index = browse::position(&choices, &self.catalog).unwrap_or(0);
+        let choices = browse::choices(&self.genres);
+        let selected_index = self.in_force(&choices);
         let catalogs = choices
             .into_iter()
             .enumerate()
             .map(|(index, choice)| {
-                let selected = index == selected_index;
+                let selected = Some(index) == selected_index;
                 (choice.label, selected, Pick::Catalog(choice.catalogs))
             })
             .collect::<Vec<_>>();
@@ -61,7 +61,7 @@ impl Explore {
             ("Films", Some(Kind::Movie)),
             ("Series", Some(Kind::Series)),
         ]
-        .map(|(label, kind)| (label.into(), self.kind == kind, Pick::Kind(kind)));
+        .map(|(label, kind)| (label.into(), self.filter.kind == kind, Pick::Kind(kind)));
         [("Catalog", catalogs), ("Show", kinds.into())]
             .into_iter()
             .filter(|(_, rows)| !rows.is_empty())
@@ -73,11 +73,16 @@ impl Explore {
         self.menu.trigger.focus(window, cx);
         match pick {
             Pick::Catalog(catalogs) => {
+                let choices = browse::choices(&self.genres);
+                if let Some(at) = browse::position(&choices, &catalogs) {
+                    self.filter = browse::fitting(&self.genres, &choices[at], &self.filter);
+                }
                 self.catalog = catalogs;
+                self.retitle(cx);
                 self.load(cx);
             }
             Pick::Kind(kind) => {
-                self.kind = kind;
+                self.filter.kind = kind;
                 self.retitle(cx);
                 self.load(cx);
             }
@@ -126,12 +131,17 @@ impl Explore {
         let label = if self.tab == ExploreTab::Directors {
             sort_label(self.sort).to_owned()
         } else {
-            let catalog = self.choice().map(|choice| choice.label);
-            match (catalog, self.kind) {
-                (Some(catalog), _) => catalog,
-                (None, Some(Kind::Series)) => "Series".into(),
-                (None, Some(_)) => "Films".into(),
-                (None, None) => "All".into(),
+            let mut choices = browse::choices(&self.genres);
+            let catalog = self
+                .in_force(&choices)
+                .map(|at| choices.swap_remove(at).label);
+            let kind = self.filter.kind.map(|kind| match kind {
+                Kind::Series => "Series".to_owned(),
+                _ => "Films".to_owned(),
+            });
+            match [kind, catalog].into_iter().flatten().collect::<Vec<_>>() {
+                parts if parts.is_empty() => "All".into(),
+                parts => parts.join(" · "),
             }
         };
         let progress = self.menu.presence.value(Instant::now(), view.reduced);
@@ -176,7 +186,7 @@ impl Explore {
         div()
             .relative()
             .flex_none()
-            .w(px(WIDTH))
+            .max_w(px(WIDTH))
             .flex()
             .justify_end()
             .child(trigger)

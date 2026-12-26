@@ -11,23 +11,35 @@ use crate::{
     home_layout::{Grid, ViewSettings},
     image_cache::ImageCache,
     router::{Destination, Route},
-    theme::{Place, Typography, space, typography::display},
-    ui::{browse_title, empty_state::EmptyState, portrait::portrait, section_header},
+    routes::explore::directors::titles,
+    theme::{
+        Place, Theme, Typography, focus_ring, space,
+        typography::{PROSE, display},
+    },
+    ui::{browse_title, empty_state::EmptyState, portrait::portrait, section_header, text_link},
     zoom::CardArt,
 };
 use gpui::{
     Context, Div, Entity, FocusHandle, ScrollHandle, Subscription, Task, WeakEntity, Window, div,
-    point, prelude::*, px,
+    point, prelude::*, px, relative,
 };
-use panorama_core::addons::{FailureKind, FilmDetails};
+use panorama_core::{
+    addons::{FailureKind, FilmDetails},
+    credits::fold_name,
+};
+use std::sync::Arc;
 
-/// The portrait's side: a film card's width, less where the column holds only two.
-const PORTRAIT: (f32, f32) = (240.0, 360.0);
+/// The portrait's side at its narrowest and widest: as tall as the name, roles and biography
+/// beside it.
+const PORTRAIT: (f32, f32) = (152.0, 208.0);
 const BACK: f32 = crate::button::Size::Regular.height();
 const BACK_TOP: f32 = crate::sidebar::LOGO_CENTER - BACK * 0.5;
 /// Longest line of the biography that still reads easily.
 const BIOGRAPHY_WIDTH: f32 = 620.0;
-const BIOGRAPHY_LINES: usize = 8;
+/// Lines of the biography before "Read more".
+const BIOGRAPHY_LINES: usize = 4;
+/// A biography shorter than this fits in them.
+const BIOGRAPHY_FITS: usize = 300;
 
 pub struct Person {
     shell: WeakEntity<AppShell>,
@@ -39,11 +51,16 @@ pub struct Person {
     of: Entity<Filmography>,
     opening: Option<Task<()>>,
     grid: FilmGrid,
+    /// Films found, waiting to go in the grid.
+    arrived: Option<Arc<[FilmDetails]>>,
+    /// The whole biography shows.
+    expanded: bool,
     trailer_pacer: crate::trailer_preview::TrailerPacer,
     top: Top,
     scroll: ScrollHandle,
     images: Entity<ImageCache>,
     back: FocusHandle,
+    more: FocusHandle,
     retry: FocusHandle,
     _of: Subscription,
     _images: Subscription,
@@ -89,8 +106,14 @@ fn prompt(
     Some((message, label, failure.is_some()))
 }
 
-/// The roles a page lists: TMDB's, else the one the person was clicked in, as TMDB would word it.
-fn roles(known: Option<&[String]>, clicked: Option<&str>) -> Vec<String> {
+/// The roles a page lists: TMDB's, else the one the person was clicked in, as TMDB would word it,
+/// and whether the `films` found credit them as director or in the cast.
+fn roles(
+    known: Option<&[String]>,
+    clicked: Option<&str>,
+    name: &str,
+    films: &[FilmDetails],
+) -> Vec<String> {
     if let Some(known) = known.filter(|known| !known.is_empty()) {
         return known.to_vec();
     }
@@ -103,6 +126,16 @@ fn roles(known: Option<&[String]>, clicked: Option<&str>) -> Vec<String> {
             role => role,
         };
         if !roles.iter().any(|had| had == role) {
+            roles.push(role.into());
+        }
+    }
+    let person = fold_name(name);
+    let named = |names: &[String]| names.iter().any(|name| fold_name(name) == person);
+    for (role, credited) in [
+        ("Director", films.iter().any(|film| named(&film.director))),
+        ("Actor", films.iter().any(|film| named(&film.cast))),
+    ] {
+        if credited && !roles.iter().any(|had| had == role) {
             roles.push(role.into());
         }
     }
@@ -126,7 +159,8 @@ impl Person {
         };
         Self {
             _of: cx.observe(&of, |person, of, cx| {
-                person.grid.set_films(of.read(cx).films.clone(), cx);
+                let films = &of.read(cx).films;
+                person.arrived = (*person.grid.films != **films).then(|| films.clone());
                 cx.notify();
             }),
             _images: cx.observe(&images, |_, _, cx| cx.notify()),
@@ -146,11 +180,14 @@ impl Person {
             of,
             opening: None,
             grid: FilmGrid::new(args.hover_first_card, cx),
+            arrived: None,
+            expanded: false,
             trailer_pacer: Default::default(),
             top: Top::default(),
             scroll: ScrollHandle::new(),
             images,
             back: cx.focus_handle(),
+            more: cx.focus_handle(),
             retry: cx.focus_handle(),
         }
     }
@@ -168,11 +205,11 @@ impl Person {
     fn header(&self, view: ViewSettings, window: &Window, cx: &mut Context<Self>) -> Div {
         let theme = view.theme;
         let col = view.column();
-        let side = (col.width * 0.28).clamp(PORTRAIT.0, PORTRAIT.1).round();
+        let side = (col.width * 0.16).clamp(PORTRAIT.0, PORTRAIT.1).round();
         let services = self.state.read(cx).services.clone();
-        let (profile, sent) = {
+        let (profile, sent, pending) = {
             let of = self.of.read(cx);
-            (of.profile.clone(), of.photo.clone())
+            (of.profile.clone(), of.photo.clone(), of.profile_pending())
         };
         let photo = super::explore::directors::photo(
             &self.name,
@@ -188,8 +225,12 @@ impl Person {
             .as_ref()
             .map_or(self.name.as_str(), |person| &person.name);
         let known = profile.as_ref().map(|person| person.roles.as_slice());
-        let roles = roles(known, self.role.as_deref());
+        let roles = roles(known, self.role.as_deref(), &self.name, &self.grid.films);
         let title = display(view.width);
+        let biography = match profile.as_ref().and_then(|person| person.biography.clone()) {
+            Some(text) => Some(self.biography(text, view, window, cx)),
+            None => (pending && profile.is_none()).then(|| coming(theme)),
+        };
         let mut line = div()
             .id("person-roles")
             .spoken(roles.join(", "))
@@ -210,7 +251,7 @@ impl Person {
         div()
             .flex()
             .items_start()
-            .gap(space::XXL)
+            .gap(space::XL)
             .child(portrait(name, photo, (side, side), title))
             .child(
                 div()
@@ -228,18 +269,63 @@ impl Person {
                             .child(browse_title(name)),
                     )
                     .when(!roles.is_empty(), |column| column.child(line))
-                    .children(profile.and_then(|person| person.biography).map(|text| {
-                        div()
-                            .id("person-biography")
-                            .spoken(text.clone())
-                            .mt(space::XL)
-                            .max_w(px(BIOGRAPHY_WIDTH))
-                            .prose()
-                            .text_color(theme.ink)
-                            .line_clamp(BIOGRAPHY_LINES)
-                            .child(text)
-                    })),
+                    .children(biography),
             )
+    }
+
+    /// The first lines of `text`, and the rest on request.
+    fn biography(
+        &self,
+        text: String,
+        view: ViewSettings,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = view.theme;
+        let long = text.chars().count() > BIOGRAPHY_FITS;
+        let label = if self.expanded {
+            "Show less"
+        } else {
+            "Read more"
+        };
+        let more = long.then(|| {
+            focus_ring(
+                text_link("person-more", label, label)
+                    .aria_expanded(self.expanded)
+                    .label()
+                    .text_color(theme.ink_muted)
+                    .on_click(cx.listener(|person, _, _, cx| {
+                        person.expanded = !person.expanded;
+                        cx.notify();
+                    })),
+                &self.more,
+                theme,
+                view.active,
+                view.keyboard,
+                0.0,
+                window,
+            )
+        });
+        div()
+            .mt(space::LG)
+            .max_w(px(BIOGRAPHY_WIDTH))
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(space::SM)
+            .child(
+                div()
+                    .id("person-biography")
+                    .spoken(text.clone())
+                    .w_full()
+                    .prose()
+                    .text_color(theme.ink)
+                    .when(long && !self.expanded, |prose| {
+                        prose.line_clamp(BIOGRAPHY_LINES).text_ellipsis()
+                    })
+                    .child(text),
+            )
+            .children(more)
     }
 
     /// Runs `then` once `film` has an id addons know, unless the page was left meanwhile.
@@ -269,6 +355,23 @@ impl Person {
             },
         );
     }
+}
+
+/// Bars where the biography will be, while TMDB is asked.
+fn coming(theme: Theme) -> Div {
+    let line = PROSE.size * PROSE.line_height;
+    div()
+        .mt(space::LG)
+        .w_full()
+        .max_w(px(BIOGRAPHY_WIDTH))
+        .children([1.0, 0.94, 0.6].map(|share| {
+            div().h(px(line)).flex().items_center().child(
+                div()
+                    .w(relative(share))
+                    .h(relative(0.5))
+                    .bg(theme.surface_strong),
+            )
+        }))
 }
 
 impl GridHost for Person {
@@ -328,8 +431,7 @@ impl GridHost for Person {
     fn follow(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
         // A card of theirs names them; it leads to the page already open.
         let here = matches!(&route, Route::Person { name, .. }
-            if panorama_core::credits::fold_name(name)
-                == panorama_core::credits::fold_name(&self.name));
+            if fold_name(name) == fold_name(&self.name));
         if here {
             self.scroll.set_offset(point(px(0.0), px(0.0)));
             cx.notify();
@@ -354,6 +456,14 @@ impl Render for Person {
         if view.active {
             self.images.update(cx, |images, _| images.begin_frame());
         }
+        grid_page::land(
+            &mut self.grid,
+            &mut self.arrived,
+            (&self.top, &self.scroll),
+            view,
+            window,
+            cx,
+        );
         let loading = self.of.read(cx).loading();
         let back = Button::round("person-back", Icon::ArrowLeft, "Back")
             .focus(&self.back, view.keyboard)
@@ -370,7 +480,7 @@ impl Render for Person {
             .child(self.header(view, window, cx))
             .child(section_header::section(
                 browse_title("Films & Series"),
-                None,
+                (!self.grid.is_empty()).then(|| titles(self.grid.len()).into()),
             ))
             .child(div().h(space::LG))
             .child(self.top.marker(&self.scroll));
@@ -471,6 +581,7 @@ mod tests {
 
     #[test]
     fn the_role_clicked_stands_in_until_tmdb_answers() {
+        let roles = |known, clicked| roles(known, clicked, "Varda", &[]);
         assert_eq!(roles(None, Some("Cast")), ["Actor"]);
         assert_eq!(
             roles(None, Some("Director, Screenplay, Writer")),
@@ -480,5 +591,16 @@ mod tests {
         let known = ["Producer".to_owned()];
         assert_eq!(roles(Some(&known), Some("Cast")), ["Producer"]);
         assert_eq!(roles(Some(&[]), Some("Cast")), ["Actor"]);
+    }
+
+    #[test]
+    fn films_say_what_someone_does_when_tmdb_cannot() {
+        let mut film = crate::fixtures::films().remove(0);
+        film.director = vec!["Agnès Varda".into()];
+        film.cast = vec!["Agnes Varda".into()];
+        let films = [film];
+        let roles = |clicked| roles(None, clicked, "Agnès Varda", &films);
+        assert_eq!(roles(None), ["Director", "Actor"]);
+        assert_eq!(roles(Some("Cast")), ["Actor", "Director"], "clicked first");
     }
 }

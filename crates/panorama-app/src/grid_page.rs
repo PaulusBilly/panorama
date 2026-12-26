@@ -1,8 +1,13 @@
 //! What Explore and a person's page share: a scrolling page whose film grid sits under a header
 //! as tall as its text, and opening a card found on TMDB.
-use crate::{app::AppShell, home_layout::ViewSettings};
-use gpui::{App, ScrollHandle, WeakEntity, Window, canvas, prelude::*, px};
-use std::{cell::Cell, rc::Rc};
+use crate::{
+    app::AppShell,
+    film_grid::{FilmGrid, rows_moved},
+    home_layout::{Grid, ViewSettings},
+};
+use gpui::{App, ScrollHandle, WeakEntity, Window, canvas, point, prelude::*, px};
+use panorama_core::addons::FilmDetails;
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 /// How many `min`-wide items fit across `width`, at least two and at most `max`.
 pub fn columns(width: f32, min: f32, gap: f32, max: usize) -> usize {
@@ -50,6 +55,35 @@ impl Top {
         )
         .w_full()
         .h(px(0.0))
+    }
+}
+
+/// Puts the films that `arrived` in the grid, between the ones it shows. They wait while a card
+/// they would move is lifted; otherwise what is on screen stays where it is.
+pub fn land(
+    grid: &mut FilmGrid,
+    arrived: &mut Option<Arc<[FilmDetails]>>,
+    (top, scroll): (&Top, &ScrollHandle),
+    view: ViewSettings,
+    window: &Window,
+    cx: &mut App,
+) {
+    let Some(films) = arrived.take_if(|films| !grid.lifted_moves(films)) else {
+        return;
+    };
+    let shape = Grid::fit(view.column());
+    let past = -top.offset(scroll);
+    let anchor = (past > 0.0)
+        .then(|| {
+            grid.held(window)
+                .unwrap_or((past / shape.stride()) as usize * shape.columns)
+        })
+        .and_then(|anchor| rows_moved(&grid.films, &films, anchor, shape.columns));
+    grid.grow(films, cx);
+    if let Some(moved) = anchor.filter(|moved| *moved != 0) {
+        let offset = scroll.offset();
+        let y = f32::from(offset.y) - moved as f32 * shape.stride();
+        scroll.set_offset(point(offset.x, px(y.min(0.0))));
     }
 }
 

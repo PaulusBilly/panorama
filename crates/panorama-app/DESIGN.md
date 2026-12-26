@@ -117,8 +117,8 @@ that. The 600 and 700 faces are bundled for subtitles only.
 
 | Role | Size | Weight | Line height | Use |
 | --- | --- | --- | --- | --- |
-| `display` | 32–44 (3.2% of width) | 500 | 1.0 | Film titles over artwork, Explore's title and a person's name. **Nothing else.** |
-| `title` | 24 | 500 | 1.2 | Page titles (Settings, Addons) |
+| `display` | 32–44 (3.2% of width) | 500 | 1.0 | Film titles over artwork, a page's title (`ui::page_header`) and a person's name. **Nothing else.** |
+| `title` | 24 | 500 | 1.2 | A dialog's or panel's own title at its largest, the title in the player's bar |
 | `card_title` | 22 | 500 | 1.1 | Film titles on cards |
 | `heading` | 18 | 500 | 1.3 | Section headings, dialog and sheet titles |
 | `subheading` | 16 | 500 | 1.3 | Group titles in a section, credited names |
@@ -145,14 +145,15 @@ Rules:
 
 ## Case and punctuation
 
-Decided 16 December 2026; card credits added 21 December 2026, Explore and people 25 December 2026.
+Decided 16 December 2026; card credits added 21 December 2026, Explore and people 25 December 2026, page headers 26 December 2026.
 
 - **Uppercase is for film titles, the director, country and year on film cards, the hover
-  ticket's field labels, and what Explore and a person's page browse by:** Explore's title and
-  tabs, a director under their portrait, a person's name, roles and film list. It's applied by
+  ticket's field labels, page headers, and what a person's page browses by:** the title and tabs
+  of Explore, Settings and Addons, a director under their portrait, a person's name, roles and
+  film list. It's applied by
   `ui::film_title` (hero `display`, `card_title`), `ui::film_credit` (`card_credits`),
-  `ui::ticket_label` (`caption`) and `ui::browse_title`. Other page titles, section headings and
-  tabs, and all pills, overlines, card notes and buttons, use **sentence case**.
+  `ui::ticket_label` (`caption`) and `ui::browse_title`. Section headings, other tabs, and all
+  pills, overlines, card notes and buttons, use **sentence case**.
 - **Buttons are sentence case:** "Check status", "Pick another film", "Turn away". Proper nouns
   and acronyms keep their own case: "Sign in with Stremio", "TMDB", "HD".
 - Store strings in natural case. Never rewrite copy to change how it looks. Case belongs to the
@@ -405,6 +406,21 @@ never the accent.
 **`ui::arrow::frost`**. The round paging arrow over artwork: dark frost with a light rim, so
 it holds on white and black stills. `frost_hover` for its hover. Caller sets the size.
 
+**`ui::page_header(width, title)`**. A page's name at the top of its column: `display` in
+capitals, the page's level 1 heading. `page_header_tabs` puts the page's `tab_strip::strip` `LG`
+under it, its labels in capitals too (`ui::browse_title`). Explore, Settings and Addons.
+
+**`tab_strip`**. Tabs over a rule (`strip`) or filters (`pills`), starting and ending on the
+column's edges. A row longer than the column scrolls sideways and fades into the page over 88 at a
+clipped end, with a bare chevron on the fade; the whole fade pages the row. No round button, and
+nothing in the margin. The chosen one scrolls clear of the fades. Only over `canvas`.
+
+**Skip button** (`routes/player/skip.rs`). Skip intro, recap or credits, in the player's own pill:
+40 high, `XL` padding, `label` text, 72% `player_canvas` with the hairline ring, on the controls'
+right edge. It fades in 8 up as the part starts, stays 8 seconds, then comes and goes with the
+controls: over them while they show, in the corner while they don't. The Up Next card stands on
+the same edge. Settings can turn it off.
+
 **`ui::segmented`**. A few exclusive choices on one line (Settings options, player font weight).
 
 | | |
@@ -507,7 +523,7 @@ reveals, within its usual limit, so they never move the title.
 | --- | --- |
 | `pill(el, label, selected)` | 32 high, `LG` padding, full radius, `label` text in natural case. Selected: `selected_solid` fill, `on_selected_solid` text. Others: 1px `input_border` edge, `hover` wash |
 | `chip(el, label)` | The one filter in force, square and solid, ending in a cross. The whole chip removes it |
-| Row | `tab_strip::pills` scrolls and pages a row longer than its room; leave `PAGER_ROOM` beside it |
+| Row | `tab_strip::pills` gives it the whole column. What else narrows the grid goes in a row of its own below, at the trailing edge |
 | Caller owns | Id, role, focus ring, click. No hover on the element: the pill sets it |
 
 **`ui::text_link(id, text, label)`**. A director, genre or person inside running text that opens
@@ -516,7 +532,9 @@ lifted card it stops its click, since the rest of the ticket opens the film.
 
 **`ui::portrait(name, photo, size, style)`**. A person, in black and white. No photo: initials in
 `ink_muted` on `surface_strong`. On its way: the blank frame, so initials never flash first.
-Explore, the person page and Cast & Crew use it.
+Explore, the person page and Cast & Crew use it. On a person's page it is 152–208 square (16% of
+the column), about as tall as the name, roles and four lines of biography beside it; "Read more"
+opens the rest.
 
 **`ui::film_title(name)`**, **`ui::film_credit(text)`**, **`ui::ticket_label(text)`** and
 **`ui::browse_title(text)`**. The only sources of capitals in the
@@ -580,7 +598,7 @@ Done:
   use `heading`, `subheading`, `body` and `label`. Reading text uses `prose`.
 - `title_case()` deleted; buttons show their natural, sentence-case strings.
 - `caps()` deleted. Film and episode titles go through `ui::film_title`; everything else keeps
-  its natural case. Settings and Addons page titles are `title`, not `display`.
+  its natural case.
 - On-scale spacing literals moved to `space::*` (pixel-identical, by codemod).
 - Raw palette moved to `theme/palette.rs`; `Theme` holds roles only. The arrow and progress
   colours moved into `ui::arrow` and `ui::progress`, which replaced two hand-built arrows and

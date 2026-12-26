@@ -9,6 +9,7 @@ pub mod field;
 pub mod film_title;
 pub mod link;
 pub mod menu;
+pub mod page_header;
 pub mod pill;
 pub mod portrait;
 pub mod progress;
@@ -21,5 +22,6 @@ pub mod switch;
 
 pub use film_title::{browse_title, film_credit, film_title, ticket_label};
 pub use link::text_link;
+pub use page_header::{page_header, page_header_tabs};
 pub use setting_row::SettingRow;
 pub use switch::switch;

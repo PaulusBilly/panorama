@@ -29,6 +29,7 @@ impl Player {
         }
         self.sync_skips(cx);
         self.advance_up_next(window, cx);
+        self.follow_skip(Instant::now(), cx);
         self.sync_surface(window, cx);
         self.apply_debug_ui(window, cx);
         let now = Instant::now();

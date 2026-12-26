@@ -254,8 +254,8 @@ impl Player {
         Some(
             div()
                 .absolute()
-                .right(px(40.0))
-                .bottom(px(120.0))
+                .right(space::LG)
+                .bottom(px(super::skip::OVER_CONTROLS))
                 .w(px(320.0))
                 .p(space::LG)
                 .bg(theme.surface)

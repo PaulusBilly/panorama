@@ -1,8 +1,8 @@
-//! Portraits of the people on screen, from TMDB, asked for as they scroll into view. Follows
+//! Portraits of the people on screen and how much they directed, from TMDB, asked for as they scroll into view. Follows
 //! `artwork`: each name is asked once, newest first, and windows redraw as answers land.
 use crate::services::Services;
 use gpui::App;
-use panorama_core::{credits::fold_name, net::Priority};
+use panorama_core::{credits::fold_name, net::Priority, tmdb::PersonProfile};
 use std::{
     collections::HashMap,
     sync::{Arc, LazyLock, Mutex},
@@ -17,16 +17,37 @@ const REMEMBERED: usize = 2000;
 /// A failed lookup is tried again after this long.
 const RETRY: Duration = Duration::from_secs(60);
 
-/// What is known about someone's portrait.
+/// What TMDB has on someone, nothing when it doesn't know them or couldn't be asked.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Found {
+    pub portrait: Option<Url>,
+    /// How many films and series they directed.
+    pub directed: Option<usize>,
+}
+
+impl From<PersonProfile> for Found {
+    fn from(person: PersonProfile) -> Self {
+        let directed = person
+            .credits
+            .iter()
+            .filter(|credit| credit.roles.iter().any(|role| role == "Director"))
+            .count();
+        Self {
+            portrait: person.portrait,
+            directed: (directed > 0).then_some(directed),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Lookup {
     Pending,
-    Settled(Option<Url>),
+    Settled(Found),
 }
 
 enum Answer {
     Waiting,
-    Found(Option<Url>),
+    Found(Found),
     Failed(Instant),
 }
 
@@ -46,7 +67,7 @@ impl Table {
             Some(Answer::Waiting) => return (Lookup::Pending, false),
             Some(Answer::Found(found)) => return (Lookup::Settled(found.clone()), false),
             Some(Answer::Failed(at)) if now.duration_since(*at) < RETRY => {
-                return (Lookup::Settled(None), false);
+                return (Lookup::Settled(Found::default()), false);
             }
             Some(Answer::Failed(_)) | None => {}
         }
@@ -68,7 +89,7 @@ fn table() -> std::sync::MutexGuard<'static, Table> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// The portrait of someone on screen, asking TMDB the first time.
+/// What TMDB has on someone on screen, asking TMDB the first time.
 pub fn lookup(name: &str, services: Option<&Arc<Services>>, cx: &mut App) -> Lookup {
     let Some(services) = services else {
         return Lookup::Pending;
@@ -91,7 +112,7 @@ pub fn lookup(name: &str, services: Option<&Arc<Services>>, cx: &mut App) -> Loo
                 let Some(name) = next else { break };
                 let mut job = services.person(Priority::Visible, name.clone());
                 let answer = match (&mut job.0).await.ok().flatten() {
-                    Some(person) => Answer::Found(person.and_then(|person| person.portrait)),
+                    Some(person) => Answer::Found(person.map(Found::from).unwrap_or_default()),
                     None => Answer::Failed(Instant::now()),
                 };
                 table().known.insert(fold_name(&name), answer);
@@ -115,16 +136,18 @@ mod tests {
         table.known.insert("agnesvarda".into(), Answer::Failed(now));
         assert_eq!(
             table.ask("Agnès Varda", now),
-            (Lookup::Settled(None), false)
+            (Lookup::Settled(Found::default()), false)
         );
         assert_eq!(
             table.ask("Agnès Varda", now + RETRY),
             (Lookup::Pending, true)
         );
-        table.known.insert("agnesvarda".into(), Answer::Found(None));
+        table
+            .known
+            .insert("agnesvarda".into(), Answer::Found(Found::default()));
         assert_eq!(
             table.ask("Agnès Varda", now + RETRY * 5),
-            (Lookup::Settled(None), false)
+            (Lookup::Settled(Found::default()), false)
         );
     }
 }

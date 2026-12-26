@@ -259,7 +259,12 @@ pub fn person(name: &str) -> Option<panorama_core::tmdb::PersonProfile> {
                 "A central figure of the New German Cinema, Wim Wenders makes films about people \
                  on the move: drifters, angels and strangers who find each other on the road. He \
                  has worked between Germany, the United States and Japan since the 1970s, in \
-                 fiction and in documentary, and is a photographer as well as a filmmaker.",
+                 fiction and in documentary, and is a photographer as well as a filmmaker. Born \
+                 in Düsseldorf in 1945, he studied medicine and philosophy before painting took \
+                 him to Paris and the Cinémathèque française, where he saw a thousand films in a \
+                 year. Paris, Texas won the Palme d'Or in 1984 and Wings of Desire the prize for \
+                 best director three years later. His documentaries on Pina Bausch, Sebastião \
+                 Salgado and the musicians of Havana were each nominated for an Academy Award.",
             ),
         ),
         "Agnès Varda" => (&["Director", "Screenwriter"], Some(1), None),
@@ -274,8 +279,52 @@ pub fn person(name: &str) -> Option<panorama_core::tmdb::PersonProfile> {
         }),
         roles: roles.iter().map(|role| (*role).into()).collect(),
         biography: biography.map(Into::into),
-        credits: vec![],
+        credits: if name == "Wim Wenders" {
+            wenders()
+        } else {
+            vec![]
+        },
     })
+}
+
+/// What TMDB credits Wim Wenders with, enough to fill his page.
+fn wenders() -> Vec<panorama_core::tmdb::PersonCredit> {
+    [
+        ("Anselm", "2023-10-12", "Director"),
+        ("Submergence", "2018-03-02", "Director"),
+        ("The Salt of the Earth", "2014-10-15", "Director"),
+        ("Pina", "2011-02-24", "Director"),
+        ("Palermo Shooting", "2008-11-20", "Director"),
+        ("Don't Come Knocking", "2005-08-25", "Director"),
+        ("Land of Plenty", "2004-10-07", "Director"),
+        ("The Million Dollar Hotel", "2000-02-09", "Director"),
+        ("Buena Vista Social Club", "1999-06-04", "Director"),
+        ("The End of Violence", "1997-09-12", "Director"),
+        ("Lisbon Story", "1994-12-16", "Director"),
+        ("Faraway, So Close!", "1993-09-09", "Director"),
+        ("Until the End of the World", "1991-09-12", "Director"),
+        ("Wings of Desire", "1987-09-23", "Director"),
+        ("Tokyo-Ga", "1985-04-24", "Director"),
+        ("Paris, Texas", "1984-09-19", "Director"),
+        ("The American Friend", "1977-06-24", "Director"),
+        ("Kings of the Road", "1976-03-04", "Actor"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(
+        |(index, (title, released, role))| panorama_core::tmdb::PersonCredit {
+            tmdb_id: 900_000 + index as u64,
+            kind: Kind::Movie,
+            title: title.into(),
+            released: released.into(),
+            overview: None,
+            backdrop: url::Url::parse(&format!("fixture://{}", STILLS[index % STILLS.len()].0))
+                .ok(),
+            poster: None,
+            roles: vec![role.into()],
+        },
+    )
+    .collect()
 }
 
 /// Match by name containment or complete director equality.

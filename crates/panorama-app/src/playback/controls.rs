@@ -14,6 +14,8 @@ pub struct Controls {
     pub autoplay: bool,
     pub escape_fullscreen: bool,
     pub pause_minimized: bool,
+    /// Offers to skip intros, recaps and credits.
+    pub skip_button: bool,
 }
 
 impl Default for Controls {
@@ -27,6 +29,7 @@ impl Default for Controls {
             autoplay: true,
             escape_fullscreen: true,
             pause_minimized: false,
+            skip_button: true,
         }
     }
 }
@@ -77,6 +80,7 @@ mod tests {
         assert_eq!(prefs.seek_step(true), 1.);
         assert_eq!(prefs.popup_seconds, Controls::default().popup_seconds);
         assert!(prefs.show_clock);
+        assert!(prefs.skip_button, "on for choices saved before it was one");
         assert_eq!(Controls::from_bytes(b"invalid"), Controls::default());
     }
 

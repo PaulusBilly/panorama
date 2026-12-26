@@ -114,6 +114,7 @@ impl Render for Player {
         );
         let fade = self.chrome_fade.value(now, reduced);
         crate::window_controls::set_opacity(window, fade);
+        self.move_skip(shown.bottom, now);
         self.sync_emphasis(window, now);
         let animated = preparing
             || matches!(status, Status::Preparing(_) | Status::Buffering)
@@ -122,6 +123,7 @@ impl Render for Player {
             || self.motion.iter().any(|motion| motion.moving(now, reduced))
             || self.emphasis.iter().any(|tween| tween.moving(now, reduced))
             || self.chrome_fade.moving(now, reduced)
+            || self.offer.moving(now, reduced)
             || self.panel_motion.moving(now, reduced)
             || self.tab_motion.moving(now, reduced)
             || self.flash_moving(now)
@@ -219,7 +221,6 @@ impl Render for Player {
                     .when_some(cue, |root, cue| root.child(cue))
                     .child(self.overlays(theme, reduced, keyboard, cx))
                     .children(self.up_next_card(theme, keyboard, cx))
-                    .children(self.skip_button(keyboard, cx))
                     .when_some(self.pause_flash(theme, reduced, now), |root, flash| {
                         root.child(flash)
                     })
@@ -232,11 +233,13 @@ impl Render for Player {
                 } else {
                     root
                 };
-                if shown.bottom {
+                let root = if shown.bottom {
                     root.child(self.bottom_bar(theme, keyboard, window, cx))
                 } else {
                     root
-                }
+                };
+                // Over the bar's gradient, which would dim it.
+                root.children(self.skip_button(theme, keyboard, window, cx))
             })
             .when_some(panel, |root, panel| root.child(panel))
             .when_some(popups, |root, popups| root.child(popups))

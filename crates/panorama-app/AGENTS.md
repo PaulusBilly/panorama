@@ -10,8 +10,9 @@ The short version:
   raw size, colour or spacing value in a screen.
 - Text: one type role per element, chosen by what it is (`caption`, `body`, `label`, `prose`,
   `subheading`, `heading`, `title`, `display`). Weight never goes above 500.
-- Case: sentence case everywhere. Capitals are only for film titles (`ui::film_title`) and what
-  Explore and a person's page browse by (`ui::browse_title`). Store strings in natural case.
+- Case: sentence case everywhere. Capitals are only for film titles (`ui::film_title`), page
+  headers and their tabs (`ui::page_header`), and what Explore and a person's page browse by
+  (`ui::browse_title`). Store strings in natural case.
 - Colour: white/ink marks what is selected. The accent marks only the main action on a
   view. Status colours (`positive`, `caution`, `danger`) always come with a label or icon.
 - A pattern you need twice belongs in `src/ui/` as a component.

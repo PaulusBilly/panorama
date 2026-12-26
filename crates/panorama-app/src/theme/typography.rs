@@ -65,13 +65,13 @@ pub const CARD_TITLE: TypeStyle = TypeStyle {
     weight: 500.0,
     line_height: 1.1,
 };
-/// Page titles.
+/// The largest title inside a dialog, a panel or the player's bar.
 pub const TITLE: TypeStyle = TypeStyle {
     size: 24.0,
     weight: 500.0,
     line_height: 1.2,
 };
-/// Film titles over artwork, Explore's title and a person's name, nothing else, at its largest.
+/// Film titles over artwork, a page's title and a person's name, nothing else, at its largest.
 /// Its size follows the window: see [`display`].
 pub const DISPLAY: TypeStyle = TypeStyle {
     size: 44.0,

@@ -911,7 +911,7 @@ impl Render for Components {
             .in_column(view.column())
             .page_ends()
             .text_color(theme.ink)
-            .child(div().title().child("Components"))
+            .child(ui::page_header(view.width, "Components"))
             .child(
                 div()
                     .mt(space::XS)
