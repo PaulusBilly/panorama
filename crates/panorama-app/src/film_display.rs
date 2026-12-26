@@ -192,7 +192,7 @@ impl Quality {
             .chain(self.range)
             .chain(self.sound)
             .chain(self.channels)
-            .map(crate::ui::badge::badge)
+            .map(crate::ui::badge::format)
     }
     /// Parse bounded addon display names, titles and behavior-hint values.
     pub fn parse(text: &str) -> Self {
@@ -205,7 +205,7 @@ impl Quality {
                 _ => None,
             },
             range: traits.range.and_then(|range| range.badge()),
-            sound: sound(&upper),
+            sound: (traits.atmos.then_some("Dolby Atmos")).or_else(|| sound(&upper)),
             channels: if names_channels(&upper, "7.1") || upper.contains("8CH") {
                 Some("7.1")
             } else {
@@ -219,7 +219,7 @@ impl Quality {
     }
 }
 
-/// The best sound format `upper` names. A file often holds several, the lesser as fallbacks.
+/// The best sound format `upper` names short of Dolby Atmos. A file often holds several, the lesser as fallbacks.
 fn sound(upper: &str) -> Option<&'static str> {
     let words: Vec<&str> = upper
         .split(|c: char| !c.is_alphanumeric())
@@ -228,9 +228,7 @@ fn sound(upper: &str) -> Option<&'static str> {
     let has = |name: &[&str]| words.windows(name.len()).any(|found| found == name);
     // Channel counts run on from a name: "TRUEHD7".
     let truehd = words.iter().any(|word| word.starts_with("TRUEHD"));
-    if words.iter().any(|word| word.starts_with("ATMOS")) {
-        Some("Dolby Atmos")
-    } else if has(&["DTS", "X"]) || has(&["DTSX"]) {
+    if has(&["DTS", "X"]) || has(&["DTSX"]) {
         Some("DTS:X")
     } else if truehd {
         Some("Dolby TrueHD")

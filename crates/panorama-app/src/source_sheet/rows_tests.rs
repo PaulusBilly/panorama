@@ -190,6 +190,11 @@ fn the_summary_names_an_addon_that_keeps_its_own_order() {
         summary(groups.len(), &listed(groups.to_vec(), prefs.clone()))
     };
     let mut prefs = SourcePrefs::default();
+    assert_eq!(
+        says(std::slice::from_ref(&aio), &prefs),
+        "1 source, recommended first"
+    );
+    prefs.set_order(&aio, Order::Addon);
     let one = std::slice::from_ref;
     assert_eq!(says(one(&other), &prefs), "1 source, recommended first");
     assert_eq!(says(one(&aio), &prefs), "1 source, in AIOStreams’ order");

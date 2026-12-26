@@ -40,6 +40,8 @@ pub struct Traits {
     /// its colours.
     pub dv_only: bool,
     pub height: Option<u16>,
+    /// It names Dolby Atmos sound.
+    pub atmos: bool,
 }
 
 /// How much of each label is read; a description can hold thousands of characters.
@@ -137,6 +139,8 @@ impl Traits {
             range,
             dv_only: range == Some(DynamicRange::DolbyVision) && !layered,
             height: height(&words),
+            // Channel counts can run on from the name.
+            atmos: words.iter().any(|word| word.starts_with("ATMOS")),
         }
     }
 
@@ -463,7 +467,8 @@ mod tests {
                 ten_bit: Some(true),
                 range: Some(DynamicRange::DolbyVision),
                 dv_only: false,
-                height: Some(2160)
+                height: Some(2160),
+                atmos: false,
             }
         );
         assert_eq!(

@@ -124,6 +124,7 @@ that. The 600 and 700 faces are bundled for subtitles only.
 | `subheading` | 16 | 500 | 1.3 | Group titles in a section, credited names |
 | `prose` | 16 | 400 | 1.55 | Reading text: synopsis, release notes, long help. Measure capped at about 70 characters. |
 | `card_credits` | 12 | 400 | 1.2 | Director, country and year under a card's title; the director is 500 |
+| `MARK`, `MARK_FORMAT` | 12, 8 | 500 | 1.0 | `Dolby` over its format in capitals, in `ui::badge::format` only |
 | `body` | 14 | 400 | 1.5 | Descriptions, messages, row meta, ordinary content |
 | `label` | 14 | 500 | 1.3 | Row titles, control labels, tabs, button labels (line height 1.0 inside a button) |
 | `caption` | 12 | 400 | 1.4 | Versions, counts, timestamps, secondary meta |
@@ -451,7 +452,7 @@ preferences put it.
 | First line | Quality (`label`, `ink`), a `badge` for `Dolby Vision`, `HDR10+` or `HDR`, and the size in `ink_muted`; a `status` at the trailing edge (`Ready`, `Not ready`, `Torrent`). Dolby Vision is never called HDR |
 | Second line | `body`, `ink`: the addon and whom it got the source from, a torrent's seeders, then the file's name |
 | Third line | `caption`, `ink_muted`: sound, languages, indexer. Only what the lines above leave out; a row with nothing more has two lines, centred |
-| Order | A glass `Order` button opens a `ui::menu` naming each addon that has sources, with its order checked. AIOStreams keeps its own order until another is chosen. The line under the title says which order shows |
+| Order | A glass `Order` button opens a `ui::menu` naming each addon that has sources, with its order checked. Every addon starts as Recommended. The line under the title says which order shows |
 | Choosing | A click or Enter plays the source straight away, from where the film was left |
 | Hidden sources | Counted in a footer button that shows them after the rest. With everything hidden, the sheet and the film page say the settings did it |
 | Keyboard | Opens on the source Play would play; arrows, Home and End move; Tab reaches Order, close and the footer; Esc closes the menu, then the sheet, and returns focus |
@@ -467,13 +468,14 @@ preferences put it.
 | States | Rest: `input_border` edge. Hover: `ink_muted`. Focused: `ink`, for mouse and keyboard alike, since typing needs to show where the caret is. Error: `danger`, over every other state |
 | Caller owns | Width, placeholder, content type, aria label, what submit does |
 
-**`ui::badge(text)`**. A small fact beside content: a source's `4K`,
-`Dolby Vision`, `Dolby Atmos` and `7.1`, an addon that
-is `Built in`. 18 high, `XS` horizontal padding, 1px `input_border` edge, `caption` text in
+**`ui::badge(text)`**. A small fact beside content: a source's `4K`, `HDR` and `7.1`, an
+addon that is `Built in`. 18 high, `XS` horizontal padding, 1px `input_border` edge, `caption` text in
 `ink_muted`. Square, because full radius marks what can be pressed. Never coloured: a state
 with a colour is a `status`. `badge::clock()` stands before a running time: an 18 ring with hands
 in `ink_muted`. Its line is 1.35 and its ring 0.45 white, which read as the badges' 1px edge at
-0.38. Never a filled clock.
+0.38. Never a filled clock. `badge::format(name)` is a source's picture or sound format: Dolby's
+are two lines without an edge, `Dolby` over a small `VISION` or `ATMOS`, in the 18 of a badge.
+Never Dolby's own logo, which needs a licence.
 
 **`ui::status`**. A state in a word, marked by an 8px dot: addon health, a friend who is ready.
 

@@ -13,7 +13,7 @@ use crate::{
     routes::film::Film,
     theme::{Place, Theme, Typography, elevation, focus_ring, motion::*, space},
     transition::Tween,
-    ui::{badge::badge, choice_row, status},
+    ui::{badge, choice_row, status},
 };
 use gpui::{
     Context, Div, Entity, FocusHandle, Render, ScrollStrategy, Stateful, Subscription,
@@ -239,7 +239,7 @@ impl SourceSheet {
                             .text_color(theme.ink)
                             .whitespace_nowrap()
                             .child(row.quality)
-                            .children(row.range.map(badge))
+                            .children(row.range.map(badge::format))
                             .children(
                                 row.size
                                     .clone()

@@ -2,7 +2,7 @@ use super::{
     facts::{Facts, GroupFacts, Reading, read, read_group},
     source_prefs::own_rank,
     torrent_ui::is_torrent,
-    traits::Traits,
+    traits::{DynamicRange, Traits},
 };
 use crate::{
     party::copies::is_party_only,
@@ -739,9 +739,10 @@ fn kept(groups: &[StreamGroup], facts: &[GroupFacts], taste: &Taste) -> Vec<Sour
         // Wrong colours cost more than the right language is worth.
         let spoken = !off_colour(facts.video, taste)
             && language.is_some_and(|language| facts.spoken_in(language, source));
-        score(facts, taste.seconds, taste.budget)
+        let points = score(facts, taste.seconds, taste.budget)
             + preference(facts.video, taste)
-            + if spoken { SPOKEN } else { 0 }
+            + if spoken { SPOKEN } else { 0 };
+        (points, finish(facts.video, taste))
     };
     let off = |facts: &Facts| off_colour(facts.video, taste);
     let mut order = ordered(groups, facts, |source, facts| {
@@ -815,6 +816,21 @@ fn preference(video: Traits, taste: &Taste) -> i32 {
         points -= 500;
     }
     points.max(-500)
+}
+
+/// Settles a tie between sources as reliable and heavy as each other: the better picture, when
+/// this screen can show it, then Dolby Atmos.
+fn finish(video: Traits, taste: &Taste) -> i32 {
+    // HDR is the harder file to decode, so not where that is in doubt.
+    let decodes = (video.codec)
+        .is_none_or(|codec| taste.decoders.decodes(codec, video.ten_bit) == Some(true));
+    let range = match video.range.filter(|_| decodes && taste.hdr == Some(true)) {
+        Some(DynamicRange::DolbyVision) => 3,
+        Some(DynamicRange::Hdr10Plus) => 2,
+        Some(DynamicRange::Hdr) => 1,
+        Some(DynamicRange::Sdr) | None => 0,
+    };
+    range * 2 + i32::from(video.atmos)
 }
 
 /// Every playable source `rank` keeps, highest first.
@@ -1177,6 +1193,32 @@ mod ranking {
             best(&["Film 2160p", "Film 1080p HDR HEVC"], &hdr),
             "Film 1080p HDR HEVC"
         );
+    }
+
+    #[test]
+    fn a_better_picture_and_sound_only_settle_ties() {
+        let on = |hdr| Taste {
+            hdr: Some(hdr),
+            ..Default::default()
+        };
+        let labels = [
+            "Film 2160p",
+            "Film 2160p Atmos",
+            "Film 2160p HDR",
+            "Film 2160p HDR10+",
+            "Film 2160p DV HDR10",
+            "Film 2160p DV HDR10 Atmos",
+        ];
+        for last in 1..labels.len() {
+            assert_eq!(best(&labels[..=last], &on(true)), labels[last]);
+        }
+        // A screen without HDR gains nothing from it, but sound still counts.
+        assert_eq!(best(&labels, &on(false)), labels[1]);
+        // A heavier file or a lower resolution is never worth it.
+        let heavy = ["Film 2160p 9 GB", "Film 2160p DV Atmos 70 GB"];
+        assert_eq!(best(&heavy, &on(true)), heavy[0]);
+        let small = ["Film 2160p", "Film 1080p DV Atmos"];
+        assert_eq!(best(&small, &on(true)), small[0]);
     }
 
     #[test]
