@@ -8,6 +8,10 @@ use crate::{
     torrent::TorrentSource,
 };
 
+/// Characters a release may carry. A friend drops the party over a longer one, so
+/// [`PartyRelease::of`] stays within them.
+pub(super) const MAX_LABEL: usize = 5000;
+pub(super) const MAX_BINGE_GROUP: usize = 200;
 pub(super) const MAX_FILE_NAME: usize = 500;
 
 /// A stream's identity across installs that share one account: debrid links change on every
@@ -57,7 +61,8 @@ impl PartyRelease {
             addon: manifest_id(group).to_owned(),
             torrent: torrent_of(source),
             label: label(source),
-            binge_group: hints.binge_group.clone(),
+            binge_group: (hints.binge_group.clone())
+                .filter(|group| group.chars().count() <= MAX_BINGE_GROUP),
             file_name: (hints.filename.clone())
                 .filter(|name| name.chars().count() <= MAX_FILE_NAME),
             file_size: hints.video_size,
@@ -115,6 +120,9 @@ fn label(source: &StreamSource) -> String {
         .map(String::as_str)
         .collect::<Vec<_>>()
         .join("\n")
+        .chars()
+        .take(MAX_LABEL)
+        .collect()
 }
 
 fn torrent_of(source: &StreamSource) -> Option<TorrentRef> {
