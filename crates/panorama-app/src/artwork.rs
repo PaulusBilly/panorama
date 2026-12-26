@@ -91,9 +91,15 @@ pub fn lookup(
     };
     let title = (film.0, film.1.to_owned());
     let services = services.clone();
-    let fetch = move |(kind, id): Title| {
-        let mut job = services.artwork(Priority::Visible, kind, id);
-        async move { Some((&mut job.0).await.ok()??.map(Arc::new)) }
+    let fetch = move |title: Title| {
+        let mut job = services.artwork(Priority::Visible, title.0, title.1.clone());
+        async move {
+            let found = (&mut job.0).await.ok()??;
+            if let Some(imdb) = found.as_ref().and_then(|art| art.imdb.as_ref()) {
+                crate::filmography::learn(title.0, &title.1, imdb);
+            }
+            Some(found.map(Arc::new))
+        }
     };
     let asked = on_screen && lookups::want(&TABLE, &title, fetch, cx);
     let found = shown(&table(), &title, Instant::now());
@@ -159,6 +165,7 @@ mod tests {
         Artwork {
             backdrop: Some("https://image.tmdb.org/t/p/original/a.jpg".parse().unwrap()),
             poster: None,
+            imdb: None,
         }
     }
 

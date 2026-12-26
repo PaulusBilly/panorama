@@ -63,6 +63,9 @@ pub struct TmdbEpisode {
 pub struct Artwork {
     pub backdrop: Option<url::Url>,
     pub poster: Option<url::Url>,
+    /// A film's IMDb id, when it was looked up by TMDB's.
+    #[serde(default)]
+    pub imdb: Option<String>,
 }
 
 /// Which key a TMDB lookup uses.
@@ -310,8 +313,11 @@ fn artwork_from(listed: &Value) -> Option<Artwork> {
     let artwork = Artwork {
         backdrop: found("backdrop_path"),
         poster: found("poster_path"),
+        imdb: (listed["imdb_id"].as_str())
+            .filter(|id| is_imdb(id))
+            .map(str::to_owned),
     };
-    (artwork != Artwork::default()).then_some(artwork)
+    (artwork.backdrop.is_some() || artwork.poster.is_some()).then_some(artwork)
 }
 
 /// Every episode of the `season/N` responses appended to a show's details.

@@ -517,6 +517,13 @@ fn ids() -> std::sync::MutexGuard<'static, Ids> {
     IDS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// TMDB named a title's IMDb id along with its artwork, so it needn't be asked for.
+pub fn learn(kind: Kind, id: &str, imdb: &str) {
+    if let Some(tmdb) = id.strip_prefix("tmdb:").and_then(|id| id.parse().ok()) {
+        ids().insert((kind, tmdb), Some(imdb.to_owned()));
+    }
+}
+
 /// The pointer rests on a TMDB card: find its IMDb id now, so opening it needn't wait.
 pub fn warm(of: &Entity<Filmography>, film: &FilmDetails, cx: &mut gpui::App) {
     let (Some((kind, id)), Some(services)) = ({

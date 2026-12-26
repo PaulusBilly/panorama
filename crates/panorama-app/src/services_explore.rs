@@ -4,7 +4,11 @@ use panorama_core::{
     store::{Entry, Key},
     tmdb::{PersonProfile, TmdbError},
 };
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex, PoisonError, Weak},
+    time::Duration,
+};
 
 /// How long opening a film found on TMDB waits for the id addons know it by.
 const ID_DEADLINE: Duration = Duration::from_secs(4);
@@ -109,6 +113,10 @@ impl Services {
                     .then(|| crate::fixtures::person(&name));
             };
             let key = Key::tmdb_person(&name).ok()?;
+            // A person's page asks twice at once, for the portrait and for the films: the second
+            // waits here and finds the first one's answer saved.
+            let turn = person_turn(&name);
+            let _turn = turn.lock().await;
             let stored = services.clone();
             let (saved, access) = tokio::task::spawn_blocking(move || {
                 let saved = stored
@@ -159,6 +167,21 @@ impl Services {
     }
 }
 
+type Turns = HashMap<String, Weak<tokio::sync::Mutex<()>>>;
+
+/// Held while someone is looked up, so nobody is looked up twice at once.
+fn person_turn(name: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static TURNS: LazyLock<Mutex<Turns>> = LazyLock::new(Mutex::default);
+    let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
+    turns.retain(|_, turn| turn.strong_count() > 0);
+    if let Some(turn) = turns.get(name).and_then(Weak::upgrade) {
+        return turn;
+    }
+    let turn = Arc::default();
+    turns.insert(name.to_owned(), Arc::downgrade(&turn));
+    turn
+}
+
 fn fixture_page(catalog: &CatalogRef, genre: Option<&str>) -> CatalogPage {
     use panorama_core::addons::genre_key;
     let wanted = genre.map(genre_key);
@@ -181,6 +204,13 @@ fn fixture_page(catalog: &CatalogRef, genre: Option<&str>) -> CatalogPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_person_is_looked_up_once_at_a_time() {
+        let first = person_turn("Agnès Varda");
+        assert!(Arc::ptr_eq(&first, &person_turn("Agnès Varda")));
+        assert!(!Arc::ptr_eq(&first, &person_turn("Wim Wenders")));
+    }
 
     #[test]
     fn a_saved_person_expires_after_two_weeks() {

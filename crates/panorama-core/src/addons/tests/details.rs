@@ -964,3 +964,43 @@ async fn subtitle_files_nobody_took_yet_hold_up_no_addon() {
     tokio::time::sleep(Duration::from_millis(1)).await;
     assert_eq!(fake.active.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test(start_paused = true)]
+async fn recent_details_are_reused_only_from_the_first_choice() {
+    let fake = Fake::default();
+    let now = Arc::new(std::sync::atomic::AtomicI64::new(1_000));
+    let clock = now.clone();
+    let store =
+        Store::open_in_memory_with_clock(move || clock.load(std::sync::atomic::Ordering::Relaxed));
+    let client = AddonClient::new(Arc::new(store.unwrap()), fake.clone())
+        .await
+        .unwrap();
+    let addons = [home_addon("meta.test")];
+    let answer = |name| Reply::json(json!({"meta":movie("tt1", name)}));
+    let asked = async |client: &AddonClient, addons: &[Descriptor]| {
+        let events = client.details(addons, Kind::Movie, "tt1", None);
+        events.collect::<Vec<_>>().await
+    };
+    // Cinemeta stands in for the first choice, which is asked again even so.
+    fake.set(
+        "meta.test",
+        "meta",
+        "tt1",
+        Reply::error(FailureKind::Network),
+    );
+    fake.set("v3-cinemeta.strem.io", "meta", "tt1", answer("Stand-in"));
+    asked(&client, &addons).await;
+    fake.set("meta.test", "meta", "tt1", answer("First"));
+    let events = asked(&client.reusing(), &addons).await;
+    assert!(matches!(&events[1], ResourceEvent::Fresh(film) if film.name == "First"));
+
+    let before = fake.hosts().len();
+    let events = asked(&client.reusing(), &addons).await;
+    assert!(matches!(&events[..], [ResourceEvent::CacheHit(film)] if film.name == "First"));
+    assert_eq!(fake.hosts().len(), before, "nothing is asked");
+    assert_eq!(asked(&client, &addons).await.len(), 2);
+
+    let age = super::super::details::fresh_for(Kind::Movie).as_millis();
+    now.fetch_add(age as i64, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(asked(&client.reusing(), &addons).await.len(), 2);
+}

@@ -55,7 +55,7 @@ impl Services {
                     sender.unbounded_send(ResourceEvent::Fresh(crate::fixtures::search(&query)));
                 return;
             };
-            let mut stream = ask(client, &addons, &query);
+            let mut stream = ask(&client.reusing(), &addons, &query);
             while let Some(event) = stream.next().await {
                 if sender.unbounded_send(event).is_err() {
                     break;

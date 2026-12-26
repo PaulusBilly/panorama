@@ -3,6 +3,7 @@ use futures::StreamExt;
 use gpui::{Context, Task};
 use panorama_core::{
     addons::{Airing, FilmDetails, Kind, ResourceEvent, next_after, today},
+    net::Priority,
     stremio::{ContinueItem, FilmMeta, ResumePoint, Standing},
 };
 use std::{
@@ -151,27 +152,41 @@ impl ContinueWatching {
                 if let Some(wait) = wait {
                     cx.background_executor().timer(wait).await;
                 }
-                let (job, mut receiver) = services.details(kind, id.clone());
-                let _job = job;
+                // Behind what is on screen: the row shows what the library knows meanwhile. The
+                // saved answer comes first, and others only when it won't do.
                 let mut done = false;
-                while let Some(event) = receiver.next().await {
-                    let (fresh, details) = match event {
-                        ResourceEvent::CacheHit(details) => (false, details),
-                        ResourceEvent::Fresh(details) => (true, details),
-                        _ => continue,
+                for anew in [false, true] {
+                    let ask = if anew {
+                        Services::details_anew
+                    } else {
+                        Services::details_as
                     };
-                    let id = id.clone();
-                    let Ok(settled) = entity.update(cx, |this, cx| {
-                        // A kept answer may predate the episode the show now points at.
-                        let settled = fresh || resolves(&this.items, &details);
-                        this.details.insert(id, Arc::new(details));
-                        this.rebuild();
-                        cx.notify();
-                        settled
-                    }) else {
-                        return;
-                    };
-                    done |= settled;
+                    let (_job, mut receiver) =
+                        ask(&services, Priority::Speculative, kind, id.clone());
+                    let mut asked = false;
+                    while let Some(event) = receiver.next().await {
+                        asked |= !matches!(event, ResourceEvent::CacheHit(_));
+                        let (fresh, details) = match event {
+                            ResourceEvent::CacheHit(details) => (false, details),
+                            ResourceEvent::Fresh(details) => (true, details),
+                            _ => continue,
+                        };
+                        let id = id.clone();
+                        let Ok(settled) = entity.update(cx, |this, cx| {
+                            // A kept answer may predate the episode the show now points at.
+                            let settled = fresh || resolves(&this.items, &details);
+                            this.details.insert(id, Arc::new(details));
+                            this.rebuild();
+                            cx.notify();
+                            settled
+                        }) else {
+                            return;
+                        };
+                        done |= settled;
+                    }
+                    if done || asked {
+                        break;
+                    }
                 }
                 if done {
                     break;

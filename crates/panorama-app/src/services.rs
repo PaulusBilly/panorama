@@ -548,12 +548,32 @@ impl Services {
         self.details_as(Priority::Visible, kind, id)
     }
 
-    /// [`Self::details`] at another priority.
+    /// [`Self::details`] from the addons themselves, for when what is saved won't do.
+    pub fn details_anew(
+        self: &Arc<Self>,
+        priority: Priority,
+        kind: Kind,
+        id: String,
+    ) -> (Job<()>, mpsc::UnboundedReceiver<ResourceEvent<FilmDetails>>) {
+        self.details_with(priority, kind, id, false)
+    }
+
+    /// [`Self::details`] at another priority. Recent ones come from the store alone.
     pub fn details_as(
         self: &Arc<Self>,
         priority: Priority,
         kind: Kind,
         id: String,
+    ) -> (Job<()>, mpsc::UnboundedReceiver<ResourceEvent<FilmDetails>>) {
+        self.details_with(priority, kind, id, true)
+    }
+
+    fn details_with(
+        self: &Arc<Self>,
+        priority: Priority,
+        kind: Kind,
+        id: String,
+        reuse: bool,
     ) -> (Job<()>, mpsc::UnboundedReceiver<ResourceEvent<FilmDetails>>) {
         let (sender, receiver) = mpsc::unbounded();
         let services = self.clone();
@@ -568,7 +588,11 @@ impl Services {
                 return;
             };
             let addons = session.lock().await.installed_addons();
-            let mut events = client.at(class).details(&addons, kind, &id, None);
+            let mut client = client.at(class);
+            if reuse {
+                client = client.reusing();
+            }
+            let mut events = client.details(&addons, kind, &id, None);
             while let Some(event) = events.next().await {
                 if sender.unbounded_send(event).is_err() {
                     break;
