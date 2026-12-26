@@ -360,6 +360,49 @@ pub fn enrich(episodes: &mut [Episode], tmdb: &[TmdbEpisode], today: &str) {
     }
 }
 
+/// Whether the saved episodes include each season `asked` for. A series TMDB does not know has
+/// none to wait for.
+pub fn covers(saved: Option<&[TmdbEpisode]>, asked: &[u32]) -> bool {
+    saved.is_none_or(|saved| {
+        (asked.iter()).all(|season| saved.iter().any(|episode| episode.season == *season))
+    })
+}
+
+/// Whether saved episodes are recent and complete enough not to be asked for again: under a day
+/// old, with each season `asked` for, and a still and a real title for every episode the addon
+/// dates up to `today`. An addon that leaves a date out never settles, as TMDB's date may be the
+/// one that says the episode is out; neither does an empty `addon` list.
+pub fn settled(
+    saved: Option<&[TmdbEpisode]>,
+    age_ms: i64,
+    asked: &[u32],
+    addon: &[Episode],
+    today: &str,
+) -> bool {
+    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+    let Some(episodes) = saved else {
+        return false;
+    };
+    let complete = |wanted: &Episode| {
+        wanted.released.as_deref().is_some_and(|date| {
+            date > today
+                || episodes.iter().any(|found| {
+                    (found.season, found.number) == (wanted.season, wanted.number)
+                        && found.still.is_some()
+                        && (found.title.as_deref())
+                            .is_some_and(|title| !stand_in(title, wanted.number))
+                })
+        })
+    };
+    (0..DAY_MS).contains(&age_ms)
+        && covers(saved, asked)
+        && !addon.is_empty()
+        && addon
+            .iter()
+            .filter(|episode| episode.numbered)
+            .all(complete)
+}
+
 /// Whether `title` only repeats the episode's number.
 fn stand_in(title: &str, number: u32) -> bool {
     let title = title.trim();
@@ -498,6 +541,70 @@ fn transliteration(details: &Value) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_season_tmdb_was_never_asked_about_is_not_covered() {
+        let episode = |season| TmdbEpisode {
+            season,
+            number: 1,
+            ..Default::default()
+        };
+        let saved = [episode(1), episode(2)];
+        assert!(covers(Some(&saved), &[1, 2]));
+        assert!(!covers(Some(&saved), &[1, 2, 3]));
+        assert!(covers(None, &[1]), "TMDB does not know the show");
+    }
+
+    #[test]
+    fn saved_episodes_are_asked_for_again_unless_recent_and_complete() {
+        const HOUR: i64 = 60 * 60 * 1000;
+        let today = "2026-03-10";
+        let found = |number: u32| TmdbEpisode {
+            season: 1,
+            number,
+            title: Some(format!("Title {number}")),
+            still: Some("https://image.tmdb.org/t/p/original/a.jpg".into()),
+            ..Default::default()
+        };
+        let listed = |number: u32, released: Option<&str>| Episode {
+            id: format!("tt1:1:{number}"),
+            season: 1,
+            number,
+            numbered: true,
+            title: format!("Episode {number}"),
+            overview: None,
+            thumbnail: None,
+            released: released.map(str::to_owned),
+            runtime: None,
+        };
+        let saved = [found(1), found(2)];
+        let addon = [listed(1, Some("2026-03-01")), listed(2, Some(today))];
+        let ask = |saved: &[TmdbEpisode], age, addon: &[Episode]| {
+            settled(Some(saved), age, &[1], addon, today)
+        };
+
+        assert!(ask(&saved, HOUR, &addon));
+        assert!(!ask(&saved, 24 * HOUR, &addon), "a day old");
+        assert!(!settled(None, HOUR, &[1], &addon, today), "unknown show");
+        assert!(
+            !settled(Some(&saved), HOUR, &[1, 2], &addon, today),
+            "a missing season"
+        );
+        assert!(!ask(&saved, HOUR, &[]), "nothing from the addon");
+        assert!(!ask(&saved[..1], HOUR, &addon), "TMDB lacks an aired one");
+
+        let mut bare = saved.clone();
+        bare[1].still = None;
+        assert!(!ask(&bare, HOUR, &addon), "a missing still");
+        let mut unnamed = saved.clone();
+        unnamed[1].title = Some("Episode 2".into());
+        assert!(!ask(&unnamed, HOUR, &addon), "a stand-in title");
+
+        let undated = [listed(1, Some("2026-03-01")), listed(2, None)];
+        assert!(!ask(&saved, HOUR, &undated), "an undated addon episode");
+        let upcoming = [listed(1, Some("2026-03-01")), listed(3, Some("2026-03-17"))];
+        assert!(ask(&saved, HOUR, &upcoming), "not out yet");
+    }
 
     #[test]
     fn shared_lookups_go_to_the_invite_service_without_a_key() {
