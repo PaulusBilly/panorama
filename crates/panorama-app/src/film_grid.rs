@@ -32,7 +32,7 @@ gpui::actions!(panorama_card, [NextCard, PreviousCard]);
 
 const SKELETONS: usize = 9;
 /// How long the pointer rests on a card before its preview opens.
-const DWELL: Duration = Duration::from_millis(500);
+pub(crate) const DWELL: Duration = Duration::from_millis(500);
 /// How long the pointer rests on a card before its trailer is looked up, ahead of the lift.
 const WARM: Duration = Duration::from_millis(150);
 /// The preview's artwork grows by this fraction of the tile.
