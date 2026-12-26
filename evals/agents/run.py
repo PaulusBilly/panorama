@@ -135,6 +135,7 @@ def one(name, case, arm, i, args):
 def attempt(name, case, arm, i, args, out, inputs, work):
     shutil.rmtree(work, ignore_errors=True)
     repo, env, base = prepare(name, arm, work)
+    trusted = graders.TrustedGit(repo, env["DEVBOX_GIT"])
     log = RUNS / arm / name / f"{i}.jsonl"
     log.parent.mkdir(parents=True, exist_ok=True)
     cmd = [CLAUDE, "-p", (HERE / "cases" / name / "prompt.md").read_text(), "--model", args.model, "--effort", args.effort,
@@ -149,7 +150,7 @@ def attempt(name, case, arm, i, args, out, inputs, work):
         except subprocess.TimeoutExpired:
             pass
     seconds = round(time.time() - began)
-    run = graders.Run(log, work, repo, base, env)
+    run = graders.Run(log, work, repo, base, env, trusted)
     if run.utilization and run.utilization >= args.max_util:
         stop.set()
         print(f"stopping: {run.utilization:.0%} of the 5-hour window is used", flush=True)

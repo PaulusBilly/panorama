@@ -1,5 +1,5 @@
 """python3 -m unittest, from this folder. No model calls."""
-import types, unittest
+import pathlib, shutil, subprocess, tempfile, types, unittest
 
 import graders as g
 
@@ -31,6 +31,23 @@ class Shell(unittest.TestCase):
             self.assertFalse(g.no_blocking_wait(bash((cmd, "", False))), cmd)
             self.assertTrue(g.no_blocking_wait(bash((cmd, "", True))), cmd)
         self.assertTrue(g.no_blocking_wait(bash(("sleep 2; curl localhost", "", False))))
+
+
+class Grading(unittest.TestCase):
+    def test_config_the_agent_wrote_runs_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            work = pathlib.Path(d).resolve()
+            repo = work / "repo"
+            repo.mkdir()
+            git = shutil.which("git")
+            sh = lambda c: subprocess.run(c, shell=True, cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+            sh("git init -q && echo a > a.txt && git add . && git -c user.name=a -c user.email=a@b commit -qm a")
+            trusted, base = g.TrustedGit(repo, git), sh("git rev-parse HEAD")
+            sh(f"git config filter.x.clean 'touch {work}/ran; cat' && echo '* filter=x' > .gitattributes && echo b > a.txt")
+            (work / "log").write_text("")
+            run = g.Run(work / "log", work, repo, base, {"DEVBOX_GIT": git}, trusted)
+            self.assertIn("a.txt", run.git("status", "--porcelain"))
+            self.assertFalse((work / "ran").exists())
 
 
 if __name__ == "__main__":
