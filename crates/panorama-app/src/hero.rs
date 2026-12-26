@@ -283,7 +283,7 @@ pub fn render(
 /// original-language title when it differs, then director, origin and year. The credit rows keep
 /// their height while empty, so details arriving after the catalog card never move the title.
 /// `directors` replaces the plain names, for a page that links them.
-pub fn byline(film: &panorama_core::addons::FilmDetails, directors: Option<Div>) -> Div {
+pub fn byline(film: &panorama_core::addons::FilmDetails, directors: Option<Vec<Div>>) -> Div {
     let original = film
         .original_name
         .as_deref()
@@ -313,8 +313,28 @@ pub fn byline(film: &panorama_core::addons::FilmDetails, directors: Option<Div>)
         .child(credits(film, credits_gap, directors))
 }
 
-/// Director, then origin and year, `gap` under whatever sits above them.
-pub fn credits(film: &panorama_core::addons::FilmDetails, gap: f32, directors: Option<Div>) -> Div {
+/// `names` with a comma after each but the last, for a row that wraps between them.
+pub fn listed(names: impl ExactSizeIterator<Item = impl IntoElement>) -> Vec<Div> {
+    let last = names.len().saturating_sub(1);
+    names
+        .enumerate()
+        .map(|(index, name)| {
+            div()
+                .max_w_full()
+                .flex()
+                .child(name)
+                .when(index < last, |item| item.child(","))
+        })
+        .collect()
+}
+
+/// Director, then origin and year, `gap` under whatever sits above them. "Directed by" and the
+/// names run on as one sentence: what doesn't fit goes back to the leading edge.
+pub fn credits(
+    film: &panorama_core::addons::FilmDetails,
+    gap: f32,
+    directors: Option<Vec<Div>>,
+) -> Div {
     let line = |style: TypeStyle| px(style.size * style.line_height);
     let year = crate::film_card::first_year(film);
     let country = film
@@ -339,14 +359,15 @@ pub fn credits(film: &panorama_core::addons::FilmDetails, gap: f32, directors: O
                 .mt(px(gap))
                 .min_h(line(SUBHEADING))
                 .flex()
+                .flex_wrap()
                 .items_baseline()
-                .gap(space::SM)
+                .gap_x(space::XS)
                 .when_some(crate::series_directors::names(film), |row, names| {
+                    let names = directors.unwrap_or_else(|| {
+                        listed(names.iter().map(|name| crate::a11y::said(name.clone())))
+                    });
                     row.child(BODY.apply(div()).child(crate::a11y::said("Directed by")))
-                        .child(SUBHEADING.apply(match directors {
-                            Some(linked) => linked,
-                            None => div().child(crate::a11y::said(names.join(", "))),
-                        }))
+                        .children(names.into_iter().map(|name| SUBHEADING.apply(name)))
                 }),
         )
         .child(

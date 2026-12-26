@@ -104,14 +104,20 @@ impl Film {
             ))
             .when(!meta.genres.is_empty(), |column| {
                 column.child(
-                    BODY.apply(self.links(
-                        "film-genre",
-                        &meta.genres,
-                        Route::genre,
-                        view,
-                        window,
-                        cx,
-                    ))
+                    BODY.apply(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_x(space::XS)
+                            .children(self.links(
+                                "film-genre",
+                                &meta.genres,
+                                Route::genre,
+                                view,
+                                window,
+                                cx,
+                            )),
+                    )
                     .mt(GENRE_GAP)
                     .text_color(theme.ink_muted),
                 )
@@ -201,7 +207,7 @@ impl Film {
             .clone()
     }
 
-    /// `names` as a list with commas, each opening the page `to` gives it.
+    /// `names` with commas between, each opening the page `to` gives it, for a wrapping row.
     fn links(
         &mut self,
         row: &'static str,
@@ -210,8 +216,7 @@ impl Film {
         view: ViewSettings,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> Div {
-        let last = names.len().saturating_sub(1);
+    ) -> Vec<Div> {
         let links = names
             .iter()
             .enumerate()
@@ -220,21 +225,18 @@ impl Film {
                 let link = crate::ui::text_link((row, index), name.clone(), name.clone()).on_click(
                     cx.listener(move |film, _, window, cx| film.follow(route.clone(), window, cx)),
                 );
-                div()
-                    .flex()
-                    .child(focus_ring(
-                        link,
-                        &focus,
-                        view.theme,
-                        view.active,
-                        view.keyboard,
-                        0.0,
-                        window,
-                    ))
-                    .when(index < last, |item| item.child(","))
+                focus_ring(
+                    link,
+                    &focus,
+                    view.theme,
+                    view.active,
+                    view.keyboard,
+                    0.0,
+                    window,
+                )
             })
             .collect::<Vec<_>>();
-        div().flex().flex_wrap().gap_x(space::XS).children(links)
+        hero::listed(links.into_iter())
     }
 
     fn director_links(
@@ -243,7 +245,7 @@ impl Film {
         view: ViewSettings,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    ) -> Option<Vec<Div>> {
         let names = crate::series_directors::names(meta)?;
         let to = |name: &str| Route::person(name, "Director");
         Some(self.links("film-director", &names, to, view, window, cx))
