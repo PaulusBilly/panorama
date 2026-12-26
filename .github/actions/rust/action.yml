@@ -1,0 +1,31 @@
+name: Rust toolchain and build cache
+description: Installs the pinned toolchain and restores compiled dependencies.
+
+runs:
+  using: composite
+  steps:
+    # Cargo unpacks about 700 crates before it can build. The drive that holds the checkout does
+    # that in half the time the system drive takes.
+    - if: runner.os == 'Windows'
+      run: |
+        "CARGO_HOME=${{ runner.workspace }}\cargo-home" >> $env:GITHUB_ENV
+        "RUSTUP_HOME=${{ runner.workspace }}\rustup-home" >> $env:GITHUB_ENV
+      shell: pwsh
+    - run: rustup toolchain install
+      shell: bash
+    # Cargo rebuilds a crate in this repository whenever its files are newer than the last build,
+    # and a checkout makes every file new. These crates almost never change, so they get one fixed
+    # date, and the cache key below covers what is in them.
+    - run: git ls-files -z vendor crates/panorama-resize | xargs -0 touch -t 202001010000
+      shell: bash
+    # GitHub keeps 10 GB of caches and one set of these is about 4 GB. Saves from pull requests
+    # nobody else can read pushed main's out, so only main saves; a failed test still saves its
+    # dependencies.
+    - uses: Swatinem/rust-cache@v2
+      with:
+        # rust-cache drops every crate under this folder and keeps the rest. From the repository
+        # root it dropped vendor/ too, and all of GPUI and stremio-core that is built on it.
+        workspaces: crates/panorama-app -> ../../target
+        key: ${{ hashFiles('vendor/**', 'crates/panorama-resize/**') }}
+        save-if: ${{ github.ref == 'refs/heads/main' }}
+        cache-on-failure: true

@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+# Its tests are in tests/, so the resizer is optimized once, not again for a test build.
+[lib]
+test = false
+
 [dependencies]
 fast_image_resize = "=6.2.0"
 
