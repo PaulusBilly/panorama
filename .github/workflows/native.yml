@@ -44,7 +44,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust
       # Clippy already checks the examples; --tests leaves out linking them, which no test needs.
-      - run: cargo test --workspace --tests --locked
+      - run: cargo test --workspace --exclude panorama-core --exclude panorama-resize --tests --locked
       - run: pwsh scripts/stage-windows-libmpv.ps1
         id: stage
       - name: Play against the pinned Windows runtime
@@ -90,7 +90,23 @@ jobs:
       - name: Ensure Metal toolchain is installed
         run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --tests --locked
+      - run: cargo test --workspace --exclude panorama-core --exclude panorama-resize --tests --locked
+
+  # These tests take the longest to run and need none of the interface, so they build and run beside
+  # the app's. The test and macos jobs run every crate not named here.
+  core:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+      - run: cargo test -p panorama-core -p panorama-resize --tests --locked
 
   invites:
     runs-on: ubuntu-latest
