@@ -139,6 +139,7 @@ pub fn tab(
         div()
             .id(id)
             .role(gpui::Role::Tab)
+            .aria_selected(selected)
             .aria_label(label.to_owned())
             .cursor_pointer()
             .flex_none()

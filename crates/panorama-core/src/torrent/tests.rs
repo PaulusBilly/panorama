@@ -1,7 +1,7 @@
 use super::*;
 
 mod crowd;
-mod fixture;
+pub(super) mod fixture;
 mod pacing;
 mod pause;
 mod policy;

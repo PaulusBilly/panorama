@@ -25,6 +25,7 @@ use panorama_core::{
 };
 use std::{
     path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc::UnboundedSender;
@@ -45,6 +46,9 @@ pub struct Party {
 /// How long setting up for the host's file may take before this person hears it didn't work. It
 /// takes a moment, but it can wait on a party connection that never comes back.
 const TAKE_WITHIN: Duration = Duration::from_secs(20);
+/// Times this person agreed to a file, in any party, to tell the last one's wait from an earlier
+/// one's, which may outlast its party.
+static TAKES: AtomicU64 = AtomicU64::new(0);
 
 /// Why a friend can't play the party's film, each with its own way out.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -756,9 +760,9 @@ impl Party {
         let guest = self.guest_mut()?;
         let taking = (guest.film.taking.as_mut())
             .filter(|taking| matches!(taking.stage, TakeStage::Offered | TakeStage::Failed))?;
-        guest.takes += 1;
-        taking.stage = TakeStage::Starting(guest.takes);
-        Some((taking.info, guest.takes))
+        let take = TAKES.fetch_add(1, Ordering::Relaxed);
+        taking.stage = TakeStage::Starting(take);
+        Some((taking.info, take))
     }
 
     /// Member: whether setting up for the file agreed to the `take`th time took too long. If it
@@ -2497,11 +2501,11 @@ mod tests {
     #[test]
     fn a_file_already_agreed_to_is_not_asked_about_twice() {
         let mut party = offered();
-        party.agree().unwrap();
+        let (_, take) = party.agree().unwrap();
         let media = party.media().cloned();
         guest_of(&mut party).moves_to(media);
         let stage = &party.taking().unwrap().stage;
-        assert!(matches!(stage, TakeStage::Starting(1)));
+        assert!(matches!(stage, TakeStage::Starting(now) if *now == take));
     }
 
     #[test]
@@ -2563,6 +2567,12 @@ mod tests {
         assert_eq!(blocked(&party), None);
         guest_of(&mut party).film.taking = None;
         assert!(!party.gives_up_taking(second), "the host moved on");
+
+        let mut next = offered();
+        next.agree().unwrap();
+        for earlier in [first, second] {
+            assert!(!next.gives_up_taking(earlier), "that was the party before");
+        }
     }
 
     #[test]

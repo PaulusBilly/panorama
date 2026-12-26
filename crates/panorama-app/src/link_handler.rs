@@ -52,7 +52,8 @@ fn owned(command: &str, exe: &str) -> bool {
 }
 
 /// Removes the `panorama://`, `stremio://` and `magnet:` registrations that still point here, for
-/// the uninstaller. Another copy of Panorama, or another app, keeps its own.
+/// the uninstaller, giving the last two back to the app that had them. Another copy of Panorama,
+/// or another app, keeps its own.
 pub fn unregister() {
     #[cfg(target_os = "windows")]
     {
@@ -60,12 +61,20 @@ pub fn unregister() {
             return;
         };
         let exe = exe.to_string_lossy();
-        let keys = SCHEMES.map(scheme_key);
-        for key in keys.iter().map(String::as_str).chain([SCHEME_KEY]) {
-            if registry::command(key).is_some_and(|command| owned(&command, &exe)) {
-                registry::remove(key);
-            }
+        let here = |command: Option<String>| command.is_some_and(|command| owned(&command, &exe));
+        if here(registry::command(SCHEME_KEY)) {
+            registry::remove(SCHEME_KEY);
         }
+        let mut backup = panorama_core::store::default_path()
+            .and_then(|path| Some(read_backup(&path.parent()?.join(BACKUP))))
+            .unwrap_or_default();
+        // An older version's command, saved as what came before, goes with this executable.
+        backup.retain(|_, previous| !owned(previous, &exe));
+        let _ = give_back_all(
+            &mut backup,
+            |scheme| here(platform::current(scheme)),
+            platform::give_back,
+        );
     }
 }
 
@@ -73,6 +82,49 @@ pub fn unregister() {
 pub const SCHEMES: [&str; 2] = ["stremio", "magnet"];
 /// Where the handlers these links had before Panorama took them are kept, to give them back.
 const BACKUP: &str = "link-handlers.json";
+
+/// What opened each scheme before Panorama did.
+type Backup = std::collections::BTreeMap<String, String>;
+
+fn read_backup(path: &Path) -> Backup {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// Gives every scheme that is `ours` back to what `backup` says it had. One that can't be given
+/// back stays in the backup and doesn't hold up the others; its error is returned.
+fn give_back_all(
+    backup: &mut Backup,
+    ours: impl Fn(&str) -> bool,
+    give_back: impl Fn(&str, Option<&str>) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut result = Ok(());
+    for scheme in SCHEMES.into_iter().filter(|scheme| ours(scheme)) {
+        match give_back(scheme, backup.get(scheme).map(String::as_str)) {
+            Ok(()) => {
+                backup.remove(scheme);
+            }
+            Err(error) => result = result.and(Err(error)),
+        }
+    }
+    result
+}
+
+/// Points every scheme that isn't `ours` yet here, adding what had it to `backup`.
+fn take_all(backup: &mut Backup) -> Result<(), String> {
+    for scheme in SCHEMES {
+        if platform::ours(scheme) {
+            continue;
+        }
+        if let Some(previous) = platform::current(scheme) {
+            backup.insert(scheme.to_owned(), previous);
+        }
+        platform::take(scheme)?;
+    }
+    Ok(())
+}
 
 #[cfg(target_os = "windows")]
 fn scheme_key(scheme: &str) -> String {
@@ -89,26 +141,17 @@ pub fn opens_links() -> bool {
 /// Stremio or torrent client is never replaced unasked.
 pub fn set_opens_links(on: bool, data_dir: &Path) -> Result<(), String> {
     let path = data_dir.join(BACKUP);
-    let mut backup: std::collections::BTreeMap<String, String> = std::fs::read(&path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
-    for scheme in SCHEMES {
-        if on {
-            if platform::ours(scheme) {
-                continue;
-            }
-            if let Some(previous) = platform::current(scheme) {
-                backup.insert(scheme.to_owned(), previous);
-            }
-            platform::take(scheme)?;
-        } else if platform::ours(scheme) {
-            platform::give_back(scheme, backup.remove(scheme).as_deref())?;
-        }
-    }
+    let mut backup = read_backup(&path);
+    let changed = if on {
+        take_all(&mut backup)
+    } else {
+        give_back_all(&mut backup, platform::ours, platform::give_back)
+    };
+    // Kept even after a failure: a scheme may have changed hands before it.
     let bytes = serde_json::to_vec(&backup).map_err(|error| error.to_string())?;
-    crate::party::handoff::write_private(&path, &String::from_utf8_lossy(&bytes))
-        .map_err(|error| error.to_string())
+    let saved = crate::party::handoff::write_private(&path, &String::from_utf8_lossy(&bytes))
+        .map_err(|error| error.to_string());
+    changed.and(saved)
 }
 
 #[cfg(target_os = "windows")]
@@ -218,7 +261,7 @@ mod platform {
     pub fn give_back(scheme: &str, previous: Option<&str>) -> Result<(), String> {
         match previous {
             Some(previous) => set(scheme, previous),
-            None => Err("No other app opens these links".into()),
+            None => Err(format!("No other app opens {scheme} links")),
         }
     }
 }
@@ -384,6 +427,27 @@ mod tests {
         ] {
             assert!(!owned(other, exe), "{other}");
         }
+    }
+
+    #[test]
+    fn a_scheme_with_nothing_to_go_back_to_does_not_keep_the_others() {
+        let mut backup = Backup::from([("magnet".into(), "org.torrents".into())]);
+        let given = std::cell::RefCell::new(vec![]);
+        let give_back = |scheme: &str, previous: Option<&str>| {
+            let previous = previous.ok_or_else(|| format!("nothing opens {scheme}"))?;
+            given.borrow_mut().push(format!("{scheme} {previous}"));
+            Ok(())
+        };
+        let result = give_back_all(&mut backup, |_| true, give_back);
+        assert_eq!(result, Err("nothing opens stremio".into()));
+        assert_eq!(*given.borrow(), ["magnet org.torrents"]);
+        assert!(backup.is_empty());
+
+        // What fails to go back is kept for the next try, and another app's scheme is left alone.
+        let mut backup = Backup::from(SCHEMES.map(|scheme| (scheme.into(), "previous".into())));
+        let refuse = |_: &str, _: Option<&str>| Err("refused".to_owned());
+        assert!(give_back_all(&mut backup, |scheme| scheme == "magnet", refuse).is_err());
+        assert_eq!(backup.len(), 2);
     }
 
     #[cfg(target_os = "windows")]

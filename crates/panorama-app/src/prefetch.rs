@@ -28,6 +28,15 @@ impl Prefetch {
                 .is_none_or(|(current, _)| current != id)
     }
 
+    /// The one being warmed is done. A film whose details never came may be tried again.
+    fn finish(&mut self, film: String, found: bool) {
+        if found {
+            self.warmed.insert(film);
+        } else if self.current.as_ref().is_some_and(|(id, _)| *id == film) {
+            self.current = None;
+        }
+    }
+
     /// The user chose: drops what is being fetched ahead for any film but the one `video`
     /// belongs to.
     pub fn settle(&mut self, video: Option<&str>) {
@@ -94,13 +103,13 @@ pub fn hovered(
                 }
             }
             let mut title = services.titles_as(Priority::Speculative, kind, film.clone(), false);
-            if let Some(details) = details {
-                let mut artwork = services.warm_artwork(&details, banner);
+            if let Some(details) = &details {
+                let mut artwork = services.warm_artwork(details, banner);
                 let _ = (&mut artwork.0).await;
             }
             let _ = (&mut title.0).await;
             let _ = state.update(cx, |state, _| {
-                state.sources.prefetch.warmed.insert(film);
+                state.sources.prefetch.finish(film, details.is_some());
             });
             for film in neighbours {
                 let idle = state.read_with(cx, |state, _| {
@@ -131,6 +140,16 @@ mod tests {
         prefetch.warmed.insert("a".into());
         prefetch.current = None;
         assert!(!prefetch.wants("a"));
+    }
+
+    #[test]
+    fn a_film_whose_details_never_came_is_warmed_again() {
+        let mut prefetch = Prefetch::default();
+        for (found, wanted) in [(false, true), (true, false)] {
+            prefetch.current = Some(("a".into(), Task::ready(())));
+            prefetch.finish("a".into(), found);
+            assert_eq!(prefetch.wants("a"), wanted, "found: {found}");
+        }
     }
 
     #[test]

@@ -33,6 +33,9 @@ use url::Url;
 const MAX_SEGMENT: usize = 16 * 1024 * 1024;
 /// Clips kept; a hover and its banner use two, and older ones are long finished.
 const KEEP_CLIPS: usize = 8;
+
+/// How long after a failed accept the next one is tried.
+const ACCEPT_AGAIN: Duration = Duration::from_millis(50);
 /// Most video held at once, over every clip. The one asked for longest ago goes first, and is
 /// downloaded again if libmpv does come back for it.
 const MAX_HELD: usize = 64 * 1024 * 1024;
@@ -87,8 +90,10 @@ impl Drop for Lease {
 
 struct Clip {
     playlist: Bytes,
-    /// A fragmented MP4 stream's header and its download, fetched with the first segment.
-    init: Option<Download>,
+    /// A fragmented MP4 stream's header.
+    init_source: Option<Url>,
+    /// Its download, started with the first segment's.
+    init: Mutex<Option<Download>>,
     /// Segments are MPEG-TS, or fragmented MP4 after a header.
     kind: &'static str,
     sources: Vec<Url>,
@@ -133,9 +138,16 @@ impl Relay {
         });
         let serving = Arc::downgrade(&relay);
         tokio::spawn(async move {
-            while let Ok((stream, peer)) = listener.accept().await {
+            loop {
+                let accepted = listener.accept().await;
                 let Some(relay) = serving.upgrade() else {
                     break;
+                };
+                let Ok((stream, peer)) = accepted else {
+                    // Such as a connection given up before it was taken.
+                    drop(relay);
+                    tokio::time::sleep(ACCEPT_AGAIN).await;
+                    continue;
                 };
                 if !peer.ip().is_loopback() {
                     continue;
@@ -183,7 +195,8 @@ impl Relay {
         let token = token().ok()?;
         let clip = Arc::new(Clip {
             playlist: Bytes::from(playlist),
-            init: init.map(|url| self.download(url)),
+            init: Mutex::new(init.clone().map(|url| self.download(url))),
+            init_source: init,
             kind,
             sources: segments.iter().map(|(_, url)| url.clone()).collect(),
             fetches: Mutex::new(segments.iter().map(|_| None).collect()),
@@ -203,21 +216,21 @@ impl Relay {
             }
             clips.insert(token.clone(), clip.clone());
         }
-        self.fetch(&clip, 0);
+        self.fetch(&clip, 0, 0);
         let link = format!("http://127.0.0.1:{}/{token}/index.m3u8", self.port);
         let relay = Arc::downgrade(self);
         Some((link, Lease { relay, token }))
     }
 
-    /// Segment `index`'s download, started if it is not under way. Segments well behind are
-    /// let go: playback has moved on. A few stay, since libmpv's HLS reader goes back to the
-    /// first segment after probing it to seek within it. Segments well ahead, left from before a
-    /// seek back, are let go too.
-    fn fetch(self: &Arc<Self>, clip: &Clip, index: usize) -> Option<Fetch> {
+    /// Segment `index`'s download, started if it is not under way, while segment `asked` is
+    /// read. Segments well behind that are let go: playback has moved on. A few stay, since
+    /// libmpv's HLS reader goes back to the first segment after probing it to seek within it.
+    /// Segments well ahead, left from before a seek back, are let go too.
+    fn fetch(self: &Arc<Self>, clip: &Clip, index: usize, asked: usize) -> Option<Fetch> {
         let url = clip.sources.get(index)?.clone();
         let mut fetches = lock(&clip.fetches);
         for (slot, fetch) in fetches.iter_mut().enumerate() {
-            if !kept(index, slot) {
+            if !kept(asked, slot) {
                 *fetch = None;
             }
         }
@@ -231,8 +244,7 @@ impl Relay {
     fn trim(&self) {
         let clips = lock(&self.clips);
         let mut total: usize = (clips.values())
-            .filter_map(|clip| clip.init.as_ref())
-            .map(Download::held)
+            .map(|clip| lock(&clip.init).as_ref().map_or(0, Download::held))
             .sum();
         let mut held = Vec::new();
         for clip in clips.values() {
@@ -306,11 +318,19 @@ impl Relay {
             );
         }
         if file == "init.mp4"
-            && let Some(init) = &clip.init
+            && let Some(url) = &clip.init_source
         {
-            return match init.fetch.clone().await {
+            let fetch = lock(&clip.init)
+                .get_or_insert_with(|| self.download(url.clone()))
+                .fetch
+                .clone();
+            return match fetch.await {
                 Some(bytes) => respond(StatusCode::OK, "video/mp4", bytes),
-                None => respond(StatusCode::BAD_GATEWAY, "", Bytes::new()),
+                None => {
+                    // Let a later request try again.
+                    *lock(&clip.init) = None;
+                    respond(StatusCode::BAD_GATEWAY, "", Bytes::new())
+                }
             };
         }
         let Some(index) = file
@@ -320,11 +340,11 @@ impl Relay {
         else {
             return respond(StatusCode::NOT_FOUND, "", Bytes::new());
         };
-        let Some(fetch) = self.fetch(&clip, index) else {
+        let Some(fetch) = self.fetch(&clip, index, index) else {
             return respond(StatusCode::NOT_FOUND, "", Bytes::new());
         };
         // Stay a segment ahead.
-        self.fetch(&clip, index + 1);
+        self.fetch(&clip, index + 1, index);
         match fetch.await {
             Some(bytes) => respond(StatusCode::OK, clip.kind, bytes),
             None => {
@@ -398,6 +418,51 @@ mod tests {
         assert!(!window(2).contains(&18));
     }
 
+    /// Serves nothing: its video server refuses every connection.
+    async fn unreachable(relay: &Arc<Relay>) -> (String, Lease, Arc<Clip>) {
+        let url = Url::parse("https://127.0.0.1:1/video").unwrap();
+        let segments = vec![(5.0, url.clone()); 8];
+        let (link, lease) = relay.add(Some(url), &segments).unwrap();
+        let clip = lock(&relay.clips)[&lease.token].clone();
+        (link, lease, clip)
+    }
+
+    #[tokio::test]
+    async fn reading_ahead_keeps_the_segments_just_played() {
+        let relay = Relay::start(Class::default()).await.unwrap();
+        let (_, _lease, clip) = unreachable(&relay).await;
+        for slot in 1..=4 {
+            relay.fetch(&clip, slot, slot);
+        }
+        relay.fetch(&clip, 5, 4);
+        let held = |slot: usize| lock(&clip.fetches)[slot].is_some();
+        assert_eq!([0, 1, 4, 5].map(held), [false, true, true, true]);
+    }
+
+    #[tokio::test]
+    async fn a_header_that_failed_is_downloaded_again() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let relay = Relay::start(Class::default()).await.unwrap();
+        let (link, _lease, clip) = unreachable(&relay).await;
+        let path = Url::parse(&link)
+            .unwrap()
+            .path()
+            .replace("index.m3u8", "init.mp4");
+        let ask = async || {
+            let mut socket = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, relay.port))
+                .await
+                .unwrap();
+            let request = format!("GET {path} HTTP/1.1\r\nhost: a\r\nconnection: close\r\n\r\n");
+            socket.write_all(request.as_bytes()).await.unwrap();
+            let mut answer = String::new();
+            socket.read_to_string(&mut answer).await.unwrap();
+            answer[9..12].to_owned()
+        };
+        assert_eq!(ask().await, "502");
+        assert!(lock(&clip.init).is_none(), "the failure is not kept");
+        assert_eq!(ask().await, "502", "asked for again");
+    }
+
     #[tokio::test]
     async fn holds_64_mib_over_every_clip_and_lets_the_longest_unused_go() {
         const SEGMENT: usize = 16 * 1024 * 1024;
@@ -412,7 +477,8 @@ mod tests {
         let clip = async |used: [u64; 2]| {
             Arc::new(Clip {
                 playlist: Bytes::new(),
-                init: None,
+                init_source: None,
+                init: Mutex::default(),
                 kind: "video/mp2t",
                 sources: vec![],
                 fetches: Mutex::new(vec![downloaded(used[0]).await, downloaded(used[1]).await]),

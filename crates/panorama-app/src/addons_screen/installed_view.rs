@@ -67,7 +67,8 @@ impl Addons {
                     })),
                 );
             }
-            if count > 1 {
+            // One addon may be left while reordering, removed on another computer.
+            if count > 1 || self.reordering {
                 let focus = self.handle(Slot::Reorder, cx);
                 let toggle = if self.reordering {
                     Button::primary("reorder", "Done")

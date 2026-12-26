@@ -40,6 +40,9 @@ fn seeders_are_omitted_when_absent_or_untrusted() {
     // Digits past the scan window are never read.
     let far = format!("{} 👤 5", "x".repeat(2000));
     assert_eq!(parse_seeders(&far), None);
+    // A count that runs past it is read whole.
+    let across = format!("{} 👤 1234", "x".repeat(995));
+    assert_eq!(parse_seeders(&across), Some(1234));
 }
 
 #[test]

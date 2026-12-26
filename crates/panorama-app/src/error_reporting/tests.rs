@@ -263,6 +263,23 @@ fn event_system() -> &'static str {
     if cfg!(windows) { "Windows" } else { "macOS" }
 }
 
+#[test]
+fn turning_it_off_stays_unsaved_until_a_save_succeeds() {
+    let reporting = Reporting(Arc::new(Inner {
+        available: true,
+        ..Default::default()
+    }));
+    let off = Consent::default();
+    reporting.change(ERRORS, |_| Ok(())).unwrap();
+    for _ in 0..3 {
+        reporting.change(off, |_| Err(())).unwrap_err();
+        assert!(reporting.unsaved(), "the saved choice still allows reports");
+        assert_eq!(reporting.consent(), off);
+    }
+    reporting.change(off, |_| Ok(())).unwrap();
+    assert!(!reporting.unsaved());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn turning_it_off_discards_what_is_waiting_and_survives_a_restart() {
     let capture = Capture::start();

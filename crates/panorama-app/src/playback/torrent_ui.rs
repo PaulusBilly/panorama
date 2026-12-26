@@ -98,7 +98,7 @@ fn find_seeders(text: &str) -> Option<(usize, usize, u32)> {
             let mut from = 0;
             while let Some(at) = lower[from..].find(marker) {
                 let start = from + at;
-                if let Some((count, stop)) = digits_after(&lower, start + marker.len(), word) {
+                if let Some((count, stop)) = digits_after(text, start + marker.len(), word) {
                     return Some((start, stop, count));
                 }
                 from = start + marker.len();

@@ -88,6 +88,33 @@ fn removed_home_catalog_falls_back_to_first() {
 }
 
 #[test]
+fn signing_out_keeps_the_saved_choices_for_the_next_sign_in() {
+    let api = MockApi::start();
+    let fixture = TestEnv::memory(Some(api.base.clone()));
+    fixture.runtime.block_on(async {
+        let mut session = signed_in().await;
+        let client = AddonClient::new(fixture.state.store.clone(), CoreAddonTransport)
+            .await
+            .unwrap();
+        let catalog = client.catalogs(&session.installed_addons())[1].clone();
+        let source = catalog.addon.clone();
+        session
+            .set_home_catalog(Some(catalog.clone()))
+            .await
+            .unwrap();
+        session.set_meta_source(Some(source)).await.unwrap();
+        session.sign_out().await.unwrap();
+        // Home and the Addons page read these while signed out.
+        assert_eq!(session.home_catalog().await.unwrap(), None);
+        assert_eq!(session.meta_source().await.unwrap(), None);
+        for name in ["metaAddon", "homeCatalog"] {
+            let saved = fixture.state.store.get(&Key::pref(name).unwrap()).unwrap();
+            assert!(saved.is_some(), "{name}");
+        }
+    });
+}
+
+#[test]
 fn removal_push_failure_still_clears_cache_and_preferences() {
     let api = MockApi::start();
     let fixture = TestEnv::memory(Some(api.base.clone()));

@@ -5,6 +5,7 @@ use super::{
     runtime::{Host, Shared, State},
     stream::{Entry, Playback},
 };
+use futures::FutureExt;
 use librqbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, ListenerOptions, Session,
     SessionOptions, storage::StorageFactoryExt,
@@ -205,6 +206,11 @@ pub(super) async fn open(
             .await
             .map_err(|_| TorrentError::Engine)??
         };
+        let mut unclaimed = Unclaimed {
+            session: session.clone(),
+            hash: list.info_hash,
+            cache: Some(cache.clone()),
+        };
         let torrent = timeout_at(
             metadata_deadline,
             session.add_torrent(
@@ -231,6 +237,7 @@ pub(super) async fn open(
             .await
             .torrents
             .insert(source.hash.clone(), entry.clone());
+        unclaimed.cache = None;
         timeout_at(metadata_deadline, entry.torrent.wait_until_initialized())
             .await
             .map_err(|_| TorrentError::MetadataTimeout)?
@@ -331,6 +338,30 @@ async fn make_room(shared: &Shared, state: &mut State, size: u64) -> Result<(), 
     }
 }
 
+/// A torrent on its way into the engine. Given up before it is listed, by a failure or by its
+/// opener going away, it leaves with its directory: one left behind would keep the same torrent
+/// from opening again.
+struct Unclaimed {
+    session: Arc<Session>,
+    hash: librqbit::dht::Id20,
+    /// `None` once the torrent is listed.
+    cache: Option<Arc<Cache>>,
+}
+
+impl Drop for Unclaimed {
+    fn drop(&mut self) {
+        let Some(cache) = self.cache.take() else {
+            return;
+        };
+        // It waits for nothing in a session that saves nothing, and has yet to download anything.
+        let _ = self
+            .session
+            .delete(librqbit::api::TorrentIdOrHash::Hash(self.hash), false)
+            .now_or_never();
+        let _ = cache.retire();
+    }
+}
+
 /// Takes a closed torrent out of the engine and begins to delete its blocks.
 async fn forget(state: &mut State, hash: String) -> Result<(), TorrentError> {
     if let Some(entry) = state.torrents.remove(&hash) {
@@ -381,4 +412,36 @@ fn token() -> Result<String, TorrentError> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).map_err(|_| TorrentError::Engine)?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{cache::Budget, directory::OwnedDir, tests::fixture::Swarm};
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_torrent_given_up_while_it_opens_can_be_opened_again() {
+        let swarm = Swarm::new().await;
+        swarm.video("film.mp4", 64 * 1024).await;
+        let listed = || {
+            swarm.seeder.with_torrents(|torrents| {
+                torrents
+                    .map(|(_, torrent)| torrent.info_hash())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let hash = listed()[0];
+        let directory = OwnedDir::create(&swarm.dir.path().join("cache")).unwrap();
+        let name = hash.as_string();
+        let budget = Budget::new(swarm.dir.path(), BLOCK).unwrap();
+        let unclaimed = Unclaimed {
+            session: swarm.seeder.clone(),
+            hash,
+            cache: Some(Cache::in_directory(directory.child(&name).unwrap(), budget)),
+        };
+        assert!(directory.child(&name).is_err());
+        drop(unclaimed);
+        assert!(listed().is_empty());
+        directory.child(&name).unwrap();
+    }
 }

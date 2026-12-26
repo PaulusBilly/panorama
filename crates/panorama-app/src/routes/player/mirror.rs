@@ -107,8 +107,13 @@ impl Mirror {
     }
 
     pub(super) fn ask_subtitle(&mut self, id: Option<i64>) {
+        // mpv sends no cue again for the track that shows already.
+        let shown = self
+            .shown_subtitles()
+            .iter()
+            .any(|track| track.selected && Some(track.id) == id);
         self.pending.subtitle = Some(id);
-        self.pending.old_cue = true;
+        self.pending.old_cue |= !shown;
     }
 
     /// The volume to show and to step from.
@@ -258,6 +263,8 @@ mod tests {
         let mut mirror = mirror();
         mirror.apply(cue("Hello."));
         assert_eq!(mirror.shown_cue(), Some("Hello."));
+        mirror.ask_subtitle(Some(3));
+        assert_eq!(mirror.shown_cue(), Some("Hello."), "the same track");
         mirror.ask_subtitle(Some(4));
         assert_eq!(mirror.shown_cue(), None);
         mirror.apply(tracks(1, Some(4)));

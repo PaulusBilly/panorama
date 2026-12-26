@@ -307,18 +307,25 @@ impl Inner {
             if let Some(hook) = before_read {
                 hook();
             }
-            let (bytes, generation) = cache.read(&read_key)?;
-            Ok((bytes.map(|bytes| (bytes, room)), generation))
+            // A cache that can't be read costs a download, not the picture.
+            let (bytes, generation) = match cache.read(&read_key) {
+                Ok((bytes, generation)) => (bytes, Some(generation)),
+                Err(_) => (None, None),
+            };
+            (bytes.map(|bytes| (bytes, room)), generation)
         })
         .await
-        .map_err(|_| ImageError::Cache)??;
+        .map_err(|_| ImageError::Cache)?;
         if let Some((bytes, room)) = cached {
             let cache = Arc::clone(&self.cache);
             let read_key = key.clone();
             let image = self
                 .decoding(move || match decode::decode(&bytes) {
                     Ok(image) => Ok(Some(Arc::new(Original { image, _room: room }))),
-                    Err(_) => cache.discard(&read_key, &bytes).map(|()| None),
+                    Err(_) => {
+                        let _ = cache.discard(&read_key, &bytes);
+                        Ok(None)
+                    }
                 })
                 .await?;
             if let Some(image) = image {
@@ -345,11 +352,13 @@ impl Inner {
                 Ok((Arc::new(Original { image, _room: room }), bytes))
             })
             .await?;
-        tokio::task::spawn_blocking(move || {
-            cache.insert(&key, &bytes, generation, local_generation)
-        })
-        .await
-        .map_err(|_| ImageError::Cache)??;
+        // On a full disk it is downloaded again next time, and shown all the same.
+        if let Some(generation) = generation {
+            let _ = tokio::task::spawn_blocking(move || {
+                cache.insert(&key, &bytes, generation, local_generation)
+            })
+            .await;
+        }
         Ok(image)
     }
 

@@ -92,7 +92,10 @@ impl AddonClient {
             plan.insert(0, selected);
         }
         let fallback = self.cinemeta_catalog();
-        if !plan.iter().any(|(_, catalog)| catalog == &fallback.1) {
+        // Installed, it goes by the name its manifest gives the same catalog.
+        if !plan.iter().any(|(_, catalog)| {
+            catalog.addon == fallback.1.addon && catalog.catalog_id == fallback.1.catalog_id
+        }) {
             plan.push(fallback);
         }
         delivery(&self.runtime, move |mut sender| {

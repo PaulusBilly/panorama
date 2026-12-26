@@ -67,6 +67,25 @@ fn of_reads_manifest_torrent_label_and_binge_group() {
     assert_eq!(release.binge_group.as_deref(), Some("sourcebox|1080p"));
 }
 
+/// An addon may print thousands of characters, and the stream carries its description twice.
+#[test]
+fn a_long_description_still_reaches_the_friends() {
+    let mut long = link(
+        "https://debrid.test/a",
+        &"é".repeat(4000),
+        Some(&"g".repeat(300)),
+    );
+    long.description = long.title.clone();
+    let host = group("org.debrid#aaaa", vec![long]);
+    let release = PartyRelease::of(&host, first(&host));
+    let load = Down::Load {
+        media: PartyMedia { release, ..media() },
+        revision: 1,
+        offer: None,
+    };
+    assert_eq!(decode_down(&encode(&load)), Ok(load));
+}
+
 #[test]
 fn salted_addon_suffix_is_ignored() {
     let host = group(
