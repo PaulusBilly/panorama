@@ -38,6 +38,21 @@ pub fn account_error(kind: CoreErrorKind) -> &'static str {
     }
 }
 
+/// The same addons in any order, each as often. Whole descriptors are compared, as a changed
+/// manifest can change what an addon offers.
+fn same_addons(a: &[Descriptor], b: &[Descriptor]) -> bool {
+    let count = |list: &[Descriptor], addon: &Descriptor| {
+        list.iter().filter(|other| *other == addon).count()
+    };
+    a.len() == b.len() && a.iter().all(|addon| count(a, addon) == count(b, addon))
+}
+
+/// Whether what the last check heard still stands: results are kept by addon, so only who is
+/// signed in and which addons they have matter, not their order.
+fn keeps_health(was: &Account, now: &Account, before: &[Descriptor], after: &[Descriptor]) -> bool {
+    was == now && same_addons(before, after)
+}
+
 /// Who is signed in, and what their addons are and how those servers answer. Changes when the
 /// session reports a profile or addon change, and when a background check hears back.
 #[derive(Default)]
@@ -238,7 +253,8 @@ impl AppState {
             while let Some((key, health)) = answered.next().await {
                 let current = state.update(cx, |state, cx| {
                     // The addons changed while this ran; their own check is on its way.
-                    if !Arc::ptr_eq(&state.account.installed, &addons) {
+                    // A reorder alone starts no new check, so these answers still count.
+                    if !same_addons(&state.account.installed, &addons) {
                         return false;
                     }
                     state.account.addon_health.insert(key, health);
@@ -459,6 +475,13 @@ impl AppState {
                     .update(cx, |state, cx| {
                         let new_addons = *state.account.installed != *addons;
                         let changed = new_addons || state.account.status != account;
+                        // Read before the new status and list are assigned.
+                        let keep_health = keeps_health(
+                            &state.account.status,
+                            &account,
+                            &state.account.installed,
+                            &addons,
+                        );
                         if !matches!(
                             state.account.status,
                             Account::Authenticating | Account::Error(_)
@@ -480,7 +503,9 @@ impl AppState {
                             )
                         {
                             state.load(false, cx);
-                            state.refresh_health(cx);
+                            if !keep_health {
+                                state.refresh_health(cx);
+                            }
                         }
                         cx.notify();
                     })
@@ -804,6 +829,80 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn addon(id: &str, version: &str) -> Descriptor {
+        Descriptor::from_core(
+            serde_json::from_value(serde_json::json!({
+                "transportUrl": format!("https://{id}.example.test/manifest.json"),
+                "manifest": {
+                    "id": id, "name": id, "version": version, "types": ["movie"],
+                    "resources": ["stream"],
+                },
+            }))
+            .expect("fixture descriptor"),
+        )
+    }
+
+    #[test]
+    fn reordered_addons_are_the_same() {
+        let (a, b, c) = (
+            addon("a", "1.0.0"),
+            addon("b", "1.0.0"),
+            addon("c", "1.0.0"),
+        );
+        assert!(same_addons(&[], &[]));
+        assert!(same_addons(
+            &[a.clone(), b.clone(), c.clone()],
+            &[c.clone(), a.clone(), b.clone()]
+        ));
+        assert!(same_addons(
+            &[a.clone(), a.clone(), b.clone()],
+            &[a.clone(), b, a]
+        ));
+    }
+
+    #[test]
+    fn other_addons_are_not_the_same() {
+        let (a, b, c) = (
+            addon("a", "1.0.0"),
+            addon("b", "1.0.0"),
+            addon("c", "1.0.0"),
+        );
+        let both = [a.clone(), b.clone()];
+        for other in [
+            vec![a.clone(), b.clone(), c.clone()],
+            vec![a.clone()],
+            vec![a.clone(), c],
+            // The same id and address with a changed manifest.
+            vec![a.clone(), addon("b", "1.0.1")],
+            vec![a.clone(), a.clone()],
+            vec![],
+        ] {
+            assert!(!same_addons(&both, &other));
+            assert!(!same_addons(&other, &both));
+        }
+        // Every addon is in both lists, but not as often.
+        assert!(!same_addons(
+            &[a.clone(), a.clone(), b.clone()],
+            &[a, b.clone(), b]
+        ));
+    }
+
+    #[test]
+    fn health_is_kept_only_for_the_same_account_and_addons() {
+        let (a, b) = (addon("a", "1.0.0"), addon("b", "1.0.0"));
+        let (one, two) = (
+            Account::SignedIn("one@example.test".into()),
+            Account::SignedIn("two@example.test".into()),
+        );
+        let list = [a.clone(), b.clone()];
+        let reordered = [b, a.clone()];
+        assert!(keeps_health(&one, &one, &list, &reordered));
+        assert!(!keeps_health(&one, &two, &list, &reordered));
+        assert!(!keeps_health(&Account::SignedOut, &one, &list, &list));
+        assert!(!keeps_health(&one, &one, &list, &[a]));
+    }
+
     #[test]
     fn account_failures_never_expose_core_diagnostics() {
         for (kind, copy) in [
