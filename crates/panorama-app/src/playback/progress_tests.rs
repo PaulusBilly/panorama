@@ -173,7 +173,6 @@ async fn core_progress(
         saved_settings: Default::default(),
         habits_lock: Default::default(),
         habit_writes: Default::default(),
-        mark_writes: Default::default(),
         shared: Default::default(),
         lender: Default::default(),
         fixture_file: None,
@@ -351,18 +350,4 @@ async fn habits_written_at_once_keep_each_others_changes() {
             (Some("web"), audio.clone())
         );
     }
-}
-
-#[tokio::test]
-async fn a_refused_watched_mark_keeps_the_episodes_place() {
-    let store = Arc::new(Store::open_in_memory().unwrap());
-    let progress = core_progress(store.clone(), None, Some(store)).await;
-    let services = &progress.services;
-    services.update_episode_resumes("tt1", |kept| kept.leave("tt1:1:1", 900.0, 2400.0));
-    let ids = ["tt1:1:1".to_owned()];
-    let kept = || services.episode_resumes("tt1").get("tt1:1:1").is_some();
-    services.forget_marked("tt1", &ids, false);
-    assert!(kept());
-    services.forget_marked("tt1", &ids, true);
-    assert!(!kept());
 }

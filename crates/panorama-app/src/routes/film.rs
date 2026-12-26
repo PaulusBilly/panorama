@@ -99,9 +99,6 @@ pub struct Film {
     /// The target the episodes last scrolled to; they go to each only once.
     arrived: Option<String>,
     watched: HashSet<String>,
-    /// One per episode shown, for its watched toggle.
-    watched_focus: Vec<FocusHandle>,
-    season_watched: FocusHandle,
     watched_task: Option<Task<()>>,
     /// The Cast & Crew carousel.
     people_rail: crate::carousel::Carousel,
@@ -233,8 +230,6 @@ impl Film {
             episode_focus: vec![],
             episode_rail: Default::default(),
             arrived: None,
-            watched_focus: vec![],
-            season_watched: cx.focus_handle(),
             watched: HashSet::new(),
             watched_task: None,
             shell,

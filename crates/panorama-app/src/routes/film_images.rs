@@ -74,7 +74,7 @@ impl Film {
         }
         (None, false)
     }
-    /// A copy cropped to fill `bounds`, sharp at the top and blurred toward the bottom.
+    /// The whole still across the top of `bounds`, its blurred reflection filling the rest.
     pub(super) fn fading(
         &self,
         url: &url::Url,

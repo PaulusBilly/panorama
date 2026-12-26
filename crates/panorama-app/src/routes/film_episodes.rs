@@ -7,7 +7,6 @@ use crate::a11y::Spoken;
 use crate::theme::Place;
 use crate::theme::space;
 use crate::{
-    button::{Button, Icon},
     film_display::Primary,
     hero, tab_strip,
     theme::{
@@ -19,7 +18,7 @@ use crate::{
     theme::{DURATION_STANDARD, EASE_EDITORIAL},
     transition::bezier,
 };
-use gpui::{Animation, AnimationExt, Div, div, prelude::*, px, relative, svg};
+use gpui::{Animation, AnimationExt, Div, div, prelude::*, px, relative};
 use panorama_core::{
     addons::{Airing, Episode, next_after, today},
     stremio::{EpisodePointer, ResumePoint, Standing},
@@ -28,18 +27,14 @@ use std::{collections::HashSet, ops::Range};
 
 /// A season past this many episodes is split, since one rail cannot hold a long anime.
 const TAB_LIMIT: usize = 100;
-/// Height over width: the still, then the copy overlapping its lower edge.
-const CARD_RATIO: f32 = 0.74;
+/// Height over width of the still, whole across the top of a card.
+const STILL_RATIO: f32 = 9.0 / 16.0;
+/// How far the copy's box rises over the still; its own padding puts the words at the edge.
+const COPY_OVERLAP: f32 = space::px(space::LG);
 /// How dark the shade under the words gets at the bottom edge.
-const SHADE: f32 = 0.7;
+const SHADE: f32 = 0.6;
 /// Room for the copy at its longest, so every card's eyebrow sits at the same height.
 const COPY_HEIGHT: f32 = 120.0;
-/// The watched check, and the area around it that takes the click.
-const CHECK: f32 = 24.0;
-const CHECK_HIT: f32 = 40.0;
-/// Kept beside the seasons for "Mark season unwatched" at its widest.
-const SEASON_ACTION: f32 = 200.0;
-
 /// One stop on the strip: a season, or a stretch of a long one.
 #[derive(Debug, PartialEq)]
 pub(super) struct Tab {
@@ -172,12 +167,6 @@ fn follows_play(picked: Option<usize>, from: Option<usize>, to: Option<usize>) -
     picked.is_none() && from != to
 }
 
-/// What a watched toggle marks.
-enum Mark {
-    Episode(String),
-    Season(u32),
-}
-
 /// The name an episode goes by on buttons.
 pub(super) fn code(episode: &Episode) -> String {
     format!("S{} E{}", episode.season, episode.number)
@@ -303,79 +292,6 @@ impl Film {
         }
     }
 
-    /// Mark an episode or a whole season watched or not, here at once and then on the account,
-    /// whose answer settles what Play plays.
-    fn mark(&mut self, what: Mark, watched: bool, cx: &mut Context<Self>) {
-        let Some(meta) = self.metadata.as_ref() else {
-            return;
-        };
-        let show = panorama_core::stremio::FilmMeta {
-            id: meta.id.clone(),
-            kind: meta.kind,
-            name: meta.name.clone(),
-            poster: meta.poster.clone(),
-        };
-        let episodes = self.episodes.clone();
-        let today = today();
-        let airing = Airing::on(&episodes, &today);
-        let ids: Vec<String> = episodes
-            .iter()
-            .filter(|ep| match &what {
-                Mark::Episode(id) => ep.id == *id,
-                Mark::Season(season) => ep.season == *season,
-            })
-            .filter(|ep| !watched || airing.aired(ep))
-            .map(|ep| ep.id.clone())
-            .collect();
-        for id in &ids {
-            if watched {
-                self.watched.insert(id.clone());
-                self.resumes.forget(id);
-            } else {
-                self.watched.remove(id);
-            }
-        }
-        cx.notify();
-        let services = self.state.read(cx).services.clone();
-        let Some(services) = services.filter(|services| services.session.is_some()) else {
-            self.sync_target(cx);
-            return;
-        };
-        let writer = services.clone();
-        let show_id = self.id.clone();
-        // On the runtime, so leaving the page drops no mark, and in the order they were asked.
-        let job = services.mark_writes.spawn(&services.runtime, async move {
-            let Some(session) = &writer.session else {
-                return true;
-            };
-            let session = session.lock().await;
-            let marked = match what {
-                Mark::Episode(id) => {
-                    session.mark_episode_watched(&show, &episodes, &id, watched, &today)
-                }
-                Mark::Season(season) => {
-                    session.mark_season_watched(&show, &episodes, season, watched, &today)
-                }
-            }
-            .is_ok();
-            drop(session);
-            if watched {
-                let writer = writer.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    writer.forget_marked(&show_id, &ids, marked);
-                })
-                .await;
-            }
-            marked
-        });
-        cx.spawn(async move |entity, cx| {
-            if !job.await.unwrap_or(false) {
-                let _ = entity.update(cx, |film, cx| film.load_watched(cx));
-            }
-        })
-        .detach();
-    }
-
     /// Read which episodes are watched, then settle what Play plays.
     pub(super) fn load_watched(&mut self, cx: &mut Context<Self>) {
         if self.kind == Kind::Movie {
@@ -468,16 +384,13 @@ impl Film {
             .resize_with(self.tabs.len(), || cx.focus_handle());
         self.episode_focus
             .resize_with(range.len(), || cx.focus_handle());
-        self.watched_focus
-            .resize_with(range.len(), || cx.focus_handle());
         // As wide as a Home card, so a show's episodes read at the same size as the films.
         let grid = crate::home_layout::Grid::fit(view.column());
         let (tile, pitch) = (grid.width, grid.pitch());
         self.episode_rail.settle(pitch, view.reduced);
         let focused = self.episode_focus[..range.len()]
             .iter()
-            .zip(&self.watched_focus)
-            .position(|(card, check)| card.is_focused(window) || check.is_focused(window));
+            .position(|card| card.is_focused(window));
         let arrived = target_index
             .filter(|index| range.contains(index) && self.tab.is_none())
             .map(|index| index - range.start)
@@ -490,7 +403,6 @@ impl Film {
         }
         let today = today();
         let airing = Airing::on(&episodes, &today);
-        let mark_season = self.mark_season(&episodes[range.clone()], &airing, view, cx);
         let position = self.episode_rail.position();
         let cards = episodes[range]
             .iter()
@@ -529,11 +441,7 @@ impl Film {
             tab_strip::strip(
                 "film-seasons",
                 "Seasons",
-                if mark_season.is_some() {
-                    col.width - SEASON_ACTION
-                } else {
-                    col.width
-                },
+                col.width,
                 view,
                 &self.season_slide,
                 window,
@@ -549,14 +457,8 @@ impl Film {
                         .at_column(col)
                         .w(px(col.width))
                         .mb(space::LG)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(strip)
-                        .children(mark_season),
-                    None => heading("Episodes", theme)
-                        .in_column(col)
-                        .children(mark_season),
+                        .child(strip),
+                    None => heading("Episodes", theme).in_column(col),
                 })
                 .child({
                     let row = rail(
@@ -591,118 +493,6 @@ impl Film {
         self.tab = Some(index);
         self.episode_rail.reset();
         cx.notify();
-    }
-
-    /// Marks the season `shown` belongs to watched, or not once all of it is. A long season's
-    /// tab shows a stretch of it, but the button is for the season.
-    fn mark_season(
-        &self,
-        shown: &[Episode],
-        airing: &Airing,
-        view: ViewSettings,
-        cx: &mut Context<Self>,
-    ) -> Option<Button> {
-        let season = shown.first()?.season;
-        let mut out = self
-            .episodes
-            .iter()
-            .filter(|ep| ep.season == season && airing.aired(ep))
-            .peekable();
-        if !matches!(self.account, Account::SignedIn(_)) || out.peek().is_none() {
-            return None;
-        }
-        let watched = out.all(|ep| self.watched.contains(&ep.id));
-        let (what, name) = match season {
-            0 => ("specials", "specials".to_owned()),
-            number => ("season", format!("season {number}")),
-        };
-        let action = if watched { "unwatched" } else { "watched" };
-        Some(
-            Button::glass("film-season-watched", format!("Mark {what} {action}"))
-                .compact()
-                .aria_label(format!("Mark {name} {action}"))
-                .focus(&self.season_watched, view.keyboard)
-                .tab_stop(view.active)
-                .on_click(
-                    cx.listener(move |film, _, _, cx| {
-                        film.mark(Mark::Season(season), !watched, cx)
-                    }),
-                ),
-        )
-    }
-
-    /// The check in a card's corner: there on a watched episode, and offered on any other while
-    /// the pointer or keyboard is on its card.
-    fn watched_toggle(
-        &self,
-        episode: &Episode,
-        index: usize,
-        group: gpui::SharedString,
-        view: ViewSettings,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui::Stateful<Div>> {
-        let theme = view.theme;
-        let focus = self.watched_focus.get(index)?;
-        let watched = self.watched.contains(&episode.id);
-        let on_card = view.keyboard
-            && (focus.is_focused(window) || self.episode_focus.get(index)?.is_focused(window));
-        let id = episode.id.clone();
-        let action = if watched { "unwatched" } else { "watched" };
-        let inset = (CHECK_HIT - CHECK) / 2.0;
-        Some(
-            focus_ring(
-                div()
-                    .id(("film-episode-watched", index))
-                    .size(px(CHECK_HIT))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .role(gpui::Role::Button)
-                    .aria_label(format!("Mark {} {action}", code(episode)))
-                    .on_click(cx.listener(move |film, _, _, cx| {
-                        // The card underneath plays when clicked.
-                        cx.stop_propagation();
-                        film.mark(Mark::Episode(id.clone()), !watched, cx);
-                    })),
-                focus,
-                theme,
-                view.active,
-                view.keyboard,
-                CHECK_HIT / 2.0,
-                window,
-            )
-            .absolute()
-            .top(px(10.0 - inset))
-            .right(px(10.0 - inset))
-            .child(
-                div()
-                    .size(px(CHECK))
-                    .rounded_full()
-                    .bg(theme.scrim.opacity(0.6))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(!watched, |check| {
-                        check.border_1().border_color(theme.ink.opacity(0.6)).when(
-                            !on_card,
-                            |check| {
-                                check
-                                    .opacity(0.0)
-                                    .group_hover(group, |style| style.opacity(1.0))
-                            },
-                        )
-                    })
-                    .child(
-                        svg()
-                            .path(Icon::Check.path())
-                            .size(px(14.0))
-                            .text_color(theme.ink.opacity(if watched { 1.0 } else { 0.6 })),
-                    ),
-            ),
-        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -740,7 +530,7 @@ impl Film {
             let fade = crate::film_card::fade_in(&image, view.reduced);
             card = card.child(hero::cover(image.image, (width, height), false, 1.0).opacity(fade));
         }
-        // The still is baked soft toward the bottom; this shade only lifts the words off it.
+        // The still runs into its own soft reflection; this shade only lifts the words off it.
         let card = card
             .child(scrim(theme, Edge::Bottom, relative(0.62), SHADE))
             // Pointing at an aired episode lifts its still a little.
@@ -770,7 +560,7 @@ impl Film {
             );
         let mut tile = div()
             .relative()
-            .group(group.clone())
+            .group(group)
             .w(px(width))
             .h(px(height))
             .when(unaired, |tile| tile.opacity(0.5))
@@ -815,9 +605,6 @@ impl Film {
                 .absolute()
                 .inset_0(),
             );
-            if matches!(self.account, Account::SignedIn(_)) {
-                tile = tile.children(self.watched_toggle(episode, index, group, view, window, cx));
-            }
         }
         tile
     }
@@ -912,9 +699,9 @@ fn airs(episode: &Episode) -> String {
         .unwrap_or_else(|| "Coming soon".to_owned())
 }
 
-/// A card is its still plus room beneath for two lines of description.
+/// A card is its whole still plus the copy beneath, so the words cover none of the picture.
 fn card_height(width: f32) -> f32 {
-    (width * CARD_RATIO).round()
+    (width * STILL_RATIO + COPY_HEIGHT - COPY_OVERLAP).round()
 }
 
 #[cfg(test)]

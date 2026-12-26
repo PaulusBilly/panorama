@@ -99,7 +99,7 @@ impl EpisodeResumes {
         }
     }
 
-    /// `video_id` was finished, or marked watched.
+    /// `video_id` was finished.
     pub fn forget(&mut self, video_id: &str) {
         self.0.retain(|left| left.video_id != video_id);
     }
@@ -146,15 +146,6 @@ impl Services {
 
     pub fn episode_resumes(&self, show_id: &str) -> EpisodeResumes {
         self.kept(Key::episode_resumes(show_id))
-    }
-
-    /// Drops the places of episodes the account took as watched. A refused mark keeps them.
-    pub(crate) fn forget_marked(&self, show_id: &str, ids: &[String], marked: bool) {
-        if marked {
-            self.update_episode_resumes(show_id, |kept| {
-                ids.iter().for_each(|id| kept.forget(id));
-            });
-        }
     }
 
     /// Like [`Services::update_series_habits`], for the places its episodes were left at.
