@@ -778,9 +778,11 @@ impl Services {
     }
 
     /// Include empty scores for confirmed misses. Omitted titles need another attempt.
+    /// `candidates` are only asked about in the spare room of a request `titles` need.
     pub fn ratings(
         self: &Arc<Self>,
         titles: Vec<crate::ratings::RatingKey>,
+        candidates: Vec<crate::ratings::RatingKey>,
     ) -> Job<Option<crate::ratings::Answers>> {
         let services = self.clone();
         Job(self.runtime.spawn(async move {
@@ -789,8 +791,8 @@ impl Services {
             let oldest = now_ms() - RATING_FRESH.as_millis() as i64;
             let mut found = std::collections::HashMap::new();
             let mut missing = std::collections::HashMap::<Kind, Vec<String>>::new();
-            for (kind, id) in titles {
-                let kept = panorama_core::store::Key::ratings(kind.stremio(), &id)
+            let local = |kind: Kind, id: &str| {
+                panorama_core::store::Key::ratings(kind.stremio(), id)
                     .ok()
                     .zip(store)
                     .and_then(|(key, store)| store.get_entry(&key).ok().flatten())
@@ -801,15 +803,28 @@ impl Services {
                         )
                         .ok()
                         .map(|scores| (scores.unwrap_or_default(), entry.updated_at))
-                    });
-                match kept {
+                    })
+            };
+            for (kind, id) in titles {
+                match local(kind, &id) {
                     Some(kept) => {
                         found.insert((kind, id), kept);
                     }
                     None => missing.entry(kind).or_default().push(id),
                 }
             }
-            for (kind, ids) in missing {
+            let mut spare = vec![];
+            for (kind, id) in candidates {
+                match local(kind, &id) {
+                    Some(kept) => {
+                        found.insert((kind, id), kept);
+                    }
+                    None => spare.push((kind, id)),
+                }
+            }
+            for (kind, mut ids) in missing {
+                let filled = crate::ratings::fill(kind, &ids, &spare);
+                ids.extend(filled);
                 let Ok(answer) = client.scores(&access, kind, &ids).await else {
                     break;
                 };
