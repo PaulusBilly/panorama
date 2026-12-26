@@ -46,13 +46,14 @@ pub fn next_frame() {
     lookups::lock(&TABLE).next_frame();
 }
 
-/// TMDB named a title's directors along with its artwork, so they needn't be asked for.
+/// TMDB named a title's directors along with its artwork, so they needn't be asked for, nor
+/// when it said there are none.
 pub fn learn(kind: Kind, id: &str, art: &Artwork) {
-    if art.directors.is_empty() {
+    let Some(directors) = &art.directors else {
         return;
-    }
+    };
     let credits = Credits {
-        directors: art.directors.clone().into(),
+        directors: directors.clone().into(),
         country: art.country.clone(),
     };
     lookups::lock(&TABLE).learn(&(kind, id.to_owned()), credits, Instant::now());

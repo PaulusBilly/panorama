@@ -68,9 +68,10 @@ pub struct Artwork {
     /// A film's IMDb id, when it was looked up by TMDB's.
     #[serde(default)]
     pub imdb: Option<String>,
-    /// Who directed it and the code of its country, when it was looked up by TMDB's id.
+    /// Who directed it, nobody included, when it was looked up by TMDB's id.
     #[serde(default)]
-    pub directors: Vec<String>,
+    pub directors: Option<Vec<String>>,
+    /// The code of its country, when it was looked up by TMDB's id.
     #[serde(default)]
     pub country: Option<String>,
 }
@@ -110,8 +111,8 @@ pub struct TmdbClient {
 
 impl TmdbClient {
     pub fn new() -> Result<Self, TmdbError> {
-        let client =
-            MetadataClient::new(TIMEOUT, |builder| builder).map_err(|_| TmdbError::Network)?;
+        let client = MetadataClient::new(TIMEOUT, crate::http::with_shared_connection)
+            .map_err(|_| TmdbError::Network)?;
         Ok(Self {
             client,
             finds: Arc::default(),
@@ -328,7 +329,7 @@ fn artwork_from(listed: &Value) -> Option<Artwork> {
         imdb: (listed["imdb_id"].as_str())
             .filter(|id| is_imdb(id))
             .map(str::to_owned),
-        directors: directors(listed),
+        directors: listed.get("credits").map(|_| directors(listed)),
         country: text(&listed["origin_country"][0]),
     };
     (artwork.backdrop.is_some() || artwork.poster.is_some()).then_some(artwork)
@@ -716,7 +717,7 @@ mod tests {
             .await;
         let art = art.unwrap().unwrap();
         assert_eq!(art.imdb.as_deref(), Some("tt0079944"));
-        assert_eq!(art.directors, ["Andrei Tarkovsky"]);
+        assert_eq!(art.directors.unwrap(), ["Andrei Tarkovsky"]);
         assert_eq!(art.country.as_deref(), Some("SU"));
         assert_eq!(sent(&origin).len(), 1);
     }
