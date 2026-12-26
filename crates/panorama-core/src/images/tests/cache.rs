@@ -219,6 +219,22 @@ async fn oversized_cache_entry_is_refetched_and_zero_budget_retains_nothing() {
     assert_eq!(total(&config.cache_dir), 0);
 }
 
+/// A full disk, or a folder that can no longer be written.
+#[tokio::test]
+async fn a_cache_that_cannot_be_written_still_shows_the_picture() {
+    let server = server::Server::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = options(dir.path());
+    let loader = server.loader(config.clone());
+    loader.tidied();
+    fs::remove_dir_all(&config.cache_dir).unwrap();
+    fs::write(&config.cache_dir, b"in the way").unwrap();
+    let load = request(&server, "/png", 10, 10);
+    assert_eq!(loader.load(load.clone()).await.unwrap().width, 10);
+    assert_eq!(loader.load(load).await.unwrap().width, 10);
+    assert_eq!(server.requests(), 2);
+}
+
 #[test]
 fn restart_removes_abandoned_temporary_files() {
     let dir = tempfile::tempdir().unwrap();
