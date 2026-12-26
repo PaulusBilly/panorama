@@ -14,6 +14,9 @@ const TTL = 3 * 24 * 3600;
  */
 export const MAX_IDS = 20;
 
+/** A spent daily allowance can name hours; an app may ask again sooner than that. */
+const MAX_RETRY_AFTER = 600;
+
 export type Kind = "movie" | "show";
 export type RatingsFailure = "rate_limited" | "unavailable";
 type Provider = "imdb" | "tmdb";
@@ -30,11 +33,15 @@ export function ratingsRequest(path: string, query: URLSearchParams): { kind: Ki
   return { kind: path, ids };
 }
 
-/** Scores by the id asked with; a title without any is left out. */
+/**
+ * Scores by the id asked with; a title without any is left out. `spend` counts the requests about to go
+ * to MDBList against the client and may refuse them; titles already kept cost nothing.
+ */
 export async function ratingsLookup(
   { kind, ids }: { kind: Kind; ids: string[] },
   key: string | undefined,
   ctx: ExecutionContext,
+  spend: (requests: number) => Promise<{ retry_after: number } | null>,
 ): Promise<{ ok: true; ratings: Record<string, Scores> } | { ok: false; error: RatingsFailure; retry_after?: number }> {
   const cache = caches.default;
   // Never carries the key, so the cache holds nothing that could reveal it.
@@ -56,11 +63,14 @@ export async function ratingsLookup(
 
   key = key?.trim();
   if (!key) return { ok: false, error: "unavailable" };
+  const asks = (["imdb", "tmdb"] as const)
+    .map((provider) => ({ provider, asked: missing.filter((id) => id.startsWith("tmdb:") === (provider === "tmdb")) }))
+    .filter(({ asked }) => asked.length > 0);
+  const limited = await spend(asks.length);
+  if (limited) return { ok: false, error: "rate_limited", retry_after: Math.min(limited.retry_after, MAX_RETRY_AFTER) };
   // Both providers at once, so a mixed request waits for one round trip.
   const failures = await Promise.all(
-    (["imdb", "tmdb"] as const).map(async (provider) => {
-      const asked = missing.filter((id) => id.startsWith("tmdb:") === (provider === "tmdb"));
-      if (asked.length === 0) return null;
+    asks.map(async ({ provider, asked }) => {
       const answer = await ask(provider, kind, asked, key);
       if (!answer.ok) return answer;
       // Kept even if the other provider fails, so a retry asks only for what is missing.
@@ -103,8 +113,7 @@ async function ask(
     await response.body?.cancel();
     if (response.status !== 429) return { ok: false, error: "unavailable" };
     const seconds = Number(response.headers.get("Retry-After"));
-    // A spent daily allowance can name hours; an app may ask again sooner than that.
-    const retry_after = Number.isInteger(seconds) && seconds > 0 ? Math.min(seconds, 600) : 60;
+    const retry_after = Number.isInteger(seconds) && seconds > 0 ? Math.min(seconds, MAX_RETRY_AFTER) : 60;
     return { ok: false, error: "rate_limited", retry_after };
   }
   let titles: unknown;

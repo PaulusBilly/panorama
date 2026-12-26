@@ -53,7 +53,7 @@ Answers are kept in the edge cache by lookup, never by client: a week, a day for
 
 `ids` holds 1 to 20 IMDb (`tt{digits}`) or TMDB (`tmdb:{digits}`) ids and is the only parameter; anything else is `400 bad_request` before MDBList is asked. A spent MDBList allowance is `429 rate_limited` with `Retry-After`; a refused key, an error or a timeout is `503 unavailable`.
 
-Each title is kept in the edge cache for three days, one without scores included, so MDBList is asked only for titles nobody nearby has looked at. Failures aren't cached. A free MDBList key allows 1,000 requests a day across everyone. Each client network may make 60 requests a minute (`RATINGS_LIMIT`).
+Each title is kept in the edge cache for three days, one without scores included, so MDBList is asked only for titles nobody nearby has looked at. Failures aren't cached. A free MDBList key allows 1,000 requests a day across everyone. Each client network may make 60 requests a minute (`RATINGS_LIMIT`). Of those, 200 a day may go on to MDBList, counted in the registry; past that, titles already kept still answer and the rest are `429 rate_limited`.
 
 ## Pages
 

@@ -59,7 +59,7 @@ async function handleApi(request: Request, env: Env, pathname: string): Promise<
   const parts = pathname.split("/").slice(2); // drop "" and "v1"
   if (parts[0] !== "invites" || parts.length > 2) return error(404, "not_found");
 
-  const registry = env.INVITES.get(env.INVITES.idFromName("global"));
+  const registry = registryOf(env);
 
   if (parts.length === 1) {
     if (request.method !== "POST") return methodNotAllowed("POST");
@@ -118,10 +118,13 @@ async function handleRatings(request: Request, env: Env, ctx: ExecutionContext, 
   if (request.method !== "GET") return methodNotAllowed("GET");
   const lookup = ratingsRequest(url.pathname.slice("/v1/ratings/".length), url.searchParams);
   if (lookup === null) return error(400, "bad_request");
-  const { success } = await env.RATINGS_LIMIT.limit({ key: await clientKey(request) });
+  const client = await clientKey(request);
+  const { success } = await env.RATINGS_LIMIT.limit({ key: client });
   if (!success) return error(429, "rate_limited", { "Retry-After": "60" });
 
-  const result = await ratingsLookup(lookup, env.MDBLIST_KEY, ctx);
+  const result = await ratingsLookup(lookup, env.MDBLIST_KEY, ctx, (requests) =>
+    registryOf(env).spendRatings(client, requests),
+  );
   if (result.ok) return json(200, result.ratings);
   if (result.error === "rate_limited") {
     return error(429, "rate_limited", { "Retry-After": String(result.retry_after ?? 60) });
@@ -206,6 +209,10 @@ function bearerToken(request: Request): string | null {
 }
 
 /** A truncated SHA-256 of the client IP. The raw IP is never stored. */
+function registryOf(env: Env) {
+  return env.INVITES.get(env.INVITES.idFromName("global"));
+}
+
 async function clientKey(request: Request): Promise<string> {
   const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
   return (await sha256Hex(`panorama-invites:${networkOf(ip)}`)).slice(0, 16);

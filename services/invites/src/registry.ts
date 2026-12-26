@@ -14,6 +14,8 @@ export const RATE_LIMITS = {
   create_all: { limit: 600, window: 60 * 60 },
   resolve: { limit: 60, window: 10 * 60 },
   revoke: { limit: 60, window: 10 * 60 },
+  /** Requests sent on to MDBList, a fifth of the daily allowance everyone shares. */
+  ratings: { limit: 200, window: 24 * 60 * 60 },
 } as const;
 export type RateBucket = keyof typeof RATE_LIMITS;
 
@@ -32,7 +34,7 @@ export type RevokeResult =
   | { ok: false; error: "rate_limited"; retry_after: number }
   | { ok: false; error: "forbidden" };
 
-type RateLimited = { ok: false; error: "rate_limited"; retry_after: number };
+export type RateLimited = { ok: false; error: "rate_limited"; retry_after: number };
 
 type InviteRow = {
   ticket: string;
@@ -162,6 +164,14 @@ export class InviteRegistry extends DurableObject<Env> {
     return { ok: true };
   }
 
+  /** Counts `requests` about to go to MDBList for this client, or refuses them all. */
+  async spendRatings(client: string, requests: number): Promise<RateLimited | null> {
+    const now = this.clock();
+    const limited = this.hit("ratings", client, now, requests);
+    await this.ensureAlarm(now);
+    return limited;
+  }
+
   override async alarm(): Promise<void> {
     const now = this.clock();
     this.cleanup(now);
@@ -192,8 +202,8 @@ export class InviteRegistry extends DurableObject<Env> {
     return rows[0] ?? null;
   }
 
-  /** Fixed-window counter. Counts the request, or reports how long until the window resets. */
-  private hit(bucket: RateBucket, client: string, now: number): RateLimited | null {
+  /** Fixed-window counter. Adds `cost`, or reports how long until the window resets. */
+  private hit(bucket: RateBucket, client: string, now: number, cost = 1): RateLimited | null {
     const { limit, window } = RATE_LIMITS[bucket];
     const windowStart = now - (now % window);
     const windowEnd = windowStart + window;
@@ -206,16 +216,17 @@ export class InviteRegistry extends DurableObject<Env> {
           windowStart,
         )
         .toArray()[0]?.count ?? 0;
-    if (current >= limit) {
+    if (current + cost > limit) {
       return { ok: false, error: "rate_limited", retry_after: Math.max(1, windowEnd - now) };
     }
     this.sql.exec(
-      `INSERT INTO invite_rate_windows (bucket, client, window_start, window_end, count) VALUES (?, ?, ?, ?, 1)
-       ON CONFLICT (bucket, client, window_start) DO UPDATE SET count = count + 1`,
+      `INSERT INTO invite_rate_windows (bucket, client, window_start, window_end, count) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (bucket, client, window_start) DO UPDATE SET count = count + excluded.count`,
       bucket,
       client,
       windowStart,
       windowEnd,
+      cost,
     );
     return null;
   }
