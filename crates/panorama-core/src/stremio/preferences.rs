@@ -134,8 +134,12 @@ impl CoreSession {
         write(&self.state, "metaAddon", source).await
     }
 
-    /// Reads the movie metadata preference, removing stale selections automatically.
+    /// Reads the movie metadata preference, removing stale selections automatically. Signed out,
+    /// the account's addons are unknown, so the saved choice is left for the next sign-in.
     pub async fn meta_source(&mut self) -> Result<Option<AddonKey>, InstallError> {
+        if !self.is_signed_in() {
+            return Ok(None);
+        }
         self.settle_addons().await?;
         let client = self.addon_client().await?;
         meta(&self.state, &client, &self.installed_addons()).await
@@ -166,15 +170,14 @@ impl CoreSession {
         write(&self.state, "homeCatalog", current).await
     }
 
-    /// Reads the Home selection, falling back to the first available movie catalog.
+    /// Reads the Home selection, falling back to the first available movie catalog. Signed out
+    /// there is none, and the saved one is left for the next sign-in.
     pub async fn home_catalog(&mut self) -> Result<Option<CatalogRef>, InstallError> {
+        if !self.is_signed_in() {
+            return Ok(None);
+        }
         self.settle_addons().await?;
         let client = self.addon_client().await?;
-        let addons = if self.is_signed_in() {
-            self.installed_addons()
-        } else {
-            vec![]
-        };
-        home(&self.state, &client, &addons).await
+        home(&self.state, &client, &self.installed_addons()).await
     }
 }
