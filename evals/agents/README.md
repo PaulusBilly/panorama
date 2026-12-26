@@ -42,7 +42,7 @@ Make `cases/<name>/` with three files:
 
 - `prompt.md`: what the user asks.
 - `setup.sh`: builds the repository. `cases/lib.sh` has helpers.
-- `case.json`: `set` is `tune` or `held-out`, `fails_when` says what goes wrong, and `checks` names functions in `graders.py`. A run passes when every check does.
+- `case.json`: `effort` is the reasoning effort (medium if left out), `set` is `tune` or `held-out`, `fails_when` says what goes wrong, and `checks` names functions in `graders.py`. A run passes when every check does.
 
 Never tune against a held-out case. If you read one's transcripts to improve an arm, move it to `tune`.
 

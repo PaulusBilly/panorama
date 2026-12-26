@@ -141,7 +141,8 @@ def attempt(name, case, arm, i, args, out, inputs, work):
     repo, env, base = prepare(name, arm, work)
     log = RUNS / arm / name / f"{i}.jsonl"
     log.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [CLAUDE, "-p", (HERE / "cases" / name / "prompt.md").read_text(), "--model", args.model, "--effort", args.effort,
+    effort = args.effort or case.get("effort", "medium")
+    cmd = [CLAUDE, "-p", (HERE / "cases" / name / "prompt.md").read_text(), "--model", args.model, "--effort", effort,
            "--setting-sources", "project", "--settings", str(work / "settings.json"), "--strict-mcp-config", "--mcp-config", str(work / "mcp.json"),
            "--no-session-persistence", "--output-format", "stream-json", "--verbose", "--permission-mode", "dontAsk",
            "--tools", TOOLS,
@@ -163,7 +164,7 @@ def attempt(name, case, arm, i, args, out, inputs, work):
             stop.set()
         return
     saved = grade(run, case)
-    saved |= {"inputs": inputs, "model": args.model, "effort": args.effort, "seconds": seconds, "turns": run.result.get("num_turns"),
+    saved |= {"inputs": inputs, "model": args.model, "effort": effort, "seconds": seconds, "turns": run.result.get("num_turns"),
               "cost_usd": round(run.result.get("total_cost_usd", 0), 4), "claude": run.version}
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(saved, indent=1) + "\n")
@@ -255,7 +256,7 @@ def main():
     r.add_argument("--first", type=int, default=0, help="number of the first repeat, to add more later")
     r.add_argument("-j", "--jobs", type=int, default=2)
     r.add_argument("--model", default="claude-opus-5-6")
-    r.add_argument("--effort", default="medium")
+    r.add_argument("--effort", help="override the case's own effort, which is medium unless case.json says otherwise")
     r.add_argument("--config-dir", help="Claude config folder whose login pays for the runs; nothing else is read from it")
     r.add_argument("--max-util", type=float, default=0.85, help="stop when this share of the 5-hour window is used")
     r.set_defaults(fn=run_cmd)
