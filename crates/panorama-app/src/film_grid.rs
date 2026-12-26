@@ -19,7 +19,7 @@ use gpui::{
     App, Bounds, Context, Div, Entity, FocusHandle, PathBuilder, Pixels, Point, ScrollHandle,
     Window, div, linear_color_stop, linear_gradient, point, prelude::*, px, relative, size,
 };
-use panorama_core::addons::FilmDetails;
+use panorama_core::{addons::FilmDetails, mdblist::SHARED_BATCH};
 use std::{
     cell::Cell,
     collections::HashMap,
@@ -383,7 +383,9 @@ impl FilmGrid {
                 });
                 if visible && let Some(film) = film {
                     crate::series_directors::want(film, services, cx);
-                    crate::ratings::want(film, services, cx);
+                    let after = &films[index + 1..];
+                    let after = &after[..after.len().min(SHARED_BATCH - 1)];
+                    crate::ratings::want(film, after, services, cx);
                 }
                 tiles = tiles.child(film_card::render(
                     CardProps {
