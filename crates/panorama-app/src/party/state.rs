@@ -2501,11 +2501,11 @@ mod tests {
     #[test]
     fn a_file_already_agreed_to_is_not_asked_about_twice() {
         let mut party = offered();
-        party.agree().unwrap();
+        let (_, take) = party.agree().unwrap();
         let media = party.media().cloned();
         guest_of(&mut party).moves_to(media);
         let stage = &party.taking().unwrap().stage;
-        assert!(matches!(stage, TakeStage::Starting(1)));
+        assert!(matches!(stage, TakeStage::Starting(now) if *now == take));
     }
 
     #[test]
