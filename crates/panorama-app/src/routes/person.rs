@@ -7,11 +7,10 @@ use crate::{
     button::{Button, Icon},
     film_grid::{FilmGrid, GridHost, reveal},
     filmography::{self, Filmography},
-    grid_page::{self, Top},
+    grid_page::{self, Grouped, Top},
     home_layout::{Grid, ViewSettings},
     image_cache::ImageCache,
     router::{Destination, Route},
-    routes::explore::directors::titles,
     theme::{
         Place, Theme, Typography, focus_ring, space,
         typography::{BODY, display},
@@ -27,7 +26,6 @@ use panorama_core::{
     addons::{FailureKind, FilmDetails},
     credits::fold_name,
 };
-use std::sync::Arc;
 
 /// The portrait's side at its narrowest and widest, and its share of the column between them.
 const PORTRAIT: (f32, f32) = (198.0, 270.0);
@@ -54,7 +52,7 @@ pub struct Person {
     opening: Option<Task<()>>,
     grid: FilmGrid,
     /// Films found, waiting to go in the grid.
-    arrived: Option<Arc<[FilmDetails]>>,
+    arrived: Option<Grouped>,
     /// The whole biography shows.
     expanded: bool,
     trailer_pacer: crate::trailer_preview::TrailerPacer,
@@ -121,13 +119,8 @@ fn roles(
     }
     let mut roles: Vec<String> = vec![];
     for role in clicked.unwrap_or_default().split(", ") {
-        let role = match role {
-            "" => continue,
-            "Cast" => "Actor",
-            "Screenplay" | "Writer" => "Screenwriter",
-            role => role,
-        };
-        if !roles.iter().any(|had| had == role) {
+        let role = filmography::role_name(role);
+        if !role.is_empty() && !roles.iter().any(|had| had == role) {
             roles.push(role.into());
         }
     }
@@ -161,8 +154,12 @@ impl Person {
         };
         Self {
             _of: cx.observe(&of, |person, of, cx| {
-                let films = &of.read(cx).films;
-                person.arrived = (*person.grid.films != **films).then(|| films.clone());
+                let of = of.read(cx);
+                let known = of.profile.as_ref().map(|profile| profile.roles.as_slice());
+                let order = roles(known, person.role.as_deref(), &person.name, &of.films);
+                let (films, sections) = filmography::by_role(&of.films, &of.did, &order);
+                let shown = *person.grid.films == *films && *person.grid.sections == *sections;
+                person.arrived = (!shown).then_some((films, sections));
                 cx.notify();
             }),
             _images: cx.observe(&images, |_, _, cx| cx.notify()),
@@ -402,7 +399,7 @@ impl GridHost for Person {
                 .update(cx, |shell, cx| shell.focus_sidebar(window, cx));
         } else {
             let next = if forward { index + 1 } else { index - 1 };
-            let y = self.top.content() + FilmGrid::row_top(next, col);
+            let y = self.top.content() + self.grid.card_top(next, col);
             reveal(&self.scroll, y, Grid::fit(col).height(), view.height);
             if let Some(card) = self.grid.focus(next) {
                 card.focus(window, cx);
@@ -412,7 +409,9 @@ impl GridHost for Person {
         cx.notify();
     }
     fn hover_card(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
-        filmography::warm(&self.of, index, cx);
+        if let Some(film) = self.grid.films.get(index) {
+            filmography::warm(&self.of, film, cx);
+        }
         crate::prefetch::hovered(&self.state, &self.grid.films, index, window, cx);
     }
     fn open_film(&mut self, film: FilmDetails, window: &mut Window, cx: &mut Context<Self>) {
@@ -460,7 +459,7 @@ impl Render for Person {
         if view.active {
             self.images.update(cx, |images, _| images.begin_frame());
         }
-        grid_page::land(
+        grid_page::land_sections(
             &mut self.grid,
             &mut self.arrived,
             (&self.top, &self.scroll),
@@ -482,15 +481,14 @@ impl Render for Person {
             // design-system: a section's space under the back button
             .pt(px(BACK_TOP + BACK + space::px(space::XL)))
             .child(self.header(view, window, cx))
-            .child(
-                section_header::section(
-                    browse_title("Films & Series"),
-                    (!self.grid.is_empty()).then(|| titles(self.grid.len()).into()),
-                )
-                // Clear of the portrait, which stands taller than the words beside it.
-                .mt(space::X4L),
-            )
-            .child(div().h(space::XL))
+            // Clear of the portrait, which stands taller than the words beside it.
+            .child(div().h(space::X4L))
+            // Until there are films, whose roles are their headings.
+            .when(self.grid.is_empty(), |section| {
+                section
+                    .child(section_header::section(browse_title("Films & Series"), None).mt_0())
+                    .child(div().h(space::XL))
+            })
             .child(self.top.marker(&self.scroll));
         let has_films = !self.grid.is_empty();
         if loading || has_films {

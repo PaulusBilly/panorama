@@ -539,6 +539,10 @@ Explore, the person page and Cast & Crew use it. On a person's page it is 198–
 of the column). The name beside it is `display` held to 36, and the biography `body`, four lines
 of it until "Read more" opens the rest.
 
+**`film_grid::sections`**. A film grid split under headings, for a person's page: a
+`section_header::section` for each role, what they are known for first, with its count. A film they
+did several things on is under each. `XL` under a heading, `X4L` before the next.
+
 **`ui::film_title(name)`**, **`ui::film_credit(text)`**, **`ui::ticket_label(text)`** and
 **`ui::browse_title(text)`**. The only sources of capitals in the
 interface. Style a title with `display` (hero) or `card_title` (cards), a credit with

@@ -321,7 +321,16 @@ fn wenders() -> Vec<panorama_core::tmdb::PersonCredit> {
             backdrop: url::Url::parse(&format!("fixture://{}", STILLS[index % STILLS.len()].0))
                 .ok(),
             poster: None,
-            roles: vec![role.into()],
+            // Several roles on some films, as people have.
+            roles: [
+                (true, role),
+                (role == "Director" && index % 3 == 0, "Screenwriter"),
+                (index % 8 == 1, "Producer"),
+            ]
+            .into_iter()
+            .filter(|(had, _)| *had)
+            .map(|(_, role)| role.into())
+            .collect(),
         },
     )
     .collect()

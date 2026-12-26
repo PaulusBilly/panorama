@@ -8,11 +8,13 @@ use crate::{
     image_cache::{CachedImage, ImageCache},
     ratings::Rating,
     router::Route,
+    routes::explore::directors::titles,
     services::Services,
     theme::{Column, Theme, motion::*},
     ticket,
     trailer_preview::{Handoff, TrailerPreview},
     transition::Tween,
+    ui::{browse_title, section_header},
     zoom::CardArt,
 };
 use gpui::{
@@ -27,6 +29,9 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+
+pub mod sections;
+use sections::{Layout, Section, keys};
 
 gpui::actions!(panorama_card, [NextCard, PreviousCard]);
 
@@ -122,6 +127,8 @@ pub trait GridHost: Sized + 'static {
 /// Virtualised film-card grid with focus handles and the hover preview. Owned per entity.
 pub struct FilmGrid {
     pub films: Arc<[FilmDetails]>,
+    /// The headings the films are under; empty for one run of cards.
+    pub sections: Arc<[Section]>,
     /// A line over each card's title, by index; empty for none.
     notes: Arc<[Option<String>]>,
     cards: Vec<FocusHandle>,
@@ -177,6 +184,7 @@ impl FilmGrid {
     pub fn new(hover_first: bool, cx: &mut App) -> Self {
         Self {
             films: Arc::from([]),
+            sections: Arc::from([]),
             notes: Arc::from([]),
             cards: Vec::new(),
             spare: cx.focus_handle(),
@@ -216,6 +224,7 @@ impl FilmGrid {
         self.arrive(films.len());
         self.cards.resize_with(films.len(), || cx.focus_handle());
         self.films = films;
+        self.sections = Arc::from([]);
         self.notes = Arc::from([]);
     }
     /// The cards lifted or settling back.
@@ -235,11 +244,24 @@ impl FilmGrid {
     /// Replace the films with a list that may put new ones between them: keyboard focus stays
     /// with its film, and a pointer resting on a card that now shows another starts over.
     pub fn grow(&mut self, films: Arc<[FilmDetails]>, cx: &mut App) {
+        self.grow_sections(films, Arc::from([]), cx);
+    }
+    /// Whether a lifted card would move if `films` under `sections` replaced these.
+    pub fn sections_move_lifted(&self, films: &[FilmDetails], sections: &[Section]) -> bool {
+        self.lifted_moves(films) || (*self.sections != *sections && self.lifted().next().is_some())
+    }
+    /// [`FilmGrid::grow`] with the films under headings, which count them in order.
+    pub fn grow_sections(
+        &mut self,
+        films: Arc<[FilmDetails]>,
+        sections: Arc<[Section]>,
+        cx: &mut App,
+    ) {
         self.arrive(films.len());
         let old = self.films.iter().map(|film| film.id.as_str());
         self.cards = follow(
-            old.zip(std::mem::take(&mut self.cards)),
-            former_ids(&self.films, &films),
+            keys(&self.sections, old).zip(std::mem::take(&mut self.cards)),
+            keys(&sections, former_ids(&self.films, &films)),
             || cx.focus_handle(),
         );
         if let Preview::Dwelling { index, since } = &mut self.preview
@@ -248,6 +270,7 @@ impl FilmGrid {
             *since = Instant::now();
         }
         self.films = films;
+        self.sections = sections;
         self.notes = Arc::from([]);
     }
     /// No card is lifted or about to be.
@@ -287,6 +310,13 @@ impl FilmGrid {
     pub fn row_top(index: usize, col: Column) -> f32 {
         let grid = Grid::fit(col);
         (index / grid.columns) as f32 * grid.stride()
+    }
+    /// Like [`FilmGrid::row_top`], under this grid's headings.
+    pub fn card_top(&self, index: usize, col: Column) -> f32 {
+        self.layout(Grid::fit(col)).place(index).1
+    }
+    fn layout(&self, grid: Grid) -> Layout {
+        Layout::new(&self.sections, self.films.len(), grid)
     }
     /// The pointer entered or left card `index`. Entering starts the dwell; leaving a card only
     /// cancels its own dwell, since an open preview covers the card and closes on its own leave.
@@ -353,12 +383,9 @@ impl FilmGrid {
         } else {
             self.films.len()
         };
-        let rows = count.div_ceil(grid.columns);
-        let height =
-            (rows as f32 * grid.stride() - if rows > 0 { grid.row_gap() } else { 0.0 }).max(0.0);
-        let start = (-offset / grid.stride()).floor().max(0.0) as usize;
-        let start = start.saturating_sub(1).min(rows);
-        let end = (((view.height - offset) / grid.stride()).ceil().max(0.0) as usize + 2).min(rows);
+        let layout = Layout::new(&self.sections, count, grid);
+        // A row or two past each edge, so one is ready before it scrolls in.
+        let near = -offset - 2.0 * grid.stride()..view.height - offset + 2.0 * grid.stride();
         let films = self.films.clone();
         let arriving = self.arriving.value(Instant::now(), view.reduced);
         let notes = self.notes.clone();
@@ -366,7 +393,7 @@ impl FilmGrid {
         let mut result = div()
             .relative()
             .w(px(grid.total_width()))
-            .h(px(height))
+            .h(px(layout.height))
             .child(
                 gpui::canvas(
                     move |bounds, _, _| origin.set(bounds.origin),
@@ -375,18 +402,30 @@ impl FilmGrid {
                 .absolute()
                 .size(px(0.0)),
             );
-        for row in start..end {
-            let y = offset + row as f32 * grid.stride();
+        for (section, top) in self.sections.iter().zip(&layout.heads) {
+            result = result.child(
+                div().absolute().top(px(*top)).left_0().w_full().child(
+                    section_header::section(
+                        browse_title(&section.title),
+                        Some(titles(section.films).into()),
+                    )
+                    .mt_0(),
+                ),
+            );
+        }
+        let rows = || layout.rows.iter().filter(|(top, _)| near.contains(top));
+        for (top, cards) in rows() {
+            let y = offset + top;
             let visible = view.active && y + grid.height() > 0.0 && y < view.height;
             let mut tiles = div()
                 .absolute()
-                .top(px(row as f32 * grid.stride()))
+                .top(px(*top))
                 .left_0()
                 .w_full()
                 .h(px(grid.height()))
                 .flex()
                 .card_gap();
-            for index in row * grid.columns..((row + 1) * grid.columns).min(count) {
+            for index in cards.clone() {
                 let film = films.get(index);
                 let (image, poster, unavailable) = film.map_or((None, false, false), |film| {
                     artwork(
@@ -444,7 +483,6 @@ impl FilmGrid {
             self.fading = None;
         }
         self.sync_trailer(grid, view, services, now, window, cx);
-        let rendered = start * grid.columns..end * grid.columns;
         let open = match self.preview {
             Preview::Open { index, tween } => Some((index, tween, true)),
             _ => None,
@@ -456,7 +494,7 @@ impl FilmGrid {
             .chain(open)
         {
             if let Some(film) = films.get(index)
-                && rendered.contains(&index)
+                && rows().any(|(_, cards)| cards.contains(&index))
             {
                 let lift = tween.value(now, view.reduced);
                 result = result.child(self.preview(
@@ -565,9 +603,11 @@ impl FilmGrid {
         let theme = view.theme;
         let width = grid.width * (1.0 + LIFT * lift);
         let height = width * TILE_RATIO;
-        let x = (index % grid.columns) as f32 * grid.pitch() - (width - grid.width) / 2.0;
+        let (column, top) = self.layout(grid).place(index);
+        let left = column as f32 * grid.pitch();
+        let x = left - (width - grid.width) / 2.0;
         // The artwork grows upward so its bottom stays on the row's baseline, like the tiles beside it.
-        let y = (index / grid.columns) as f32 * grid.stride() - (height - grid.height());
+        let y = top - (height - grid.height());
         // Details are laid out once at the open size and pinned there, so the synopsis never
         // rewraps or slides while the card grows; artwork is requested at that size for the same reason.
         let full = grid.width * (1.0 + LIFT);
@@ -607,10 +647,7 @@ impl FilmGrid {
         let open = film.clone();
         let origin = self.origin.clone();
         let note = self.note(index).map(str::to_owned);
-        let rest = point(
-            px((index % grid.columns) as f32 * grid.pitch()),
-            px((index / grid.columns) as f32 * grid.stride()),
-        );
+        let rest = point(px(left), px(top));
         let art = art.child(card_face(
             film,
             self.note(index),
@@ -890,14 +927,14 @@ fn stub(top: f32, line: f32, theme: Theme, lift: f32) -> impl IntoElement {
     .bottom_0()
 }
 
-/// What each of `new` had in `old`, by id, or a `fresh` one.
-fn follow<'a, T>(
-    old: impl Iterator<Item = (&'a str, T)>,
-    new: impl Iterator<Item = &'a str>,
+/// What each of `new` had in `old`, by key, or a `fresh` one.
+fn follow<K: Eq + std::hash::Hash, T>(
+    old: impl Iterator<Item = (K, T)>,
+    new: impl Iterator<Item = K>,
     fresh: impl Fn() -> T,
 ) -> Vec<T> {
     let mut old = old.collect::<HashMap<_, _>>();
-    new.map(|id| old.remove(id).unwrap_or_else(&fresh))
+    new.map(|key| old.remove(&key).unwrap_or_else(&fresh))
         .collect()
 }
 
