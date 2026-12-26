@@ -352,7 +352,8 @@ how each looks.
 | Busy | Keeps its size and label context, blocks repeat activation, shows a spinner or progress |
 | Error | Status `danger` plus a sentence that says how to recover, next to the control |
 
-Every data view also covers: **loading** (skeleton in final geometry), **empty** (one calm
+Every data view also covers: **loading** (skeleton in final geometry; the film page shows its
+banner alone, then fades its details in together over `DURATION_DELIBERATE`), **empty** (one calm
 line plus the next action), **partial** (what loaded stays usable), **failed or offline**
 (cause plus retry), and **signed out**.
 

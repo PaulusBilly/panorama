@@ -8,9 +8,9 @@ use crate::{
     hero,
     router::Route,
     theme::{
-        DURATION_STANDARD, EASE_EDITORIAL, Typography, focus_ring,
+        DURATION_DELIBERATE, EASE_EDITORIAL, Typography, focus_ring,
         scrim::{Edge, scrim},
-        typography::{BODY, LABEL, PROSE, TypeStyle},
+        typography::{BODY, LABEL, PROSE},
     },
     titlebar::SAFE_TOP,
     transition::bezier,
@@ -32,7 +32,8 @@ fn info_width(view: ViewSettings) -> f32 {
     (view.column().width * 0.3).clamp(472.0, 512.0)
 }
 const SYNOPSIS_WIDTH: f32 = 620.0;
-/// The page holds its reveal for the title logo, original title and ratings, never longer than this.
+/// The page shows only its banner until that has faded in and the title logo, original title and
+/// ratings are known, never longer than this once the details are in.
 /// It never holds for sources: Play shows "Loading sources" until one is found.
 const REVEAL_LIMIT: Duration = Duration::from_secs(4);
 /// A text title wraps here. On wide windows it has its own row, so it never moves the synopsis.
@@ -317,7 +318,14 @@ impl Render for Film {
                 matches!(self.logo(&url, FILM_LOGO, view, window, cx), (None, false))
             });
             let ratings_pending = crate::ratings::pending(kind, &id);
-            let waiting = logo_pending || self.original_pending || ratings_pending;
+            let banner_pending = self.art.is_none()
+                || match &artwork {
+                    Some(art) => film_card::fade_in(art, view.reduced) < 1.0,
+                    // One that failed hands over to the next, and none is left at the end.
+                    None => self.stills().next().is_some(),
+                };
+            let waiting =
+                banner_pending || logo_pending || self.original_pending || ratings_pending;
             if view.active && !self.loading && (!waiting || self.launched.elapsed() >= REVEAL_LIMIT)
             {
                 self.reserve_ratings = ratings_pending;
@@ -326,7 +334,7 @@ impl Render for Film {
         }
         let reveal = match self.revealed {
             Some(at) if !view.reduced => bezier(
-                (at.elapsed().as_secs_f32() / DURATION_STANDARD.as_secs_f32()).min(1.0),
+                (at.elapsed().as_secs_f32() / DURATION_DELIBERATE.as_secs_f32()).min(1.0),
                 EASE_EDITORIAL,
             ),
             Some(_) => 1.0,
@@ -479,7 +487,10 @@ impl Render for Film {
                     .opacity(reveal),
             );
         } else {
-            content = content.child(loading(view));
+            content = content.child(crate::a11y::status(
+                "film-loading",
+                "Loading details".into(),
+            ));
         }
         page = page.child(content);
         if self.revealed.is_some()
@@ -559,66 +570,6 @@ fn host_on_open(playable: bool, settled: bool) -> HostOnOpen {
         (false, true) => HostOnOpen::GiveUp,
         (false, false) => HostOnOpen::Wait,
     }
-}
-
-/// The film page's skeleton, in the geometry the details arrive in: title, credits, genre,
-/// ratings, quality badges, then the action row.
-fn loading(view: ViewSettings) -> gpui::Stateful<Div> {
-    let theme = view.theme;
-    // One line of `style`, holding a bar of `width` at about the text's x-height and up.
-    let line = |style: TypeStyle, width: f32, gap: gpui::Rems| {
-        div()
-            .mt(gap)
-            .h(px(style.size * style.line_height))
-            .flex()
-            .items_center()
-            .child(div().w(px(width)).h(relative(0.6)).bg(theme.surface_strong))
-    };
-    let title = crate::theme::typography::display(view.width);
-    let round = || {
-        div()
-            .size(px(crate::button::Size::Regular.height()))
-            .rounded_full()
-            .bg(theme.surface_strong)
-    };
-    div()
-        .id("film-loading")
-        .announced("Loading details")
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .h(px(title.size * title.line_height))
-                .w(px(TITLE_WIDTH * 0.6))
-                .bg(theme.surface_strong),
-        )
-        .child(line(PROSE, 200.0, space::LG))
-        .child(line(PROSE, 56.0, space::XS))
-        .child(line(LABEL, 88.0, space::LG))
-        .child(line(BODY, 200.0, GENRE_GAP))
-        .child(
-            div()
-                .mt(space::LG)
-                .flex()
-                .gap(space::SM)
-                .children((0..2).map(|_| div().w(px(32.0)).h(px(BADGE)).bg(theme.surface_strong))),
-        )
-        .child(
-            div()
-                .mt(space::XL)
-                .flex()
-                .items_center()
-                .gap(space::MD)
-                .child(
-                    div()
-                        .w(px(200.0))
-                        .h(px(crate::button::Size::Regular.height()))
-                        .rounded_full()
-                        .bg(theme.surface_strong),
-                )
-                .child(round())
-                .child(round()),
-        )
 }
 
 #[cfg(test)]
