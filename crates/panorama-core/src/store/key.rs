@@ -139,11 +139,12 @@ impl Key {
     }
 
     /// Identifies a person's cached TMDB page by their folded name, under `meta:` as
-    /// [`Key::awards`] is. `person1` is the format.
+    /// [`Key::awards`] is. `person2` since every credit is kept; older entries stop
+    /// at eighty.
     pub fn tmdb_person(name: &str) -> Result<Self, StoreError> {
         let folded: String = crate::credits::fold_name(name).chars().take(100).collect();
         validate(&folded)?;
-        Ok(Self(format!("meta:person1|{folded}")))
+        Ok(Self(format!("meta:person2|{folded}")))
     }
 
     /// Identifies a series' cached TMDB episodes, under `meta:` so they age out with the cache.

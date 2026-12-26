@@ -16,6 +16,9 @@ const MISSING_TTL = 24 * 3600;
 /** TMDB appends at most twenty extras to one request. */
 const MAX_APPEND = 20;
 
+/** Longest name asked for, as the app cuts it. */
+const MAX_NAME = 100;
+
 const SHOW_APPEND = /^(alternative_titles|aggregate_credits|credits|season\/\d{1,4})$/;
 
 export type TmdbFailure = "rate_limited" | "not_found" | "unavailable";
@@ -34,6 +37,24 @@ export function tmdbRequest(path: string, query: URLSearchParams): { path: strin
     if (!only("external_source") || params.get("external_source") !== "imdb_id") return null;
     return { path: `find/${find[1]}?external_source=imdb_id`, ttl: LONG_TTL };
   }
+
+  if (path === "search/person") {
+    if (!only("query", "include_adult") || (params.get("include_adult") ?? "false") !== "false") return null;
+    // One form per name, so "Clint Eastwood" and "clint eastwood" share a cached answer.
+    const name = (params.get("query") ?? "").normalize("NFC").trim().toLowerCase();
+    if (!name || [...name].length > MAX_NAME || /\p{Cc}/u.test(name)) return null;
+    return { path: `search/person?${new URLSearchParams({ query: name, include_adult: "false" })}`, ttl: LONG_TTL };
+  }
+
+  const person = /^person\/([1-9]\d{0,9})$/.exec(path);
+  if (person) {
+    if (!only("language", "append_to_response")) return null;
+    if (params.get("language") !== "en-US" || params.get("append_to_response") !== "combined_credits") return null;
+    return { path: `person/${person[1]}?language=en-US&append_to_response=combined_credits`, ttl: LONG_TTL };
+  }
+
+  const ids = /^(movie|tv)\/([1-9]\d{0,9})\/external_ids$/.exec(path);
+  if (ids) return only() ? { path: `${ids[1]}/${ids[2]}/external_ids`, ttl: LONG_TTL } : null;
 
   const details = /^(movie|tv)\/([1-9]\d{0,9})$/.exec(path);
   if (!details) return null;
@@ -112,9 +133,28 @@ export async function tmdbLookup(
   return { ok: true, body };
 }
 
+/** What `panorama-core`'s `tmdb/person.rs` reads from a person found by name, and from a credit. */
+const FOUND_PERSON = new Set(["id", "name", "original_name", "adult"]);
+const CREDIT = new Set([
+  "id",
+  "media_type",
+  "title",
+  "name",
+  "release_date",
+  "first_air_date",
+  "vote_count",
+  "adult",
+  "overview",
+  "backdrop_path",
+  "poster_path",
+  "character",
+  "job",
+]);
+
 /**
- * Cuts, in place, what `panorama-core`'s `tmdb.rs` never reads from a show's details: the cast
- * and the crew other than directors in its credits, and each episode's crew and guest stars.
+ * Cuts, in place, what `panorama-core`'s `tmdb.rs` never reads: from a show's details, the cast
+ * and the crew other than directors in its credits, and each episode's crew and guest stars;
+ * from a person, every field of a search result or a credit it has no use for.
  * Whether anything went.
  */
 function trim(details: unknown): boolean {
@@ -125,8 +165,26 @@ function trim(details: unknown): boolean {
     delete from[field];
     trimmed = true;
   };
+  const keep = (items: unknown, fields: Set<string>) => {
+    if (!Array.isArray(items)) return;
+    for (const item of items) {
+      if (!isObject(item)) continue;
+      for (const field of Object.keys(item)) {
+        if (fields.has(field)) continue;
+        delete item[field];
+        trimmed = true;
+      }
+    }
+  };
+  // Only a search answers with a list of its own.
+  keep(details.results, FOUND_PERSON);
   for (const [name, part] of Object.entries(details)) {
     if (!isObject(part)) continue;
+    if (name === "combined_credits") {
+      keep(part.cast, CREDIT);
+      keep(part.crew, CREDIT);
+      continue;
+    }
     if (name === "credits" || name === "aggregate_credits") {
       drop(part, "cast");
       const crew = part.crew;
