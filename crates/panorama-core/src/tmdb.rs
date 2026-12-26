@@ -168,6 +168,10 @@ impl TmdbClient {
         let Some(id) = film_id.strip_prefix("tmdb:") else {
             return Ok(self.find(access, kind, film_id).await?.artwork);
         };
+        // TMDB numbers films and shows apart, and an addon's own kinds don't say which this is.
+        if matches!(kind, Kind::Library | Kind::Other) {
+            return Ok(None);
+        }
         let id: u64 = id.parse().map_err(|_| TmdbError::Invalid)?;
         let path = if kind == Kind::Movie { "movie" } else { "tv" };
         let listed = self
@@ -622,6 +626,16 @@ mod tests {
         let titles = client.titles(&access, Kind::Movie, "tt404").await;
         assert_eq!(titles, Ok(None));
         assert_eq!(sent(&origin), ["/find/tt404"]);
+    }
+
+    #[tokio::test]
+    async fn a_tmdb_number_of_an_unknown_kind_is_not_taken_for_a_show() {
+        let (origin, client) = answering(tmdb).await;
+        for kind in [Kind::Other, Kind::Library] {
+            let art = client.artwork(&TmdbAccess::Shared, kind, "tmdb:1396").await;
+            assert_eq!(art, Ok(None));
+        }
+        assert!(sent(&origin).is_empty());
     }
 
     #[tokio::test]
