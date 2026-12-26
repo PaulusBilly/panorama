@@ -17,8 +17,11 @@ use crate::{
 };
 use gpui::{Div, Render, div, img, point, prelude::*, px, relative};
 
-/// Space above the genre, ratings and quality lines, so each sits evenly under the last.
-const GENRE_GAP: gpui::Rems = space::MD;
+/// Space above the genre line. Text carries its own leading, so it takes less than
+/// [`FACTS_GAP`] to sit as close as MUBI sets it.
+const GENRE_GAP: gpui::Rems = space::XS;
+/// Space above the ratings and quality lines, whose marks fill their height.
+const FACTS_GAP: gpui::Rems = space::SM;
 /// Windows wider than this split the synopsis into its own column, as MUBI does.
 const SPLIT_MIN: f32 = 960.0;
 use crate::hero::FILM_LOGO;
@@ -125,7 +128,7 @@ impl Film {
             column = column.child(
                 crate::ui::rating::row(&ratings, theme)
                     .min_h(px(BODY.size * BODY.line_height))
-                    .mt(GENRE_GAP),
+                    .mt(FACTS_GAP),
             );
         }
         let mut facts = LABEL
@@ -160,7 +163,7 @@ impl Film {
         }
         // The row holds its height for quality badges, so late sources never move the title.
         if any || self.sources_loading {
-            column = column.child(facts.min_h(px(BADGE)).mt(GENRE_GAP));
+            column = column.child(facts.min_h(px(BADGE)).mt(FACTS_GAP));
         }
         let synopsis = meta
             .description
