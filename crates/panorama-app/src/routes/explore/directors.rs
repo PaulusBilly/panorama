@@ -126,28 +126,7 @@ impl Explore {
                 explore.follow(route, window, cx);
             }))
             .child(portrait(&director.name, photo, size, TITLE))
-            .child(
-                div()
-                    .pt(px(TEXT_TOP))
-                    .pr(space::SM)
-                    .flex()
-                    .flex_col()
-                    .gap(space::XXS)
-                    .child(
-                        div()
-                            .label()
-                            .text_color(theme.ink)
-                            .line_clamp(2)
-                            .group_hover("director", |style| style.underline())
-                            .child(browse_title(&director.name)),
-                    )
-                    .children(count.map(|count| {
-                        div()
-                            .caption()
-                            .text_color(theme.ink_muted)
-                            .child(browse_title(&count))
-                    })),
-            );
+            .child(portrait::caption("director", &director.name, count));
         focus_ring(
             tile,
             &self.director_focus[index],

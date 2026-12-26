@@ -135,7 +135,7 @@ export async function tmdbLookup(
 }
 
 /** What `panorama-core`'s `tmdb/person.rs` reads from a person found by name, and from a credit. */
-const FOUND_PERSON = new Set(["id", "name", "original_name", "adult"]);
+const FOUND_PERSON = new Set(["id", "name", "original_name", "adult", "known_for_department", "profile_path"]);
 const CREDIT = new Set([
   "id",
   "media_type",

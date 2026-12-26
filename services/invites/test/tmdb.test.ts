@@ -204,7 +204,14 @@ describe("GET /v1/tmdb/...", () => {
   });
 
   it("keeps only what the app reads of a person", async () => {
-    const person = { id: 190, name: "Clint Eastwood", original_name: "Clint Eastwood", adult: false };
+    const person = {
+      id: 190,
+      name: "Clint Eastwood",
+      original_name: "Clint Eastwood",
+      adult: false,
+      known_for_department: "Directing",
+      profile_path: "/c.jpg",
+    };
     tmdb(() => Response.json({ page: 1, results: [{ ...person, popularity: 9, known_for: [{ id: 1 }] }] }));
     const found = await call(`search/person?query=person${freshId()}`);
     expect(await found.json()).toEqual({ page: 1, results: [person] });

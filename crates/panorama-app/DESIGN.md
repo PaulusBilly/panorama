@@ -416,6 +416,8 @@ under it, its labels in capitals too (`ui::browse_title`). Explore, Settings and
 column's edges. A row longer than the column scrolls sideways and fades into the page over 88 at a
 clipped end, with a bare chevron on the fade; the whole fade pages the row. No round button, and
 nothing in the margin. The chosen one scrolls clear of the fades. Only over `canvas`.
+`counted` tabs in a `counted_strip` have a `caption` line under the label for how many things the
+tab holds, empty until that is known: Search's Films & Series and Cast & Crew.
 
 **Skip button** (`routes/player/skip.rs`). Skip intro, recap or credits, in the player's own pill:
 40 high, `XL` padding, `label` text, 72% `player_canvas` with the hairline ring, on the controls'

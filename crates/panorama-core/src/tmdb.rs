@@ -4,7 +4,7 @@
 mod finds;
 mod person;
 use finds::{Finds, Found, Listed};
-pub use person::{PersonCredit, PersonProfile};
+pub use person::{FoundPeople, FoundPerson, PersonCredit, PersonProfile};
 
 use crate::{
     addons::{Episode, Kind},

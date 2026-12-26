@@ -678,6 +678,27 @@ pub fn party_group() -> Option<StreamGroup> {
 }
 
 /// Cast and crew for the film page: a few with stills for photos, the rest with none.
+pub fn found_people(query: &str) -> panorama_core::tmdb::FoundPeople {
+    use panorama_core::{
+        credits::fold_name,
+        tmdb::{FoundPeople, FoundPerson},
+    };
+    let query = fold_name(query);
+    let people = people().into_iter();
+    FoundPeople {
+        people: people
+            .filter(|person| fold_name(&person.name).contains(&query))
+            .map(|person| FoundPerson {
+                name: person.name,
+                role: Some("Actor"),
+                photo: person.photo,
+                described: true,
+            })
+            .collect(),
+        more: false,
+    }
+}
+
 pub fn people() -> Vec<panorama_core::credits::Person> {
     [
         ("Charlotte Wells", "Director, Screenplay", Some(0)),

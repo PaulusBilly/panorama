@@ -4,7 +4,7 @@ use crate::{
     home_layout::ViewSettings,
     theme::{
         DURATION_DELIBERATE, DURATION_STANDARD, EASE_EDITORIAL, RING_ROOM, focus_ring,
-        typography::HEADING,
+        typography::{CAPTION, HEADING},
     },
     transition::{Tween, bezier},
 };
@@ -20,6 +20,8 @@ use std::{
 
 /// One tab: its label, the space under it, and its bar.
 const ROW: f32 = 44.0;
+/// The line a [`counted`] tab has under its label.
+const COUNT: f32 = CAPTION.size * CAPTION.line_height + space::px(space::XXS);
 /// The selected tab's bar, which sits on the strip's hairline.
 const BAR: f32 = 3.0;
 /// Where a row longer than the column fades into the page at a clipped end. All of it is the
@@ -29,6 +31,8 @@ const FADE: f32 = 88.0;
 const SOLID: f32 = 0.45;
 /// The row scrolls this far before the fade over that end is fully there.
 const FADE_IN: f32 = 32.0;
+/// How tall a [`counted_strip`] is, its rule aside.
+pub const COUNTED: f32 = ROW + COUNT;
 const CHEVRON: f32 = 20.0;
 /// Names a fade's hover group, which lights its chevron.
 const PAGER: &str = "tab-pager";
@@ -114,7 +118,46 @@ pub fn tab(
     view: ViewSettings,
     window: &Window,
 ) -> Stateful<Div> {
+    labelled(id, index, label, None, selected, slide, focus, view, window)
+}
+
+/// A [`tab`] with how many things are under it on a line below its label, as MUBI's search has.
+/// The line stays empty until `count` is known. For a [`counted_strip`].
+#[allow(clippy::too_many_arguments)]
+pub fn counted(
+    id: impl Into<ElementId>,
+    index: usize,
+    label: &str,
+    count: Option<String>,
+    selected: bool,
+    slide: &Slide,
+    focus: &FocusHandle,
+    view: ViewSettings,
+    window: &Window,
+) -> Stateful<Div> {
+    let count = Some(count.unwrap_or_default());
+    labelled(
+        id, index, label, count, selected, slide, focus, view, window,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn labelled(
+    id: impl Into<ElementId>,
+    index: usize,
+    label: &str,
+    count: Option<String>,
+    selected: bool,
+    slide: &Slide,
+    focus: &FocusHandle,
+    view: ViewSettings,
+    window: &Window,
+) -> Stateful<Div> {
     let theme = view.theme;
+    let spoken = match &count {
+        Some(count) if !count.is_empty() => format!("{label}, {count}"),
+        _ => label.to_owned(),
+    };
     let bar = selected.then(|| {
         let bar = div()
             .absolute()
@@ -144,11 +187,11 @@ pub fn tab(
             .id(id)
             .role(gpui::Role::Tab)
             .aria_selected(selected)
-            .aria_label(label.to_owned())
+            .aria_label(spoken)
             .cursor_pointer()
             .flex_none()
             .relative()
-            .h(px(ROW))
+            .h(px(ROW + if count.is_some() { COUNT } else { 0.0 }))
             .flex()
             .flex_col()
             .justify_end()
@@ -158,10 +201,19 @@ pub fn tab(
                 HEADING
                     .apply(div())
                     .relative()
-                    .pb(px(UNDER))
+                    .when(count.is_none(), |label| label.pb(px(UNDER)))
                     .child(label.to_string())
                     .child(span(slide, index, label)),
             )
+            .children(count.map(|count| {
+                CAPTION
+                    .apply(div())
+                    .h(px(COUNT + UNDER))
+                    .pt(space::XXS)
+                    .text_center()
+                    .text_color(theme.ink_muted)
+                    .child(count)
+            }))
             .children(bar),
         focus,
         theme,
@@ -245,8 +297,35 @@ pub fn strip(
     window: &Window,
     tabs: impl IntoIterator<Item = Stateful<Div>>,
 ) -> Div {
+    ruled(id, label, width, ROW, view, slide, window, tabs)
+}
+
+/// A [`strip`] of [`counted`] tabs.
+pub fn counted_strip(
+    id: &'static str,
+    label: &'static str,
+    width: f32,
+    view: ViewSettings,
+    slide: &Slide,
+    window: &Window,
+    tabs: impl IntoIterator<Item = Stateful<Div>>,
+) -> Div {
+    ruled(id, label, width, COUNTED, view, slide, window, tabs)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ruled(
+    id: &'static str,
+    label: &'static str,
+    width: f32,
+    height: f32,
+    view: ViewSettings,
+    slide: &Slide,
+    window: &Window,
+    tabs: impl IntoIterator<Item = Stateful<Div>>,
+) -> Div {
     let shape = Shape {
-        height: ROW,
+        height,
         gap: space::XXL,
         middle: LABEL_MIDDLE,
     };

@@ -2,7 +2,8 @@
 //! their initials in its place when there is no photo.
 use crate::{
     grid_page::{columns, span},
-    theme::{Column, Theme, typography::TypeStyle},
+    theme::{Column, Theme, Typography, space, typography::TypeStyle},
+    ui::browse_title,
 };
 use gpui::{Div, ObjectFit, RenderImage, StyledImage, div, img, prelude::*, px};
 use std::sync::Arc;
@@ -80,6 +81,32 @@ pub fn portrait(name: &str, photo: Photo, size: (f32, f32), style: TypeStyle) ->
             .border_1()
             .border_color(theme.image_outline),
     )
+}
+
+/// Under a portrait in a grid: the name, underlined while its `group` is hovered, over a quieter
+/// line.
+pub fn caption(group: &'static str, name: &str, under: Option<String>) -> Div {
+    let theme = Theme::default();
+    div()
+        .pt(space::SM)
+        .pr(space::SM)
+        .flex()
+        .flex_col()
+        .gap(space::XXS)
+        .child(
+            div()
+                .label()
+                .text_color(theme.ink)
+                .line_clamp(2)
+                .group_hover(group, |style| style.underline())
+                .child(browse_title(name)),
+        )
+        .children(under.map(|under| {
+            div()
+                .caption()
+                .text_color(theme.ink_muted)
+                .child(browse_title(&under))
+        }))
 }
 
 #[cfg(test)]

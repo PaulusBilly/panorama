@@ -2,7 +2,7 @@ use super::*;
 use panorama_core::{
     addons::Genres,
     store::{Entry, Key},
-    tmdb::{PersonProfile, TmdbError},
+    tmdb::{FoundPeople, PersonProfile, TmdbError},
 };
 use std::{
     collections::HashMap,
@@ -142,6 +142,20 @@ impl Services {
             })
             .await;
             Some(found)
+        }))
+    }
+
+    /// Everyone on TMDB whose name matches `query`; `None` when it could not be asked.
+    pub fn people(self: &Arc<Self>, query: String) -> Job<Option<FoundPeople>> {
+        let services = self.clone();
+        let class = self.network.class(Priority::Visible);
+        Job(self.runtime.spawn(async move {
+            let Some(tmdb) = services.tmdb.as_ref() else {
+                let fixtures = services.addons.is_none();
+                return fixtures.then(|| crate::fixtures::found_people(&query));
+            };
+            let access = services.tmdb_access();
+            tmdb.at(class).people(&access, &query).await.ok()
         }))
     }
 
