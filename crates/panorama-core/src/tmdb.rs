@@ -4,7 +4,7 @@
 mod finds;
 mod person;
 use finds::{Finds, Found, Listed};
-pub use person::{PersonCredit, PersonProfile};
+pub use person::{FoundPerson, PersonCredit, PersonProfile};
 
 use crate::{
     addons::{Episode, Kind},
@@ -20,6 +20,8 @@ use std::{fmt, sync::Arc, time::Duration};
 const API: &str = "https://api.themoviedb.org/3";
 /// The invite service's TMDB lookups, which carry Panorama's key on its side.
 const SHARED: &str = "/v1/tmdb";
+/// What a show's details are asked for with.
+const SHOW_EXTRAS: &str = "alternative_titles,aggregate_credits,credits";
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// TMDB's types for a romanized title, best first.
 const TRANSLITERATED: [&str; 3] = [
@@ -38,6 +40,9 @@ pub struct Titles {
     /// A series' main directors; empty for films, whose addons already name theirs.
     #[serde(default)]
     pub directors: Vec<String>,
+    /// The code of the country it comes from, such as `GB`.
+    #[serde(default)]
+    pub country: Option<String>,
 }
 
 /// One episode as TMDB lists it, matched to an addon's by season and number.
@@ -60,6 +65,15 @@ pub struct TmdbEpisode {
 pub struct Artwork {
     pub backdrop: Option<url::Url>,
     pub poster: Option<url::Url>,
+    /// A film's IMDb id, when it was looked up by TMDB's.
+    #[serde(default)]
+    pub imdb: Option<String>,
+    /// Who directed it, nobody included, when it was looked up by TMDB's id.
+    #[serde(default)]
+    pub directors: Option<Vec<String>>,
+    /// The code of its country, when it was looked up by TMDB's id.
+    #[serde(default)]
+    pub country: Option<String>,
 }
 
 /// Which key a TMDB lookup uses.
@@ -97,8 +111,8 @@ pub struct TmdbClient {
 
 impl TmdbClient {
     pub fn new() -> Result<Self, TmdbError> {
-        let client =
-            MetadataClient::new(TIMEOUT, |builder| builder).map_err(|_| TmdbError::Network)?;
+        let client = MetadataClient::new(TIMEOUT, crate::http::with_shared_connection)
+            .map_err(|_| TmdbError::Network)?;
         Ok(Self {
             client,
             finds: Arc::default(),
@@ -173,10 +187,15 @@ impl TmdbClient {
             return Ok(None);
         }
         let id: u64 = id.parse().map_err(|_| TmdbError::Invalid)?;
-        let path = if kind == Kind::Movie { "movie" } else { "tv" };
-        let listed = self
-            .get(access, &format!("/{path}/{id}"), &[("language", "en-US")])
-            .await?;
+        // The credits come along, so a card needs no second request for them. A show's are asked
+        // for as `titles` does, whose answer the invite service then has already.
+        let (path, append) = if kind == Kind::Movie {
+            ("movie", "credits")
+        } else {
+            ("tv", SHOW_EXTRAS)
+        };
+        let query = [("language", "en-US"), ("append_to_response", append)];
+        let listed = self.get(access, &format!("/{path}/{id}"), &query).await?;
         Ok(artwork_from(&listed))
     }
 
@@ -232,7 +251,7 @@ impl TmdbClient {
                         if kind == Kind::Movie {
                             "alternative_titles"
                         } else {
-                            "alternative_titles,aggregate_credits,credits"
+                            SHOW_EXTRAS
                         },
                     ),
                 ],
@@ -307,8 +326,13 @@ fn artwork_from(listed: &Value) -> Option<Artwork> {
     let artwork = Artwork {
         backdrop: found("backdrop_path"),
         poster: found("poster_path"),
+        imdb: (listed["imdb_id"].as_str())
+            .filter(|id| is_imdb(id))
+            .map(str::to_owned),
+        directors: listed.get("credits").map(|_| directors(listed)),
+        country: text(&listed["origin_country"][0]),
     };
-    (artwork != Artwork::default()).then_some(artwork)
+    (artwork.backdrop.is_some() || artwork.poster.is_some()).then_some(artwork)
 }
 
 /// Every episode of the `season/N` responses appended to a show's details.
@@ -480,13 +504,14 @@ pub fn titles_from_details(details: &Value) -> Option<Titles> {
     Some(Titles {
         english,
         original,
-        directors: series_directors(details),
+        directors: directors(details),
+        country: text(&details["origin_country"][0]),
     })
 }
 
-/// Everyone who directed an episode of a series, most episodes first, as Letterboxd lists
-/// them; for a show whose episodes carry no credits yet, its own crew's directors.
-fn series_directors(details: &Value) -> Vec<String> {
+/// A film's directors; for a series everyone who directed an episode, most episodes first, as
+/// Letterboxd lists them, or its own crew's directors while its episodes carry no credits.
+fn directors(details: &Value) -> Vec<String> {
     let crew = |credits: &str| details[credits]["crew"].as_array().into_iter().flatten();
     let mut directors: Vec<(u64, String)> = crew("aggregate_credits")
         .filter_map(|member| {
@@ -669,6 +694,32 @@ mod tests {
         let titles = client.titles(&access, Kind::Movie, "tt404").await;
         assert_eq!(titles, Ok(None));
         assert_eq!(sent(&origin), ["/find/tt404"]);
+    }
+
+    #[tokio::test]
+    async fn artwork_by_tmdbs_id_brings_the_credits_along() {
+        let (origin, client) = answering(|path| {
+            // The fixture keeps requests in lower case.
+            let film = "/movie/1398?language=en-us&append_to_response=credits";
+            assert_eq!(path, film);
+            let answer = json!({
+                "backdrop_path": "/a.jpg", "imdb_id": "tt0079944", "origin_country": ["SU"],
+                "credits": { "crew": [
+                    { "job": "Writer", "name": "Arkadi Strugatsky" },
+                    { "job": "Director", "name": "Andrei Tarkovsky" },
+                ]},
+            });
+            body(&answer.to_string())
+        })
+        .await;
+        let art = client
+            .artwork(&TmdbAccess::Shared, Kind::Movie, "tmdb:1398")
+            .await;
+        let art = art.unwrap().unwrap();
+        assert_eq!(art.imdb.as_deref(), Some("tt0079944"));
+        assert_eq!(art.directors.unwrap(), ["Andrei Tarkovsky"]);
+        assert_eq!(art.country.as_deref(), Some("SU"));
+        assert_eq!(sent(&origin).len(), 1);
     }
 
     #[tokio::test]
@@ -951,6 +1002,7 @@ mod tests {
                 english: "Contempt".into(),
                 original: Some("Le Mépris".into()),
                 directors: vec![],
+                country: Some("FR".into()),
             })
         );
     }

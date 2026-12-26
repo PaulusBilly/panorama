@@ -75,7 +75,7 @@ impl AddonClient {
     /// Searches up to four eligible movie catalogs, four of shows and four of other kinds, all at
     /// once. Each answer brings the results so far, merged in account order, so a later one can
     /// put cards before those already sent. An empty list, or `Failed` when no catalog answered,
-    /// comes only once none is left to ask. Enriches thin cards among the first 20 results, four
+    /// comes only once none is left to ask. Enriches thin cards among the first 20 results, eight
     /// at a time, when every catalog has answered or [`DETAILS_WAIT`] after the first results.
     /// The stream ends when nothing more can change.
     /// Queries are trimmed and capped at 100 characters; empty queries do no I/O.
@@ -132,7 +132,7 @@ impl AddonClient {
                     let enriching = requests.is_empty()
                         || enrich_at.is_some_and(|at: Instant| at <= Instant::now());
                     while enriching
-                        && fills.len() < 4
+                        && fills.len() < 8
                         && let Some((kind, id)) = thin.pop_front()
                     {
                         let events = client.details(&addons, kind, &id, None);

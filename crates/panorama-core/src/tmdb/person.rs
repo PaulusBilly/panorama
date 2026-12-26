@@ -76,7 +76,34 @@ impl PersonCredit {
     }
 }
 
+/// Someone a search found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FoundPerson {
+    pub name: String,
+    /// What they are best known as.
+    pub role: Option<&'static str>,
+    pub photo: Option<Url>,
+    /// Whether the answer spoke of photos at all; an older one kept by the invite service
+    /// doesn't, and then `photo` says nothing.
+    pub described: bool,
+}
+
 impl TmdbClient {
+    /// Everyone whose name matches `query`, best known first, as many as one answer holds.
+    pub async fn people(
+        &self,
+        access: &TmdbAccess,
+        query: &str,
+    ) -> Result<Vec<FoundPerson>, TmdbError> {
+        let query: String = query.trim().chars().take(NAME).collect();
+        if fold_name(&query).is_empty() {
+            return Ok(vec![]);
+        }
+        let asked = [("query", query.as_str()), ("include_adult", "false")];
+        let found = self.get(access, "/search/person", &asked).await?;
+        Ok(people_from(&found))
+    }
+
     /// The person called `name`; `None` when TMDB knows nobody by exactly that name.
     pub async fn person(
         &self,
@@ -126,6 +153,38 @@ impl TmdbClient {
             .filter(|id| is_imdb(id))
             .map(str::to_owned))
     }
+}
+
+fn people_from(found: &Value) -> Vec<FoundPerson> {
+    let mut names = std::collections::HashSet::new();
+    let results = found["results"].as_array().into_iter().flatten();
+    results
+        .filter(|person| person["adult"].as_bool() != Some(true))
+        .filter_map(|person| {
+            let name = super::text(&person["name"])?;
+            // A person's page is found by name, so namesakes would all open the same one.
+            names.insert(fold_name(&name)).then(|| FoundPerson {
+                role: person["known_for_department"].as_str().and_then(known_as),
+                photo: image(&person["profile_path"]).and_then(|url| url.parse().ok()),
+                described: person.get("profile_path").is_some(),
+                name,
+            })
+        })
+        .collect()
+}
+
+/// What someone best known for work in `department` is called.
+fn known_as(department: &str) -> Option<&'static str> {
+    Some(match department {
+        "Acting" => "Actor",
+        "Directing" => "Director",
+        "Writing" => "Screenwriter",
+        "Production" => "Producer",
+        "Camera" => "Cinematographer",
+        "Editing" => "Editor",
+        "Sound" => "Composer",
+        _ => return None,
+    })
 }
 
 /// The first result by that name; TMDB lists the best known first.
@@ -386,5 +445,21 @@ mod tests {
         assert_eq!(person.credits.len(), CREDITS);
         assert!(person.credits.iter().all(|film| film.title.len() <= 200));
         assert_eq!(profile_from(&Value::Null, "2026-01-01"), None);
+    }
+
+    #[test]
+    fn a_search_lists_each_name_once_with_what_they_are_known_for() {
+        let found = people_from(&json!({ "results": [
+            { "name": "Greta Lee", "known_for_department": "Acting", "profile_path": "/g.jpg" },
+            { "name": "Greta  Lee", "known_for_department": "Art", "profile_path": null },
+            { "name": "Someone", "adult": true },
+            { "name": "Greta Gerwig" },
+        ]}));
+        let [lee, gerwig] = &found[..] else {
+            panic!("{found:?}");
+        };
+        assert_eq!((lee.role, lee.described), (Some("Actor"), true));
+        assert!(lee.photo.as_ref().unwrap().path().ends_with("/g.jpg"));
+        assert_eq!((gerwig.role, gerwig.described), (None, false));
     }
 }

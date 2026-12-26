@@ -7,16 +7,20 @@ use crate::{
     button::{Button, Icon},
     film_grid::{FilmGrid, GridHost, reveal},
     filmography::{self, Filmography},
-    grid_page::{self, Top},
+    grid_page::{self, Grouped, Top},
     home_layout::{Grid, ViewSettings},
     image_cache::ImageCache,
     router::{Destination, Route},
-    routes::explore::directors::titles,
     theme::{
         Place, Theme, Typography, focus_ring, space,
-        typography::{PROSE, display},
+        typography::{BODY, display},
     },
-    ui::{browse_title, empty_state::EmptyState, portrait::portrait, section_header, text_link},
+    ui::{
+        browse_title,
+        empty_state::EmptyState,
+        portrait::{self, portrait},
+        section_header, text_link,
+    },
     zoom::CardArt,
 };
 use gpui::{
@@ -27,11 +31,9 @@ use panorama_core::{
     addons::{FailureKind, FilmDetails},
     credits::fold_name,
 };
-use std::sync::Arc;
 
-/// The portrait's side at its narrowest and widest: as tall as the name, roles and biography
-/// beside it.
-const PORTRAIT: (f32, f32) = (152.0, 208.0);
+/// The window width past which the name stops growing, at 36: quieter than a film's title.
+const NAME_GROWS_TO: f32 = 1125.0;
 const BACK: f32 = crate::button::Size::Regular.height();
 const BACK_TOP: f32 = crate::sidebar::LOGO_CENTER - BACK * 0.5;
 /// Longest line of the biography that still reads easily.
@@ -39,7 +41,7 @@ const BIOGRAPHY_WIDTH: f32 = 620.0;
 /// Lines of the biography before "Read more".
 const BIOGRAPHY_LINES: usize = 4;
 /// A biography shorter than this fits in them.
-const BIOGRAPHY_FITS: usize = 300;
+const BIOGRAPHY_FITS: usize = 340;
 
 pub struct Person {
     shell: WeakEntity<AppShell>,
@@ -52,7 +54,7 @@ pub struct Person {
     opening: Option<Task<()>>,
     grid: FilmGrid,
     /// Films found, waiting to go in the grid.
-    arrived: Option<Arc<[FilmDetails]>>,
+    arrived: Option<Grouped>,
     /// The whole biography shows.
     expanded: bool,
     trailer_pacer: crate::trailer_preview::TrailerPacer,
@@ -119,13 +121,8 @@ fn roles(
     }
     let mut roles: Vec<String> = vec![];
     for role in clicked.unwrap_or_default().split(", ") {
-        let role = match role {
-            "" => continue,
-            "Cast" => "Actor",
-            "Screenplay" | "Writer" => "Screenwriter",
-            role => role,
-        };
-        if !roles.iter().any(|had| had == role) {
+        let role = filmography::role_name(role);
+        if !role.is_empty() && !roles.iter().any(|had| had == role) {
             roles.push(role.into());
         }
     }
@@ -159,8 +156,12 @@ impl Person {
         };
         Self {
             _of: cx.observe(&of, |person, of, cx| {
-                let films = &of.read(cx).films;
-                person.arrived = (*person.grid.films != **films).then(|| films.clone());
+                let of = of.read(cx);
+                let known = of.profile.as_ref().map(|profile| profile.roles.as_slice());
+                let order = roles(known, person.role.as_deref(), &person.name, &of.films);
+                let (films, sections) = filmography::by_role(&of.films, &of.did, &order);
+                let shown = *person.grid.films == *films && *person.grid.sections == *sections;
+                person.arrived = (!shown).then_some((films, sections));
                 cx.notify();
             }),
             _images: cx.observe(&images, |_, _, cx| cx.notify()),
@@ -205,7 +206,7 @@ impl Person {
     fn header(&self, view: ViewSettings, window: &Window, cx: &mut Context<Self>) -> Div {
         let theme = view.theme;
         let col = view.column();
-        let side = (col.width * 0.16).clamp(PORTRAIT.0, PORTRAIT.1).round();
+        let size = portrait::card(col);
         let services = self.state.read(cx).services.clone();
         let (profile, sent, pending) = {
             let of = self.of.read(cx);
@@ -214,7 +215,7 @@ impl Person {
         let photo = super::explore::directors::photo(
             &self.name,
             sent.as_ref(),
-            side,
+            size.0,
             &self.images,
             services.as_ref(),
             view,
@@ -226,7 +227,7 @@ impl Person {
             .map_or(self.name.as_str(), |person| &person.name);
         let known = profile.as_ref().map(|person| person.roles.as_slice());
         let roles = roles(known, self.role.as_deref(), &self.name, &self.grid.films);
-        let title = display(view.width);
+        let title = display(view.width.min(NAME_GROWS_TO));
         let biography = match profile.as_ref().and_then(|person| person.biography.clone()) {
             Some(text) => Some(self.biography(text, view, window, cx)),
             None => (pending && profile.is_none()).then(|| coming(theme)),
@@ -252,7 +253,7 @@ impl Person {
             .flex()
             .items_start()
             .gap(space::XL)
-            .child(portrait(name, photo, (side, side), title))
+            .child(portrait(name, photo, size, title))
             .child(
                 div()
                     .flex_1()
@@ -318,10 +319,10 @@ impl Person {
                     .id("person-biography")
                     .spoken(text.clone())
                     .w_full()
-                    .prose()
+                    .body()
                     .text_color(theme.ink)
-                    .when(long && !self.expanded, |prose| {
-                        prose.line_clamp(BIOGRAPHY_LINES).text_ellipsis()
+                    .when(long && !self.expanded, |text| {
+                        text.line_clamp(BIOGRAPHY_LINES).text_ellipsis()
                     })
                     .child(text),
             )
@@ -359,7 +360,7 @@ impl Person {
 
 /// Bars where the biography will be, while TMDB is asked.
 fn coming(theme: Theme) -> Div {
-    let line = PROSE.size * PROSE.line_height;
+    let line = BODY.size * BODY.line_height;
     div()
         .mt(space::LG)
         .w_full()
@@ -398,7 +399,7 @@ impl GridHost for Person {
                 .update(cx, |shell, cx| shell.focus_sidebar(window, cx));
         } else {
             let next = if forward { index + 1 } else { index - 1 };
-            let y = self.top.content() + FilmGrid::row_top(next, col);
+            let y = self.top.content() + self.grid.card_top(next, col);
             reveal(&self.scroll, y, Grid::fit(col).height(), view.height);
             if let Some(card) = self.grid.focus(next) {
                 card.focus(window, cx);
@@ -408,7 +409,9 @@ impl GridHost for Person {
         cx.notify();
     }
     fn hover_card(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
-        filmography::warm(&self.of, index, cx);
+        if let Some(film) = self.grid.films.get(index) {
+            filmography::warm(&self.of, film, cx);
+        }
         crate::prefetch::hovered(&self.state, &self.grid.films, index, window, cx);
     }
     fn open_film(&mut self, film: FilmDetails, window: &mut Window, cx: &mut Context<Self>) {
@@ -456,7 +459,7 @@ impl Render for Person {
         if view.active {
             self.images.update(cx, |images, _| images.begin_frame());
         }
-        grid_page::land(
+        grid_page::land_sections(
             &mut self.grid,
             &mut self.arrived,
             (&self.top, &self.scroll),
@@ -478,11 +481,14 @@ impl Render for Person {
             // design-system: a section's space under the back button
             .pt(px(BACK_TOP + BACK + space::px(space::XL)))
             .child(self.header(view, window, cx))
-            .child(section_header::section(
-                browse_title("Films & Series"),
-                (!self.grid.is_empty()).then(|| titles(self.grid.len()).into()),
-            ))
-            .child(div().h(space::LG))
+            // Clear of the portrait, which stands taller than the words beside it.
+            .child(div().h(space::X4L))
+            // Until there are films, whose roles are their headings.
+            .when(self.grid.is_empty(), |section| {
+                section
+                    .child(section_header::section(browse_title("Films & Series"), None).mt_0())
+                    .child(div().h(space::XL))
+            })
             .child(self.top.marker(&self.scroll));
         let has_films = !self.grid.is_empty();
         if loading || has_films {

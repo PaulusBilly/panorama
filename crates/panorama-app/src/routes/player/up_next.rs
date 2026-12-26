@@ -320,8 +320,9 @@ pub(crate) fn episode_line(episode: &Episode) -> String {
         return episode.title.clone();
     }
     format!(
-        "S{} E{} · {}",
-        episode.season, episode.number, episode.title
+        "{}  •  {}",
+        crate::film_display::episode_code(episode.season, episode.number),
+        episode.title
     )
 }
 
@@ -335,7 +336,7 @@ mod tests {
     fn a_video_the_addon_did_not_number_goes_by_its_title() {
         let show = crate::fixtures::details("tmdb:200").unwrap();
         let mut episode = show.episodes[0].clone();
-        assert!(episode_line(&episode).starts_with("S1 E1 · "));
+        assert!(episode_line(&episode).starts_with("S1, E1  •  "));
         episode.numbered = false;
         assert_eq!(episode_line(&episode), episode.title);
     }

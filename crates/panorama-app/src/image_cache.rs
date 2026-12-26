@@ -33,6 +33,13 @@ pub fn bucket(logical: f32, scale: f32) -> u32 {
     ((logical * scale).ceil().min(4096.0) as u32).div_ceil(64) * 64
 }
 
+/// The height that gives a fading copy `width` across the shape of `bounds`, which rounding both
+/// sides up would lose. In small steps, so a resize can still reuse one.
+fn fading_height(width: u32, bounds: (f32, f32)) -> u32 {
+    let height = width as f32 * bounds.1 / bounds.0.max(1.0);
+    ((height / 8.0).round().clamp(1.0, 512.0) as u32) * 8
+}
+
 /// Convert straight RGBA8 to GPUI's straight BGRA8 image frames.
 pub fn render_image(mut decoded: DecodedImage) -> Result<Arc<RenderImage>, ImageError> {
     if decoded.width == 0
@@ -51,19 +58,34 @@ pub fn render_image(mut decoded: DecodedImage) -> Result<Arc<RenderImage>, Image
     Ok(Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])))
 }
 
-/// Crop to `width` by `height`'s shape around the centre, then blur ever harder toward the
-/// bottom, the way a TV app lays copy over a still: sharp above, soft where the words sit.
+/// Extend a still down to `width` by `height`'s shape with its own reflection, then blur ever
+/// harder from just above where the two meet, the way a TV app lays copy under a still: the
+/// whole picture on top, its colours running on beneath the words.
 fn fade_down(decoded: DecodedImage, width: u32, height: u32) -> Result<DecodedImage, ImageError> {
     let mut rgba = image::RgbaImage::from_raw(decoded.width, decoded.height, decoded.rgba)
         .ok_or(ImageError::Decode)?;
     let (w, h) = (rgba.width(), rgba.height());
-    let (cw, ch) = if w * height > h * width {
-        ((h * width / height).max(1), h)
+    // A still of any other shape is cropped to 16:9 around its centre.
+    let (cw, still) = if w * 9 > h * 16 {
+        ((h * 16 / 9).max(1), h)
     } else {
-        (w, (w * height / width).max(1))
+        (w, (w * 9 / 16).max(1))
     };
-    let rgba = image::imageops::crop(&mut rgba, (w - cw) / 2, (h - ch) / 2, cw, ch).to_image();
-    // Three blurs of a small copy, mixed per row into one soft image there, then sampled back
+    let top = image::imageops::crop(&mut rgba, (w - cw) / 2, (h - still) / 2, cw, still).to_image();
+    let ch = (cw * height / width).max(1);
+    let row = cw as usize * 4;
+    let mut extended = Vec::with_capacity(row * ch as usize);
+    for y in 0..ch {
+        let from = if y < still {
+            y
+        } else {
+            (2 * still - 1).saturating_sub(y)
+        };
+        extended.extend_from_slice(&top.as_raw()[from as usize * row..][..row]);
+    }
+    let rgba = image::RgbaImage::from_raw(cw, ch, extended).ok_or(ImageError::Decode)?;
+    let seam = still as f32 / ch as f32;
+    // Blurs of a small copy, mixed per row into one soft image there, then sampled back
     // up only where rows fade and blended over the sharp ones: no step to see, and the top
     // rows are never touched.
     let small = shrink(&rgba, FADE_SHRINK);
@@ -72,8 +94,8 @@ fn fade_down(decoded: DecodedImage, width: u32, height: u32) -> Result<DecodedIm
         .iter()
         .map(|share| image::imageops::fast_blur(&small, share * sh as f32))
         .collect();
-    // How far down the blur stack a row sits: 0 sharp, 1 the first blur, 3 the last.
-    let depth = |y: f32| fade_at(y) * levels.len() as f32;
+    // How far down the blur stack a row sits: 0 sharp, 1 the first blur, then on to the last.
+    let depth = |y: f32| fade_at(y, seam, FADE_BLUR) * levels.len() as f32;
     let mut soft = vec![0u8; (sw * sh * 4) as usize];
     for (y, row) in soft.chunks_exact_mut(sw as usize * 4).enumerate() {
         let t = depth((y as f32 + 0.5) / sh as f32).max(1.0) - 1.0;
@@ -115,6 +137,8 @@ fn fade_down(decoded: DecodedImage, width: u32, height: u32) -> Result<DecodedIm
         if keep >= 256 {
             continue;
         }
+        let dim =
+            256 - (fade_at(y as f32 / ch as f32, seam, FADE_DARKEN) * FADE_DIM * 256.0) as u32;
         let v = scale(y as u32, sh);
         let top = v as usize;
         let down = ((v - top as f32) * 256.0) as u32;
@@ -128,7 +152,8 @@ fn fade_down(decoded: DecodedImage, width: u32, height: u32) -> Result<DecodedIm
         {
             for c in 0..4 {
                 let blur = (line[left + c] * (256 - across) + line[right + c] * across) >> 16;
-                pixel[c] = ((pixel[c] as u32 * keep + blur * (256 - keep)) >> 8) as u8;
+                let mixed = (pixel[c] as u32 * keep + blur * (256 - keep)) >> 8;
+                pixel[c] = if c == 3 { mixed } else { (mixed * dim) >> 8 } as u8;
             }
         }
     }
@@ -140,7 +165,7 @@ fn fade_down(decoded: DecodedImage, width: u32, height: u32) -> Result<DecodedIm
 }
 
 /// The blurs run on a copy this many times smaller; blur hides the lost detail.
-const FADE_SHRINK: u32 = 8;
+const FADE_SHRINK: u32 = 4;
 
 /// Average each `factor` by `factor` block into one pixel.
 fn shrink(rgba: &image::RgbaImage, factor: u32) -> image::RgbaImage {
@@ -171,13 +196,21 @@ fn shrink(rgba: &image::RgbaImage, factor: u32) -> image::RgbaImage {
     }
     image::RgbaImage::from_raw(w, h, out).expect("sized to fit")
 }
+/// How much darker the reflection is than the still, so words hold on a white one.
+const FADE_DIM: f32 = 0.55;
 /// Blur radii as shares of the height, from the first softening to the bottom edge.
-const FADE_SIGMAS: [f32; 3] = [0.008, 0.025, 0.06];
+const FADE_SIGMAS: [f32; 4] = [0.004, 0.012, 0.03, 0.06];
 
-/// How far toward the strongest blur a row sits, `y` running 0 at the top to 1 at the bottom:
-/// none above 40%, all of it by 85%, eased at both ends.
-fn fade_at(y: f32) -> f32 {
-    let t = ((y - 0.4) / 0.45).clamp(0.0, 1.0);
+/// Where the blur starts above the seam and is whole below it, as shares of the height. It
+/// starts well up the still, so no line shows between sharp and soft.
+const FADE_BLUR: (f32, f32) = (0.24, 0.16);
+/// The same for the darkening, which starts later to keep the still bright.
+const FADE_DARKEN: (f32, f32) = (0.18, 0.18);
+
+/// How far into a fade a row sits, `y` running 0 at the top to 1 at the bottom: 0 until
+/// `above` the `seam` where the reflection starts, 1 from `below` it, eased at both ends.
+fn fade_at(y: f32, seam: f32, (above, below): (f32, f32)) -> f32 {
+    let t = ((y - seam + above) / (above + below)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
@@ -217,7 +250,7 @@ const LOGO_INK: u8 = 26;
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Look {
     Sharp,
-    /// Cropped to the key's bounds and blurred toward the bottom.
+    /// Extended to the key's bounds by its reflection, blurred toward the bottom.
     Fading,
     /// Without the empty space at a logo's sides.
     Trimmed,
@@ -661,7 +694,7 @@ impl ImageCache {
             self.prefetched.remove(&key);
         }
     }
-    /// A copy cropped to fill `bounds`, sharp at the top and blurred toward the bottom.
+    /// The whole still across the top of `bounds`, its blurred reflection filling the rest.
     pub fn request_fading(
         &mut self,
         url: &str,
@@ -670,9 +703,11 @@ impl ImageCache {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<CachedImage> {
+        let key = self.key(url, bounds, window.scale_factor())?;
         let key = Key {
             look: Look::Fading,
-            ..self.key(url, bounds, window.scale_factor())?
+            height: fading_height(key.width, bounds),
+            ..key
         };
         self.fetch(key, services, window, cx)
     }
@@ -733,16 +768,16 @@ impl ImageCache {
         let job = match &key.url {
             Source::Remote(url) => {
                 let loader = services.images.clone()?;
-                // A fading copy fills its bounds, so it decodes tall enough to be cropped.
-                let max_width = match look {
-                    Look::Fading => key.height * 2,
-                    _ => key.width,
+                // A fading copy spans its width; a still taller than 16:9 is cropped after.
+                let max_height = match look {
+                    Look::Fading => key.width,
+                    Look::Sharp | Look::Trimmed => key.height,
                 };
                 let request = ImageRequest {
-                    url: url.sized_for(max_width),
+                    url: url.sized_for(key.width),
                     target: ImageTarget {
-                        max_width,
-                        max_height: key.height,
+                        max_width: key.width,
+                        max_height,
                     },
                 };
                 // The page about to open goes before the rest of the one it opens from.
@@ -856,7 +891,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_fading_copy_fills_the_card_sharp_on_top_and_soft_below() {
+    fn a_fading_copy_has_its_cards_shape() {
+        for (bounds, scale) in [((360.0, 307.0), 1.25), ((360.0, 307.0), 2.0)] {
+            let width = bucket(bounds.0, scale);
+            let shape = fading_height(width, bounds) as f32 / width as f32;
+            assert!((shape - bounds.1 / bounds.0).abs() < 0.01, "{shape}");
+        }
+    }
+
+    #[test]
+    fn a_fading_copy_keeps_the_whole_still_over_its_soft_reflection() {
         // Stripes one pixel wide: any blur averages them toward grey.
         let (width, height) = (320, 180);
         let rgba = (0..width * height)
@@ -875,14 +919,33 @@ mod tests {
             100,
         )
         .unwrap();
-        assert_eq!((faded.width, faded.height), (180, 180));
+        assert_eq!((faded.width, faded.height), (320, 320));
         let contrast = |y: u32| {
             let row = &faded.rgba[(y * faded.width * 4) as usize..][..8];
             row[0].abs_diff(row[4])
         };
-        assert_eq!(contrast(10), 255);
-        assert!(contrast(170) < 40, "{}", contrast(170));
-        assert_eq!((fade_at(0.3), fade_at(0.9)), (0.0, 1.0));
+        assert_eq!((contrast(0), contrast(90)), (255, 255));
+        assert!(contrast(300) < 40, "{}", contrast(300));
+        assert_eq!(
+            (fade_at(0.3, 0.6, FADE_BLUR), fade_at(0.8, 0.6, FADE_BLUR)),
+            (0.0, 1.0)
+        );
+
+        // Bands across it: the reflection starts on the still's last colour and runs back up.
+        let rgba = (0..height)
+            .flat_map(|y| {
+                let v = if y < 100 { 0 } else { 255 };
+                [v, v, v, 255].repeat(width as usize)
+            })
+            .collect();
+        let still = DecodedImage {
+            width,
+            height,
+            rgba,
+        };
+        let faded = fade_down(still, 100, 100).unwrap();
+        let at = |y: u32| faded.rgba[(y * faded.width * 4) as usize];
+        assert!(at(50) == 0 && at(185) > 120 && at(319) < 30);
     }
     #[test]
     fn a_logo_loses_the_empty_space_at_its_sides_only() {

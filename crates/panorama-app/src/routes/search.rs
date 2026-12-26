@@ -9,6 +9,7 @@ use crate::{
     home_layout::{Grid, ViewSettings},
     image_cache::ImageCache,
     router::Route,
+    tab_strip::{self, Slide},
     theme::Typography,
     ui::empty_state::EmptyState,
 };
@@ -24,11 +25,16 @@ use panorama_core::{
 };
 use std::{sync::Arc, time::Instant};
 
+mod people;
+use people::{Found, Tab};
+
 /// Space above the field, level with the Addons title.
 const TOP: f32 = space::px(crate::theme::layout::PAGE_TOP);
 const FIELD_PAD: f32 = space::px(space::MD);
 const STATUS: f32 = 16.0 + 20.0;
 const GRID_GAP: f32 = space::px(space::XXL);
+/// From the field's rule to under the tabs, which stand in the status line's place.
+const TABS: f32 = space::px(space::LG) + tab_strip::ROW + 1.0;
 
 pub struct Search {
     shell: WeakEntity<AppShell>,
@@ -56,6 +62,15 @@ pub struct Search {
     scroll: ScrollHandle,
     images: Entity<ImageCache>,
     retry: FocusHandle,
+    tab: Tab,
+    /// The user chose `tab`, so an empty list no longer gives way to the other.
+    picked: bool,
+    tabs: [FocusHandle; 2],
+    tab_slide: Slide,
+    /// The cast and crew the query found.
+    people: Found,
+    people_focus: Vec<FocusHandle>,
+    people_task: Option<Task<()>>,
     keyboard: bool,
     /// Inputs of the last request, so addon or account changes re-run it.
     asked: (Arc<[Descriptor]>, Account),
@@ -124,6 +139,13 @@ impl Search {
             scroll: ScrollHandle::new(),
             images,
             retry: cx.focus_handle(),
+            tab: Tab::default(),
+            picked: false,
+            tabs: std::array::from_fn(|_| cx.focus_handle()),
+            tab_slide: Slide::default(),
+            people: Found::default(),
+            people_focus: vec![],
+            people_task: None,
             keyboard: args.focus_first_card,
             asked: (Arc::default(), Account::SignedOut),
             _input: input_events,
@@ -158,6 +180,7 @@ impl Search {
             return;
         }
         self.record(value, cx);
+        (self.tab, self.picked) = (Tab::default(), false);
         self.load(cx);
         self.scroll.set_offset(point(px(0.0), px(0.0)));
         self.focus_field(window, cx);
@@ -168,6 +191,9 @@ impl Search {
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.record(String::new(), cx);
         self.request = None;
+        self.people_task = None;
+        self.people = Found::default();
+        (self.tab, self.picked) = (Tab::default(), false);
         self.loading = false;
         self.error = None;
         self.arrived = None;
@@ -186,6 +212,7 @@ impl Search {
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
+        self.load_people(cx);
         let state = self.state.read(cx);
         self.asked = (
             state.account.installed.clone(),
@@ -245,6 +272,7 @@ impl Search {
             }
             let _ = entity.update(cx, |search, cx| {
                 search.loading = false;
+                search.settle_tab();
                 cx.notify();
             });
         }));
@@ -263,7 +291,7 @@ impl Search {
             return;
         };
         let grid = Grid::fit(view.column());
-        let past = -f32::from(self.scroll.offset().y) - Self::grid_top(view.width);
+        let past = -f32::from(self.scroll.offset().y) - self.grid_top(view.width);
         let anchor = self
             .grid
             .held(window)
@@ -351,20 +379,9 @@ impl Search {
         (width * 0.05).clamp(36.0, 52.0)
     }
 
-    fn grid_top(width: f32) -> f32 {
-        TOP + Self::field_size(width) * 1.2 + FIELD_PAD + 2.0 + STATUS + GRID_GAP
-    }
-
-    fn status(&self) -> String {
-        // The blank grid shows a search is under way; no line of text repeats it.
-        if self.query.is_empty() || self.loading || self.error.is_some() {
-            String::new()
-        } else {
-            match self.grid.films.len() {
-                0 => format!("No films found for \u{201c}{}\u{201d}.", self.query),
-                _ => String::new(),
-            }
-        }
+    fn grid_top(&self, width: f32) -> f32 {
+        let under = if self.query.is_empty() { STATUS } else { TABS };
+        TOP + Self::field_size(width) * 1.2 + FIELD_PAD + 2.0 + under + GRID_GAP
     }
 }
 
@@ -384,7 +401,11 @@ impl GridHost for Search {
         let last = self.grid.len().saturating_sub(1);
         if !forward && index == 0 {
             self.scroll.set_offset(point(px(0.0), px(0.0)));
-            self.focus_field(window, cx);
+            if self.query.is_empty() {
+                self.focus_field(window, cx);
+            } else {
+                self.tabs[Tab::Films as usize].focus(window, cx);
+            }
         } else if forward && index >= last {
             self.scroll.set_offset(point(px(0.0), px(0.0)));
             let _ = self
@@ -392,7 +413,7 @@ impl GridHost for Search {
                 .update(cx, |shell, cx| shell.focus_sidebar(window, cx));
         } else {
             let next = if forward { index + 1 } else { index - 1 };
-            let y = Self::grid_top(view.width) + FilmGrid::row_top(next, col);
+            let y = self.grid_top(view.width) + FilmGrid::row_top(next, col);
             reveal(&self.scroll, y, Grid::fit(col).height(), view.height);
             if let Some(card) = self.grid.focus(next) {
                 card.focus(window, cx);
@@ -459,7 +480,7 @@ impl Render for Search {
                     .appearance(false)
                     .bordered(false)
                     .focus_bordered(false)
-                    .aria_label("Search films")
+                    .aria_label("Search films, series, cast and crew")
                     .tab_index(if view.active { 0 } else { -1 })
                     .disabled(!view.active)
                     .map(|input| gpui::Styled::h(input, px(size * 1.2)))
@@ -471,9 +492,10 @@ impl Render for Search {
                     .line_height(relative(1.2))
                     .text_color(theme.ink),
             );
-        let status = self.status();
         // The message for no films announces itself.
+        let on_people = !self.query.is_empty() && self.tab == Tab::People;
         let spoken = match self.grid.films.len() {
+            _ if on_people => self.people.spoken(),
             _ if self.query.is_empty() || self.error.is_some() => String::new(),
             _ if self.loading => "Searching".to_owned(),
             0 => String::new(),
@@ -484,44 +506,40 @@ impl Render for Search {
             && !self.loading
             && self.error.is_none()
             && self.grid.films.is_empty();
-        // The alert row carries the message; the line above it stays quiet.
         let recent = self.query.is_empty() && !self.grid.films.is_empty();
-        let line = if recent {
-            "Recent".to_string()
-        } else if empty {
-            String::new()
-        } else {
-            status
-        };
-        let mut section = div().in_column(col).page_ends().child(field).child(
+        let under = if self.query.is_empty() {
             div()
-                .mt(space::LG)
                 .h(px(20.0))
                 .label()
                 .text_color(theme.ink_muted)
-                .child(line),
-        );
-        if let Some(message) = self.error.clone() {
+                .child(if recent { "Recent" } else { "" })
+        } else {
+            self.tab_row(col.width, view, window, cx)
+        };
+        let mut section = div()
+            .in_column(col)
+            .page_ends()
+            .child(field)
+            .child(div().mt(space::LG).child(under));
+        if on_people {
+            section = section.child(self.people_tab(view, window, cx));
+        } else if let Some(message) = self.error.clone() {
             section = section.child(self.alert(message, "Try again", view, cx));
         } else if empty {
             section = section.child(self.alert(
-                format!("No films found for \u{201c}{}\u{201d}.", self.query),
+                format!(
+                    "No films or series found for \u{201c}{}\u{201d}.",
+                    self.query
+                ),
                 "Clear search",
                 view,
                 cx,
             ));
         } else if self.loading && self.grid.films.is_empty() {
-            section = section.child(div().pt(space::X4L).flex().justify_center().child(
-                crate::cascade_loader::render(
-                    self.loading_since.elapsed().as_secs_f32(),
-                    view.reduced,
-                    theme.ink_muted,
-                    0.4,
-                ),
-            ));
+            section = section.child(self.loader(view));
         } else if !self.query.is_empty() || recent {
             let top = -f32::from(self.scroll.offset().y);
-            let offset = Self::grid_top(view.width) - top;
+            let offset = self.grid_top(view.width) - top;
             let services = self.state.read(cx).services.clone();
             let images = self.images.clone();
             self.grid.quiet = self.state.read(cx).catalog.quiet.clone();
@@ -545,6 +563,7 @@ impl Render for Search {
                 .update(cx, |images, cx| images.finish_frame(window, cx));
         }
         if self.loading
+            || (on_people && self.people.waiting())
             // A card just settled back, so what waited for it can land.
             || (self.arrived.is_some() && self.may_land(cx))
             || self.grid.moving(view.reduced)
@@ -583,6 +602,19 @@ fn needs_search(value: &str, query: &str, asked: bool, failed: bool) -> bool {
 }
 
 impl Search {
+    fn loader(&self, view: ViewSettings) -> gpui::Div {
+        div()
+            .pt(space::X4L)
+            .flex()
+            .justify_center()
+            .child(crate::cascade_loader::render(
+                self.loading_since.elapsed().as_secs_f32(),
+                view.reduced,
+                view.theme.ink_muted,
+                0.4,
+            ))
+    }
+
     fn alert(
         &self,
         message: String,
@@ -601,6 +633,8 @@ impl Search {
         .render(cx.listener(move |search, _, window, cx| {
             if label == "Clear search" {
                 search.clear(window, cx);
+            } else if search.tab == Tab::People {
+                search.load_people(cx);
             } else {
                 search.load(cx);
             }

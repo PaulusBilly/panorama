@@ -40,6 +40,8 @@ pub struct Traits {
     /// its colours.
     pub dv_only: bool,
     pub height: Option<u16>,
+    /// It names Dolby Atmos sound.
+    pub atmos: bool,
 }
 
 /// How much of each label is read; a description can hold thousands of characters.
@@ -137,6 +139,11 @@ impl Traits {
             range,
             dv_only: range == Some(DynamicRange::DolbyVision) && !layered,
             height: height(&words),
+            // Channel counts can run on from the name, but "Atmosphere" is a title.
+            atmos: words.iter().any(|word| {
+                word.strip_prefix("ATMOS")
+                    .is_some_and(|rest| rest.bytes().all(|byte| byte.is_ascii_digit()))
+            }),
         }
     }
 
@@ -463,7 +470,8 @@ mod tests {
                 ten_bit: Some(true),
                 range: Some(DynamicRange::DolbyVision),
                 dv_only: false,
-                height: Some(2160)
+                height: Some(2160),
+                atmos: false,
             }
         );
         assert_eq!(
@@ -480,6 +488,17 @@ mod tests {
         assert_eq!(of("Film"), Traits::default());
         assert_eq!(of("Film 4K SDR 8-bit").hdr(), Some(false));
         assert_eq!(of("Film 4K SDR 8-bit").ten_bit, Some(false));
+    }
+
+    #[test]
+    fn atmos_is_a_format_and_not_the_start_of_a_title() {
+        for (label, atmos) in [
+            ("Film 2160p TrueHD Atmos 7.1", true),
+            ("Film.2160p.DDP.Atmos7.1.mkv", true),
+            ("Atmosphere.1080p.AAC2.0.mkv", false),
+        ] {
+            assert_eq!(Traits::parse(label).atmos, atmos, "{label}");
+        }
     }
 
     #[test]

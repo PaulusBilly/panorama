@@ -74,7 +74,20 @@ impl Film {
         }
         (None, false)
     }
-    /// A copy cropped to fill `bounds`, sharp at the top and blurred toward the bottom.
+    /// Whether any of the page's stills hasn't failed.
+    pub(super) fn stills_left(
+        &self,
+        view: ViewSettings,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (bounds, scale) = ((view.width, view.height), window.scale_factor());
+        self.images.update(cx, |images, _| {
+            self.stills()
+                .any(|(url, _)| !images.failed(url.as_str(), bounds, scale))
+        })
+    }
+    /// The whole still across the top of `bounds`, its blurred reflection filling the rest.
     pub(super) fn fading(
         &self,
         url: &url::Url,
@@ -131,6 +144,7 @@ mod tests {
         let tmdb = panorama_core::tmdb::Artwork {
             backdrop: None,
             poster: Some(url("tmdb-poster")),
+            ..Default::default()
         };
         card.background = Some(url("card"));
         let order: Vec<_> = artwork::stills(Some(&tmdb), [Some(&card)])

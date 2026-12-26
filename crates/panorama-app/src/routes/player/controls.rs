@@ -466,6 +466,18 @@ impl Player {
             .min_w_0()
             .flex()
             .flex_col()
+            .when_some(self.episode_line.clone(), |title, line| {
+                title.child(
+                    div()
+                        .id("player-episode")
+                        .spoken(line.clone())
+                        .label()
+                        .mb(space::XXS)
+                        .text_color(theme.ink)
+                        .truncate()
+                        .child(line),
+                )
+            })
             .child(
                 div()
                     .id("player-title")
@@ -476,18 +488,6 @@ impl Player {
                     .truncate()
                     .child(self.model.title.clone()),
             )
-            .when_some(self.episode_line.clone(), |title, line| {
-                title.child(
-                    div()
-                        .id("player-episode")
-                        .spoken(line.clone())
-                        .label()
-                        .mt(space::XXS)
-                        .text_color(theme.ink)
-                        .truncate()
-                        .child(line),
-                )
-            })
             .into_any_element()
     }
 }

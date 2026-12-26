@@ -61,6 +61,11 @@ fn shown(table: &Table, title: &Title, now: Instant) -> Lookup {
     }
 }
 
+/// A title's card goes on under another id, with the artwork it shows.
+pub fn rename(kind: Kind, from: &str, to: &str) {
+    table().rename(&(kind, from.to_owned()), &(kind, to.to_owned()));
+}
+
 /// Whether a card on screen still waits for its artwork.
 pub fn pending(kind: Kind, id: &str) -> bool {
     let progress = table().progress(&(kind, id.to_owned()), Instant::now());
@@ -86,9 +91,18 @@ pub fn lookup(
     };
     let title = (film.0, film.1.to_owned());
     let services = services.clone();
-    let fetch = move |(kind, id): Title| {
-        let mut job = services.artwork(Priority::Visible, kind, id);
-        async move { Some((&mut job.0).await.ok()??.map(Arc::new)) }
+    let fetch = move |title: Title| {
+        let mut job = services.artwork(Priority::Visible, title.0, title.1.clone());
+        async move {
+            let found = (&mut job.0).await.ok()??;
+            if let Some(art) = &found {
+                if let Some(imdb) = &art.imdb {
+                    crate::filmography::learn(title.0, &title.1, imdb);
+                }
+                crate::missing_credits::learn(title.0, &title.1, art);
+            }
+            Some(found.map(Arc::new))
+        }
     };
     let asked = on_screen && lookups::want(&TABLE, &title, fetch, cx);
     let found = shown(&table(), &title, Instant::now());
@@ -154,6 +168,7 @@ mod tests {
         Artwork {
             backdrop: Some("https://image.tmdb.org/t/p/original/a.jpg".parse().unwrap()),
             poster: None,
+            ..Default::default()
         }
     }
 

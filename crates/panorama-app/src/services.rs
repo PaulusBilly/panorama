@@ -110,8 +110,6 @@ pub struct Services {
     pub(crate) habits_lock: std::sync::Mutex<()>,
     /// Remembered audio choices, kept in the order they were made.
     pub(crate) habit_writes: InOrder,
-    /// Watched marks, sent to the account in the order they were asked.
-    pub(crate) mark_writes: InOrder,
     /// The file shared in this window's watch party, for the player to open.
     pub shared: std::sync::Mutex<Option<crate::party::share::Local>>,
     /// The watch party whose host lends what plays, to ask for another link when one runs out.
@@ -227,7 +225,6 @@ impl ServicesHost {
                 saved_settings: Default::default(),
                 habits_lock: Default::default(),
                 habit_writes: Default::default(),
-                mark_writes: Default::default(),
                 shared: Default::default(),
                 lender: Default::default(),
                 fixture_file: Some(fixture_file),
@@ -362,7 +359,6 @@ impl ServicesHost {
             saved_settings: std::sync::RwLock::new(settings),
             habits_lock: Default::default(),
             habit_writes: Default::default(),
-            mark_writes: Default::default(),
             store: Some(store),
             storage_reset: self
                 .storage_reset
@@ -552,12 +548,32 @@ impl Services {
         self.details_as(Priority::Visible, kind, id)
     }
 
-    /// [`Self::details`] at another priority.
+    /// [`Self::details`] from the addons themselves, for when what is saved won't do.
+    pub fn details_anew(
+        self: &Arc<Self>,
+        priority: Priority,
+        kind: Kind,
+        id: String,
+    ) -> (Job<()>, mpsc::UnboundedReceiver<ResourceEvent<FilmDetails>>) {
+        self.details_with(priority, kind, id, false)
+    }
+
+    /// [`Self::details`] at another priority. Recent ones come from the store alone.
     pub fn details_as(
         self: &Arc<Self>,
         priority: Priority,
         kind: Kind,
         id: String,
+    ) -> (Job<()>, mpsc::UnboundedReceiver<ResourceEvent<FilmDetails>>) {
+        self.details_with(priority, kind, id, true)
+    }
+
+    fn details_with(
+        self: &Arc<Self>,
+        priority: Priority,
+        kind: Kind,
+        id: String,
+        reuse: bool,
     ) -> (Job<()>, mpsc::UnboundedReceiver<ResourceEvent<FilmDetails>>) {
         let (sender, receiver) = mpsc::unbounded();
         let services = self.clone();
@@ -572,7 +588,11 @@ impl Services {
                 return;
             };
             let addons = session.lock().await.installed_addons();
-            let mut events = client.at(class).details(&addons, kind, &id, None);
+            let mut client = client.at(class);
+            if reuse {
+                client = client.reusing();
+            }
+            let mut events = client.details(&addons, kind, &id, None);
             while let Some(event) = events.next().await {
                 if sender.unbounded_send(event).is_err() {
                     break;
@@ -996,6 +1016,7 @@ impl Services {
                 english: String::new(),
                 original: Some(original),
                 directors: vec![],
+                country: None,
             })
         }))
     }

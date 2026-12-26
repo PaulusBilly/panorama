@@ -20,15 +20,19 @@ pub const RETRY: Duration = Duration::from_secs(60);
 /// way out.
 const SETTLE: Duration = Duration::from_millis(200);
 
+#[derive(Clone)]
 struct Entry<V> {
     asked: Instant,
     /// When it last came into view with nothing known.
     queued: Instant,
     /// The frame that drew it last.
     drawn: u64,
+    /// When its last answer, or failure, came.
+    landed: Option<Instant>,
     answer: Answer<V>,
 }
 
+#[derive(Clone)]
 enum Answer<V> {
     /// Its turn or its answer; after a failure, when that was.
     Waiting(Option<Instant>),
@@ -114,6 +118,7 @@ impl<K: Clone + Eq + Hash, V: Clone> Lookups<K, V> {
                     asked: now,
                     queued: now,
                     drawn,
+                    landed: None,
                     answer: Answer::Waiting(None),
                 };
                 self.known.insert(title.clone(), entry);
@@ -138,6 +143,16 @@ impl<K: Clone + Eq + Hash, V: Clone> Lookups<K, V> {
             Answer::Found(found) => Some(Progress::Found(found.clone())),
             Answer::Failed(_) => Some(Progress::Failed),
         }
+    }
+
+    /// How long `title` was waited for before its last answer, and how long ago that came.
+    pub fn landed(&self, title: &K, now: Instant) -> Option<(Duration, Duration)> {
+        let entry = self.known.get(title)?;
+        let landed = entry.landed?;
+        Some((
+            landed.duration_since(entry.asked),
+            now.duration_since(landed),
+        ))
     }
 
     /// The next title to ask for, dropping those scrolled past.
@@ -177,7 +192,47 @@ impl<K: Clone + Eq + Hash, V: Clone> Lookups<K, V> {
     /// Keeps the answer, or that there was none.
     pub fn settle(&mut self, title: &K, answer: Option<V>, now: Instant) {
         if let Some(entry) = self.known.get_mut(title) {
+            entry.landed = Some(now);
             entry.answer = answer.map_or(Answer::Failed(now), Answer::Found);
+        }
+    }
+
+    /// [`Self::settle`] for a request, unless the answer came another way while it ran.
+    fn finish(&mut self, title: &K, answer: Option<V>, now: Instant) {
+        let known = self.known.get(title);
+        if !known.is_some_and(|entry| matches!(entry.answer, Answer::Found(_))) {
+            self.settle(title, answer, now);
+        }
+    }
+
+    /// Keeps an answer that came with something else, unless `title` has one.
+    pub fn learn(&mut self, title: &K, answer: V, now: Instant) {
+        if self
+            .known
+            .get(title)
+            .is_some_and(|had| matches!(had.answer, Answer::Found(_)))
+        {
+            return;
+        }
+        self.ask(title, now);
+        self.queue.retain(|queued| queued != title);
+        self.settle(title, Some(answer), now);
+    }
+
+    /// `to` is the title known as `from` until now: it starts with that one's answer, unless it
+    /// has its own, so a card on screen isn't emptied to ask again.
+    pub fn rename(&mut self, from: &K, to: &K) {
+        let answered =
+            |entry: &&Entry<V>| matches!(entry.answer, Answer::Found(_) | Answer::Failed(_));
+        if self.known.get(to).as_ref().is_some_and(answered) {
+            return;
+        }
+        let Some(entry) = self.known.get(from).filter(answered).cloned() else {
+            return;
+        };
+        self.queue.retain(|queued| queued != to);
+        if self.known.insert(to.clone(), entry).is_none() {
+            self.order.push_back(to.clone());
         }
     }
 
@@ -244,7 +299,7 @@ async fn work<K, V, F, P>(
         match turn {
             Turn::Ask(title) => {
                 let answer = fetch(title.clone()).await;
-                lock(table).settle(&title, answer, Instant::now());
+                lock(table).finish(&title, answer, Instant::now());
                 landed();
             }
             Turn::Wait(time) => pause(time).await,

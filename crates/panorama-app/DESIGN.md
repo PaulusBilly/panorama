@@ -124,6 +124,7 @@ that. The 600 and 700 faces are bundled for subtitles only.
 | `subheading` | 16 | 500 | 1.3 | Group titles in a section, credited names |
 | `prose` | 16 | 400 | 1.55 | Reading text: synopsis, release notes, long help. Measure capped at about 70 characters. |
 | `card_credits` | 12 | 400 | 1.2 | Director, country and year under a card's title; the director is 500 |
+| `MARK`, `MARK_FORMAT` | 11, 7 | 500 | 1.2, 1.0 | `Dolby` over its format in capitals, in `ui::badge::format` only |
 | `body` | 14 | 400 | 1.5 | Descriptions, messages, row meta, ordinary content |
 | `label` | 14 | 500 | 1.3 | Row titles, control labels, tabs, button labels (line height 1.0 inside a button) |
 | `caption` | 12 | 400 | 1.4 | Versions, counts, timestamps, secondary meta |
@@ -352,7 +353,8 @@ how each looks.
 | Busy | Keeps its size and label context, blocks repeat activation, shows a spinner or progress |
 | Error | Status `danger` plus a sentence that says how to recover, next to the control |
 
-Every data view also covers: **loading** (skeleton in final geometry), **empty** (one calm
+Every data view also covers: **loading** (skeleton in final geometry; the film page shows its
+banner alone, then fades its details in together over `DURATION_DELIBERATE`), **empty** (one calm
 line plus the next action), **partial** (what loaded stays usable), **failed or offline**
 (cause plus retry), and **signed out**.
 
@@ -450,7 +452,7 @@ preferences put it.
 | First line | Quality (`label`, `ink`), a `badge` for `Dolby Vision`, `HDR10+` or `HDR`, and the size in `ink_muted`; a `status` at the trailing edge (`Ready`, `Not ready`, `Torrent`). Dolby Vision is never called HDR |
 | Second line | `body`, `ink`: the addon and whom it got the source from, a torrent's seeders, then the file's name |
 | Third line | `caption`, `ink_muted`: sound, languages, indexer. Only what the lines above leave out; a row with nothing more has two lines, centred |
-| Order | A glass `Order` button opens a `ui::menu` naming each addon that has sources, with its order checked. AIOStreams keeps its own order until another is chosen. The line under the title says which order shows |
+| Order | A glass `Order` button opens a `ui::menu` naming each addon that has sources, with its order checked. Every addon starts as Recommended. The line under the title says which order shows |
 | Choosing | A click or Enter plays the source straight away, from where the film was left |
 | Hidden sources | Counted in a footer button that shows them after the rest. With everything hidden, the sheet and the film page say the settings did it |
 | Keyboard | Opens on the source Play would play; arrows, Home and End move; Tab reaches Order, close and the footer; Esc closes the menu, then the sheet, and returns focus |
@@ -466,12 +468,14 @@ preferences put it.
 | States | Rest: `input_border` edge. Hover: `ink_muted`. Focused: `ink`, for mouse and keyboard alike, since typing needs to show where the caret is. Error: `danger`, over every other state |
 | Caller owns | Width, placeholder, content type, aria label, what submit does |
 
-**`ui::badge(text)`**. A small fact beside content: a source's `4K` and `5.1`, an addon that
-is `Built in`. 18 high, `XS` horizontal padding, 1px `input_border` edge, `caption` text in
+**`ui::badge(text)`**. A small fact beside content: a source's `4K`, `HDR` and `7.1`, an
+addon that is `Built in`. 18 high, `XS` horizontal padding, 1px `input_border` edge, `caption` text in
 `ink_muted`. Square, because full radius marks what can be pressed. Never coloured: a state
 with a colour is a `status`. `badge::clock()` stands before a running time: an 18 ring with hands
 in `ink_muted`. Its line is 1.35 and its ring 0.45 white, which read as the badges' 1px edge at
-0.38. Never a filled clock.
+0.38. Never a filled clock. `badge::format(name)` is a source's picture or sound format: Dolby's
+are two lines without an edge, `Dolby` over a small `VISION` or `ATMOS`, in the 18 of a badge.
+Never Dolby's own logo, which needs a licence.
 
 **`ui::status`**. A state in a word, marked by an 8px dot: addon health, a friend who is ready.
 
@@ -534,9 +538,14 @@ lifted card it stops its click, since the rest of the ticket opens the film.
 
 **`ui::portrait(name, photo, size, style)`**. A person, in black and white. No photo: initials in
 `ink_muted` on `surface_strong`. On its way: the blank frame, so initials never flash first.
-Explore, the person page and Cast & Crew use it. On a person's page it is 152–208 square (16% of
-the column), about as tall as the name, roles and four lines of biography beside it; "Read more"
-opens the rest.
+An `image_outline` hairline runs around all three, as on a film card.
+Explore, the person page and Cast & Crew use it. `portrait::card` is its size in all
+three: at least 190 wide, 1.16 times as tall. The name beside it is `display` held to 36, and the biography `body`, four lines
+of it until "Read more" opens the rest.
+
+**`film_grid::sections`**. A film grid split under headings, for a person's page: a
+`section_header::section` for each role, what they are known for first, with its count. A film they
+did several things on is under each. `XL` under a heading, `X4L` before the next.
 
 **`ui::film_title(name)`**, **`ui::film_credit(text)`**, **`ui::ticket_label(text)`** and
 **`ui::browse_title(text)`**. The only sources of capitals in the

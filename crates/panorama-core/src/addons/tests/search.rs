@@ -93,7 +93,7 @@ async fn search_queries_at_most_four_search_capable_catalogs() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn search_fills_first_twenty_thin_results_four_at_a_time() {
+async fn search_fills_first_twenty_thin_results_eight_at_a_time() {
     let fake = Fake::default();
     let client = client(&fake).await;
     let addons = [search_addon("search.test")];
@@ -116,7 +116,7 @@ async fn search_fills_first_twenty_thin_results_four_at_a_time() {
         );
     }
     let events = client.search(&addons, "movie").collect::<Vec<_>>().await;
-    assert_eq!(fake.maximum.load(Ordering::SeqCst), 4);
+    assert_eq!(fake.maximum.load(Ordering::SeqCst), 8);
     let ResourceEvent::Fresh(items) = events.last().unwrap() else {
         panic!("expected fresh");
     };
@@ -628,8 +628,8 @@ async fn a_hung_catalog_does_not_hold_details_back() {
         assert_eq!(films.len(), 20 + extra);
         assert!(films.iter().all(|film| film.poster.is_some()));
         assert!(
-            fake.maximum.load(Ordering::SeqCst) <= 5,
-            "four details and the late catalog"
+            fake.maximum.load(Ordering::SeqCst) <= 9,
+            "eight details and the late catalog"
         );
     }
 }

@@ -3,7 +3,10 @@
 //! company or school network) is trusted here too, and the system's proxy settings are
 //! followed unless a client opts out.
 
-use std::sync::{Arc, OnceLock};
+use std::{
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use rustls_platform_verifier::BuilderVerifierExt;
 
@@ -26,7 +29,8 @@ fn system_tls() -> Option<rustls::ClientConfig> {
                 .with_platform_verifier()
                 .ok()?
                 .with_no_client_auth();
-            // reqwest offers this itself only for a setup it builds; HTTP/2 isn't compiled in.
+            // reqwest offers this itself only for a setup it builds. HTTP/2 is for the clients
+            // that ask for it: see [`with_shared_connection`].
             config.alpn_protocols = vec![b"http/1.1".to_vec()];
             Some(config)
         })
@@ -48,8 +52,23 @@ pub(crate) fn system_verifier(
 pub fn with_system_tls(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     match system_tls() {
         Some(config) => builder.use_preconfigured_tls(config),
-        None => builder.use_rustls_tls(),
+        None => builder.use_rustls_tls().http1_only(),
     }
+}
+
+/// `builder` sending its requests over one HTTP/2 connection where the server can, for a client
+/// that asks one host many small things at once: each would otherwise wait for a connection of
+/// its own. Apply after [`with_system_tls`], which it replaces.
+pub(crate) fn with_shared_connection(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    let Some(mut config) = system_tls() else {
+        return builder;
+    };
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    builder
+        .use_preconfigured_tls(config)
+        // One dead connection, as after sleep or a change of network, would hold up everything.
+        .http2_keep_alive_interval(Duration::from_secs(10))
+        .http2_keep_alive_timeout(Duration::from_secs(4))
 }
 
 /// A client builder with the operating system's certificate checks.
@@ -65,6 +84,20 @@ mod tests {
         let client = super::builder().build().unwrap();
         let response = client.get("https://www.cloudflare.com/").send().await;
         assert!(response.is_ok(), "{response:?}");
+    }
+
+    #[tokio::test]
+    #[ignore = "reaches the internet"]
+    async fn only_a_client_that_asks_for_it_uses_http2() {
+        let url = "https://panorama.pbilly.dev/";
+        let plain = super::builder().build().unwrap();
+        let shared = super::with_shared_connection(super::builder());
+        let shared = shared.build().unwrap();
+        let version = |response: reqwest::Response| response.version();
+        let plain = plain.get(url).send().await.map(version).unwrap();
+        let shared = shared.get(url).send().await.map(version).unwrap();
+        assert_eq!(plain, reqwest::Version::HTTP_11);
+        assert_eq!(shared, reqwest::Version::HTTP_2);
     }
 
     #[test]

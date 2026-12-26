@@ -1,6 +1,9 @@
 //! Someone's films, for Explore's directors and a person's page: the ones already on this
 //! computer, what the addons find under their name, and TMDB's credits.
-use crate::{app_state::AppState, routes::festival::release_year};
+use crate::{
+    app_state::AppState, film_grid::sections::Section, grid_page::Grouped,
+    routes::festival::release_year,
+};
 use futures::StreamExt;
 use gpui::{Context, Entity, Subscription, Task, Window};
 use panorama_core::{
@@ -182,6 +185,113 @@ pub fn films_of(
     films
 }
 
+/// `films` in place of `shown`: each keeps its card's place and picture, and those not shown yet
+/// come last, so no card moves while it is looked at. Returns the ids that changed, as when an addon's listing takes over from TMDB's: kind, before and after.
+fn keep_shown(shown: &[FilmDetails], films: &mut [FilmDetails]) -> Vec<(Kind, String, String)> {
+    films.sort_by_cached_key(|film| {
+        let place = shown.iter().position(|had| same(had, film));
+        place.unwrap_or(shown.len())
+    });
+    let mut renamed = vec![];
+    for film in films {
+        let Some(had) = shown.iter().find(|had| same(had, film)) else {
+            continue;
+        };
+        if had.background.is_some() || had.poster.is_some() {
+            film.background = had.background.clone();
+            film.poster = had.poster.clone();
+        }
+        if had.id != film.id && had.kind == film.kind {
+            renamed.push((film.kind, had.id.clone(), film.id.clone()));
+        }
+    }
+    renamed
+}
+
+/// A role as TMDB's credits would name it; addons word some their own way.
+pub fn role_name(role: &str) -> &str {
+    match role {
+        "Cast" => "Actor",
+        "Screenplay" | "Writer" => "Screenwriter",
+        role => role,
+    }
+}
+
+/// What `name` did on each of `films`: as TMDB credits them, or else as the listing does.
+fn roles_on(
+    name: &str,
+    films: &[FilmDetails],
+    profile: Option<&PersonProfile>,
+) -> Vec<Vec<String>> {
+    let person = fold_name(name);
+    let is = |other: &String| fold_name(other) == person;
+    let mut credited: HashMap<String, Vec<(FilmDetails, &[String])>> = HashMap::new();
+    for credit in profile.into_iter().flat_map(|profile| &profile.credits) {
+        let title = credited.entry(fold_name(&credit.title)).or_default();
+        title.push((credit.card(name), &credit.roles));
+    }
+    films
+        .iter()
+        .map(|film| {
+            let known = credited.get(&fold_name(&film.name));
+            let known = known.and_then(|cards| cards.iter().find(|(card, _)| same(film, card)));
+            if let Some((_, roles)) = known {
+                return roles.to_vec();
+            }
+            let listed = film.people.iter().filter(|p| is(&p.name));
+            let listed = listed.flat_map(|p| p.role.split(", ")).map(role_name);
+            let mut roles: Vec<String> = vec![];
+            for role in (film
+                .director
+                .iter()
+                .any(is)
+                .then_some("Director")
+                .into_iter())
+            .chain(film.cast.iter().any(is).then_some("Actor"))
+            .chain(listed)
+            {
+                if !role.is_empty() && !roles.iter().any(|had| had == role) {
+                    roles.push(role.into());
+                }
+            }
+            roles
+        })
+        .collect()
+}
+
+/// `films` under a heading for each role in `did`, in `order` first. One with several roles is
+/// under each of them; any without one come last.
+pub fn by_role(films: &[FilmDetails], did: &[Vec<String>], order: &[String]) -> Grouped {
+    let mut titles: Vec<&str> = order.iter().map(String::as_str).collect();
+    for role in did.iter().flatten() {
+        if !titles.contains(&role.as_str()) {
+            titles.push(role);
+        }
+    }
+    let mut cards = vec![];
+    let mut sections = vec![];
+    let mut group = |title: &str, belongs: &dyn Fn(&[String]) -> bool| {
+        let start = cards.len();
+        let under = films.iter().enumerate();
+        cards.extend(
+            under
+                .filter(|(at, _)| belongs(did.get(*at).map_or(&[], Vec::as_slice)))
+                .map(|(_, film)| film.clone()),
+        );
+        if cards.len() > start {
+            sections.push(Section {
+                title: title.into(),
+                films: cards.len() - start,
+            });
+        }
+    };
+    for title in titles {
+        group(title, &|roles| roles.iter().any(|role| role == title));
+    }
+    group("Films & Series", &|roles| roles.is_empty());
+    (cards.into(), sections.into())
+}
+
 /// What the films were last asked for: the installed addons, and which TMDB key.
 type Asked = (Arc<[Descriptor]>, u64);
 
@@ -222,6 +332,8 @@ pub struct Filmography {
     directed: bool,
     state: Entity<AppState>,
     pub films: Arc<[FilmDetails]>,
+    /// What they did on each of `films`; empty when only what they directed is listed.
+    pub did: Vec<Vec<String>>,
     pub profile: Option<PersonProfile>,
     /// A photo an addon sent, for when TMDB has none.
     pub photo: Option<Url>,
@@ -248,6 +360,7 @@ impl Filmography {
             directed,
             state,
             films: Arc::from([]),
+            did: vec![],
             profile: None,
             photo: None,
             known: vec![],
@@ -354,7 +467,7 @@ impl Filmography {
 
     fn gather(&mut self, cx: &mut Context<Self>) {
         let listed = [self.known.as_slice(), self.searched.as_slice()].concat();
-        let films = films_of(&self.name, self.directed, &listed, self.profile.as_ref());
+        let mut films = films_of(&self.name, self.directed, &listed, self.profile.as_ref());
         let person = fold_name(&self.name);
         self.photo = listed
             .iter()
@@ -362,8 +475,17 @@ impl Filmography {
             .find(|p| p.photo.is_some() && fold_name(&p.name) == person)
             .and_then(|p| p.photo.clone());
         let settled = self.films.is_empty() || self.heard.everyone();
-        if self.heard.enough() && settled && *films != *self.films {
-            self.films = films.into();
+        if self.heard.enough() && settled {
+            for (kind, from, to) in keep_shown(&self.films, &mut films) {
+                crate::artwork::rename(kind, &from, &to);
+                crate::missing_credits::rename(kind, &from, &to);
+            }
+            if !self.directed {
+                self.did = roles_on(&self.name, &films, self.profile.as_ref());
+            }
+            if *films != *self.films {
+                self.films = films.into();
+            }
         }
         cx.notify();
     }
@@ -395,14 +517,19 @@ fn ids() -> std::sync::MutexGuard<'static, Ids> {
     IDS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// TMDB named a title's IMDb id along with its artwork, so it needn't be asked for.
+pub fn learn(kind: Kind, id: &str, imdb: &str) {
+    if let Some(tmdb) = id.strip_prefix("tmdb:").and_then(|id| id.parse().ok()) {
+        ids().insert((kind, tmdb), Some(imdb.to_owned()));
+    }
+}
+
 /// The pointer rests on a TMDB card: find its IMDb id now, so opening it needn't wait.
-pub fn warm(of: &Entity<Filmography>, index: usize, cx: &mut gpui::App) {
+pub fn warm(of: &Entity<Filmography>, film: &FilmDetails, cx: &mut gpui::App) {
     let (Some((kind, id)), Some(services)) = ({
         let this = of.read(cx);
         (
-            this.films
-                .get(index)
-                .and_then(|film| Some((film.kind, this.borrowed(film)?))),
+            this.borrowed(film).map(|id| (film.kind, id)),
             this.state.read(cx).services.clone(),
         )
     }) else {
@@ -418,6 +545,27 @@ pub fn warm(of: &Entity<Filmography>, index: usize, cx: &mut gpui::App) {
         }
     })
     .detach();
+}
+
+/// The id addons know a title by: `id` itself, unless it is TMDB's and TMDB says which IMDb one
+/// it is.
+pub async fn addon_id(services: &Arc<crate::services::Services>, kind: Kind, id: String) -> String {
+    let Some(tmdb) = id.strip_prefix("tmdb:").and_then(|id| id.parse().ok()) else {
+        return id;
+    };
+    let known = ids().get(&(kind, tmdb)).cloned();
+    let found = match known {
+        Some(known) => known,
+        None => {
+            let mut job = services.imdb_id(kind, tmdb);
+            let Ok(answer) = (&mut job.0).await else {
+                return id;
+            };
+            remember(&mut ids(), (kind, tmdb), &answer);
+            answer.ok().flatten()
+        }
+    };
+    found.unwrap_or(id)
 }
 
 /// Runs `then` with `film` under the id addons know it by: at once for an addon's own listing,
@@ -591,6 +739,74 @@ mod tests {
             films[1].background.is_some(),
             "TMDB's still fills a bare listing"
         );
+    }
+
+    #[test]
+    fn a_shown_film_keeps_its_place_and_picture_and_late_ones_come_last() {
+        let picture = |name: &str| Some(format!("https://a.test/{name}.jpg").parse().unwrap());
+        let mut paris = film("tmdb:1", "Paris, Texas", "1984", &[]);
+        paris.background = picture("shown");
+        let shown = [film("tt2", "Pina", "2011", &[]), paris];
+        let mut films = [
+            film("tt9", "Perfect Days", "2023", &[]),
+            film("tt8", "Submergence", "2017", &[]),
+            film("tt2", "Pina", "2011", &[]),
+            film("tt1", "Paris, Texas", "1984", &[]),
+        ];
+        films[0].background = picture("new");
+        films[3].background = picture("other");
+        let renamed = keep_shown(&shown, &mut films);
+        let ids: Vec<_> = films.iter().map(|film| film.id.as_str()).collect();
+        assert_eq!(ids, ["tt2", "tt1", "tt9", "tt8"]);
+        assert_eq!(films[1].background, picture("shown"));
+        assert_eq!(films[2].background, picture("new"));
+        assert_eq!(renamed, [(Kind::Movie, "tmdb:1".into(), "tt1".into())]);
+    }
+
+    #[test]
+    fn films_go_under_each_role_known_for_first() {
+        let credit = |id, title: &str, roles: &[&str]| PersonCredit {
+            tmdb_id: id,
+            kind: Kind::Movie,
+            title: title.into(),
+            released: "2000-01-01".into(),
+            overview: None,
+            backdrop: None,
+            poster: None,
+            roles: roles.iter().map(|role| (*role).into()).collect(),
+        };
+        let profile = PersonProfile {
+            name: "Agnès Varda".into(),
+            credits: vec![
+                credit(1, "Both", &["Director", "Screenwriter"]),
+                credit(2, "Acted", &["Actor"]),
+            ],
+            ..Default::default()
+        };
+        let films = [
+            film("tt1", "Both", "2000", &["Agnès Varda"]),
+            film("tmdb:2", "Acted", "2000", &[]),
+            film("tt3", "Unknown to TMDB", "1999", &["Agnes Varda"]),
+            film("tt4", "No role", "1998", &[]),
+        ];
+        let did = roles_on("Agnès Varda", &films, Some(&profile));
+        let order = ["Director", "Producer", "Actor"].map(String::from);
+        let (cards, sections) = by_role(&films, &did, &order);
+        let heads: Vec<_> = sections
+            .iter()
+            .map(|s| (s.title.as_str(), s.films))
+            .collect();
+        assert_eq!(
+            heads,
+            [
+                ("Director", 2),
+                ("Actor", 1),
+                ("Screenwriter", 1),
+                ("Films & Series", 1)
+            ]
+        );
+        let ids: Vec<_> = cards.iter().map(|film| film.id.as_str()).collect();
+        assert_eq!(ids, ["tt1", "tt3", "tmdb:2", "tt1", "tt4"]);
     }
 
     #[test]

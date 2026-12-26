@@ -206,7 +206,7 @@ impl Scene {
                 if self.art {
                     page.want(|page| &page.art, &title, 1, &tmdb);
                 }
-                // As `series_directors::want` has it.
+                // As `missing_credits::want` has it.
                 let art = lock(&page.art).progress(&title, Instant::now());
                 if self.directors && !matches!(art, Some(Progress::Waiting(_))) {
                     page.want(|page| &page.directors, &title, 2, &tmdb);
@@ -498,4 +498,41 @@ fn scroll_scenes() {
         ..Scene::default()
     }
     .run("reading films, a screen every 3 s");
+}
+
+#[test]
+fn a_renamed_title_keeps_its_answer() {
+    let (mut table, now) = (Lookups::<&str, u8>::new(10, 1), Instant::now());
+    table.ask(&"tmdb:1", now);
+    table.rename(&"tmdb:1", &"tt1");
+    assert_eq!(table.progress(&"tt1", now), None, "nothing to keep yet");
+    table.settle(&"tmdb:1", Some(1), now);
+    table.rename(&"tmdb:1", &"tt1");
+    assert_eq!(table.progress(&"tt1", now), Some(Progress::Found(1)));
+    assert!(!table.ask(&"tt1", now), "it isn't asked for again");
+    table.settle(&"tt1", Some(2), now);
+    table.rename(&"tmdb:1", &"tt1");
+    assert_eq!(table.progress(&"tt1", now), Some(Progress::Found(2)));
+}
+
+#[test]
+fn an_answer_that_came_with_something_else_is_not_asked_for() {
+    let (mut table, now) = (Lookups::<&str, u8>::new(10, 1), Instant::now());
+    table.learn(&"tmdb:1", 1, now);
+    assert_eq!(table.progress(&"tmdb:1", now), Some(Progress::Found(1)));
+    assert!(!table.ask(&"tmdb:1", now));
+    assert_eq!(table.turn(now), Turn::Done);
+    table.learn(&"tmdb:1", 2, now);
+    assert_eq!(table.progress(&"tmdb:1", now), Some(Progress::Found(1)));
+}
+
+#[test]
+fn a_request_still_running_does_not_replace_an_answer_that_came_first() {
+    let (mut table, now) = (Lookups::<&str, u8>::new(10, 1), Instant::now());
+    table.ask(&"tmdb:1", now);
+    assert_eq!(table.turn(now), Turn::Ask("tmdb:1"));
+    table.learn(&"tmdb:1", 1, now);
+    table.finish(&"tmdb:1", None, now);
+    table.finish(&"tmdb:1", Some(2), now);
+    assert_eq!(table.progress(&"tmdb:1", now), Some(Progress::Found(1)));
 }

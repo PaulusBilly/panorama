@@ -118,8 +118,8 @@ impl Key {
     pub fn tmdb_titles(kind: &str, film_id: &str) -> Result<Self, StoreError> {
         let Self(meta) = Self::meta(film_id)?;
         let id = &meta["meta:".len()..];
-        // `tmdb4` since entries carry the type; older ones may be the other title's.
-        Ok(Self(format!("meta:tmdb4|{kind}/{id}")))
+        // `tmdb5` since entries carry the country; older ones would read as having none.
+        Ok(Self(format!("meta:tmdb5|{kind}/{id}")))
     }
 
     /// Identifies a title's cached TMDB artwork, under `meta:` as [`Key::awards`] is. A film

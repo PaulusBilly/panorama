@@ -57,6 +57,8 @@ pub struct AddonClient {
     runtime: tokio::runtime::Handle,
     generation: Option<u64>,
     class: Class,
+    /// Whether details saved lately do without asking again.
+    reuse: bool,
 }
 
 /// Stremio's protected Local Files addon. It is served by Stremio's own streaming server on
@@ -170,6 +172,7 @@ impl AddonClient {
             runtime,
             generation: None,
             class: Class::default(),
+            reuse: false,
         })
     }
 
@@ -177,6 +180,15 @@ impl AddonClient {
     pub fn at(&self, class: Class) -> Self {
         Self {
             class,
+            ..self.clone()
+        }
+    }
+
+    /// The same client, taking details its first choice of addon answered lately as they were
+    /// saved, without asking again: see [`details::fresh_for`].
+    pub fn reusing(&self) -> Self {
+        Self {
+            reuse: true,
             ..self.clone()
         }
     }
@@ -321,6 +333,21 @@ impl AddonClient {
         })
         .await
         .map_err(|_| FailureKind::Storage)?
+    }
+
+    /// [`Self::read`], if it was written within `age`.
+    async fn read_newer<T: DeserializeOwned + Send + 'static>(
+        &self,
+        key: Key,
+        age: Duration,
+    ) -> Option<T> {
+        let store = Arc::clone(&self.store);
+        tokio::task::spawn_blocking(move || {
+            let bytes = store.get_newer_than(&key, age).ok()??;
+            serde_json::from_slice(&bytes).ok()
+        })
+        .await
+        .ok()?
     }
 
     async fn write<T: Serialize>(&self, key: Key, value: &T) -> Result<(), FailureKind> {

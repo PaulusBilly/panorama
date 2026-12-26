@@ -2,7 +2,10 @@
 //! as tall as its text, and opening a card found on TMDB.
 use crate::{
     app::AppShell,
-    film_grid::{FilmGrid, rows_moved},
+    film_grid::{
+        FilmGrid,
+        sections::{Layout, Section, moved},
+    },
     home_layout::{Grid, ViewSettings},
 };
 use gpui::{App, ScrollHandle, WeakEntity, Window, canvas, point, prelude::*, px};
@@ -63,27 +66,52 @@ impl Top {
 pub fn land(
     grid: &mut FilmGrid,
     arrived: &mut Option<Arc<[FilmDetails]>>,
+    at: (&Top, &ScrollHandle),
+    view: ViewSettings,
+    window: &Window,
+    cx: &mut App,
+) {
+    let mut grouped = arrived.take().map(|films| (films, Arc::from([])));
+    land_sections(grid, &mut grouped, at, view, window, cx);
+    *arrived = grouped.map(|(films, _)| films);
+}
+
+/// Films and the headings they go under.
+pub type Grouped = (Arc<[FilmDetails]>, Arc<[Section]>);
+
+/// [`land`] for films under headings.
+pub fn land_sections(
+    grid: &mut FilmGrid,
+    arrived: &mut Option<Grouped>,
     (top, scroll): (&Top, &ScrollHandle),
     view: ViewSettings,
     window: &Window,
     cx: &mut App,
 ) {
-    let Some(films) = arrived.take_if(|films| !grid.lifted_moves(films)) else {
+    let Some((films, sections)) =
+        arrived.take_if(|(films, sections)| !grid.sections_move_lifted(films, sections))
+    else {
         return;
     };
     let shape = Grid::fit(view.column());
     let past = -top.offset(scroll);
-    let anchor = (past > 0.0)
+    let shift = (past > 0.0)
         .then(|| {
             grid.held(window)
-                .unwrap_or((past / shape.stride()) as usize * shape.columns)
+                .unwrap_or_else(|| Layout::new(&grid.sections, grid.len(), shape).at(past))
         })
-        .and_then(|anchor| rows_moved(&grid.films, &films, anchor, shape.columns));
-    grid.grow(films, cx);
-    if let Some(moved) = anchor.filter(|moved| *moved != 0) {
+        .and_then(|anchor| {
+            moved(
+                (&grid.films, &grid.sections),
+                (&films, &sections),
+                anchor,
+                shape,
+            )
+        });
+    grid.grow_sections(films, sections, cx);
+    if let Some(shift) = shift.filter(|shift| *shift != 0.0) {
         let offset = scroll.offset();
-        let y = f32::from(offset.y) - moved as f32 * shape.stride();
-        scroll.set_offset(point(offset.x, px(y.min(0.0))));
+        scroll.set_offset(point(offset.x, px((f32::from(offset.y) - shift).min(0.0))));
     }
 }
 

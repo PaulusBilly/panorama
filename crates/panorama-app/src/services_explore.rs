@@ -2,9 +2,13 @@ use super::*;
 use panorama_core::{
     addons::Genres,
     store::{Entry, Key},
-    tmdb::{PersonProfile, TmdbError},
+    tmdb::{FoundPerson, PersonProfile, TmdbError},
 };
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex, PoisonError, Weak},
+    time::Duration,
+};
 
 /// How long opening a film found on TMDB waits for the id addons know it by.
 const ID_DEADLINE: Duration = Duration::from_secs(4);
@@ -109,6 +113,10 @@ impl Services {
                     .then(|| crate::fixtures::person(&name));
             };
             let key = Key::tmdb_person(&name).ok()?;
+            // A person's page asks twice at once, for the portrait and for the films: the second
+            // waits here and finds the first one's answer saved.
+            let turn = person_turn(&name);
+            let _turn = turn.lock().await;
             let stored = services.clone();
             let (saved, access) = tokio::task::spawn_blocking(move || {
                 let saved = stored
@@ -137,6 +145,20 @@ impl Services {
         }))
     }
 
+    /// Everyone on TMDB whose name matches `query`; `None` when it could not be asked.
+    pub fn people(self: &Arc<Self>, query: String) -> Job<Option<Vec<FoundPerson>>> {
+        let services = self.clone();
+        let class = self.network.class(Priority::Visible);
+        Job(self.runtime.spawn(async move {
+            let Some(tmdb) = services.tmdb.as_ref() else {
+                let fixtures = services.addons.is_none();
+                return fixtures.then(|| crate::fixtures::found_people(&query));
+            };
+            let access = services.tmdb_access();
+            tmdb.at(class).people(&access, &query).await.ok()
+        }))
+    }
+
     /// The IMDb id of a TMDB title: `Ok(None)` when it has none, an error when TMDB could not
     /// be asked or was slow to say.
     pub fn imdb_id(
@@ -157,6 +179,21 @@ impl Services {
                 .map_err(|_| TmdbError::Network)?
         }))
     }
+}
+
+type Turns = HashMap<String, Weak<tokio::sync::Mutex<()>>>;
+
+/// Held while someone is looked up, so nobody is looked up twice at once.
+fn person_turn(name: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static TURNS: LazyLock<Mutex<Turns>> = LazyLock::new(Mutex::default);
+    let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
+    turns.retain(|_, turn| turn.strong_count() > 0);
+    if let Some(turn) = turns.get(name).and_then(Weak::upgrade) {
+        return turn;
+    }
+    let turn = Arc::default();
+    turns.insert(name.to_owned(), Arc::downgrade(&turn));
+    turn
 }
 
 fn fixture_page(catalog: &CatalogRef, genre: Option<&str>) -> CatalogPage {
@@ -181,6 +218,13 @@ fn fixture_page(catalog: &CatalogRef, genre: Option<&str>) -> CatalogPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_person_is_looked_up_once_at_a_time() {
+        let first = person_turn("Agnès Varda");
+        assert!(Arc::ptr_eq(&first, &person_turn("Agnès Varda")));
+        assert!(!Arc::ptr_eq(&first, &person_turn("Wim Wenders")));
+    }
 
     #[test]
     fn a_saved_person_expires_after_two_weeks() {

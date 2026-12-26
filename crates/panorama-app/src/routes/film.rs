@@ -99,9 +99,6 @@ pub struct Film {
     /// The target the episodes last scrolled to; they go to each only once.
     arrived: Option<String>,
     watched: HashSet<String>,
-    /// One per episode shown, for its watched toggle.
-    watched_focus: Vec<FocusHandle>,
-    season_watched: FocusHandle,
     watched_task: Option<Task<()>>,
     /// The Cast & Crew carousel.
     people_rail: crate::carousel::Carousel,
@@ -125,6 +122,8 @@ pub struct Film {
     english_title: Option<String>,
     /// A series' directors from TMDB, which its addons do not name.
     directors: Vec<String>,
+    /// And its country, for a page whose addon gives none.
+    country: Option<String>,
     /// The card this page was opened from.
     card: Option<FilmDetails>,
     /// The color of the card this page was opened from, if its artwork is still cached.
@@ -233,8 +232,6 @@ impl Film {
             episode_focus: vec![],
             episode_rail: Default::default(),
             arrived: None,
-            watched_focus: vec![],
-            season_watched: cx.focus_handle(),
             watched: HashSet::new(),
             watched_task: None,
             shell,
@@ -290,6 +287,7 @@ impl Film {
             original_title: None,
             english_title: None,
             directors: Vec::new(),
+            country: None,
             card,
             tint,
             debug_step: 0,
@@ -312,7 +310,7 @@ impl Film {
             film.state
                 .update(cx, |state, _| state.party.host_on_open = None);
         }
-        film.load_details(cx);
+        film.load_details(false, cx);
         film.load_sources(false, cx);
         film.load_credits(cx);
         film.subscribe_library(cx);

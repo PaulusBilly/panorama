@@ -287,9 +287,7 @@ fn source_row(group: usize, index: usize, stream: &StreamSource, current: Source
     let torrent = torrent_ui::is_torrent(stream);
     let mut tags: Vec<String> = torrent.then(|| "Torrent".to_owned()).into_iter().collect();
     tags.extend(quality.video.map(str::to_owned));
-    if quality.surround {
-        tags.push("5.1".into());
-    }
+    tags.extend(quality.channels.map(str::to_owned));
     let label = stream
         .name
         .as_deref()

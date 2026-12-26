@@ -25,6 +25,16 @@ const SLOW_SECONDS: u64 = 25;
 /// that all answer usually do so within this, and then their files keep the account's order.
 const SUBTITLE_GRACE: Duration = Duration::from_secs(2);
 
+/// How long saved details stand in for asking again. A film's hardly change; a show gains
+/// episodes, though addons list them before they air.
+pub(super) const fn fresh_for(kind: Kind) -> Duration {
+    const DAY: u64 = 24 * 60 * 60;
+    Duration::from_secs(match kind {
+        Kind::Movie => 3 * DAY,
+        _ => DAY,
+    })
+}
+
 #[derive(Serialize, Deserialize)]
 struct CachedMeta {
     addon: AddonKey,
@@ -61,6 +71,7 @@ impl AddonClient {
     /// matching installed meta resources, and Cinemeta for IMDb IDs, with 15s deadlines.
     /// With nothing cached, one that is silent does not hold up the next: see
     /// [`Self::first_good`]. There is one `Fresh`, from the addon whose answer is cached.
+    /// A client [`Self::reusing`] what it has ends after `CacheHit` when that is recent.
     /// `kind` is the title's own type; the returned details carry its episodes.
     pub fn details(
         &self,
@@ -88,8 +99,19 @@ impl AddonClient {
                 };
                 let installed = client.installations(&addons).collect::<Vec<_>>();
                 let cinemeta = client.cinemeta();
-                let mut shown = false;
-                match client.read::<CachedMeta>(key.clone()).await {
+                let mut shown = None;
+                // The answer shown and its age come from one read, or a newer one saved in between
+                // would make an old one look recent.
+                let recent = match client.reuse {
+                    true => client.read_newer(key.clone(), fresh_for(kind)).await,
+                    false => None,
+                };
+                let is_recent = recent.is_some();
+                let saved = match recent {
+                    Some(recent) => Ok(Some(recent)),
+                    None => client.read::<CachedMeta>(key.clone()).await,
+                };
+                match saved {
                     Ok(Some(cached))
                         if cached.details.id == id
                             && (installed.iter().any(|addon| addon.key == cached.addon)
@@ -102,7 +124,7 @@ impl AddonClient {
                         {
                             return;
                         }
-                        shown = true;
+                        shown = Some(cached.addon);
                     }
                     _ => {}
                 }
@@ -130,13 +152,21 @@ impl AddonClient {
                 if id.starts_with("tt") && !plan.iter().any(|addon| addon.key == cinemeta.key) {
                     plan.push(cinemeta);
                 }
+                // Another addon's answer stood in for the first choice's, which may have one now.
+                if is_recent
+                    && shown.is_some()
+                    && shown.as_ref() == plan.first().map(|addon| &addon.key)
+                {
+                    return;
+                }
                 let plan = plan
                     .into_iter()
                     .map(|addon| (addon, path.clone()))
                     .collect::<Vec<_>>();
                 // A page already shown, or a guess nobody waits for, is worth the preferred
                 // addon's whole deadline.
-                let patient = if shown || client.class.priority() == Priority::Speculative {
+                let patient = if shown.is_some() || client.class.priority() == Priority::Speculative
+                {
                     plan.len()
                 } else {
                     0

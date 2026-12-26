@@ -207,6 +207,7 @@ impl Zoom {
             self.card.note.as_deref(),
             lift,
             1.0 - rested,
+            true,
             theme,
         );
         let closing = self.direction == Direction::Close;

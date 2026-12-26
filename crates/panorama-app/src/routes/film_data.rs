@@ -2,11 +2,13 @@ use super::*;
 use futures::{StreamExt, channel::mpsc};
 use panorama_core::{
     addons::{ResourceEvent, StreamState},
+    net::Priority,
     stremio::FilmMeta,
 };
 
 impl Film {
-    pub(super) fn load_details(&mut self, cx: &mut Context<Self>) {
+    /// `anew` asks the addons even when a recent answer is saved, as trying again must.
+    pub(super) fn load_details(&mut self, anew: bool, cx: &mut Context<Self>) {
         let Some(services) = self.state.read(cx).services.clone() else {
             return;
         };
@@ -21,7 +23,11 @@ impl Film {
             let (_held, receiver) = mpsc::unbounded();
             (None, receiver)
         } else {
-            let (job, receiver) = services.details(self.kind, id.clone());
+            let (job, receiver) = if anew {
+                services.details_anew(Priority::Visible, self.kind, id.clone())
+            } else {
+                services.details(self.kind, id.clone())
+            };
             (Some(job), receiver)
         };
         let kind = self.kind;
@@ -144,6 +150,9 @@ impl Film {
         if meta.director.is_empty() {
             meta.director.clone_from(&self.directors);
         }
+        if meta.origin_country.is_none() {
+            meta.origin_country.clone_from(&self.country);
+        }
         match &self.english_title {
             Some(english) => {
                 meta.name = english.clone();
@@ -225,6 +234,7 @@ impl Film {
                     film.english_title = Some(titles.english).filter(|english| !english.is_empty());
                     film.original_title = titles.original;
                     film.directors = titles.directors;
+                    film.country = titles.country;
                     if let Some(mut meta) = film.metadata.take() {
                         film.retitle(&mut meta);
                         // Recent films keep the directors for their cards.

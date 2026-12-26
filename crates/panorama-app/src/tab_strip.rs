@@ -19,7 +19,7 @@ use std::{
 };
 
 /// One tab: its label, the space under it, and its bar.
-const ROW: f32 = 44.0;
+pub const ROW: f32 = 44.0;
 /// The selected tab's bar, which sits on the strip's hairline.
 const BAR: f32 = 3.0;
 /// Where a row longer than the column fades into the page at a clipped end. All of it is the

@@ -206,6 +206,23 @@ impl Store {
             .optional()?)
     }
 
+    /// The value under `key` if it was written within `age`, by the store's clock.
+    pub fn get_newer_than(
+        &self,
+        key: &Key,
+        age: std::time::Duration,
+    ) -> Result<Option<Vec<u8>>, StoreError> {
+        let written = |entry: &Entry| {
+            // One from the future was written under a wrong clock, so its age is unknown.
+            u128::try_from(self.clock.now_ms() - entry.updated_at)
+                .is_ok_and(|passed| passed < age.as_millis())
+        };
+        Ok(self
+            .get_entry(key)?
+            .filter(written)
+            .map(|entry| entry.value))
+    }
+
     /// Inserts or overwrites a value, recording the injected clock's timestamp.
     pub fn set(&self, key: &Key, value: &[u8]) -> Result<(), StoreError> {
         check_size(value)?;

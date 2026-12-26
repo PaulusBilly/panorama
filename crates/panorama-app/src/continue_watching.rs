@@ -3,6 +3,7 @@ use futures::StreamExt;
 use gpui::{Context, Task};
 use panorama_core::{
     addons::{Airing, FilmDetails, Kind, ResourceEvent, next_after, today},
+    net::Priority,
     stremio::{ContinueItem, FilmMeta, ResumePoint, Standing},
 };
 use std::{
@@ -45,7 +46,10 @@ impl ContinueCard {
     pub fn note(&self) -> Option<String> {
         let episode = self.episode()?;
         Some(if self.up_next {
-            format!("Up next: S{} E{}", episode.season, episode.number)
+            format!(
+                "Up next: {}",
+                crate::film_display::episode_code(episode.season, episode.number)
+            )
         } else {
             crate::routes::player::up_next::episode_line(episode)
         })
@@ -148,27 +152,41 @@ impl ContinueWatching {
                 if let Some(wait) = wait {
                     cx.background_executor().timer(wait).await;
                 }
-                let (job, mut receiver) = services.details(kind, id.clone());
-                let _job = job;
+                // Behind what is on screen: the row shows what the library knows meanwhile. The
+                // saved answer comes first, and others only when it won't do.
                 let mut done = false;
-                while let Some(event) = receiver.next().await {
-                    let (fresh, details) = match event {
-                        ResourceEvent::CacheHit(details) => (false, details),
-                        ResourceEvent::Fresh(details) => (true, details),
-                        _ => continue,
+                for anew in [false, true] {
+                    let ask = if anew {
+                        Services::details_anew
+                    } else {
+                        Services::details_as
                     };
-                    let id = id.clone();
-                    let Ok(settled) = entity.update(cx, |this, cx| {
-                        // A kept answer may predate the episode the show now points at.
-                        let settled = fresh || resolves(&this.items, &details);
-                        this.details.insert(id, Arc::new(details));
-                        this.rebuild();
-                        cx.notify();
-                        settled
-                    }) else {
-                        return;
-                    };
-                    done |= settled;
+                    let (_job, mut receiver) =
+                        ask(&services, Priority::Speculative, kind, id.clone());
+                    let mut asked = false;
+                    while let Some(event) = receiver.next().await {
+                        asked |= !matches!(event, ResourceEvent::CacheHit(_));
+                        let (fresh, details) = match event {
+                            ResourceEvent::CacheHit(details) => (false, details),
+                            ResourceEvent::Fresh(details) => (true, details),
+                            _ => continue,
+                        };
+                        let id = id.clone();
+                        let Ok(settled) = entity.update(cx, |this, cx| {
+                            // A kept answer may predate the episode the show now points at.
+                            let settled = fresh || suffices(&this.items, &details);
+                            this.details.insert(id, Arc::new(details));
+                            this.rebuild();
+                            cx.notify();
+                            settled
+                        }) else {
+                            return;
+                        };
+                        done |= settled;
+                    }
+                    if done || asked {
+                        break;
+                    }
                 }
                 if done {
                     break;
@@ -223,6 +241,16 @@ fn resolves(items: &[ContinueItem], film: &FilmDetails) -> bool {
             let at = item.resume.video_id.as_deref();
             (film.episodes.iter()).any(|episode| Some(episode.id.as_str()) == at)
         })
+}
+
+/// Whether a kept answer will do for `film`'s card. After a finished episode it must list a later
+/// one, aired or not: without one, the show may have gone on since.
+fn suffices(items: &[ContinueItem], film: &FilmDetails) -> bool {
+    resolves(items, film)
+        && items
+            .iter()
+            .filter(|item| item.film.id == film.id && item.standing == Standing::Ended)
+            .all(|item| continues_at(item, film, "9999-12-31").is_some())
 }
 
 fn build_cards(
@@ -341,7 +369,7 @@ mod tests {
             })
         };
         // Season one has six episodes; the sixth of season two airs in 2099.
-        let next = Some("Up next: S2 E1".to_owned());
+        let next = Some("Up next: S2, E1".to_owned());
         assert_eq!(card(Standing::Next, &ids[6], &details), next);
         assert_eq!(card(Standing::Ended, &ids[5], &details), next);
         assert_eq!(card(Standing::Next, &ids[11], &details), None, "unaired");
@@ -409,6 +437,17 @@ mod tests {
         let unknown = pointing("tmdb:200:9:9");
         assert!(resolves(&known, &show));
         assert!(!resolves(&unknown, &show));
+        let mut finished = known.clone();
+        finished[0].standing = Standing::Ended;
+        assert!(suffices(&finished, &show));
+        let mut kept = show.clone();
+        kept.episodes.truncate(2);
+        assert!(resolves(&finished, &kept));
+        assert!(
+            !suffices(&finished, &kept),
+            "nothing after the last one kept"
+        );
+        assert!(suffices(&known, &kept));
         let details = HashMap::from([(show.id.clone(), Arc::new(show.clone()))]);
         let none = HashMap::<String, ()>::new();
         assert_eq!(

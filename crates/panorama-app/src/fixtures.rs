@@ -321,7 +321,16 @@ fn wenders() -> Vec<panorama_core::tmdb::PersonCredit> {
             backdrop: url::Url::parse(&format!("fixture://{}", STILLS[index % STILLS.len()].0))
                 .ok(),
             poster: None,
-            roles: vec![role.into()],
+            // Several roles on some films, as people have.
+            roles: [
+                (true, role),
+                (role == "Director" && index % 3 == 0, "Screenwriter"),
+                (index % 8 == 1, "Producer"),
+            ]
+            .into_iter()
+            .filter(|(had, _)| *had)
+            .map(|(_, role)| role.into())
+            .collect(),
         },
     )
     .collect()
@@ -477,7 +486,7 @@ mod search_tests {
         };
         let source = crate::film_display::first_playable(&groups).expect("playable");
         let quality = crate::film_display::Quality::from_source(&source);
-        assert_eq!((quality.video, quality.surround), (Some("HD"), true));
+        assert_eq!((quality.video, quality.channels), (Some("HD"), Some("5.1")));
         assert!(matches!(
             super::streams(true),
             panorama_core::addons::StreamsEvent::NoSources
@@ -666,6 +675,28 @@ pub fn party_group() -> Option<StreamGroup> {
         embedded: false,
         state: StreamState::Ready(sources),
     })
+}
+
+/// The people below whose name has `query` in it, as search finds them.
+pub fn found_people(query: &str) -> Vec<panorama_core::tmdb::FoundPerson> {
+    use panorama_core::credits::fold_name;
+    let query = fold_name(query);
+    people()
+        .into_iter()
+        .filter(|person| fold_name(&person.name).contains(&query))
+        .map(|person| panorama_core::tmdb::FoundPerson {
+            role: Some(match person.role.as_str() {
+                "Cast" => "Actor",
+                "Cinematography" => "Cinematographer",
+                "Editor" => "Editor",
+                "Music" => "Composer",
+                _ => "Director",
+            }),
+            name: person.name,
+            photo: person.photo,
+            described: true,
+        })
+        .collect()
 }
 
 /// Cast and crew for the film page: a few with stills for photos, the rest with none.
