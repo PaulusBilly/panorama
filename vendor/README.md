@@ -57,7 +57,7 @@ These let several peers send one piece:
   piece, and with no piece left to reserve, of the pieces of others. A chunk that does not come is
   asked of another peer too. Pieces are stolen only when they must come from one peer, and one a
   stream waits for also when its peer makes too little headway. What arrived of a shared piece is
-  kept when its peer leaves.
+  kept when its peer leaves. A piece whose hash is being checked is not handed out again.
 - `src/torrent_state/live/mod.rs`: `acquire_next_chunk` replaces `acquire_next_piece`, a chunk is
   accepted once, from any peer it was asked of, and `PeerFlowControl` keeps the requests of a peer
   to what it delivers in about half a second. A peer that chokes us, or is not needed any more,
