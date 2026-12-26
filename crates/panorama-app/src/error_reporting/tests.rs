@@ -280,6 +280,24 @@ fn turning_it_off_stays_unsaved_until_a_save_succeeds() {
     assert!(!reporting.unsaved());
 }
 
+#[test]
+fn performance_samples_stay_off_when_turning_them_off_is_tried_again() {
+    let reporting = Reporting(Arc::new(Inner {
+        available: true,
+        ..Default::default()
+    }));
+    reporting.change(ERRORS, |_| Ok(())).unwrap();
+    let both = reporting.performance_toggled();
+    assert!(both.errors && both.performance);
+    reporting.change(both, |_| Ok(())).unwrap();
+    for _ in 0..2 {
+        assert_eq!(reporting.performance_toggled(), ERRORS);
+        reporting.change(ERRORS, |_| Err(())).unwrap_err();
+    }
+    reporting.change(ERRORS, |_| Ok(())).unwrap();
+    assert_eq!(reporting.performance_toggled(), both);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn turning_it_off_discards_what_is_waiting_and_survives_a_restart() {
     let capture = Capture::start();

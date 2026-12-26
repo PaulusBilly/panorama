@@ -1232,7 +1232,11 @@ impl AppState {
         let Some((info, take)) = party.agree() else {
             return;
         };
-        party.send(Input::Take { info, uploads });
+        party.send(Input::Take {
+            info,
+            take,
+            uploads,
+        });
         cx.spawn(async move |state, cx| {
             cx.background_executor().timer(TAKE_WITHIN).await;
             let _ = state.update(cx, |state, cx| {
@@ -2025,9 +2029,9 @@ impl AppState {
                     host.sharing = sharing;
                 }
             }
-            Event::Taken(info, taken) => {
+            Event::Taken(info, take, taken) => {
                 let taking = (party.guest_mut()).and_then(|guest| guest.film.taking.as_mut());
-                let Some(taking) = taking.filter(|taking| taking.info == info) else {
+                let Some(taking) = taking.filter(|taking| taking.awaits(info, take)) else {
                     return;
                 };
                 taking.stage = match taken {
@@ -2564,6 +2568,8 @@ mod tests {
 
         let (_, second) = party.agree().unwrap();
         assert!(!party.gives_up_taking(first), "that was the try before");
+        let taking = party.taking().unwrap();
+        assert!(!taking.awaits(taking.info, first) && taking.awaits(taking.info, second));
         assert_eq!(blocked(&party), None);
         guest_of(&mut party).film.taking = None;
         assert!(!party.gives_up_taking(second), "the host moved on");

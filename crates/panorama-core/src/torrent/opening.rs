@@ -1,6 +1,7 @@
 use super::{
     CancellationToken, DiskError, TorrentError, TorrentSource, TorrentStream,
-    cache::{BLOCK, Cache, Factory},
+    cache::{BLOCK, Budget, Cache, Factory},
+    directory::OwnedDir,
     lock,
     runtime::{Host, Shared, State},
     stream::{Entry, Playback},
@@ -12,7 +13,7 @@ use librqbit::{
 };
 use std::{
     num::NonZeroU32,
-    sync::{Arc, atomic::Ordering},
+    sync::{Arc, Mutex, atomic::Ordering},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncSeekExt},
@@ -188,7 +189,8 @@ pub(super) async fn open(
             .collect();
         let index = super::files::choose(&files, &source)?;
         let size = files[index].1;
-        let cache = {
+        // Made where the directory is, so an opener that goes away meanwhile still lets it go.
+        let mut unclaimed = {
             let mut state = timeout_at(metadata_deadline, shared.state.lock())
                 .await
                 .map_err(|_| TorrentError::MetadataTimeout)?;
@@ -199,18 +201,16 @@ pub(super) async fn open(
             }
             let budget = shared.budget.clone();
             let directory = shared.directory.clone();
-            let hash = source.hash.clone();
+            let session = session.clone();
+            let hash = list.info_hash;
+            let name = source.hash.clone();
             tokio::task::spawn_blocking(move || {
-                Ok::<_, TorrentError>(Cache::in_directory(directory.child(&hash)?, budget))
+                Unclaimed::new(session, hash, &directory, &name, budget)
             })
             .await
             .map_err(|_| TorrentError::Engine)??
         };
-        let mut unclaimed = Unclaimed {
-            session: session.clone(),
-            hash: list.info_hash,
-            cache: Some(cache.clone()),
-        };
+        let cache = unclaimed.cache.clone().ok_or(TorrentError::Engine)?;
         let torrent = timeout_at(
             metadata_deadline,
             session.add_torrent(
@@ -348,6 +348,24 @@ struct Unclaimed {
     cache: Option<Arc<Cache>>,
 }
 
+impl Unclaimed {
+    /// Makes the directory `name` the torrent is kept in. Blocking.
+    fn new(
+        session: Arc<Session>,
+        hash: librqbit::dht::Id20,
+        directory: &OwnedDir,
+        name: &str,
+        budget: Arc<Mutex<Budget>>,
+    ) -> Result<Self, TorrentError> {
+        let cache = Cache::in_directory(directory.child(name)?, budget);
+        Ok(Self {
+            session,
+            hash,
+            cache: Some(cache),
+        })
+    }
+}
+
 impl Drop for Unclaimed {
     fn drop(&mut self) {
         let Some(cache) = self.cache.take() else {
@@ -416,7 +434,7 @@ fn token() -> Result<String, TorrentError> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{cache::Budget, directory::OwnedDir, tests::fixture::Swarm};
+    use super::super::tests::fixture::Swarm;
     use super::*;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -431,17 +449,22 @@ mod tests {
             })
         };
         let hash = listed()[0];
-        let directory = OwnedDir::create(&swarm.dir.path().join("cache")).unwrap();
+        let directory = Arc::new(OwnedDir::create(&swarm.dir.path().join("cache")).unwrap());
         let name = hash.as_string();
         let budget = Budget::new(swarm.dir.path(), BLOCK).unwrap();
-        let unclaimed = Unclaimed {
-            session: swarm.seeder.clone(),
-            hash,
-            cache: Some(Cache::in_directory(directory.child(&name).unwrap(), budget)),
-        };
-        assert!(directory.child(&name).is_err());
-        drop(unclaimed);
-        assert!(listed().is_empty());
-        directory.child(&name).unwrap();
+        let session = swarm.seeder.clone();
+        let opening = tokio::task::spawn_blocking({
+            let (directory, name) = (directory.clone(), name.clone());
+            move || Unclaimed::new(session, hash, &directory, &name, budget).unwrap()
+        });
+        // Its opener goes away while the directory is made.
+        drop(opening);
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !listed().is_empty() || directory.child(&name).is_err() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("its directory is let go");
     }
 }

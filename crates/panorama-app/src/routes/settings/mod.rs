@@ -478,8 +478,16 @@ impl Page {
                 let on = !self.links.on;
                 let data_dir = services.data_dir.clone();
                 let job = services.runtime.spawn_blocking(move || {
-                    let result = crate::link_handler::set_opens_links(on, &data_dir);
-                    (crate::link_handler::opens_links(), result.err())
+                    use crate::link_handler::{opens_links, opens_some_links, set_opens_links};
+                    let result = set_opens_links(on, &data_dir);
+                    // Still on while one kind couldn't go back, so another click tries that again
+                    // rather than take the other back.
+                    let now = if on {
+                        opens_links()
+                    } else {
+                        opens_some_links()
+                    };
+                    (now, result.err())
                 });
                 cx.spawn(async move |this, cx| {
                     let (on, error) = job
@@ -622,15 +630,8 @@ impl Page {
             Action::AllowErrorReports => {}
             Action::CloseSample => self.error_sample = None,
             Action::PerformanceSamples => {
-                let consent = services.error_reporting.consent();
-                if consent.errors {
-                    self.allow_reports(
-                        cx,
-                        Consent {
-                            performance: !consent.performance,
-                            ..consent
-                        },
-                    );
+                if services.error_reporting.consent().errors {
+                    self.allow_reports(cx, services.error_reporting.performance_toggled());
                 }
             }
             Action::Play => {

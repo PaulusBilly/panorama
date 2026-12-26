@@ -61,18 +61,21 @@ pub fn unregister() {
             return;
         };
         let exe = exe.to_string_lossy();
-        let here = |command: Option<String>| command.is_some_and(|command| owned(&command, &exe));
-        if here(registry::command(SCHEME_KEY)) {
+        let here = |key: &str| {
+            let command = registry::command(key).ok().flatten();
+            command.is_some_and(|command| owned(&command, &exe))
+        };
+        if here(SCHEME_KEY) {
             registry::remove(SCHEME_KEY);
         }
         let mut backup = panorama_core::store::default_path()
-            .and_then(|path| Some(read_backup(&path.parent()?.join(BACKUP))))
+            .and_then(|path| read_backup(&path.parent()?.join(BACKUP)).ok())
             .unwrap_or_default();
         // An older version's command, saved as what came before, goes with this executable.
         backup.retain(|_, previous| !owned(previous, &exe));
         let _ = give_back_all(
             &mut backup,
-            |scheme| here(platform::current(scheme)),
+            |scheme| here(&scheme_key(scheme)),
             platform::give_back,
         );
     }
@@ -86,11 +89,22 @@ const BACKUP: &str = "link-handlers.json";
 /// What opened each scheme before Panorama did.
 type Backup = std::collections::BTreeMap<String, String>;
 
-fn read_backup(path: &Path) -> Backup {
-    std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+fn read_backup(path: &Path) -> Result<Backup, String> {
+    match std::fs::read(path) {
+        // Nothing can be got back from a damaged one, and refusing it would lock the switch.
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Backup::default()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Replaces the backup whole, so a failed write leaves the one before.
+fn save_backup(path: &Path, backup: &Backup) -> Result<(), String> {
+    let bytes = serde_json::to_vec(backup).map_err(|error| error.to_string())?;
+    let staged = path.with_extension("json.new");
+    crate::party::handoff::write_private(&staged, &String::from_utf8_lossy(&bytes))
+        .and_then(|()| std::fs::rename(&staged, path))
+        .map_err(|error| error.to_string())
 }
 
 /// Gives every scheme that is `ours` back to what `backup` says it had. One that can't be given
@@ -112,18 +126,24 @@ fn give_back_all(
     result
 }
 
-/// Points every scheme that isn't `ours` yet here, adding what had it to `backup`.
-fn take_all(backup: &mut Backup) -> Result<(), String> {
-    for scheme in SCHEMES {
-        if platform::ours(scheme) {
-            continue;
-        }
-        if let Some(previous) = platform::current(scheme) {
-            backup.insert(scheme.to_owned(), previous);
-        }
-        platform::take(scheme)?;
+/// Points every scheme that isn't `ours` yet here, once what has it `current`ly is saved in
+/// `backup`. If that can't be read or saved, none is taken.
+fn take_all(
+    backup: &mut Backup,
+    ours: impl Fn(&str) -> bool,
+    current: impl Fn(&str) -> Result<Option<String>, String>,
+    save: impl FnOnce(&Backup) -> Result<(), String>,
+    take: impl Fn(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    let wanted: Vec<_> = SCHEMES.into_iter().filter(|scheme| !ours(scheme)).collect();
+    for scheme in &wanted {
+        match current(scheme)? {
+            Some(previous) => backup.insert((*scheme).to_owned(), previous),
+            None => backup.remove(*scheme),
+        };
     }
-    Ok(())
+    save(backup)?;
+    wanted.into_iter().try_for_each(take)
 }
 
 #[cfg(target_os = "windows")]
@@ -136,22 +156,29 @@ pub fn opens_links() -> bool {
     SCHEMES.iter().all(|scheme| platform::ours(scheme))
 }
 
+/// Whether either kind does, as when only one could be given back.
+pub fn opens_some_links() -> bool {
+    SCHEMES.iter().any(|scheme| platform::ours(scheme))
+}
+
 /// Makes `stremio://` and `magnet:` links open in Panorama, keeping in `data_dir` what opened
 /// them before; or gives them back to it. The user asks for this in Settings: an installed
 /// Stremio or torrent client is never replaced unasked.
 pub fn set_opens_links(on: bool, data_dir: &Path) -> Result<(), String> {
     let path = data_dir.join(BACKUP);
-    let mut backup = read_backup(&path);
-    let changed = if on {
-        take_all(&mut backup)
-    } else {
-        give_back_all(&mut backup, platform::ours, platform::give_back)
-    };
-    // Kept even after a failure: a scheme may have changed hands before it.
-    let bytes = serde_json::to_vec(&backup).map_err(|error| error.to_string())?;
-    let saved = crate::party::handoff::write_private(&path, &String::from_utf8_lossy(&bytes))
-        .map_err(|error| error.to_string());
-    changed.and(saved)
+    let mut backup = read_backup(&path)?;
+    if on {
+        return take_all(
+            &mut backup,
+            platform::ours,
+            platform::current,
+            |backup| save_backup(&path, backup),
+            platform::take,
+        );
+    }
+    let given = give_back_all(&mut backup, platform::ours, platform::give_back);
+    // Saved even after a failure: one scheme may have gone back before it.
+    given.and(save_backup(&path, &backup))
 }
 
 #[cfg(target_os = "windows")]
@@ -162,13 +189,13 @@ mod platform {
         std::env::current_exe().ok().map(|exe| command_for(&exe))
     }
 
-    pub fn current(scheme: &str) -> Option<String> {
-        registry::command(&scheme_key(scheme))
+    pub fn current(scheme: &str) -> Result<Option<String>, String> {
+        registry::command(&scheme_key(scheme)).map_err(|error| error.to_string())
     }
 
     pub fn ours(scheme: &str) -> bool {
         ours_command()
-            .zip(current(scheme))
+            .zip(current(scheme).ok().flatten())
             .is_some_and(|(ours, set)| set.eq_ignore_ascii_case(&ours))
     }
 
@@ -218,23 +245,24 @@ mod platform {
         fn CFRelease(value: *const c_void);
     }
 
-    pub fn current(scheme: &str) -> Option<String> {
+    pub fn current(scheme: &str) -> Result<Option<String>, String> {
         let scheme = NSString::from_str(scheme);
         // SAFETY: an NSString is a CFString (toll-free bridged) and outlives the call; the
         // returned string is owned (Copy rule), read, then released.
         unsafe {
             let handler = LSCopyDefaultHandlerForURLScheme((&*scheme as *const NSString).cast());
             if handler.is_null() {
-                return None;
+                return Ok(None);
             }
             let text = (*handler.cast::<NSString>()).to_string();
             CFRelease(handler);
-            Some(text)
+            Ok(Some(text))
         }
     }
 
     pub fn ours(scheme: &str) -> bool {
-        current(scheme).is_some_and(|handler| handler.eq_ignore_ascii_case(BUNDLE_ID))
+        let handler = current(scheme).ok().flatten();
+        handler.is_some_and(|handler| handler.eq_ignore_ascii_case(BUNDLE_ID))
     }
 
     fn set(scheme: &str, handler: &str) -> Result<(), String> {
@@ -268,8 +296,8 @@ mod platform {
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 mod platform {
-    pub fn current(_: &str) -> Option<String> {
-        None
+    pub fn current(_: &str) -> Result<Option<String>, String> {
+        Ok(None)
     }
     pub fn ours(_: &str) -> bool {
         false
@@ -287,7 +315,7 @@ mod registry {
     use std::iter::once;
     use windows::{
         Win32::{
-            Foundation::ERROR_SUCCESS,
+            Foundation::ERROR_FILE_NOT_FOUND,
             System::Registry::{
                 HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegGetValueW, RegSetKeyValueW,
             },
@@ -295,7 +323,9 @@ mod registry {
         core::{HSTRING, PCWSTR},
     };
 
-    fn read(subkey: &str, name: Option<&str>) -> Option<String> {
+    /// `None` when there is no such value; an error when there is one that can't be read. One with
+    /// `%variables%` is read with them filled in.
+    fn read(subkey: &str, name: Option<&str>) -> windows::core::Result<Option<String>> {
         let subkey = HSTRING::from(subkey);
         let name = name.map(HSTRING::from);
         let subkey = PCWSTR(subkey.as_ptr());
@@ -314,9 +344,10 @@ mod registry {
                 Some(&mut bytes),
             )
         };
-        if sized != ERROR_SUCCESS {
-            return None;
+        if sized == ERROR_FILE_NOT_FOUND {
+            return Ok(None);
         }
+        sized.ok()?;
         let mut buffer = vec![0u16; bytes as usize / 2 + 1];
         let mut capacity = (buffer.len() * 2) as u32;
         // SAFETY: `buffer` holds `capacity` bytes and outlives the call.
@@ -331,15 +362,10 @@ mod registry {
                 Some(&mut capacity),
             )
         };
-        if read != ERROR_SUCCESS {
-            return None;
-        }
-        let len = (capacity as usize / 2).min(buffer.len());
-        Some(
-            String::from_utf16_lossy(&buffer[..len])
-                .trim_end_matches('\0')
-                .to_owned(),
-        )
+        read.ok()?;
+        // The size counts more than the text when variables were filled in: it ends at the first 0.
+        let text = buffer.split(|unit| *unit == 0).next().unwrap_or_default();
+        Ok(Some(String::from_utf16_lossy(text)))
     }
 
     fn write(subkey: &str, name: Option<&str>, value: &str) -> windows::core::Result<()> {
@@ -370,8 +396,9 @@ mod registry {
     /// [`ensure`] with the scheme's own label; an empty label leaves the one there.
     pub fn ensure_labelled(key: &str, label: &str, command: &str) -> windows::core::Result<bool> {
         let open = format!(r"{key}\shell\open\command");
-        let current = read(&open, None).is_some_and(|set| set.eq_ignore_ascii_case(command));
-        if current && read(key, Some("URL Protocol")).is_some() {
+        let set = |key: &str, name| read(key, name).ok().flatten();
+        let current = set(&open, None).is_some_and(|set| set.eq_ignore_ascii_case(command));
+        if current && set(key, Some("URL Protocol")).is_some() {
             return Ok(false);
         }
         if !label.is_empty() {
@@ -389,7 +416,7 @@ mod registry {
         let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr())) };
     }
 
-    pub fn command(key: &str) -> Option<String> {
+    pub fn command(key: &str) -> windows::core::Result<Option<String>> {
         read(&format!(r"{key}\shell\open\command"), None)
     }
 }
@@ -450,6 +477,48 @@ mod tests {
         assert_eq!(backup.len(), 2);
     }
 
+    #[test]
+    fn nothing_is_taken_before_what_had_it_is_saved() {
+        let taken = std::cell::RefCell::new(vec![]);
+        let take = |scheme: &str| {
+            taken.borrow_mut().push(scheme.to_owned());
+            Ok(())
+        };
+        let previous = |scheme: &str| Ok(Some(format!("org.{scheme}")));
+        let ours = |scheme: &str| scheme == "stremio";
+
+        let refuse = |_: &Backup| Err("disk full".to_owned());
+        let unread = |_: &str| Err("unreadable".to_owned());
+        let mut backup = Backup::default();
+        assert!(take_all(&mut backup, ours, previous, refuse, take).is_err());
+        assert!(take_all(&mut backup, ours, unread, |_| Ok(()), take).is_err());
+        assert!(taken.borrow().is_empty());
+
+        let mut backup = Backup::from([("stremio".into(), "org.kept".into())]);
+        let save = |saved: &Backup| {
+            assert!(taken.borrow().is_empty());
+            assert_eq!(saved["magnet"], "org.magnet");
+            assert_eq!(saved["stremio"], "org.kept");
+            Ok(())
+        };
+        take_all(&mut backup, ours, previous, save, take).unwrap();
+        assert_eq!(*taken.borrow(), ["magnet"]);
+    }
+
+    #[test]
+    fn a_backup_is_read_as_saved_and_one_that_cannot_be_read_is_not_empty() {
+        let dir = std::env::temp_dir().join(format!("panorama-links-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(BACKUP);
+        assert_eq!(read_backup(&path), Ok(Backup::default()));
+        let backup = Backup::from([("magnet".into(), "org.torrents".into())]);
+        save_backup(&path, &backup).unwrap();
+        assert_eq!(read_backup(&path), Ok(backup));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert!(read_backup(&dir).is_err(), "a folder can't be read");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     fn registering_writes_once_and_repairs_a_moved_exe() {
@@ -459,14 +528,62 @@ mod tests {
         let moved = command_for(Path::new(r"C:\b\panorama.exe"));
         assert!(registry::ensure(&key, &here).unwrap());
         assert!(!registry::ensure(&key, &here).unwrap());
-        assert_eq!(registry::command(&key).as_deref(), Some(here.as_str()));
+        assert_eq!(
+            registry::command(&key).unwrap().as_deref(),
+            Some(here.as_str())
+        );
         assert!(registry::ensure(&key, &moved).unwrap());
-        assert_eq!(registry::command(&key).as_deref(), Some(moved.as_str()));
+        assert_eq!(
+            registry::command(&key).unwrap().as_deref(),
+            Some(moved.as_str())
+        );
         let old = r#""C:\b\panorama.exe" "%1""#;
         assert!(registry::ensure(&key, old).unwrap());
         assert!(registry::ensure(&key, &moved).unwrap());
-        assert_eq!(registry::command(&key).as_deref(), Some(moved.as_str()));
+        assert_eq!(
+            registry::command(&key).unwrap().as_deref(),
+            Some(moved.as_str())
+        );
         registry::remove(&key);
-        assert_eq!(registry::command(&key), None);
+        assert_eq!(registry::command(&key).unwrap(), None);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_command_with_variables_is_read_and_one_of_another_type_is_an_error() {
+        use windows::{
+            Win32::System::Registry::{
+                HKEY_CURRENT_USER, REG_DWORD, REG_EXPAND_SZ, REG_VALUE_TYPE, RegSetKeyValueW,
+            },
+            core::{HSTRING, PCWSTR},
+        };
+        let key = format!(
+            r"Software\Classes\panorama-test-kinds-{}",
+            std::process::id()
+        );
+        let set = |kind: REG_VALUE_TYPE, data: &[u16]| {
+            let open = HSTRING::from(format!(r"{key}\shell\open\command"));
+            // SAFETY: the key name and `data` outlive the call, which copies `data`.
+            unsafe {
+                RegSetKeyValueW(
+                    HKEY_CURRENT_USER,
+                    PCWSTR(open.as_ptr()),
+                    PCWSTR::null(),
+                    kind.0,
+                    Some(data.as_ptr().cast()),
+                    (data.len() * 2) as u32,
+                )
+                .ok()
+                .unwrap();
+            }
+        };
+        let text: Vec<u16> = "%SystemRoot%\\other.exe %1\0".encode_utf16().collect();
+        set(REG_EXPAND_SZ, &text);
+        let command = registry::command(&key).unwrap().unwrap();
+        assert!(command.ends_with(r"\other.exe %1"), "{command}");
+        assert!(!command.contains("SystemRoot"), "{command}");
+        set(REG_DWORD, &[1, 0]);
+        assert!(registry::command(&key).is_err());
+        registry::remove(&key);
     }
 }

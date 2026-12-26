@@ -795,9 +795,22 @@ impl AppState {
         cx.notify();
     }
 
-    /// Restart failed services on Tokio, preserving the installed Env on retry.
+    /// Restart failed services on Tokio, preserving the installed Env on retry, or finish signing
+    /// out.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         if self.reload.is_some() {
+            return;
+        }
+        // Live services mean signing out failed. The session they hold can try that again, and
+        // another couldn't start before every screen let this one go.
+        if self.services.is_some() {
+            self.runtime_error = None;
+            if matches!(self.account.status, Account::SignedOut) {
+                self.sign_out(cx);
+            } else {
+                self.load(false, cx);
+            }
+            cx.notify();
             return;
         }
         self.account.events = None;
