@@ -439,7 +439,7 @@ impl FilmGrid {
                     )
                 });
                 if visible && let Some(film) = film {
-                    crate::series_directors::want(film, services, cx);
+                    crate::series_directors::want(film, services, window, cx);
                     let after = &films[index + 1..];
                     let after = &after[..after.len().min(SHARED_BATCH - 1)];
                     crate::ratings::want(film, after, services, cx);
@@ -653,6 +653,7 @@ impl FilmGrid {
             self.note(index),
             lift,
             crate::zoom::caption_opacity(self.quiet.as_ref(), &film.id),
+            view.reduced,
             theme,
         ));
         let choose = Rc::new(
@@ -801,6 +802,7 @@ pub fn card_face(
     note: Option<&str>,
     lift: f32,
     caption: f32,
+    reduced: bool,
     theme: Theme,
 ) -> Div {
     let fade = |share: f32, alpha: f32| {
@@ -836,7 +838,7 @@ pub fn card_face(
         .child(fade(0.75, 0.8))
         .child(fade(0.3, 1.0))
         // The ticket's fields below repeat the director and year, so the lifted card drops them.
-        .child(film_card::caption(film, note, 1.0 - lift, theme).opacity(caption))
+        .child(film_card::caption(film, note, 1.0 - lift, reduced, theme).opacity(caption))
 }
 
 /// Ticket proportions measured from A24's AAA24 tickets, as fractions of the card's width.

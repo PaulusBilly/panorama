@@ -103,6 +103,7 @@ impl Film {
             .child(hero::byline(
                 meta,
                 self.director_links(meta, view, window, cx),
+                view.reduced,
             ))
             .when(!meta.genres.is_empty(), |column| {
                 column.child(

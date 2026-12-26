@@ -43,6 +43,9 @@ impl Home {
             image.map(|image| (image, poster))
         });
         let services = self.state.read(cx).services.clone();
+        if let Some(film) = film.as_ref().filter(|_| visible) {
+            crate::series_directors::want(film, services.as_ref(), window, cx);
+        }
         // Plays once each time Home shows the hero, as the film page's banner does, and stops
         // once the hero scrolls out of sight or the film changes.
         let trailer = match &film {

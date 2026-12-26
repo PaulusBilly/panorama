@@ -21,6 +21,15 @@ impl<'a> Featured<'a> {
             Self::Pick(_) => None,
         }
     }
+    /// A show's line under its credits: the episode to continue with, or its genres.
+    pub fn about(&self) -> Option<String> {
+        match self {
+            Self::Resume(card) => card
+                .episode()
+                .map(crate::routes::player::up_next::episode_line),
+            Self::Pick(film) => (!film.genres.is_empty()).then(|| film.genres.join(", ")),
+        }
+    }
     /// The primary action's label, in sentence case.
     pub fn action_label(&self) -> std::borrow::Cow<'static, str> {
         match self {

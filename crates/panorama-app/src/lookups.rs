@@ -26,6 +26,8 @@ struct Entry<V> {
     queued: Instant,
     /// The frame that drew it last.
     drawn: u64,
+    /// When its last answer, or failure, came.
+    landed: Option<Instant>,
     answer: Answer<V>,
 }
 
@@ -114,6 +116,7 @@ impl<K: Clone + Eq + Hash, V: Clone> Lookups<K, V> {
                     asked: now,
                     queued: now,
                     drawn,
+                    landed: None,
                     answer: Answer::Waiting(None),
                 };
                 self.known.insert(title.clone(), entry);
@@ -138,6 +141,16 @@ impl<K: Clone + Eq + Hash, V: Clone> Lookups<K, V> {
             Answer::Found(found) => Some(Progress::Found(found.clone())),
             Answer::Failed(_) => Some(Progress::Failed),
         }
+    }
+
+    /// How long `title` was waited for before its last answer, and how long ago that came.
+    pub fn landed(&self, title: &K, now: Instant) -> Option<(Duration, Duration)> {
+        let entry = self.known.get(title)?;
+        let landed = entry.landed?;
+        Some((
+            landed.duration_since(entry.asked),
+            now.duration_since(landed),
+        ))
     }
 
     /// The next title to ask for, dropping those scrolled past.
@@ -177,6 +190,7 @@ impl<K: Clone + Eq + Hash, V: Clone> Lookups<K, V> {
     /// Keeps the answer, or that there was none.
     pub fn settle(&mut self, title: &K, answer: Option<V>, now: Instant) {
         if let Some(entry) = self.known.get_mut(title) {
+            entry.landed = Some(now);
             entry.answer = answer.map_or(Answer::Failed(now), Answer::Found);
         }
     }

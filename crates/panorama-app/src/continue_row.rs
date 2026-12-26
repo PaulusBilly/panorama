@@ -108,7 +108,7 @@ impl ContinueRow {
             let (image, poster, _) =
                 artwork(images, services, &card.film, size, visible, window, cx);
             if visible {
-                crate::series_directors::want(&card.film, services, cx);
+                crate::series_directors::want(&card.film, services, window, cx);
             }
             row = row.child(self.card(
                 card,
@@ -258,9 +258,11 @@ impl ContinueRow {
                         linear_color_stop(fade, 1.0),
                     )),
             )
-            .child(caption(&card.film, note.as_deref(), 1.0, theme).opacity(
-                crate::zoom::caption_opacity(self.quiet.as_ref(), &card.film.id),
-            ))
+            .child(
+                caption(&card.film, note.as_deref(), 1.0, view.reduced, theme).opacity(
+                    crate::zoom::caption_opacity(self.quiet.as_ref(), &card.film.id),
+                ),
+            )
             .children((!card.up_next).then(|| crate::ui::progress::card_edge(card.progress)))
             .child(
                 div()

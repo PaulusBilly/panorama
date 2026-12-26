@@ -435,7 +435,7 @@ impl PartyLobby {
                                 .child(crate::a11y::said(episode.to_owned()))
                         }))
                         .when_some(film, |block, film| {
-                            block.child(crate::hero::credits(film, 10.0, None))
+                            block.child(crate::hero::credits(film, 10.0, None, true))
                         }),
                 )
             })

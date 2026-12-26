@@ -100,8 +100,7 @@ pub fn height(view: ViewSettings) -> f32 {
         + line(SUBHEADING)
         + CREDITS_GAP
         + line(SUBHEADING)
-        + PLACE_GAP
-        + line(BODY)
+        + 2.0 * (PLACE_GAP + line(BODY))
         + ACTIONS_GAP
         + if compact(view.width) {
             Size::Compact
@@ -181,7 +180,17 @@ pub fn render(
                 .child(crate::ui::film_title(&film.name)),
         );
     }
-    title = title.child(byline(film, None));
+    title = title.child(byline(film, None, view.reduced));
+    if film.kind != panorama_core::addons::Kind::Movie {
+        // Kept while empty: a show's episodes arrive after its card.
+        title = title.child(
+            BODY.apply(div())
+                .mt(px(PLACE_GAP))
+                .min_h(px(BODY.size * BODY.line_height))
+                .line_clamp(1)
+                .children(featured.about().map(crate::a11y::said)),
+        );
+    }
 
     let compact = compact(view.width);
     let size = |button: Button| if compact { button.compact() } else { button };
@@ -283,7 +292,11 @@ pub fn render(
 /// original-language title when it differs, then director, origin and year. The credit rows keep
 /// their height while empty, so details arriving after the catalog card never move the title.
 /// `directors` replaces the plain names, for a page that links them.
-pub fn byline(film: &panorama_core::addons::FilmDetails, directors: Option<Vec<Div>>) -> Div {
+pub fn byline(
+    film: &panorama_core::addons::FilmDetails,
+    directors: Option<Vec<Div>>,
+    reduced: bool,
+) -> Div {
     let original = film
         .original_name
         .as_deref()
@@ -310,7 +323,7 @@ pub fn byline(film: &panorama_core::addons::FilmDetails, directors: Option<Vec<D
             ("kern".into(), 1),
         ])))
         .children(original)
-        .child(credits(film, credits_gap, directors))
+        .child(credits(film, credits_gap, directors, reduced))
 }
 
 /// `names` with a comma after each but the last, for a row that wraps between them.
@@ -334,6 +347,7 @@ pub fn credits(
     film: &panorama_core::addons::FilmDetails,
     gap: f32,
     directors: Option<Vec<Div>>,
+    reduced: bool,
 ) -> Div {
     let line = |style: TypeStyle| px(style.size * style.line_height);
     let year = crate::film_card::first_year(film);
@@ -357,11 +371,15 @@ pub fn credits(
             div()
                 // design-system: CREDITS_GAP or CREDITS_GAP_AFTER_ORIGINAL, both steps
                 .mt(px(gap))
-                .min_h(line(SUBHEADING))
+                // Nobody to name leaves no hole; until that is known the row keeps its height.
+                .when(!crate::series_directors::unknown(film), |row| {
+                    row.min_h(line(SUBHEADING))
+                })
                 .flex()
                 .flex_wrap()
                 .items_baseline()
                 .gap_x(space::XS)
+                .opacity(crate::series_directors::arrived(film, reduced))
                 .when_some(crate::series_directors::names(film), |row, names| {
                     let names = directors.unwrap_or_else(|| {
                         listed(names.iter().map(|name| crate::a11y::said(name.clone())))

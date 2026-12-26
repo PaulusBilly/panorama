@@ -95,7 +95,8 @@ pub fn render<V: GridHost>(
             )),
     );
     if let Some(film) = film {
-        tile = tile.child(caption(film, props.note, 1.0, theme).opacity(props.caption));
+        tile =
+            tile.child(caption(film, props.note, 1.0, view.reduced, theme).opacity(props.caption));
         let films = props.films.clone();
         let note = props.note.map(str::to_owned);
         let on_screen = Rc::new(Cell::new(gpui::Bounds::default()));
@@ -200,7 +201,13 @@ fn a_series_shows_only_the_year_it_began() {
 /// Title and credits pinned to the bottom of a tile, at fixed sizes like MUBI's cards, with
 /// an optional `note` over the title; a series without one is labelled "Series" there.
 /// `shown` is how far the director and year line under the title is out: its opacity and height.
-pub fn caption(film: &FilmDetails, note: Option<&str>, shown: f32, theme: Theme) -> Div {
+pub fn caption(
+    film: &FilmDetails,
+    note: Option<&str>,
+    shown: f32,
+    reduced: bool,
+    theme: Theme,
+) -> Div {
     let show = matches!(
         film.kind,
         panorama_core::addons::Kind::Series | panorama_core::addons::Kind::Anime
@@ -274,6 +281,6 @@ pub fn caption(film: &FilmDetails, note: Option<&str>, shown: f32, theme: Theme)
         .child(
             credits
                 .max_h(px(CARD_CREDITS.size * CARD_CREDITS.line_height * shown))
-                .opacity(shown),
+                .opacity(shown * crate::series_directors::arrived(film, reduced)),
         )
 }
