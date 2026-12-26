@@ -124,7 +124,7 @@ that. The 600 and 700 faces are bundled for subtitles only.
 | `subheading` | 16 | 500 | 1.3 | Group titles in a section, credited names |
 | `prose` | 16 | 400 | 1.55 | Reading text: synopsis, release notes, long help. Measure capped at about 70 characters. |
 | `card_credits` | 12 | 400 | 1.2 | Director, country and year under a card's title; the director is 500 |
-| `MARK`, `MARK_FORMAT` | 12, 8 | 500 | 1.0 | `Dolby` over its format in capitals, in `ui::badge::format` only |
+| `MARK`, `MARK_FORMAT` | 11, 7 | 500 | 1.2, 1.0 | `Dolby` over its format in capitals, in `ui::badge::format` only |
 | `body` | 14 | 400 | 1.5 | Descriptions, messages, row meta, ordinary content |
 | `label` | 14 | 500 | 1.3 | Row titles, control labels, tabs, button labels (line height 1.0 inside a button) |
 | `caption` | 12 | 400 | 1.4 | Versions, counts, timestamps, secondary meta |

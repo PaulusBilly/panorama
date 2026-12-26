@@ -185,14 +185,16 @@ pub struct Quality {
     pub channels: Option<&'static str>,
 }
 impl Quality {
-    /// The badges, picture then sound: `4K`, `Dolby Vision`, `Dolby Atmos`, `7.1`.
+    /// What the badges say: picture then sound, and Dolby's formats, which have no edge, last.
+    fn labels(self) -> impl Iterator<Item = &'static str> {
+        let all = [self.video, self.range, self.sound, self.channels];
+        let dolby = |label: &&str| label.starts_with("Dolby");
+        let (last, rest): (Vec<_>, Vec<_>) = all.into_iter().flatten().partition(dolby);
+        rest.into_iter().chain(last)
+    }
+    /// The badges on the film page.
     pub fn badges(self) -> impl Iterator<Item = gpui::Div> {
-        self.video
-            .into_iter()
-            .chain(self.range)
-            .chain(self.sound)
-            .chain(self.channels)
-            .map(crate::ui::badge::format)
+        self.labels().map(crate::ui::badge::format)
     }
     /// Parse bounded addon display names, titles and behavior-hint values.
     pub fn parse(text: &str) -> Self {
@@ -486,6 +488,12 @@ mod tests {
         for text in ["5.1 GB DDP5.1", "AAC.5.1", "DTS 5.1.2", "TrueHD 5.1 24 GB"] {
             assert_eq!(Quality::parse(text).channels, Some("5.1"), "{text}");
         }
+        let labels = |text| Quality::parse(text).labels().collect::<Vec<_>>();
+        assert_eq!(
+            labels("2160p DV TrueHD Atmos 7.1"),
+            ["4K", "7.1", "Dolby Vision", "Dolby Atmos"]
+        );
+        assert_eq!(labels("2160p HDR Atmos"), ["4K", "HDR", "Dolby Atmos"]);
         for (text, range, sound, channels) in [
             (
                 "2160p.BluRay.REMUX.DV.HDR10.TrueHD.7.1.Atmos",

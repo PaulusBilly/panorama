@@ -62,12 +62,12 @@ pub const CARD_CREDITS: TypeStyle = TypeStyle {
 /// The maker's name in a two-line format mark (`Dolby` over `VISION`), and the format under it, in
 /// capitals. Only `ui::badge::format` uses them.
 pub const MARK: TypeStyle = TypeStyle {
-    size: 12.0,
+    size: 11.0,
     weight: 500.0,
-    line_height: 1.0,
+    line_height: 1.2,
 };
 pub const MARK_FORMAT: TypeStyle = TypeStyle {
-    size: 8.0,
+    size: 7.0,
     weight: 500.0,
     line_height: 1.0,
 };
