@@ -1338,7 +1338,13 @@ fn waiting_text(view: &PartyView, paused: bool) -> Option<String> {
     if view.ended().is_some() {
         return None;
     }
-    let name = |row: &RosterRow| row.member.name.clone();
+    let name = |row: &RosterRow| {
+        if is_me(view, row) {
+            "you".to_owned()
+        } else {
+            row.member.name.clone()
+        }
+    };
     let names: Vec<String> = match view.gate? {
         Gate::Waiting(id) => vec![
             (view.roster.iter())
@@ -1910,6 +1916,11 @@ mod tests {
         assert_eq!(
             waiting_text(&view, false).as_deref(),
             Some("Waiting for Sam")
+        );
+        view.gate = view.me.map(Gate::Waiting);
+        assert_eq!(
+            waiting_text(&view, false).as_deref(),
+            Some("Waiting for you")
         );
         view.gate = Some(Gate::Waiting(9));
         assert_eq!(
