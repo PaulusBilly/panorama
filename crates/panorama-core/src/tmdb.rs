@@ -576,6 +576,7 @@ mod tests {
             thumbnail: None,
             released: released.map(str::to_owned),
             runtime: None,
+            streams: None,
         };
         let saved = [found(1), found(2)];
         let addon = [listed(1, Some("2026-03-01")), listed(2, Some(today))];
