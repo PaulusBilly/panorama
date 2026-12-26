@@ -185,9 +185,13 @@ pub fn films_of(
     films
 }
 
-/// `films` in place of `shown`, each keeping the picture its card has. Returns the ids that
-/// changed, as when an addon's listing takes over from TMDB's: kind, before and after.
-fn keep_pictures(shown: &[FilmDetails], films: &mut [FilmDetails]) -> Vec<(Kind, String, String)> {
+/// `films` in place of `shown`: each keeps its card's place and picture, and those not shown yet
+/// come last, so no card moves while it is looked at. Returns the ids that changed, as when an addon's listing takes over from TMDB's: kind, before and after.
+fn keep_shown(shown: &[FilmDetails], films: &mut [FilmDetails]) -> Vec<(Kind, String, String)> {
+    films.sort_by_cached_key(|film| {
+        let place = shown.iter().position(|had| same(had, film));
+        place.unwrap_or(shown.len())
+    });
     let mut renamed = vec![];
     for film in films {
         let Some(had) = shown.iter().find(|had| same(had, film)) else {
@@ -472,7 +476,7 @@ impl Filmography {
             .and_then(|p| p.photo.clone());
         let settled = self.films.is_empty() || self.heard.everyone();
         if self.heard.enough() && settled {
-            for (kind, from, to) in keep_pictures(&self.films, &mut films) {
+            for (kind, from, to) in keep_shown(&self.films, &mut films) {
                 crate::artwork::rename(kind, &from, &to);
                 crate::missing_credits::rename(kind, &from, &to);
             }
@@ -731,19 +735,24 @@ mod tests {
     }
 
     #[test]
-    fn a_film_keeps_its_picture_when_an_addon_lists_it_too() {
+    fn a_shown_film_keeps_its_place_and_picture_and_late_ones_come_last() {
         let picture = |name: &str| Some(format!("https://a.test/{name}.jpg").parse().unwrap());
-        let mut shown = film("tmdb:1", "Paris, Texas", "1984", &[]);
-        shown.background = picture("shown");
+        let mut paris = film("tmdb:1", "Paris, Texas", "1984", &[]);
+        paris.background = picture("shown");
+        let shown = [film("tt2", "Pina", "2011", &[]), paris];
         let mut films = [
             film("tt9", "Perfect Days", "2023", &[]),
+            film("tt8", "Submergence", "2017", &[]),
+            film("tt2", "Pina", "2011", &[]),
             film("tt1", "Paris, Texas", "1984", &[]),
         ];
         films[0].background = picture("new");
-        films[1].background = picture("other");
-        let renamed = keep_pictures(&[shown], &mut films);
-        assert_eq!(films[0].background, picture("new"));
+        films[3].background = picture("other");
+        let renamed = keep_shown(&shown, &mut films);
+        let ids: Vec<_> = films.iter().map(|film| film.id.as_str()).collect();
+        assert_eq!(ids, ["tt2", "tt1", "tt9", "tt8"]);
         assert_eq!(films[1].background, picture("shown"));
+        assert_eq!(films[2].background, picture("new"));
         assert_eq!(renamed, [(Kind::Movie, "tmdb:1".into(), "tt1".into())]);
     }
 
