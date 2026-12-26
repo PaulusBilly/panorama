@@ -38,6 +38,9 @@ pub struct Titles {
     /// A series' main directors; empty for films, whose addons already name theirs.
     #[serde(default)]
     pub directors: Vec<String>,
+    /// The code of the country it comes from, such as `GB`.
+    #[serde(default)]
+    pub country: Option<String>,
 }
 
 /// One episode as TMDB lists it, matched to an addon's by season and number.
@@ -481,6 +484,7 @@ pub fn titles_from_details(details: &Value) -> Option<Titles> {
         english,
         original,
         directors: series_directors(details),
+        country: text(&details["origin_country"][0]),
     })
 }
 
@@ -951,6 +955,7 @@ mod tests {
                 english: "Contempt".into(),
                 original: Some("Le Mépris".into()),
                 directors: vec![],
+                country: Some("FR".into()),
             })
         );
     }

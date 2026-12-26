@@ -29,7 +29,6 @@ const PATIENCE: Duration = Duration::from_secs(3);
 #[derive(Clone, Debug, Default)]
 struct Credits {
     directors: Arc<[String]>,
-    /// A film's, which comes with its directors.
     country: Option<String>,
 }
 
@@ -54,7 +53,7 @@ pub fn names(film: &FilmDetails) -> Option<Arc<[String]>> {
         .filter(|names| !names.is_empty())
 }
 
-/// The country a card shows: the addon's, or the one that came with a film's directors.
+/// The country a card shows: the addon's, or the one that came with its directors.
 pub fn country(film: &FilmDetails) -> Option<String> {
     film.origin_country.clone().or_else(|| found(film)?.country)
 }
@@ -73,8 +72,8 @@ fn settled(table: &Directors, show: &(Kind, String), now: Instant) -> Option<Dur
         None => Some(Duration::MAX),
         Some(Progress::Waiting(time)) => time.checked_sub(PATIENCE),
         Some(answer) => {
-            let named =
-                matches!(&answer, Progress::Found(credits) if !credits.directors.is_empty());
+            let named = matches!(&answer, Progress::Found(credits)
+                if !credits.directors.is_empty() || credits.country.is_some());
             Some(match table.landed(show, now) {
                 // Late, and nobody to add to what the line already says.
                 Some((waited, _)) if waited >= PATIENCE && !named => Duration::MAX,
@@ -137,9 +136,10 @@ pub fn want(film: &FilmDetails, services: Option<&Arc<Services>>, window: &Windo
             }
             // `knows` skips the Wikidata fallback, which has no directors.
             let mut job = services.titles(kind, id, true);
+            let titles = (&mut job.0).await.ok()??;
             Some(Credits {
-                directors: (&mut job.0).await.ok()??.directors.into(),
-                country: None,
+                directors: titles.directors.into(),
+                country: titles.country,
             })
         }
     };

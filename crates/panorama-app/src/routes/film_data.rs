@@ -144,6 +144,9 @@ impl Film {
         if meta.director.is_empty() {
             meta.director.clone_from(&self.directors);
         }
+        if meta.origin_country.is_none() {
+            meta.origin_country.clone_from(&self.country);
+        }
         match &self.english_title {
             Some(english) => {
                 meta.name = english.clone();
@@ -225,6 +228,7 @@ impl Film {
                     film.english_title = Some(titles.english).filter(|english| !english.is_empty());
                     film.original_title = titles.original;
                     film.directors = titles.directors;
+                    film.country = titles.country;
                     if let Some(mut meta) = film.metadata.take() {
                         film.retitle(&mut meta);
                         // Recent films keep the directors for their cards.

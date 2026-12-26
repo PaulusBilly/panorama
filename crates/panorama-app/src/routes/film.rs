@@ -122,6 +122,8 @@ pub struct Film {
     english_title: Option<String>,
     /// A series' directors from TMDB, which its addons do not name.
     directors: Vec<String>,
+    /// And its country, for a page whose addon gives none.
+    country: Option<String>,
     /// The card this page was opened from.
     card: Option<FilmDetails>,
     /// The color of the card this page was opened from, if its artwork is still cached.
@@ -285,6 +287,7 @@ impl Film {
             original_title: None,
             english_title: None,
             directors: Vec::new(),
+            country: None,
             card,
             tint,
             debug_step: 0,
