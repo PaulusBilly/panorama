@@ -158,10 +158,8 @@ for size in $sizes; do
     # The case ends with --screenshot <route>; the output path follows it.
     start=$(date +%s)
     status=ok
-    if ! perl -e "alarm $timeout_s; exec @ARGV" "$bin" --fixtures --reduced-motion --size "$size" "$@" "$png" \
-        >"$out/$size/$name.log" 2>&1; then
-      status="exit $?"
-    fi
+    perl -e "alarm $timeout_s; exec @ARGV" "$bin" --fixtures --reduced-motion --size "$size" "$@" "$png" \
+      >"$out/$size/$name.log" 2>&1 || status="exit $?"
     [[ -s "$png" ]] || status="${status/ok/no png}"
     [[ "$status" == ok ]] && rm -f "$out/$size/$name.log"
     seconds=$(( $(date +%s) - start ))

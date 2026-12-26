@@ -10,7 +10,7 @@ set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 program="$repo/target/package/Panorama.app/Contents/MacOS/panorama"
-symbols="$repo/target/release/panorama.dSYM"
+symbols="$(cd "$repo" && cd "${CARGO_TARGET_DIR:-target}" && pwd)/release/panorama.dSYM"
 
 [ -f "$program" ] || { echo "No packaged app: $program" >&2; exit 1; }
 [ -d "$symbols" ] || { echo "No symbols: $symbols. Package with the variables above." >&2; exit 1; }
