@@ -34,8 +34,10 @@ const MAX_SEGMENT: usize = 16 * 1024 * 1024;
 /// Clips kept; a hover and its banner use two, and older ones are long finished.
 const KEEP_CLIPS: usize = 8;
 
-/// How long after a failed accept the next one is tried.
+/// How long after a failed accept the next one is tried, doubling up to the longest wait while
+/// they keep failing.
 const ACCEPT_AGAIN: Duration = Duration::from_millis(50);
+const ACCEPT_AT_MOST: Duration = Duration::from_secs(1);
 /// Most video held at once, over every clip. The one asked for longest ago goes first, and is
 /// downloaded again if libmpv does come back for it.
 const MAX_HELD: usize = 64 * 1024 * 1024;
@@ -138,17 +140,20 @@ impl Relay {
         });
         let serving = Arc::downgrade(&relay);
         tokio::spawn(async move {
+            let mut wait = ACCEPT_AGAIN;
             loop {
                 let accepted = listener.accept().await;
                 let Some(relay) = serving.upgrade() else {
                     break;
                 };
                 let Ok((stream, peer)) = accepted else {
-                    // Such as a connection given up before it was taken.
+                    // Such as a connection given up before it was taken, or too many open files.
                     drop(relay);
-                    tokio::time::sleep(ACCEPT_AGAIN).await;
+                    tokio::time::sleep(wait).await;
+                    wait = (wait * 2).min(ACCEPT_AT_MOST);
                     continue;
                 };
+                wait = ACCEPT_AGAIN;
                 if !peer.ip().is_loopback() {
                     continue;
                 }
