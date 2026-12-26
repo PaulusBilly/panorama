@@ -469,8 +469,8 @@ preferences put it.
 **`ui::badge(text)`**. A small fact beside content: a source's `4K` and `5.1`, an addon that
 is `Built in`. 18 high, `XS` horizontal padding, 1px `input_border` edge, `caption` text in
 `ink_muted`. Square, because full radius marks what can be pressed. Never coloured: a state
-with a colour is a `status`. `badge::clock()` stands before a running time: the same edge as an
-18 ring, with 1.25 hands in `ink_muted`. Never a filled clock.
+with a colour is a `status`. `badge::clock()` stands before a running time: an 18 ring and its hands
+in one 1.35 line, `input_border`, which reads as the badges' 1px edge. Never a filled clock.
 
 **`ui::status`**. A state in a word, marked by an 8px dot: addon health, a friend who is ready.
 
