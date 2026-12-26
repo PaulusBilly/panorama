@@ -29,9 +29,11 @@ use panorama_core::{
 };
 use std::sync::Arc;
 
-/// The portrait's side at its narrowest and widest: as tall as the name, roles and biography
-/// beside it.
-const PORTRAIT: (f32, f32) = (152.0, 208.0);
+/// The portrait's side at its narrowest and widest, and its share of the column between them.
+const PORTRAIT: (f32, f32) = (198.0, 270.0);
+const PORTRAIT_SHARE: f32 = 0.208;
+/// The window width past which the name stops growing, at 36: quieter than a film's title.
+const NAME_GROWS_TO: f32 = 1125.0;
 const BACK: f32 = crate::button::Size::Regular.height();
 const BACK_TOP: f32 = crate::sidebar::LOGO_CENTER - BACK * 0.5;
 /// Longest line of the biography that still reads easily.
@@ -205,7 +207,9 @@ impl Person {
     fn header(&self, view: ViewSettings, window: &Window, cx: &mut Context<Self>) -> Div {
         let theme = view.theme;
         let col = view.column();
-        let side = (col.width * 0.16).clamp(PORTRAIT.0, PORTRAIT.1).round();
+        let side = (col.width * PORTRAIT_SHARE)
+            .clamp(PORTRAIT.0, PORTRAIT.1)
+            .round();
         let services = self.state.read(cx).services.clone();
         let (profile, sent, pending) = {
             let of = self.of.read(cx);
@@ -226,7 +230,7 @@ impl Person {
             .map_or(self.name.as_str(), |person| &person.name);
         let known = profile.as_ref().map(|person| person.roles.as_slice());
         let roles = roles(known, self.role.as_deref(), &self.name, &self.grid.films);
-        let title = display(view.width);
+        let title = display(view.width.min(NAME_GROWS_TO));
         let biography = match profile.as_ref().and_then(|person| person.biography.clone()) {
             Some(text) => Some(self.biography(text, view, window, cx)),
             None => (pending && profile.is_none()).then(|| coming(theme)),

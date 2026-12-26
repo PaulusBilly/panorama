@@ -535,9 +535,9 @@ lifted card it stops its click, since the rest of the ticket opens the film.
 **`ui::portrait(name, photo, size, style)`**. A person, in black and white. No photo: initials in
 `ink_muted` on `surface_strong`. On its way: the blank frame, so initials never flash first.
 An `image_outline` hairline runs around all three, as on a film card.
-Explore, the person page and Cast & Crew use it. On a person's page it is 152–208 square (16% of
-the column), about as tall as the name, roles and four lines of biography beside it; "Read more"
-opens the rest.
+Explore, the person page and Cast & Crew use it. On a person's page it is 198–270 square (20.8%
+of the column). The name beside it is `display` held to 36, and the biography `body`, four lines
+of it until "Read more" opens the rest.
 
 **`ui::film_title(name)`**, **`ui::film_credit(text)`**, **`ui::ticket_label(text)`** and
 **`ui::browse_title(text)`**. The only sources of capitals in the
