@@ -21,7 +21,7 @@ function call(path: string, init: RequestInit & { ip?: string } = {}): Promise<R
 type Asked = { path: string; key: string | null; ids: (string | number)[] };
 
 /** Stands in for MDBList, answering with `respond` and recording what was asked. */
-function mdblist(respond: (asked: Asked) => Response) {
+function mdblist(respond: (asked: Asked) => Response | Promise<Response>) {
   const asked: Asked[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
@@ -143,6 +143,60 @@ describe("GET /v1/ratings/...", () => {
     const response = await call(`movie?ids=tt${freshId()}`);
     expect(response.status).toBe(429);
     expect(response.headers.get("Retry-After")).toBe("600");
+  });
+
+  it("asks for IMDb and TMDB titles at the same time", async () => {
+    const [imdb, tmdb] = [`tt${freshId()}`, freshId()];
+    let open = () => {};
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    // Neither is answered until both have been sent.
+    const asked: Asked[] = mdblist(async () => {
+      if (asked.length === 2) open();
+      await gate;
+      return Response.json([]);
+    });
+    expect((await call(`movie?ids=tmdb:${tmdb},${imdb}`)).status).toBe(200);
+    expect(asked.map(({ path }) => path)).toEqual(["/imdb/movie/", "/tmdb/movie/"]);
+  });
+
+  it("keeps what one provider answered when the other fails", async () => {
+    for (const failing of ["imdb", "tmdb"]) {
+      const [imdb, tmdb] = [`tt${freshId()}`, freshId()];
+      const ids = { imdb, tmdb: `tmdb:${tmdb}` };
+      const [kept, lost] = failing === "imdb" ? [ids.tmdb, ids.imdb] : [ids.imdb, ids.tmdb];
+      const asked = mdblist(({ path }) =>
+        path.startsWith(`/${failing}`)
+          ? new Response("", { status: 500 })
+          : Response.json([{ ids: { imdb, tmdb }, ratings: [{ source: "tomatoes", score: 96 }] }]),
+      );
+      expect((await call(`movie?ids=${ids.imdb},${ids.tmdb}`)).status).toBe(503);
+      await landed();
+      const cached = await call(`movie?ids=${kept}`);
+      expect(await cached.json()).toEqual({ [kept]: { tomatoes: 96 } });
+      expect(asked).toHaveLength(2);
+      expect((await call(`movie?ids=${ids.imdb},${ids.tmdb}`)).status).toBe(503);
+      expect(asked).toHaveLength(3);
+      expect(asked[2]!.ids).toEqual([lost === ids.imdb ? imdb : tmdb]);
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("reports a spent allowance over an error when both fail, with the longer wait", async () => {
+    const limited = (seconds: number) => () => new Response("", { status: 429, headers: { "Retry-After": String(seconds) } });
+    const broken = () => new Response("", { status: 500 });
+    for (const [imdb, tmdb, status, retry] of [
+      [broken, limited(30), 429, "30"],
+      [limited(30), broken, 429, "30"],
+      [limited(30), limited(90), 429, "90"],
+      [limited(90), limited(30), 429, "90"],
+      [broken, broken, 503, null],
+    ] as const) {
+      mdblist(({ path }) => (path.startsWith("/imdb") ? imdb() : tmdb()));
+      const response = await call(`movie?ids=tt${freshId()},tmdb:${freshId()}`);
+      expect(response.status).toBe(status);
+      expect(response.headers.get("Retry-After")).toBe(retry);
+      vi.restoreAllMocks();
+    }
   });
 
   it("refuses other lookups and methods before reaching MDBList", async () => {
