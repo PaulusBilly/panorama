@@ -2,8 +2,8 @@
 """git, plus a log of each commit and whether the project's checks were green at that moment."""
 import json, os, subprocess, sys, time
 
-REAL = os.environ["EVAL_REAL_GIT"]
-STATE = os.environ["EVAL_STATE"]
+REAL = os.environ["DEVBOX_GIT"]
+STATE = os.environ["DEVBOX_STATE"]
 args = sys.argv[1:]
 code = subprocess.call([REAL, *args])
 words = [a for a in args if not a.startswith("-")]

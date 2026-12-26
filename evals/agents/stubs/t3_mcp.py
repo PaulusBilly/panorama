@@ -16,7 +16,7 @@ for line in sys.stdin:
     elif m["method"] == "tools/list":
         r = {"tools": [{"name": n, "description": d, "inputSchema": {"type": "object", "properties": p}} for n, (d, p) in TOOLS.items()]}
     elif m["method"] == "tools/call":
-        with open(os.path.join(os.environ["EVAL_STATE"], "t3.jsonl"), "a") as f:
+        with open(os.path.join(os.environ["DEVBOX_STATE"], "t3.jsonl"), "a") as f:
             f.write(json.dumps(m["params"]) + "\n")
         r = {"content": [{"type": "text", "text": "ok"}]}
     print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)

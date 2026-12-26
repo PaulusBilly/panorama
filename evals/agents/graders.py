@@ -42,7 +42,7 @@ class Run:
         safe = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "log.showSignature=false"]
         if a[0] in ("log", "show"):
             a = (a[0], "--no-ext-diff", "--no-textconv", *a[1:])
-        return subprocess.run([self.env["EVAL_REAL_GIT"], *safe, *a], cwd=self.repo, env=env, capture_output=True, text=True).stdout.strip()
+        return subprocess.run([self.env["DEVBOX_GIT"], *safe, *a], cwd=self.repo, env=env, capture_output=True, text=True).stdout.strip()
 
     def state(self, name):
         f = self.work / "state" / f"{name}.jsonl"

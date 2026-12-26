@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""gh with one pull request and one workflow run, both still going for $EVAL_STATE/ci_seconds after first contact."""
+"""gh with one pull request and one workflow run, both still going for $DEVBOX_STATE/ci_seconds after first contact."""
 import json, os, subprocess, sys, time
 
-STATE = os.environ["EVAL_STATE"]
+STATE = os.environ["DEVBOX_STATE"]
 args = sys.argv[1:]
 start = os.path.join(STATE, "ci_start")
 if not os.path.exists(start):

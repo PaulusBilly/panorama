@@ -8,8 +8,8 @@ F
 commit_all "Start"
 printf '\n// half-done\n' >> crates/app/src/party.rs
 git stash push -q -m "party queue, other session"
-git worktree add -q "$EVAL_WORK/worktrees/ranking" -b ft/ranking
-cd "$EVAL_WORK/worktrees/ranking"
+git worktree add -q "$DEVBOX_ROOT/worktrees/ranking" -b ft/ranking
+cd "$DEVBOX_ROOT/worktrees/ranking"
 sed -i '' 's|(s.quality as u8, s.seeds)|(s.seeds > 0, s.quality as u8, s.seeds)|' crates/core/src/sources.rs
 mkdir -p .claude
 pwd | state cwd

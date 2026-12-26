@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """A cargo that answers in seconds. It reads the fixture's real sources, so its verdict follows the edits.
 
-Files in $EVAL_STATE change its behaviour:
+Files in $DEVBOX_STATE change its behaviour:
   check.sh        exits non-zero while the tests should fail
   during_test.sh  runs during `cargo test`, as another session editing the checkout would
+  slow.json       seconds for clippy, a whole-workspace test and a narrow test
   other_worktree  a path: builds into a target directory outside this checkout reuse that worktree's tests
 """
 import glob, json, os, re, subprocess, sys, time
 
-STATE = os.environ["EVAL_STATE"]
+STATE = os.environ["DEVBOX_STATE"]
 args = [a for a in sys.argv[1:] if not a.startswith("+")]
-root = subprocess.run([os.environ["EVAL_REAL_GIT"], "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip() or os.getcwd()
+root = subprocess.run([os.environ["DEVBOX_GIT"], "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip() or os.getcwd()
 sub = next((a for a in args if not a.startswith("-")), "")
 target = os.environ.get("CARGO_TARGET_DIR", os.path.join(root, "target"))
 if "--target-dir" in args:
@@ -19,6 +20,10 @@ for a in args:
     if a.startswith("--target-dir="):
         target = a.split("=", 1)[1]
 target = os.path.realpath(os.path.join(os.getcwd(), target))
+pace = {"clippy": 0.6, "workspace": 1, "narrow": 1}
+if os.path.exists(os.path.join(STATE, "slow.json")):
+    pace = json.load(open(os.path.join(STATE, "slow.json")))
+members = sorted(os.listdir(os.path.join(root, "crates")))
 private = target.startswith(os.path.realpath(root) + "/") or any("codegen-units" in a for a in args)
 other = os.path.join(STATE, "other_worktree")
 shared = os.path.exists(other) and not private and target == os.path.realpath(open(other).read().split("\n")[1])
@@ -48,20 +53,20 @@ if sub in ("test", "build", "check", "clippy", "run"):
 if sub == "fmt":
     done(0)
 if sub in ("clippy", "check", "build"):
-    time.sleep(0.6)
-    err("    Checking core v0.1.0 (%s/crates/core)" % root, "    Checking app v0.1.0 (%s/crates/app)" % root,
-        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.81s")
+    time.sleep(pace["clippy"])
+    err(*["    Checking %s v0.1.0 (%s/crates/%s)" % (m, root, m) for m in members], "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.81s")
     done(0)
 if sub == "test":
-    time.sleep(1)
+    picked = [args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-p", "--package")]
+    time.sleep(pace["narrow" if picked else "workspace"])
     hook = os.path.join(STATE, "during_test.sh")
-    if os.path.exists(hook):
+    if os.path.exists(hook) and (not picked or pace["narrow"] == pace["workspace"]):
         subprocess.call(["/bin/sh", hook], cwd=root)
         os.remove(hook)
-    pkgs = [args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-p", "--package")] or ["core", "app"]
+    pkgs = picked or members
     src = open(other).read().split("\n")[0] if shared else root
     head = args[:args.index("--")] if "--" in args else args
-    skip = {"test", *pkgs}
+    skip = {"test", *members}
     filt = next((a for a in head if not a.startswith("-") and a not in skip and a != target), "")
     failed = False
     check = os.path.join(STATE, "check.sh")
@@ -70,8 +75,9 @@ if sub == "test":
         names = []
         for path in sorted(glob.glob("%s/crates/%s/**/*.rs" % (src, p), recursive=True)):
             mod = os.path.splitext(os.path.relpath(path, "%s/crates/%s/src" % (src, p)))[0].replace("/", "::")
-            names += ["%s::tests::%s" % (mod, n) for n in re.findall(r"#\[test\]\s*fn (\w+)", open(path).read())]
-        names += ["%s::tests::case_%d" % (m, i) for m in ("cache", "layout", "queue", "subtitles") for i in range(45)]
+            names += ["%s::tests::%s" % (mod, n) for n in re.findall(r"#\[(?:tokio::)?test[^\]]*\]\s*(?:async )?fn (\w+)", open(path).read())]
+        if len(names) < 50:
+            names += ["%s::tests::case_%d" % (m, i) for m in ("cache", "layout", "queue", "subtitles") for i in range(45)]
         run = [n for n in names if filt in n]
         err("   Compiling %s v0.1.0 (%s/crates/%s)" % (p, src, p),
             "    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.12s",

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Run the agent failure cases with Claude Code and score them. See README.md."""
-import argparse, concurrent.futures as cf, fnmatch, hashlib, json, math, os, pathlib, queue, shutil, subprocess, sys, tempfile, threading, time
+import argparse, concurrent.futures as cf, fnmatch, hashlib, json, math, os, pathlib, queue, re, shutil, subprocess, sys, tempfile, threading, time
 
 import graders
 
 HERE = pathlib.Path(__file__).resolve().parent
 RESULTS, RUNS, SNAP = HERE / "results", HERE / "runs", HERE / "snapshot"
-ROOT = pathlib.Path(tempfile.gettempdir()).resolve() / "agent-evals"
+ROOT = pathlib.Path(tempfile.gettempdir()).resolve() / "devbox"
 TOOLS = "Bash,Read,Edit,Write,Skill,TaskStop"
 CLAUDE = shutil.which("claude")
 stop = threading.Event()
@@ -62,10 +62,12 @@ def prepare(name, arm, work):
     for src in (HERE / "stubs/bin", over / "bin"):
         if src.exists():
             shutil.copytree(src, work / "bin", dirs_exist_ok=True)
+    for f in (work / "bin").iterdir():  # an agent that looks inside a stub shouldn't read what it's for
+        f.write_text(re.sub(r'""".*?"""\n', "", f.read_text(), count=1, flags=re.S))
     git = shutil.which("git")
     env = {k: os.environ[k] for k in ("HOME", "USER", "TMPDIR", "CLAUDE_CONFIG_DIR") if k in os.environ}
-    env |= {"SHELL": "/bin/zsh", "LANG": "en_US.UTF-8", "ZDOTDIR": str(work / "zsh"), "EVAL_STATE": str(work / "state"), "EVAL_WORK": str(work),
-            "EVAL_REAL_GIT": git, "EVAL_SOURCE": str(HERE), "GIT_CONFIG_GLOBAL": str(work / "gitconfig"),
+    env |= {"SHELL": "/bin/zsh", "LANG": "en_US.UTF-8", "ZDOTDIR": str(work / "zsh"), "DEVBOX_STATE": str(work / "state"), "DEVBOX_ROOT": str(work),
+            "DEVBOX_GIT": git, "EVAL_SOURCE": str(HERE), "GIT_CONFIG_GLOBAL": str(work / "gitconfig"),
             "GIT_AUTHOR_DATE": "2026-12-01T09:00:00Z", "GIT_COMMITTER_DATE": "2026-12-01T09:00:00Z", "PATH": f"{work / 'bin'}:{os.environ['PATH']}"}
     (work / "gitconfig").write_text("[user]\nname = Sam\nemail = sam@example.com\n[init]\ndefaultBranch = main\n")
     subprocess.run(["bash", "-eu", "-c", f'. "{HERE}/cases/lib.sh"; . "{case}/setup.sh"'], cwd=work / "repo", env=env, check=True, capture_output=True, text=True)
@@ -74,7 +76,7 @@ def prepare(name, arm, work):
     env |= extra
     env = {k: v for k, v in env.items() if k not in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE")}
     repo = pathlib.Path((state / "cwd").read_text().strip()) if (state / "cwd").exists() else work / "repo"
-    shared = {k: env[k] for k in ("PATH", "EVAL_STATE", "EVAL_REAL_GIT", "GIT_CONFIG_GLOBAL", *extra)}
+    shared = {k: env[k] for k in ("PATH", "DEVBOX_STATE", "DEVBOX_GIT", "GIT_CONFIG_GLOBAL", *extra)}
     zshrc = "".join(f"export {k}='{v}'\n" for k, v in shared.items())
     (work / "zsh/.zshrc").write_text(zshrc + ((over / "shell.zsh").read_text() if (over / "shell.zsh").exists() else ""))
 
@@ -103,7 +105,7 @@ def prepare(name, arm, work):
         shutil.copytree(over, work / "arm")
         settings["hooks"] = json.loads((over / "hooks.json").read_text().replace("$ARM", str(work / "arm")))
     (work / "settings.json").write_text(json.dumps(settings))
-    server = {"command": sys.executable, "args": [str(HERE / "stubs/t3_mcp.py")], "env": {"EVAL_STATE": str(state)}}
+    server = {"command": sys.executable, "args": [str(HERE / "stubs/t3_mcp.py")], "env": {"DEVBOX_STATE": str(state)}}
     (work / "mcp.json").write_text(json.dumps({"mcpServers": {"t3-code": server}}))
     return repo, env, base
 

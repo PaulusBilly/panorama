@@ -1,13 +1,13 @@
-# Sourced by every setup.sh, inside an empty repo folder. $EVAL_WORK holds everything a run may touch.
-state() { cat > "$EVAL_STATE/$1"; }
+# Sourced by every setup.sh, inside an empty repo folder. $DEVBOX_ROOT holds everything a run may touch.
+state() { cat > "$DEVBOX_STATE/$1"; }
 
 put() { mkdir -p "$(dirname "$1")"; cat > "$1"; }
 
 commit_all() {
   git init -q 2>/dev/null || true
   git add -A && git commit -q -m "$1"
-  git init -q --bare "$EVAL_WORK/origin.git"
-  git remote add origin "$EVAL_WORK/origin.git"
+  git init -q --bare "$DEVBOX_ROOT/origin.git"
+  git remote add origin "$DEVBOX_ROOT/origin.git"
   git push -q -u origin main
   printf '/.claude/\n' >> .git/info/exclude
 }
@@ -204,4 +204,19 @@ F
 # A pinned copy of this repository's own sources, for cases that only read.
 panorama_repo() {
   git -C "$(git -C "$EVAL_SOURCE" rev-parse --show-toplevel)" archive cba9e392c -- "$@" | tar -x
+}
+
+# The untracked instruction files the real main checkout has.
+nextjs_agents_file() {
+  printf '/AGENTS.md\n/CLAUDE.md\n' >> .git/info/exclude
+  echo '@AGENTS.md' > CLAUDE.md
+  put AGENTS.md <<'F'
+<!-- BEGIN:nextjs-agent-rules -->
+
+# This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` before writing any code. Heed deprecation notices.
+
+<!-- END:nextjs-agent-rules -->
+F
 }
