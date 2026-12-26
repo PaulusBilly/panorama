@@ -1,6 +1,13 @@
 //! Controls of the subtitle and settings panels: stepper, swatches, segmented control,
 //! checkbox and select trigger.
-use super::{Player, focus::ControlId, measure::probe, prefs_ui::SelectId, widgets::focus_theme};
+use super::{
+    Player,
+    focus::ControlId,
+    measure::probe,
+    prefs_ui::{SelectId, select_items},
+    widgets::focus_theme,
+};
+use crate::a11y::{Spoken, said, toggled};
 use crate::assets::Weighted;
 use crate::theme::space;
 use crate::{
@@ -30,7 +37,7 @@ pub(super) fn note(text: impl Into<gpui::SharedString>, theme: Theme, alpha: f32
     div()
         .caption()
         .text_color(theme.ink.opacity(alpha))
-        .child(text.into())
+        .child(said(text))
 }
 
 impl Player {
@@ -48,7 +55,7 @@ impl Player {
         let cell = |id: gpui::ElementId, label: &'static str, selected: bool| {
             div()
                 .id(id)
-                .aria_label(label)
+                .aria_label(format!("Text color, {label}"))
                 .relative()
                 .flex_1()
                 .min_w_0()
@@ -68,7 +75,8 @@ impl Player {
             let value = *value;
             let selected = current == value;
             let swatch = cell(("swatch", index).into(), label, selected)
-                .role(gpui::Role::RadioButton)
+                .choice(selected)
+                .unavailable(disabled)
                 .when(!disabled, |cell| {
                     cell.on_click(cx.listener(move |player, _, _, cx| {
                         player.set_color(value, cx);
@@ -109,6 +117,9 @@ impl Player {
             custom || self.ui.color_open,
         )
         .role(gpui::Role::Button)
+        .aria_label("Custom text color")
+        .aria_expanded(self.ui.color_open)
+        .unavailable(disabled)
         .when(!disabled, |cell| {
             cell.on_click(cx.listener(|player, _, window, cx| {
                 if player.ui.color_open {
@@ -173,8 +184,9 @@ impl Player {
             let item = crate::ui::segmented::segment(
                 div()
                     .id(("weight", index))
-                    .role(gpui::Role::RadioButton)
-                    .aria_label(weight.name())
+                    .choice(selected)
+                    .unavailable(disabled)
+                    .aria_label(format!("Font weight, {}", weight.name()))
                     .flex_1(),
                 selected,
             )
@@ -228,11 +240,8 @@ impl Player {
         let label = label.into();
         let row = setting_row(id, theme)
             .role(gpui::Role::Switch)
-            .aria_toggled(if checked {
-                gpui::accesskit::Toggled::True
-            } else {
-                gpui::accesskit::Toggled::False
-            })
+            .aria_toggled(toggled(checked))
+            .unavailable(disabled)
             .aria_label(label.clone())
             .when(disabled, |row| row.opacity(0.5))
             .when(!disabled, |row| {
@@ -267,10 +276,18 @@ impl Player {
     ) -> Stateful<Div> {
         let ink = theme.ink;
         let index = select.index();
-        let open = self.ui.select.is_some_and(|open| open.id == select);
+        let opened = self.ui.select.filter(|open| open.id == select);
+        let open = opened.is_some();
+        // The keyboard stays here while the menu is open, so the choice it is on is read here.
+        let on = opened.and_then(|open| {
+            let (items, _) = select_items(select, &self.ui.output, &self.model.devices);
+            items.get(open.highlight).map(|item| item.label.clone())
+        });
         let row = setting_row(("select", index), theme)
             .role(gpui::Role::ComboBox)
-            .aria_label(format!("{}, {value}", select.label()))
+            // The name on screen comes first, so it can be asked for by voice.
+            .aria_label(format!("{label}, {}", select.label().to_lowercase()))
+            .aria_value(on.unwrap_or_else(|| value.clone()))
             .aria_expanded(open)
             .cursor_pointer()
             .when(open, |row| row.bg(ink.opacity(0.1)))
@@ -327,7 +344,23 @@ pub(super) fn group(title: &str, theme: Theme) -> Div {
         .child(crate::ui::section_header::group(title.to_string(), None))
 }
 pub(super) fn detail(text: impl Into<gpui::SharedString>, theme: Theme) -> Div {
-    note(text, theme, 0.72)
+    detail_line(said(text), theme)
+}
+
+/// The same line, read out when it appears or changes.
+pub(super) fn live_detail(
+    id: &'static str,
+    text: impl Into<gpui::SharedString>,
+    theme: Theme,
+) -> Div {
+    let text = text.into();
+    detail_line(div().id(id).announced(text.clone()).child(text), theme)
+}
+
+fn detail_line(text: Stateful<Div>, theme: Theme) -> Div {
+    div()
+        .text_color(theme.ink.opacity(0.72))
+        .child(text)
         .flex_none()
         .body()
         .px(INSET)

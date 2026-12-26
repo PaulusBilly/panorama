@@ -71,6 +71,11 @@ pub struct AppShell {
     /// Settings' Test playback, over the whole window while it runs.
     pub(crate) test: Option<Entity<crate::playback_test::PlaybackTest>>,
     pub(crate) focus: FocusHandle,
+    /// Where the keyboard was on each page left behind, by history entry, for coming back.
+    places: std::collections::HashMap<u64, gpui::WeakFocusHandle>,
+    /// What had focus before the lobby opened, to hand it back.
+    lobby_back: Option<FocusHandle>,
+    _focus_lost: gpui::Subscription,
     _keystrokes: gpui::Subscription,
     titlebar: Titlebar,
     launched: Instant,
@@ -107,8 +112,22 @@ impl AppShell {
         let keystrokes = cx.observe_keystrokes(move |shell, event, window, cx| {
             if window.window_handle() == window_handle && event.keystroke.key == "tab" {
                 shell.keyboard_navigation = true;
+                if let Some(mounted) = &shell.mounted
+                    && let Ok(player) =
+                        (mounted.view.clone()).downcast::<crate::routes::player::Player>()
+                {
+                    player.update(cx, |player, cx| player.keyboard_arrived(cx));
+                }
                 cx.notify();
             }
+        });
+        // A control that goes away takes the focus with it, and with nothing focused no key
+        // reaches the window's handlers.
+        let focus_lost = cx.on_focus_lost(window, |shell, window, cx| {
+            let target = window
+                .focus_lost_restore_target(cx)
+                .unwrap_or_else(|| shell.focus.clone());
+            window.focus(&target, cx);
         });
         let state_observer = cx.observe(&state, |_, _, cx| cx.notify());
         let party_observer = cx.observe_in(&state, window, |shell, _, window, cx| {
@@ -173,6 +192,9 @@ impl AppShell {
             returning: None,
             test: None,
             focus,
+            places: Default::default(),
+            lobby_back: None,
+            _focus_lost: focus_lost,
             _keystrokes: keystrokes,
             titlebar: Titlebar::new(cx),
             launched: Instant::now(),

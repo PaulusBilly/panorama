@@ -4,6 +4,7 @@
 //! The edge says the state: `input_border` at rest, `ink_muted` on hover, `ink` while focused,
 //! `danger` while the value is wrong. A field shows focus for the mouse too, since typing needs
 //! to know where the caret is.
+use crate::a11y::Spoken;
 use crate::theme::{Theme, Typography, space};
 use gpui::{Div, ElementId, SharedString, Stateful, div, prelude::*, px, relative};
 use gpui_component::input::Input;
@@ -68,11 +69,12 @@ pub fn labelled(label: impl Into<SharedString>, field: impl IntoElement) -> Div 
 
 /// What is wrong and how to fix it, under the field. Announced as an alert.
 pub fn error(id: impl Into<ElementId>, message: impl Into<SharedString>) -> Stateful<Div> {
+    let message = message.into();
     div()
         .id(id)
         .mt(space::XS)
         .body()
         .text_color(Theme::default().danger)
-        .role(gpui::Role::Alert)
-        .child(message.into())
+        .alerted(message.clone())
+        .child(message)
 }

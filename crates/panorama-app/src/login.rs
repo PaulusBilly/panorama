@@ -1,3 +1,4 @@
+use crate::a11y::Spoken;
 use crate::theme::Place;
 use crate::theme::space;
 use crate::{
@@ -208,6 +209,8 @@ impl Render for LoginDialog {
                     .border_color(theme.rule)
                     .child(
                         div()
+                            .id("login-title")
+                            .titled("Sign in to sync addons", 1)
                             .flex_1()
                             .min_w_0()
                             .title()
@@ -231,7 +234,7 @@ impl Render for LoginDialog {
                         .id("login-error")
                         .caption()
                         .text_color(theme.danger)
-                        .role(gpui::Role::Alert)
+                        .alerted(error.clone())
                         .child(error),
                 )
             })
@@ -255,6 +258,7 @@ impl Render for LoginDialog {
             .key_context("PanoramaLogin")
             .role(gpui::Role::Dialog)
             .aria_label("Sign in to sync addons")
+            .modal()
             .on_action(
                 cx.listener(|dialog, _: &NextField, window, cx| dialog.cycle(false, window, cx)),
             )

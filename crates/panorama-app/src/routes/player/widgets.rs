@@ -35,6 +35,13 @@ impl Control {
             PanelId::Party => Self::Party,
         }
     }
+
+    fn opens_panel(self) -> bool {
+        matches!(
+            self,
+            Self::Subtitles | Self::Audio | Self::Sources | Self::Settings | Self::Party
+        )
+    }
 }
 
 /// Hover fade and press scale of one control.
@@ -66,6 +73,11 @@ pub struct Focuses {
     pub back: FocusHandle,
     pub notice_sources: FocusHandle,
     pub notice_dismiss: FocusHandle,
+    /// Play now or Keep watching, and Cancel or Close, on the Up Next card.
+    pub up_next_play: FocusHandle,
+    pub up_next_stop: FocusHandle,
+    /// Skip intro and the like.
+    pub skip: FocusHandle,
     /// The value or colour field being edited.
     pub edit: FocusHandle,
     /// The controls inside the panels.
@@ -83,6 +95,9 @@ impl Focuses {
             back: cx.focus_handle(),
             notice_sources: cx.focus_handle(),
             notice_dismiss: cx.focus_handle(),
+            up_next_play: cx.focus_handle(),
+            up_next_stop: cx.focus_handle(),
+            skip: cx.focus_handle(),
             edit: cx.focus_handle(),
             panels: ControlFocus::default(),
         }
@@ -97,6 +112,9 @@ impl Focuses {
                 &self.back,
                 &self.notice_sources,
                 &self.notice_dismiss,
+                &self.up_next_play,
+                &self.up_next_stop,
+                &self.skip,
             ])
             .any(|handle| handle.is_focused(window))
     }
@@ -202,6 +220,9 @@ impl Player {
         cx: &mut Context<Self>,
         on_click: impl Fn(&mut Player, &mut Window, &mut Context<Player>) + 'static,
     ) -> Div {
+        let on_click = std::rc::Rc::new(on_click);
+        let assistive_click = on_click.clone();
+        let player = cx.entity().downgrade();
         let now = Instant::now();
         let control = spec.control;
         let motion = self.motion[control as usize];
@@ -217,6 +238,19 @@ impl Player {
             .id(spec.id)
             .role(gpui::Role::Button)
             .aria_label(spec.label)
+            .when(control.opens_panel(), |button| {
+                button.aria_expanded(spec.on)
+            })
+            // A screen reader's press is otherwise a mouse click on whatever covers the button,
+            // which is the video while the controls are hidden.
+            .when(!spec.disabled, |button| {
+                button.on_a11y_action(gpui::accesskit::Action::Click, move |_, window, cx| {
+                    let _ = player.update(cx, |player, cx| {
+                        player.keyboard_arrived(cx);
+                        assistive_click(player, window, cx);
+                    });
+                })
+            })
             .size(px(spec.size * scale))
             .rounded_full()
             .flex()

@@ -1,4 +1,5 @@
 //! Explore: every title the installed addons list, by genre, and by who directed it.
+use crate::a11y::Spoken;
 use crate::{
     app::AppShell,
     app_state::AppState,
@@ -793,6 +794,8 @@ impl Render for Explore {
             .child(
                 display(view.width)
                     .apply(div())
+                    .id("explore-title")
+                    .titled("Explore", 1)
                     .text_color(theme.ink)
                     .child(browse_title("Explore")),
             )

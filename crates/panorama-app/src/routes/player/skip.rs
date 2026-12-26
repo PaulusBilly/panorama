@@ -80,7 +80,7 @@ impl Player {
         });
     }
 
-    pub(super) fn skip_button(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn skip_button(&self, keyboard: bool, cx: &mut Context<Self>) -> Option<Div> {
         // The Up Next card speaks for the closing stretch.
         if matches!(
             self.up_next,
@@ -101,13 +101,13 @@ impl Player {
                 .bottom(px(120.0))
                 .occlude()
                 .child(
-                    Button::glass("player-skip", part.label()).on_click(cx.listener(
-                        move |player, _, _, cx| {
+                    Button::glass("player-skip", part.label())
+                        .focus(&self.focus.skip, keyboard)
+                        .on_click(cx.listener(move |player, _, _, cx| {
                             player.seek_target = Some(end);
                             player.send(Command::Seek(end), cx);
                             cx.notify();
-                        },
-                    )),
+                        })),
                 ),
         )
     }

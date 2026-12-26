@@ -4,6 +4,7 @@ use super::{
     Addons, Slot,
     widgets::{View, section},
 };
+use crate::a11y::Spoken;
 use crate::theme::space;
 use crate::{button::Button, theme::Typography, ui};
 use gpui::{Context, Div, Entity, Window, div, prelude::*, px};
@@ -167,6 +168,8 @@ impl Addons {
             div()
                 .mt(space::MD)
                 .max_w(px(560.0))
+                .id((save_id, 1usize))
+                .spoken(copy.about)
                 .body()
                 .text_color(theme.ink_muted)
                 .child(copy.about),
@@ -186,12 +189,15 @@ impl Addons {
                         .gap(space::LG)
                         .child(
                             div()
+                                .id((remove_id, 1usize))
+                                .spoken(format!("Key ending in {last}"))
                                 .body()
                                 .text_color(theme.ink)
                                 .child(format!("Key ending in {last}")),
                         )
                         .child(
                             Button::glass(remove_id, if busy { "Removing" } else { "Remove key" })
+                                .aria_label(format!("Remove {} key", copy.name))
                                 .compact()
                                 .busy(busy)
                                 .reduced_motion(view.reduced)
@@ -215,6 +221,7 @@ impl Addons {
                         )))
                         .child(
                             Button::glass(save_id, if busy { "Checking" } else { "Save" })
+                                .aria_label(format!("Save {} key", copy.name))
                                 .compact()
                                 .busy(busy)
                                 .reduced_motion(view.reduced)
@@ -241,7 +248,7 @@ impl Addons {
                     .mt(space::SM)
                     .label()
                     .text_color(theme.danger)
-                    .role(gpui::Role::Alert)
+                    .alerted(error_copy(error, copy.name))
                     .child(error_copy(error, copy.name)),
             )
         })

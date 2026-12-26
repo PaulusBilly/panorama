@@ -7,6 +7,7 @@ use super::{
     panel_widgets::note,
     widgets::{focus_theme, tabular},
 };
+use crate::a11y::Spoken;
 use crate::theme::space;
 use crate::{
     playback::subtitle_prefs::Field,
@@ -44,6 +45,8 @@ impl Player {
             ))
             .role(gpui::Role::Button)
             .aria_label(field.action_label(direction > 0))
+            .aria_value(field.text(self.shown_prefs().get(field)))
+            .unavailable(disabled)
             .flex_shrink_0()
             .size(px(44.0))
             .flex()
@@ -124,6 +127,7 @@ impl Player {
                         .id(("stepper-edit", index))
                         .role(gpui::Role::TextInput)
                         .aria_label(format!("Edit {}", field.label().to_lowercase()))
+                        .aria_value(edit.draft.clone())
                         .track_focus(&self.focus.edit)
                         .relative()
                         .flex()
@@ -148,6 +152,8 @@ impl Player {
                 .id(("stepper-value", index))
                 .role(gpui::Role::Button)
                 .aria_label(format!("Edit {}", field.label().to_lowercase()))
+                .aria_value(field.text(value))
+                .unavailable(disabled)
                 .flex_1()
                 .min_w_0()
                 .min_h(px(44.0))

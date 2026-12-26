@@ -3,6 +3,7 @@ use super::{
     credits::{heading, rail},
     *,
 };
+use crate::a11y::Spoken;
 use crate::theme::Place;
 use crate::theme::space;
 use crate::{
@@ -774,6 +775,20 @@ impl Film {
             .h(px(height))
             .when(unaired, |tile| tile.opacity(0.5))
             .child(card);
+        if unaired {
+            tile = tile.child(
+                div()
+                    .id(("film-episode-unaired", index))
+                    .spoken(format!(
+                        "{}, {}, {}",
+                        code(episode),
+                        episode.title,
+                        airs(episode)
+                    ))
+                    .absolute()
+                    .inset_0(),
+            );
+        }
         if !unaired && let Some(focus) = self.episode_focus.get(index) {
             let playing = episode.clone();
             tile = tile.child(
@@ -784,6 +799,9 @@ impl Film {
                         .cursor_pointer()
                         .role(gpui::Role::Button)
                         .aria_label(format!("Play {}, {}", code(episode), episode.title))
+                        .when_some(episode.overview.clone(), |card, overview| {
+                            card.aria_description(overview)
+                        })
                         .on_click(cx.listener(move |film, _, window, cx| {
                             film.play_episode(playing.clone(), window, cx)
                         })),
@@ -828,14 +846,7 @@ impl Film {
         // What is left to know before pressing play, after the number: when it airs, or how
         // much is left of it.
         let note = match (unaired, resume) {
-            (true, _) => Some(
-                episode
-                    .released
-                    .as_deref()
-                    .and_then(crate::ticket::date)
-                    .map(|date| format!("Airs {date}"))
-                    .unwrap_or_else(|| "Coming soon".to_owned()),
-            ),
+            (true, _) => Some(airs(episode)),
             (false, Some(point)) => {
                 crate::film_display::format_time_left(point.offset_secs, Some(point.duration_secs))
                     .map(|left| format!("{left} left"))
@@ -891,6 +902,16 @@ impl Film {
     }
 }
 
+/// When an episode that is still to come airs.
+fn airs(episode: &Episode) -> String {
+    episode
+        .released
+        .as_deref()
+        .and_then(crate::ticket::date)
+        .map(|date| format!("Airs {date}"))
+        .unwrap_or_else(|| "Coming soon".to_owned())
+}
+
 /// A card is its still plus room beneath for two lines of description.
 fn card_height(width: f32) -> f32 {
     (width * CARD_RATIO).round()
@@ -900,6 +921,15 @@ fn card_height(width: f32) -> f32 {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn an_episode_to_come_says_when() {
+        let mut episode = ep(1, 7);
+        episode.released = None;
+        assert_eq!(airs(&episode), "Coming soon");
+        episode.released = Some("2027-01-09".into());
+        assert_eq!(airs(&episode), "Airs Jan 9, 2027");
+    }
 
     fn ep(season: u32, number: u32) -> Episode {
         Episode {

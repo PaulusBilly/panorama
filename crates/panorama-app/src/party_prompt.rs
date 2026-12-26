@@ -1,4 +1,5 @@
 //! The one question a watch party asks before an action would change it for someone.
+use crate::a11y::Spoken;
 use crate::theme::Place;
 use crate::theme::space;
 use crate::{
@@ -320,9 +321,17 @@ impl Render for PartyPrompt {
                 blur_radius: px(80.0),
                 spread_radius: px(0.0),
             }])
-            .child(div().title().child(self.wording.title.clone()))
             .child(
                 div()
+                    .id("party-prompt-title")
+                    .titled(self.wording.title.clone(), 1)
+                    .title()
+                    .child(self.wording.title.clone()),
+            )
+            .child(
+                div()
+                    .id("party-prompt-body")
+                    .spoken(self.wording.body.clone())
                     .mt(space::SM)
                     .label()
                     .text_color(theme.ink_muted)
@@ -367,6 +376,7 @@ impl Render for PartyPrompt {
             .role(gpui::Role::AlertDialog)
             .aria_label(self.wording.title.clone())
             .aria_description(self.wording.body.clone())
+            .modal()
             .on_action(cx.listener(|prompt, _: &NextControl, window, cx| prompt.cycle(window, cx)))
             .on_action(
                 cx.listener(|prompt, _: &PreviousControl, window, cx| prompt.cycle(window, cx)),

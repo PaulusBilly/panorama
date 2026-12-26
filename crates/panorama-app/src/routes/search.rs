@@ -472,6 +472,14 @@ impl Render for Search {
                     .text_color(theme.ink),
             );
         let status = self.status();
+        // The message for no films announces itself.
+        let spoken = match self.grid.films.len() {
+            _ if self.query.is_empty() || self.error.is_some() => String::new(),
+            _ if self.loading => "Searching".to_owned(),
+            0 => String::new(),
+            1 => "1 result".to_owned(),
+            count => format!("{count} results"),
+        };
         let empty = !self.query.is_empty()
             && !self.loading
             && self.error.is_none()
@@ -483,7 +491,7 @@ impl Render for Search {
         } else if empty {
             String::new()
         } else {
-            status.clone()
+            status
         };
         let mut section = div().in_column(col).page_ends().child(field).child(
             div()
@@ -564,7 +572,7 @@ impl Render for Search {
             }))
             .child(crate::theme::keep_focus_in_view(&self.scroll, section))
             .child(crate::home_layout::footer())
-            .child(crate::a11y::status("search-status", status))
+            .child(crate::a11y::status("search-status", spoken))
     }
 }
 

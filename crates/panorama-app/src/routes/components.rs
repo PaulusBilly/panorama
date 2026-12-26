@@ -160,7 +160,7 @@ impl Components {
         )
     }
 
-    fn buttons(&mut self, view: ViewSettings, cx: &mut Context<Self>) -> Div {
+    fn buttons(&mut self, view: ViewSettings, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let reduced = view.reduced;
         let label = self.pick("Watch", "Watch with everyone in the room tonight");
         let statics = [
@@ -248,7 +248,12 @@ impl Components {
         .detach();
     }
 
-    fn fields(&mut self, view: ViewSettings, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn fields(
+        &mut self,
+        view: ViewSettings,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
         let theme = view.theme;
         let value = self.pick(
             "Friday film club",
@@ -309,7 +314,12 @@ impl Components {
         )
     }
 
-    fn switches(&mut self, view: ViewSettings, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn switches(
+        &mut self,
+        view: ViewSettings,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
         let row = specimens()
             .child(specimen("Off", switch(false)))
             .child(specimen("On", switch(true)));
@@ -337,7 +347,12 @@ impl Components {
         )
     }
 
-    fn segments(&mut self, view: ViewSettings, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn segments(
+        &mut self,
+        view: ViewSettings,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
         let labels = if self.worst {
             [
                 "Automatic",
@@ -384,7 +399,12 @@ impl Components {
         )
     }
 
-    fn choices(&mut self, view: ViewSettings, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn choices(
+        &mut self,
+        view: ViewSettings,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
         let theme = view.theme;
         let title = self.pick(
             "Fixture Torrent 1080p",
@@ -450,7 +470,12 @@ impl Components {
         )
     }
 
-    fn setting_rows(&mut self, view: ViewSettings, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn setting_rows(
+        &mut self,
+        view: ViewSettings,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
         let description = self.pick(
             "Use the GPU when available. Changes apply to the next video.",
             "Use the GPU when available, which saves battery on long films. Changes apply to the \
@@ -494,7 +519,12 @@ impl Components {
         section("Setting row", "ui/setting_row.rs", "", body, Some(live))
     }
 
-    fn menus(&mut self, view: ViewSettings, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn menus(
+        &mut self,
+        view: ViewSettings,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
         let items = if self.worst {
             [
                 "Popular",
@@ -657,7 +687,7 @@ impl Components {
             .text_color(theme.ink)
     }
 
-    fn empty_states(&mut self, view: ViewSettings, cx: &mut Context<Self>) -> Div {
+    fn empty_states(&mut self, view: ViewSettings, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let focus = self.handle("empty-retry", cx);
         let message = self.pick(
             "Couldn't load this catalog.",
@@ -804,8 +834,9 @@ fn specimens() -> Div {
 }
 
 /// One state: its name in `caption`, the component under it.
-fn specimen(state: &'static str, element: impl IntoElement) -> Div {
+fn specimen(state: &'static str, element: impl IntoElement) -> gpui::Stateful<Div> {
     div()
+        .id(state)
         .flex()
         .flex_col()
         .gap(space::SM)
@@ -826,9 +857,10 @@ fn section(
     note: &'static str,
     states: Div,
     live: Option<Div>,
-) -> Div {
+) -> gpui::Stateful<Div> {
     let theme = Theme::default();
     div()
+        .id(name)
         .flex()
         .flex_col()
         .child(section_header::section(name, Some(file.into())))

@@ -1,4 +1,5 @@
 use super::{panel::PanelId, *};
+use crate::a11y::Spoken;
 use crate::theme::space;
 use crate::{
     button::Button,
@@ -192,9 +193,13 @@ impl Player {
                     .id("player-no-peers")
                     .max_w(px(512.0))
                     .text_center()
-                    .role(gpui::Role::Alert)
-                    .aria_label(NO_PEERS_HEADING)
-                    .child(div().heading().child(NO_PEERS_HEADING))
+                    .child(
+                        div()
+                            .id("player-no-peers-text")
+                            .alerted(format!("{NO_PEERS_HEADING}. {NO_PEERS_BODY}"))
+                            .heading()
+                            .child(NO_PEERS_HEADING),
+                    )
                     .child(
                         div()
                             .prose()
@@ -214,15 +219,20 @@ impl Player {
                     .id("player-error")
                     .max_w(px(512.0))
                     .text_center()
-                    .role(gpui::Role::Alert)
-                    .child(div().heading().child(error.message()))
+                    .child(
+                        div()
+                            .id("player-error-text")
+                            .alerted(error.message())
+                            .heading()
+                            .child(error.message()),
+                    )
                     .when(error == PlaybackError::ChooseCopy, |column| {
                         column.child(
                             div()
                                 .prose()
                                 .mt(space::SM)
                                 .text_color(theme.ink.opacity(0.8))
-                                .child(self.choose_text(cx)),
+                                .child(crate::a11y::said(self.choose_text(cx))),
                         )
                     })
                     .child(self.buttons(false, keyboard, cx)),
@@ -232,7 +242,13 @@ impl Player {
             Status::Ended => center.bg(theme.player_canvas.opacity(0.7)).child(
                 div()
                     .text_center()
-                    .child(div().title().child("Playback ended"))
+                    .child(
+                        div()
+                            .id("player-ended")
+                            .announced("Playback ended")
+                            .title()
+                            .child("Playback ended"),
+                    )
                     .child(self.buttons(true, keyboard, cx)),
             ),
             _ => div(),
@@ -300,11 +316,8 @@ impl Player {
             .py(space::MD)
             .px(space::LG)
             .bg(theme.player_canvas.opacity(0.75))
-            .role(gpui::Role::Status)
-            .aria_label(match &caption {
-                Some(caption) => format!("{label}, {caption}"),
-                None => label.clone(),
-            })
+            // Not the caption, whose speeds and percentages change every second.
+            .announced(label.split(" · ").next().unwrap_or_default().to_owned())
             .child(
                 svg()
                     .path("player-loader-2.svg")
@@ -514,7 +527,6 @@ impl Player {
         Some(
             div()
                 .id("player-source-notice")
-                .role(gpui::Role::Status)
                 .absolute()
                 .left_0()
                 .right_0()
@@ -535,7 +547,14 @@ impl Player {
                         .bg(theme.player_canvas.opacity(0.85))
                         .px(space::LG)
                         .py(space::LG)
-                        .child(div().min_w(px(288.0)).flex_1().child(copy))
+                        .child(
+                            div()
+                                .id("player-source-notice-text")
+                                .announced(copy.clone())
+                                .min_w(px(288.0))
+                                .flex_1()
+                                .child(copy),
+                        )
                         .child(div().flex().gap(space::MD).child(sources).child(dismiss)),
                 ),
         )

@@ -9,6 +9,7 @@ use super::{
     panel_widgets::INSET,
     widgets::{ring, tabular},
 };
+use crate::a11y::Spoken;
 use crate::theme::space;
 use crate::ui::choice_row;
 use crate::{
@@ -23,6 +24,8 @@ use std::time::Instant;
 
 /// The page title bar.
 const HEADER: f32 = 52.0;
+const COPY_QUESTION: &str =
+    "It may run ahead of or behind the host. You can adjust Playback offset in Watch party.";
 pub(super) const DETAIL_WIDTH: f32 = 392.0;
 /// Height of a section label: caption line plus its 12 px top and 4 px bottom padding.
 const LABEL_HEIGHT: f32 = 11.0 * 1.4 + 12.0 + 4.0;
@@ -41,6 +44,16 @@ pub(super) fn sticky_label(view_top: f32, tops: &[f32]) -> Option<(usize, f32)> 
         .get(active + 1)
         .map_or(line, |next| line.min(next - LABEL_HEIGHT));
     Some((active, top - view_top))
+}
+
+fn title_of(id: PanelId) -> &'static str {
+    match id {
+        PanelId::Subtitles => "Subtitles",
+        PanelId::Audio => "Audio",
+        PanelId::Sources => "Sources",
+        PanelId::Settings => "Playback settings",
+        PanelId::Party => "Watch party",
+    }
 }
 
 impl Player {
@@ -67,6 +80,7 @@ impl Player {
         let mut surface = div()
             .id("player-panel")
             .role(gpui::Role::Dialog)
+            .aria_label(title_of(displayed))
             .absolute()
             .right(px(20.0))
             .bottom(px(self.panel_motion.bottom - offset))
@@ -134,13 +148,13 @@ impl Player {
         };
         let (title, width, body, sticky): (&str, f32, AnyElement, Option<Div>) = match id {
             PanelId::Settings => (
-                "Playback settings",
+                title_of(id),
                 DETAIL_WIDTH.min(window_width - 40.0),
                 self.settings_body(theme, keyboard, window, cx),
                 None,
             ),
             PanelId::Party => (
-                "Watch party",
+                title_of(id),
                 DETAIL_WIDTH.min(window_width - 40.0),
                 self.party_body(theme, keyboard, window, cx),
                 None,
@@ -181,8 +195,6 @@ impl Player {
         let max_height = tallest.min(room);
         let page = div()
             .id(("player-panel-page", id as usize))
-            .role(gpui::Role::Dialog)
-            .aria_label(title)
             .relative()
             .w(px(width))
             .max_w(px(window_width - 40.0))
@@ -209,7 +221,7 @@ impl Player {
                         header.border_b_1().border_color(theme.ink.opacity(0.13))
                     })
                     .heading()
-                    .child(title),
+                    .child(div().id("title").titled(title, 1).child(title)),
             )
             .child(body)
             .when(fade, |page| {
@@ -284,7 +296,7 @@ impl Player {
                     .pb(space::SM)
                     .into_any_element(),
             };
-            list = list.child(div().flex_shrink_0().child(element));
+            list = list.child(div().id(index).flex_shrink_0().child(element));
         }
         let sticky = sticky_overlay(&scroll, &label_tops, content, theme);
         (list, sticky)
@@ -313,11 +325,21 @@ impl Player {
         choice_row::frame(
             div()
                 .id(("player-row", flat))
-                .role(gpui::Role::RadioButton)
-                .aria_label(match &row.reason {
-                    Some(reason) => format!("{}, {reason}", row.label),
-                    None => row.label.clone(),
+                .choice(row.selected)
+                .aria_label(
+                    std::iter::once(&row.label)
+                        .chain(&row.tags)
+                        .chain(&row.reason)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                )
+                .when_some(row.description.clone(), |row, description| {
+                    row.aria_description(description)
                 })
+                .unavailable(row.disabled)
+                // The keyboard stays on the panel while the highlight moves.
+                .when(highlighted, |row| row.aria_active_descendant())
                 .relative(),
             row.selected || row.confirm,
             !row.disabled,
@@ -386,10 +408,14 @@ impl Player {
             .px(INSET)
             .pb(space::MD)
             .bg(theme.ink.opacity(0.1))
-            .child(div().caption().text_color(theme.ink.opacity(0.85)).child(
-                "It may run ahead of or behind the host. You can adjust Playback offset \
-                         in Watch party.",
-            ))
+            .child(
+                div()
+                    .id("copy-question")
+                    .announced(COPY_QUESTION)
+                    .caption()
+                    .text_color(theme.ink.opacity(0.85))
+                    .child(COPY_QUESTION),
+            )
             .child(
                 div()
                     .mt(space::SM)
@@ -474,7 +500,7 @@ pub(super) fn caption(text: &str, theme: Theme, danger: bool) -> Div {
         } else {
             theme.ink.opacity(0.55)
         })
-        .child(text.to_owned())
+        .child(crate::a11y::said(text.to_owned()))
 }
 
 fn section_label(text: &str, theme: Theme) -> Div {

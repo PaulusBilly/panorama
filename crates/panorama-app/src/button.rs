@@ -1,3 +1,4 @@
+use crate::a11y::Spoken;
 use crate::theme::{Theme, focus_ring, typography::LABEL};
 use gpui::{
     Animation, AnimationExt, App, ClickEvent, ElementId, FocusHandle, IntoElement, RenderOnce,
@@ -248,6 +249,7 @@ impl RenderOnce for Button {
             .rounded_full()
             .bg(fill)
             .text_color(ink)
+            .unavailable(!enabled)
             .when(!enabled, |button| button.opacity(0.5))
             .when(enabled, |button| {
                 button

@@ -1,3 +1,4 @@
+use crate::a11y::Spoken;
 use crate::theme::space;
 use crate::{
     button::{Button, Icon, Size},
@@ -154,7 +155,18 @@ pub fn render(
     let theme = view.theme;
     let film = featured.film();
     let col = view.column();
-    let mut title = div().flex().flex_col().max_w(px(col.width.min(760.0)));
+    let mut title = div()
+        .flex()
+        .flex_col()
+        .max_w(px(col.width.min(760.0)))
+        .child(
+            // The title may show as a logo, which nothing would read.
+            div()
+                .id("hero-title")
+                .titled(film.name.clone(), 1)
+                .absolute()
+                .size(px(1.0)),
+        );
     if let Some(logo) = state.logo {
         let size = logo.image.size(0);
         let width = size.width.0 as f32 / window.scale_factor();
@@ -281,6 +293,8 @@ pub fn byline(film: &panorama_core::addons::FilmDetails, directors: Option<Div>)
                 .apply(div())
                 .mt(px(ORIGINAL_GAP))
                 .line_clamp(1)
+                .id("film-original-title")
+                .spoken(original.to_owned())
                 .child(crate::ui::film_title(original))
         });
     let credits_gap = if original.is_some() {
@@ -328,10 +342,10 @@ pub fn credits(film: &panorama_core::addons::FilmDetails, gap: f32, directors: O
                 .items_baseline()
                 .gap(space::SM)
                 .when_some(crate::series_directors::names(film), |row, names| {
-                    row.child(BODY.apply(div()).child("Directed by"))
+                    row.child(BODY.apply(div()).child(crate::a11y::said("Directed by")))
                         .child(SUBHEADING.apply(match directors {
                             Some(linked) => linked,
-                            None => div().child(names.join(", ")),
+                            None => div().child(crate::a11y::said(names.join(", "))),
                         }))
                 }),
         )
@@ -339,7 +353,9 @@ pub fn credits(film: &panorama_core::addons::FilmDetails, gap: f32, directors: O
             BODY.apply(div())
                 .mt(px(PLACE_GAP))
                 .min_h(line(BODY))
-                .child(place),
+                .when(!place.is_empty(), |line| {
+                    line.child(crate::a11y::said(place))
+                }),
         )
 }
 

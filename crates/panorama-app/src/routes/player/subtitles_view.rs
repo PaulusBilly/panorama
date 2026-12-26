@@ -4,7 +4,7 @@ use super::{
     content::{Content, Section},
     focus::ControlId,
     panel_view::caption,
-    panel_widgets::{INSET, color, detail, note},
+    panel_widgets::{INSET, color, live_detail, note},
     subtitles::{Tab, TimingAction, timing_line},
 };
 use crate::assets::Weighted;
@@ -181,10 +181,7 @@ impl Player {
                 .border_color(theme.ink.opacity(0.13))
                 .py(space::MD)
                 .child(
-                    detail(text.clone(), theme)
-                        .id("subtitle-timing-status")
-                        .role(gpui::Role::Status)
-                        .aria_label(text)
+                    live_detail("subtitle-timing-status", text, theme)
                         .flex_1()
                         .min_w_0()
                         .pb_0(),
@@ -218,7 +215,7 @@ impl Player {
         keyboard: bool,
         window: &Window,
         cx: &mut gpui::Context<Self>,
-    ) -> Div {
+    ) -> gpui::Stateful<Div> {
         let ink = theme.ink;
         let count = Tab::ALL.len() as f32;
         let items = Tab::ALL.iter().enumerate().map(|(index, (tab, label))| {
@@ -227,6 +224,7 @@ impl Player {
             let item = div()
                 .id(("subtitle-tab", index))
                 .role(gpui::Role::Tab)
+                .aria_selected(active)
                 .aria_label(*label)
                 .relative()
                 .flex_1()
@@ -272,6 +270,9 @@ impl Player {
             .w(relative(1.0 / count))
             .bg(ink);
         div()
+            .id("subtitle-tabs")
+            .role(gpui::Role::TabList)
+            .aria_label("Subtitles")
             .relative()
             .flex_shrink_0()
             .flex()

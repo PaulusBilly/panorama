@@ -3,6 +3,7 @@
 mod order_menu;
 mod rows;
 
+use crate::a11y::Spoken;
 use crate::{
     app::AppShell,
     button::{Button, Icon},
@@ -213,6 +214,8 @@ impl SourceSheet {
             .role(gpui::Role::ListBoxOption)
             .aria_label(format!("Play {}", row.spoken()))
             .aria_selected(selected)
+            // The keyboard stays on the list while the row it is on moves.
+            .when(index == self.active, |row| row.aria_active_descendant())
             .w_full()
             .h(px(ROW))
             .px(space::XL)
@@ -280,6 +283,8 @@ impl SourceSheet {
             };
             return body.child(
                 div()
+                    .id("sources-empty")
+                    .announced(text.clone())
                     .px(space::XL)
                     .py(space::LG)
                     .body()
@@ -352,12 +357,20 @@ impl Render for SourceSheet {
                     .flex()
                     .flex_col()
                     .gap(space::XS)
-                    .child(div().heading().child("Sources"))
+                    .child(
+                        div()
+                            .id("sources-title")
+                            .titled("Sources", 1)
+                            .heading()
+                            .child("Sources"),
+                    )
                     .when(!self.rows.is_empty(), |head| {
                         head.child(
                             div()
                                 .body()
                                 .text_color(theme.ink_muted)
+                                .id("sources-summary")
+                                .announced(summary(self.rows.len(), &self.listed))
                                 .child(summary(self.rows.len(), &self.listed)),
                         )
                     }),
@@ -441,6 +454,7 @@ impl Render for SourceSheet {
             .track_focus(&self.root)
             .role(gpui::Role::Dialog)
             .aria_label("Sources")
+            .modal()
             .on_action(
                 cx.listener(|sheet, _: &NextControl, window, cx| sheet.cycle(false, window, cx)),
             )

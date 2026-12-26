@@ -1,3 +1,4 @@
+use crate::a11y::Spoken;
 use crate::theme::Place;
 mod sections;
 use super::*;
@@ -57,6 +58,7 @@ impl Controls<'_, '_> {
                         action => page.act(action.clone(), cx),
                     }))
             })
+            .unavailable(!enabled)
             .when(!enabled, |b| b.opacity(0.45));
         focus_ring(
             button,
@@ -113,18 +115,21 @@ impl Controls<'_, '_> {
 
     fn options(
         &mut self,
+        title: &'static str,
         items: impl IntoIterator<Item = (&'static str, &'static str, bool, Action)>,
-    ) -> Div {
-        crate::ui::segmented::track().children(items.into_iter().map(
-            |(id, label, selected, action)| {
+    ) -> Stateful<Div> {
+        crate::ui::segmented::track()
+            .id(title)
+            .role(gpui::Role::RadioGroup)
+            .aria_label(title)
+            .children(items.into_iter().map(|(id, label, selected, action)| {
                 crate::ui::segmented::segment(
                     self.click(id, label, action, false, Hover::Own),
                     selected,
                 )
-                .aria_selected(selected)
+                .choice(selected)
                 .child(label)
-            },
-        ))
+            }))
     }
 
     fn subtitle(
@@ -144,6 +149,7 @@ impl Controls<'_, '_> {
                 disabled,
                 Hover::Wash,
             )
+            .aria_value(field.text(value))
             .w(px(36.))
             .heading()
             .child(text)
@@ -445,7 +451,7 @@ impl Render for Page {
             page = page.child(
                 div()
                     .id("settings-error")
-                    .role(gpui::Role::Alert)
+                    .alerted(error)
                     .mt(space::LG)
                     .text_color(theme.danger)
                     .child(error),
@@ -662,10 +668,15 @@ impl Controls<'_, '_> {
                 view,
                 "Performance",
                 performance_text(settings.performance, performance),
-                self.options(profiles),
+                self.options("Performance", profiles),
             ))
             .child(row(view, "Hardware decoding", hardware_hint, hardware))
-            .child(row(view, "Video output", hint, self.options(modes)))
+            .child(row(
+                view,
+                "Video output",
+                hint,
+                self.options("Video output", modes),
+            ))
             .children(compatible)
             .child(section("Audio"))
             .child(primary);
@@ -684,20 +695,23 @@ impl Controls<'_, '_> {
                 choices,
             ));
         }
-        let players = self.options([
-            (
-                "native",
-                "Panorama",
-                !d.vlc,
-                Action::Device(Device { vlc: false, ..d }),
-            ),
-            (
-                "vlc",
-                "VLC",
-                d.vlc,
-                Action::Device(Device { vlc: true, ..d }),
-            ),
-        ]);
+        let players = self.options(
+            "External player",
+            [
+                (
+                    "native",
+                    "Panorama",
+                    !d.vlc,
+                    Action::Device(Device { vlc: false, ..d }),
+                ),
+                (
+                    "vlc",
+                    "VLC",
+                    d.vlc,
+                    Action::Device(Device { vlc: true, ..d }),
+                ),
+            ],
+        );
         let defaults = Device::default();
         let reset = Device {
             cache_seconds: defaults.cache_seconds,
@@ -735,7 +749,7 @@ impl Controls<'_, '_> {
             view,
             "Audio channels",
             "Choose a layout your speakers support.",
-            self.options(channels),
+            self.options("Audio channels", channels),
         ))
         .child(section("Player"))
         .child(row(

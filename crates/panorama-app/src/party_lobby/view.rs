@@ -2,6 +2,7 @@ use super::{
     Command, PartyLobby, Readiness, Side, invite,
     source_rows::{self, Choice},
 };
+use crate::a11y::Spoken;
 use crate::theme::Place;
 use crate::theme::space;
 use crate::ui::choice_row;
@@ -251,6 +252,7 @@ impl Render for PartyLobby {
             .track_focus(&self.root)
             .role(gpui::Role::Dialog)
             .aria_label(label)
+            .modal()
             .on_key_down(
                 cx.listener(|lobby, event: &gpui::KeyDownEvent, window, cx| {
                     if lobby.changing && matches!(event.keystroke.key.as_str(), "up" | "down") {
@@ -306,6 +308,8 @@ fn head(title: Option<&str>, episode: Option<&str>, close: Option<Button>, theme
             head.child(
                 TITLE
                     .apply(div())
+                    .id("party-lobby-title")
+                    .titled(title.to_owned(), 1)
                     .line_clamp(2)
                     .text_ellipsis()
                     .child(crate::ui::film_title(title)),
@@ -315,7 +319,7 @@ fn head(title: Option<&str>, episode: Option<&str>, close: Option<Button>, theme
                     .apply(div())
                     .text_color(theme.ink_muted)
                     .truncate()
-                    .child(episode.to_owned())
+                    .child(crate::a11y::said(episode.to_owned()))
             }))
         });
     div()
@@ -418,12 +422,17 @@ impl PartyLobby {
                                 ..DISPLAY
                             }
                             .apply(div())
+                            .id("party-room-title")
+                            .titled(title.to_owned(), 1)
                             .line_clamp(3)
                             .text_ellipsis()
                             .child(crate::ui::film_title(title)),
                         )
                         .children(episode.map(|episode| {
-                            SUBHEADING.apply(div()).truncate().child(episode.to_owned())
+                            SUBHEADING
+                                .apply(div())
+                                .truncate()
+                                .child(crate::a11y::said(episode.to_owned()))
                         }))
                         .when_some(film, |block, film| {
                             block.child(crate::hero::credits(film, 10.0, None))
@@ -435,49 +444,45 @@ impl PartyLobby {
     fn people(&self, view: &PartyView, look: Look, cx: &mut Context<Self>) -> Div {
         let theme = look.theme;
         let count = view.roster.len();
-        let mut section = section(
-            "People",
-            Some(match count {
-                _ if self
-                    .state
-                    .read(cx)
-                    .party
-                    .live
-                    .as_ref()
-                    .is_some_and(|p| p.reconnecting()) =>
-                {
-                    "Reconnecting…".to_owned()
+        let count_text = match count {
+            _ if self
+                .state
+                .read(cx)
+                .party
+                .live
+                .as_ref()
+                .is_some_and(|p| p.reconnecting()) =>
+            {
+                "Reconnecting…".to_owned()
+            }
+            _ if matches!(self.side, Side::HostIdle) => format!("{count} in party"),
+            0 => "Connecting…".to_owned(),
+            1 if view.is_host() => "Just you so far".to_owned(),
+            _ => {
+                let present = view
+                    .roster
+                    .iter()
+                    .filter(|row| {
+                        !matches!(
+                            row.member.state,
+                            panorama_core::party::MemberState::Away
+                                | panorama_core::party::MemberState::Joining
+                        )
+                    })
+                    .count();
+                let ready = view
+                    .roster
+                    .iter()
+                    .filter(|row| super::is_ready(row.member.state))
+                    .count();
+                if present < count {
+                    format!("{ready} of {present} ready · {} away", count - present)
+                } else {
+                    format!("{ready} of {count} ready")
                 }
-                _ if matches!(self.side, Side::HostIdle) => format!("{count} in party"),
-                0 => "Connecting…".to_owned(),
-                1 if view.is_host() => "Just you so far".to_owned(),
-                _ => {
-                    let present = view
-                        .roster
-                        .iter()
-                        .filter(|row| {
-                            !matches!(
-                                row.member.state,
-                                panorama_core::party::MemberState::Away
-                                    | panorama_core::party::MemberState::Joining
-                            )
-                        })
-                        .count();
-                    let ready = view
-                        .roster
-                        .iter()
-                        .filter(|row| super::is_ready(row.member.state))
-                        .count();
-                    if present < count {
-                        format!("{ready} of {present} ready · {} away", count - present)
-                    } else {
-                        format!("{ready} of {count} ready")
-                    }
-                }
-            }),
-            theme,
-            true,
-        );
+            }
+        };
+        let mut section = section("People", Some(count_text), theme, true);
         // Whoever waits at the door comes first: they need an answer.
         if self.is_host() {
             for (knock, (admit, turn_away)) in view.knocks.iter().zip(&self.door) {
@@ -549,6 +554,8 @@ impl PartyLobby {
             .child(crate::party::person::outside(&knock.name, theme).mr(space::XS))
             .child(
                 div()
+                    .id(("party-lobby-knock", conn.0 as usize))
+                    .announced(format!("{name} wants to join"))
                     .flex_1()
                     .min_w_0()
                     .flex()
@@ -619,6 +626,8 @@ impl PartyLobby {
             .child(
                 SUBHEADING
                     .apply(div())
+                    .id("party-lobby-code")
+                    .spoken(format!("Room code {}", code.display()))
                     .flex_1()
                     .text_color(theme.ink)
                     .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![(
@@ -781,7 +790,12 @@ impl PartyLobby {
                 .apply(div())
                 .mt(space::SM)
                 .text_color(look.theme.danger)
-                .child(error.text()),
+                .child(
+                    div()
+                        .id("party-lobby-share-error")
+                        .alerted(error.text())
+                        .child(error.text()),
+                ),
         )
     }
 
@@ -897,12 +911,11 @@ impl PartyLobby {
         let row = choice_row::frame(
             div()
                 .id(("party-lobby-source", slot))
-                .role(gpui::Role::RadioButton)
+                .choice(choice.selected)
+                .unavailable(choice.disabled)
                 .aria_label(choice.label.clone())
-                .aria_toggled(if choice.selected {
-                    gpui::accesskit::Toggled::True
-                } else {
-                    gpui::accesskit::Toggled::False
+                .when_some(choice.detail.clone(), |row, detail| {
+                    row.aria_description(detail)
                 }),
             choice.selected,
             enabled,
@@ -1024,10 +1037,9 @@ impl PartyLobby {
             .id(id)
             .role(gpui::Role::Switch)
             .aria_label(label.clone())
-            .aria_toggled(if on {
-                gpui::accesskit::Toggled::True
-            } else {
-                gpui::accesskit::Toggled::False
+            .aria_toggled(crate::a11y::toggled(on))
+            .when_some(caption.clone(), |row, caption| {
+                row.aria_description(caption)
             })
             .flex_none()
             .min_h(px(ROW))
@@ -1167,8 +1179,7 @@ impl PartyLobby {
             .flex_wrap()
             .gap_x(space::XS)
             .text_color(theme.ink_muted)
-            .id("party-lobby-status")
-            .role(gpui::Role::Status);
+            .id("party-lobby-status");
         // Two buttons leave no room for a sentence beside them.
         let stacked = (self.is_host() && view.is_some_and(|view| view.link != Link::Live))
             || self.state.read(cx).party_blocked().is_some()
@@ -1257,6 +1268,7 @@ impl PartyLobby {
                     Some(
                         status
                             .when(blocked.is_some(), |status| status.text_color(theme.ink))
+                            .announced(line.clone())
                             .child(div().flex_1().min_w_0().child(line)),
                     ),
                     div()
@@ -1310,9 +1322,14 @@ fn section(title: &'static str, aside: Option<String>, theme: Theme, first: bool
 /// waiting reads from each person's row, so the footer is just the buttons.
 fn host_status(status: Stateful<Div>, view: Option<&PartyView>) -> Option<Stateful<Div>> {
     match view.map(|view| view.link) {
-        Some(Link::Starting) => Some(status.child("Starting the party…")),
+        Some(Link::Starting) => Some(
+            status
+                .announced("Starting the party…")
+                .child("Starting the party…"),
+        ),
         Some(Link::Ended(reason)) => {
-            Some(status.child(crate::party::lobby_ended_text(reason, true)))
+            let text = crate::party::lobby_ended_text(reason, true);
+            Some(status.announced(text).child(text))
         }
         _ => None,
     }

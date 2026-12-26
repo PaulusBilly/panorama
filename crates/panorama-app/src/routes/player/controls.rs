@@ -8,6 +8,7 @@ use super::{
     time,
     widgets::{Button, Control, Fill, focus_theme, pill, ring, tabular},
 };
+use crate::a11y::Spoken;
 use crate::assets::Weighted;
 use crate::theme::space;
 use crate::theme::{Theme, Typography, focus_ring};
@@ -26,6 +27,9 @@ fn traffic_lights(window: &Window) -> bool {
 /// Space above the top bar's controls, and their height.
 const TOP_BAR_INSET: f32 = 16.0;
 const TOP_CONTROL: f32 = 40.0;
+
+/// Play or pause, which shows only while it has focus.
+const PLAY_SIZE: f32 = 28.0;
 
 /// Below this window width the volume range hides (`max-[540px]:hidden`).
 const VOLUME_HIDDEN_AT: f32 = 540.0;
@@ -158,6 +162,12 @@ impl Player {
                                 played: volume,
                                 buffered: volume,
                                 disabled: false,
+                                spoken: if muted {
+                                    "Muted".into()
+                                } else {
+                                    format!("{}%", self.model.shown_volume())
+                                },
+                                value: (f64::from(volume * 100.0).round(), 100.0),
                             },
                             theme,
                             keyboard,
@@ -235,24 +245,30 @@ impl Player {
         let will_play = self.toggle_will_play(cx);
         let handle = &self.focus.controls[Control::Play as usize];
         if !handle.is_focused(window) {
-            return div().absolute().size(px(1.0)).child(focus_ring(
-                div()
-                    .id("player-play")
-                    .role(gpui::Role::Button)
-                    .aria_label(if will_play { "Play" } else { "Pause" })
-                    .absolute()
-                    .size(px(1.0))
-                    .opacity(0.0)
-                    .on_click(cx.listener(|player, _, _, cx| {
-                        player.toggle_pause(cx);
-                    })),
-                handle,
-                focus_theme(theme),
-                true,
-                keyboard,
-                0.0,
-                window,
-            ));
+            // Full size for a screen reader, where it shows once focused; the mouse has the video.
+            let player = cx.entity().downgrade();
+            return div()
+                .absolute()
+                .size(px(PLAY_SIZE))
+                .child(crate::a11y::unseen(focus_ring(
+                    div()
+                        .id("player-play")
+                        .role(gpui::Role::Button)
+                        .aria_label(if will_play { "Play" } else { "Pause" })
+                        .size(px(PLAY_SIZE))
+                        .on_a11y_action(gpui::accesskit::Action::Click, move |_, _, cx| {
+                            let _ = player.update(cx, |player, cx| {
+                                player.chrome.activity(std::time::Instant::now());
+                                player.toggle_pause(cx);
+                            });
+                        }),
+                    handle,
+                    focus_theme(theme),
+                    true,
+                    keyboard,
+                    0.0,
+                    window,
+                )));
         }
         self.icon_button(
             Button {
@@ -264,7 +280,7 @@ impl Player {
                 } else {
                     "player-pause-filled.svg"
                 },
-                size: 28.0,
+                size: PLAY_SIZE,
                 icon_size: 16.0,
                 fill: Fill::None,
                 on: false,
@@ -306,6 +322,7 @@ impl Player {
                         .child(character.to_string())
                 }))
         };
+        let visible = self.shown.bottom;
         let triggers = pill(theme)
             .flex_shrink_0()
             .flex()
@@ -313,8 +330,8 @@ impl Player {
             .gap(space::XXS)
             .p(space::XXS)
             .occlude()
-            .child(probe(&self.measures, |measures, bounds| {
-                measures.pill.set(Some(bounds));
+            .child(probe(&self.measures, move |measures, bounds| {
+                measures.pill.set(visible.then_some(bounds));
             }))
             .child(self.trigger(
                 PanelId::Subtitles,
@@ -389,8 +406,8 @@ impl Player {
             .items_center()
             .gap(space::MD)
             .occlude()
-            .child(probe(&self.measures, |measures, bounds| {
-                measures.seek_pill.set(Some(bounds));
+            .child(probe(&self.measures, move |measures, bounds| {
+                measures.seek_pill.set(visible.then_some(bounds));
             }))
             .child(self.play_button(theme, keyboard, window, cx))
             .child(label(time::format_time(shown)))
@@ -401,6 +418,8 @@ impl Player {
                     played,
                     buffered,
                     disabled: self.model.duration.is_none(),
+                    spoken: time::spoken_position(shown, self.model.duration),
+                    value: (shown, self.model.duration.unwrap_or(0.0)),
                 },
                 theme,
                 keyboard,
@@ -409,7 +428,8 @@ impl Player {
             )))
             .child(label(time::remaining(self.model.duration, shown)))
             .when(self.controls.show_clock, |bar| {
-                bar.child(label(chrono::Local::now().format("%H:%M").to_string()))
+                let clock = chrono::Local::now().format("%H:%M").to_string();
+                bar.child(label(clock.clone()).id("player-clock-time").spoken(clock))
             })
             .child(ring(theme, 0.12));
         div()
@@ -442,12 +462,13 @@ impl Player {
 impl Player {
     fn title(&self, theme: Theme) -> gpui::AnyElement {
         div()
-            .id("player-title")
             .min_w_0()
             .flex()
             .flex_col()
             .child(
                 div()
+                    .id("player-title")
+                    .titled(self.model.title.clone(), 1)
                     .title()
                     .weight(FontWeight::MEDIUM)
                     .text_color(theme.ink)
@@ -457,6 +478,8 @@ impl Player {
             .when_some(self.episode_line.clone(), |title, line| {
                 title.child(
                     div()
+                        .id("player-episode")
+                        .spoken(line.clone())
                         .label()
                         .mt(space::XXS)
                         .text_color(theme.ink)

@@ -1,4 +1,5 @@
 use super::*;
+use crate::a11y::Spoken;
 use crate::debug::settle::{self, Step};
 
 impl Render for AppShell {
@@ -40,8 +41,7 @@ impl Render for AppShell {
         crate::trailer_preview::Handoff::settle(keep.as_deref(), window, cx);
         if self.viewport != window.viewport_size() {
             self.viewport = window.viewport_size();
-            self.menu.dismiss();
-            self.join.dismiss();
+            self.dismiss_popovers(window, cx);
         }
         let moving = !self.reduced_motion && (self.menu.moving(false) || self.join.moving(false));
         let real_playback =
@@ -111,7 +111,16 @@ impl Render for AppShell {
             self.capture_scheduled = true;
             debug::screenshot::schedule(window, cx, path, self.outcome.clone(), self.state.clone());
         }
+        // A dialog covers the page for a screen reader too.
+        let covered = self.sources.is_some()
+            || self.lobby.is_some()
+            || self.login.is_some()
+            || self.update_dialog.is_some()
+            || self.prompt.is_some();
         let body = div()
+            .id("page")
+            .role(gpui::Role::Main)
+            .covered(covered)
             .absolute()
             .inset_0()
             .overflow_hidden()
@@ -266,10 +275,9 @@ impl Render for AppShell {
                 cx.notify();
             }))
             .on_key_down(cx.listener(Self::key_down))
-            .on_scroll(cx.listener(|shell, _, _, cx| {
+            .on_scroll(cx.listener(|shell, _, window, cx| {
                 if shell.menu.open || shell.join.open {
-                    shell.menu.dismiss();
-                    shell.join.dismiss();
+                    shell.dismiss_popovers(window, cx);
                     cx.notify();
                 }
             }))

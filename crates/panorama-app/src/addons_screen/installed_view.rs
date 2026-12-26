@@ -5,6 +5,7 @@ use super::{
     model::{InstalledRow, RowPending, Screen, error_copy},
     widgets::{View, logo, panel, section_title, spinner, tnum},
 };
+use crate::a11y::Spoken;
 use crate::theme::space;
 use crate::ui;
 use crate::{
@@ -209,6 +210,8 @@ impl Addons {
                     .gap(space::SM)
                     .child(
                         div()
+                            .id(("addon-name", index))
+                            .titled(row.name.clone(), 3)
                             .heading()
                             .text_color(theme.ink)
                             .min_w_0()
@@ -217,6 +220,8 @@ impl Addons {
                     )
                     .child(
                         div()
+                            .id(("addon-version", index))
+                            .spoken(row.version.clone())
                             .label()
                             .flex_shrink_0()
                             .font_features(tnum())
@@ -226,6 +231,8 @@ impl Addons {
             )
             .child(
                 div()
+                    .id(("addon-offers", index))
+                    .spoken(capabilities.clone())
                     .mt(space::XS)
                     .body()
                     .text_color(theme.ink.opacity(0.76))
@@ -250,6 +257,7 @@ impl Addons {
         };
         let status = ui::status::status(tone, text)
             .id(("row-health", index))
+            .spoken(text)
             .flex_none()
             .w(px(132.));
         if let RowPending::Error(error) = row.pending {
@@ -259,7 +267,7 @@ impl Addons {
                     .mt(space::XS)
                     .label()
                     .text_color(theme.danger)
-                    .role(gpui::Role::Alert)
+                    .alerted(error_copy(&error))
                     .child(error_copy(&error)),
             );
         }
@@ -344,6 +352,7 @@ impl Addons {
                     )
                     .child(
                         Button::glass(("addon-keep", index), "Keep")
+                            .aria_label(format!("Keep {name}"))
                             .compact()
                             .focus(&keep, view.keyboard)
                             .tab_stop(view.active)
@@ -397,6 +406,7 @@ impl Addons {
                     let configure_key = key.clone();
                     strip = strip.child(
                         Button::glass(("addon-configure", index), "Configure")
+                            .aria_label(format!("Configure {name}"))
                             .compact()
                             .focus(&focus, view.keyboard)
                             .tab_stop(view.active)
@@ -503,7 +513,9 @@ pub(super) fn health_line(health: Health) -> (&'static str, bool) {
 fn skeletons(view: View) -> gpui::Stateful<Div> {
     let theme = view.theme;
     let bar = |width: f32, height: f32| div().w(px(width)).h(px(height)).bg(theme.surface_strong);
-    let mut list = panel(theme).id("addon-skeleton").role(gpui::Role::Status);
+    let mut list = panel(theme)
+        .id("addon-skeleton")
+        .announced("Loading your addons");
     for index in 0..3 {
         list = list.child(
             div()

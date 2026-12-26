@@ -3,11 +3,12 @@ use super::{
     Player,
     focus::ControlId,
     measure::probe,
-    panel_widgets::{INSET, color, detail, group, note},
+    panel_widgets::{INSET, color, detail, group, live_detail, note},
     picker::{Hsv, Part},
     prefs_ui::{SelectId, select_items},
     widgets::tabular,
 };
+use crate::a11y::Spoken;
 use crate::theme::space;
 use crate::{
     playback::{output, subtitle_prefs},
@@ -199,12 +200,7 @@ impl Player {
                 ))
             })
             .when_some(self.ui.notice, |body, notice| {
-                body.child(
-                    div()
-                        .id("settings-status")
-                        .role(gpui::Role::Status)
-                        .child(helper_line(notice)),
-                )
+                body.child(live_detail("settings-status", notice, theme))
             })
             .child(group("Video", theme))
             .child(self.select_trigger(
@@ -298,6 +294,8 @@ impl Player {
                         .px(INSET)
                         .h(px(32.))
                         .body()
+                        .id(name)
+                        .spoken(format!("{name}: {value}"))
                         .child(name)
                         .child(
                             div()
@@ -359,12 +357,7 @@ impl Player {
                 ))
                 .when(enabled, |body| body.child(helper_line(discord.helper())))
                 .when_some(discord.error, |body, error| {
-                    body.child(
-                        div()
-                            .id("discord-status")
-                            .role(gpui::Role::Status)
-                            .child(helper_line(error)),
-                    )
+                    body.child(live_detail("discord-status", error, theme))
                 });
         }
         body.into_any_element()
@@ -387,6 +380,11 @@ impl Player {
         cx: &mut gpui::Context<Self>,
     ) -> Div {
         let ms = self.audio_delay_ms;
+        let shown = if ms == 0 {
+            "0 ms".to_owned()
+        } else {
+            format!("{ms:+} ms")
+        };
         let mut buttons = div()
             .flex()
             .items_center()
@@ -408,6 +406,8 @@ impl Player {
                 .id(("audio-sync", i))
                 .role(gpui::Role::Button)
                 .aria_label(label)
+                .aria_value(shown.clone())
+                .unavailable(!enabled)
                 .h(px(34.))
                 .w(px(if i == 1 { 80. } else { 36. }))
                 .rounded_full()
@@ -430,11 +430,7 @@ impl Player {
                         }))
                 });
             let button = if i == 1 {
-                button.font_features(tabular()).child(if ms == 0 {
-                    "0 ms".to_owned()
-                } else {
-                    format!("{ms:+} ms")
-                })
+                button.font_features(tabular()).child(shown.clone())
             } else {
                 button.child(
                     svg()
@@ -524,6 +520,7 @@ impl Player {
                 .id(("select-item", row))
                 .role(gpui::Role::ListBoxOption)
                 .aria_label(item.label.clone())
+                .aria_selected(row == current)
                 .flex_shrink_0()
                 .min_h(px(ITEM_HEIGHT))
                 .px(space::MD)
@@ -550,6 +547,7 @@ impl Player {
         let mut menu = div()
             .id("player-select-menu")
             .role(gpui::Role::ListBox)
+            .aria_label(id.label())
             .absolute()
             .left(px(left))
             .min_w(trigger.size.width)
@@ -638,7 +636,8 @@ impl Player {
                         div()
                             .id("hex-edit")
                             .role(gpui::Role::TextInput)
-                            .aria_label("Custom text color")
+                            .aria_label("Custom text color, hex")
+                            .aria_value(edit.draft.clone())
                             .track_focus(&self.focus.edit)
                             .relative()
                             .flex_1()
@@ -660,10 +659,14 @@ impl Player {
             .child(if valid.is_some() {
                 note("Press Enter to close", theme, 0.55)
             } else {
-                div()
-                    .caption()
-                    .text_color(theme.danger)
-                    .child("Use the form #rrggbb")
+                div().child(
+                    div()
+                        .id("hex-error")
+                        .announced("Use the form #rrggbb")
+                        .caption()
+                        .text_color(theme.danger)
+                        .child("Use the form #rrggbb"),
+                )
             });
         popover = if below {
             popover.top(px(bottom + MENU_GAP))
@@ -712,6 +715,11 @@ impl Player {
             .id("color-field")
             .role(gpui::Role::Slider)
             .aria_label("Saturation and brightness")
+            .aria_value(format!(
+                "Saturation {:.0}%, brightness {:.0}%",
+                hsv.s * 100.0,
+                hsv.v * 100.0
+            ))
             .relative()
             .w_full()
             .h(px(152.0))
@@ -757,6 +765,7 @@ impl Player {
             .id("color-hue")
             .role(gpui::Role::Slider)
             .aria_label("Hue")
+            .aria_value(format!("{:.0} degrees", hsv.h * 360.0))
             .relative()
             .w_full()
             .h(px(THUMB))
