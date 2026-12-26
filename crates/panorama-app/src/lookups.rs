@@ -20,6 +20,7 @@ pub const RETRY: Duration = Duration::from_secs(60);
 /// way out.
 const SETTLE: Duration = Duration::from_millis(200);
 
+#[derive(Clone)]
 struct Entry<V> {
     asked: Instant,
     /// When it last came into view with nothing known.
@@ -31,6 +32,7 @@ struct Entry<V> {
     answer: Answer<V>,
 }
 
+#[derive(Clone)]
 enum Answer<V> {
     /// Its turn or its answer; after a failure, when that was.
     Waiting(Option<Instant>),
@@ -192,6 +194,23 @@ impl<K: Clone + Eq + Hash, V: Clone> Lookups<K, V> {
         if let Some(entry) = self.known.get_mut(title) {
             entry.landed = Some(now);
             entry.answer = answer.map_or(Answer::Failed(now), Answer::Found);
+        }
+    }
+
+    /// `to` is the title known as `from` until now: it starts with that one's answer, unless it
+    /// has its own, so a card on screen isn't emptied to ask again.
+    pub fn rename(&mut self, from: &K, to: &K) {
+        let answered =
+            |entry: &&Entry<V>| matches!(entry.answer, Answer::Found(_) | Answer::Failed(_));
+        if self.known.get(to).as_ref().is_some_and(answered) {
+            return;
+        }
+        let Some(entry) = self.known.get(from).filter(answered).cloned() else {
+            return;
+        };
+        self.queue.retain(|queued| queued != to);
+        if self.known.insert(to.clone(), entry).is_none() {
+            self.order.push_back(to.clone());
         }
     }
 

@@ -57,6 +57,9 @@ struct Table {
     /// Newest last, and answered first.
     queue: Vec<String>,
     running: usize,
+    /// The first photo that loaded for each person. Another source's, coming later, doesn't
+    /// replace a face already on screen.
+    first: HashMap<String, Url>,
 }
 
 impl Table {
@@ -74,6 +77,7 @@ impl Table {
         if self.known.len() >= REMEMBERED {
             self.known.clear();
             self.queue.clear();
+            self.first.clear();
         }
         self.known.insert(key, Answer::Waiting);
         self.queue.push(name.to_owned());
@@ -87,6 +91,19 @@ fn table() -> std::sync::MutexGuard<'static, Table> {
     TABLE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The photo already shown of someone, to go on showing.
+pub fn first(name: &str) -> Option<Url> {
+    table().first.get(&fold_name(name)).cloned()
+}
+
+/// Notes that `photo` loaded for someone, if none had.
+pub fn loaded(name: &str, photo: &Url) {
+    table()
+        .first
+        .entry(fold_name(name))
+        .or_insert_with(|| photo.clone());
 }
 
 /// What TMDB has on someone on screen, asking TMDB the first time.

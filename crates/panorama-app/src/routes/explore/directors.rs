@@ -217,8 +217,8 @@ impl Explore {
     }
 }
 
-/// Someone's portrait `width` across: TMDB's, else the photo an addon sent with a film, else
-/// none. Shared with the person page.
+/// Someone's portrait `width` across: the one already shown this session, else TMDB's, else the
+/// photo an addon sent with a film, else none. Shared with the person page.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn photo(
     name: &str,
@@ -233,8 +233,9 @@ pub(crate) fn photo(
     if !view.active {
         return Photo::Coming;
     }
+    let first = portraits::first(name);
     let found = match portraits::lookup(name, services, cx) {
-        Lookup::Pending if sent.is_none() => return Photo::Coming,
+        Lookup::Pending if sent.is_none() && first.is_none() => return Photo::Coming,
         Lookup::Pending => None,
         Lookup::Settled(found) => found.portrait,
     };
@@ -243,7 +244,7 @@ pub(crate) fn photo(
     };
     // A portrait is taller than its frame, so it is asked for at the height that covers.
     let bounds = (width, width * 1.5);
-    for url in found.iter().chain(sent) {
+    for url in first.iter().chain(&found).chain(sent) {
         let failed = images.update(cx, |images, _| {
             images.failed(url.as_str(), bounds, window.scale_factor())
         });
@@ -253,7 +254,12 @@ pub(crate) fn photo(
         let image = images.update(cx, |images, cx| {
             images.request(url.as_str(), bounds, services, window, cx)
         });
-        return image.map_or(Photo::Coming, |image| Photo::Ready(image.image));
+        return image.map_or(Photo::Coming, |image| {
+            if first.is_none() {
+                portraits::loaded(name, url);
+            }
+            Photo::Ready(image.image)
+        });
     }
     Photo::None
 }

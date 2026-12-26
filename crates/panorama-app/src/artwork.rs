@@ -61,6 +61,11 @@ fn shown(table: &Table, title: &Title, now: Instant) -> Lookup {
     }
 }
 
+/// A title's card goes on under another id, with the artwork it shows.
+pub fn rename(kind: Kind, from: &str, to: &str) {
+    table().rename(&(kind, from.to_owned()), &(kind, to.to_owned()));
+}
+
 /// Whether a card on screen still waits for its artwork.
 pub fn pending(kind: Kind, id: &str) -> bool {
     let progress = table().progress(&(kind, id.to_owned()), Instant::now());

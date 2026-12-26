@@ -185,6 +185,25 @@ pub fn films_of(
     films
 }
 
+/// `films` in place of `shown`, each keeping the picture its card has. Returns the ids that
+/// changed, as when an addon's listing takes over from TMDB's: kind, before and after.
+fn keep_pictures(shown: &[FilmDetails], films: &mut [FilmDetails]) -> Vec<(Kind, String, String)> {
+    let mut renamed = vec![];
+    for film in films {
+        let Some(had) = shown.iter().find(|had| same(had, film)) else {
+            continue;
+        };
+        if had.background.is_some() || had.poster.is_some() {
+            film.background = had.background.clone();
+            film.poster = had.poster.clone();
+        }
+        if had.id != film.id && had.kind == film.kind {
+            renamed.push((film.kind, had.id.clone(), film.id.clone()));
+        }
+    }
+    renamed
+}
+
 /// A role as TMDB's credits would name it; addons word some their own way.
 pub fn role_name(role: &str) -> &str {
     match role {
@@ -444,7 +463,7 @@ impl Filmography {
 
     fn gather(&mut self, cx: &mut Context<Self>) {
         let listed = [self.known.as_slice(), self.searched.as_slice()].concat();
-        let films = films_of(&self.name, self.directed, &listed, self.profile.as_ref());
+        let mut films = films_of(&self.name, self.directed, &listed, self.profile.as_ref());
         let person = fold_name(&self.name);
         self.photo = listed
             .iter()
@@ -453,6 +472,10 @@ impl Filmography {
             .and_then(|p| p.photo.clone());
         let settled = self.films.is_empty() || self.heard.everyone();
         if self.heard.enough() && settled {
+            for (kind, from, to) in keep_pictures(&self.films, &mut films) {
+                crate::artwork::rename(kind, &from, &to);
+                crate::missing_credits::rename(kind, &from, &to);
+            }
             if !self.directed {
                 self.did = roles_on(&self.name, &films, self.profile.as_ref());
             }
@@ -705,6 +728,23 @@ mod tests {
             films[1].background.is_some(),
             "TMDB's still fills a bare listing"
         );
+    }
+
+    #[test]
+    fn a_film_keeps_its_picture_when_an_addon_lists_it_too() {
+        let picture = |name: &str| Some(format!("https://a.test/{name}.jpg").parse().unwrap());
+        let mut shown = film("tmdb:1", "Paris, Texas", "1984", &[]);
+        shown.background = picture("shown");
+        let mut films = [
+            film("tt9", "Perfect Days", "2023", &[]),
+            film("tt1", "Paris, Texas", "1984", &[]),
+        ];
+        films[0].background = picture("new");
+        films[1].background = picture("other");
+        let renamed = keep_pictures(&[shown], &mut films);
+        assert_eq!(films[0].background, picture("new"));
+        assert_eq!(films[1].background, picture("shown"));
+        assert_eq!(renamed, [(Kind::Movie, "tmdb:1".into(), "tt1".into())]);
     }
 
     #[test]

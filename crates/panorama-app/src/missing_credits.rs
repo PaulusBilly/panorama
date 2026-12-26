@@ -43,6 +43,11 @@ pub fn next_frame() {
     lookups::lock(&TABLE).next_frame();
 }
 
+/// A title's card goes on under another id, with the credits it shows.
+pub fn rename(kind: Kind, from: &str, to: &str) {
+    lookups::lock(&TABLE).rename(&(kind, from.to_owned()), &(kind, to.to_owned()));
+}
+
 /// The directors a card shows: the addon's, or those looked up since.
 pub fn names(film: &FilmDetails) -> Option<Arc<[String]>> {
     if !film.director.is_empty() {

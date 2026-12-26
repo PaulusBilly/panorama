@@ -499,3 +499,18 @@ fn scroll_scenes() {
     }
     .run("reading films, a screen every 3 s");
 }
+
+#[test]
+fn a_renamed_title_keeps_its_answer() {
+    let (mut table, now) = (Lookups::<&str, u8>::new(10, 1), Instant::now());
+    table.ask(&"tmdb:1", now);
+    table.rename(&"tmdb:1", &"tt1");
+    assert_eq!(table.progress(&"tt1", now), None, "nothing to keep yet");
+    table.settle(&"tmdb:1", Some(1), now);
+    table.rename(&"tmdb:1", &"tt1");
+    assert_eq!(table.progress(&"tt1", now), Some(Progress::Found(1)));
+    assert!(!table.ask(&"tt1", now), "it isn't asked for again");
+    table.settle(&"tt1", Some(2), now);
+    table.rename(&"tmdb:1", &"tt1");
+    assert_eq!(table.progress(&"tt1", now), Some(Progress::Found(2)));
+}
