@@ -291,6 +291,12 @@ impl Taking {
         }
     }
 
+    /// Whether setting up for `info`, agreed to for the `take`th time, still matters. It does after
+    /// it took too long, but not once this person tried again.
+    pub fn awaits(&self, info: SharedInfo, take: u64) -> bool {
+        self.info == info && !matches!(self.stage, TakeStage::Starting(at) if at != take)
+    }
+
     /// `source_failed` is whether the player gave up on the file.
     pub fn blocked(&self, source_failed: bool) -> Option<Blocked> {
         match &self.stage {

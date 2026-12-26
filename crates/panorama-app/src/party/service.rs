@@ -162,9 +162,10 @@ pub(super) enum Input {
         member_id: u32,
         allowed: bool,
     },
-    /// Member: this person agreed to stream the host's file.
+    /// Member: this person agreed to stream the host's file, for the `take`th time.
     Take {
         info: SharedInfo,
+        take: u64,
         uploads: Uploads,
     },
     /// Member: back in the party with a file already being streamed.
@@ -194,8 +195,9 @@ pub(super) enum Event {
     Pass(InviteLink),
     /// Host: the file asked for is ready to play and announce, or why it isn't.
     Shared(u64, Result<SharedInfo, ShareError>),
-    /// Member: the shared file is ready to open, or this machine couldn't connect for it.
-    Taken(SharedInfo, Result<Arc<Receiving>, MediaSetupError>),
+    /// Member: the shared file, agreed to for the so-manieth time, is ready to open, or this
+    /// machine couldn't connect for it.
+    Taken(SharedInfo, u64, Result<Arc<Receiving>, MediaSetupError>),
     /// Member: whether the shared file can be reached, or streamed at all, changed.
     Streaming,
 }
@@ -1198,6 +1200,9 @@ fn lapsed(expires_at: u64, now: u64, held: Duration) -> bool {
     now >= expires_at && held >= CODE_SHOWN
 }
 
+/// A file agreed to, and for which time.
+type Asked = (SharedInfo, u64);
+
 /// Why a member never reached the host.
 enum Unreached {
     Transport(TransportError),
@@ -1336,7 +1341,7 @@ async fn run_member(
             () = wake(member.origin, member.session.wake_at(member.now())) => {
                 member.handle(MemberInput::Tick);
             }
-            Some((info, taken)) = files.recv() => member.taken(info, taken),
+            Some((asked, taken)) = files.recv() => member.taken(asked, taken),
             msg = up_next(member.receiving.clone()) => member.send(&Up::Media { msg }),
             _ = tick.tick() => {
                 member.handle(MemberInput::Tick);
@@ -1379,10 +1384,10 @@ struct Member {
     /// The host's file, once this person agreed to stream it.
     receiving: Option<Arc<Receiving>>,
     /// The file agreed to before the host let this person in. Set up once they are.
-    agreed: Option<(SharedInfo, Uploads)>,
+    agreed: Option<(Asked, Uploads)>,
     /// The file agreed to and still being set up.
-    wanted: Option<SharedInfo>,
-    taken: UnboundedSender<(SharedInfo, Result<Receiving, MediaSetupError>)>,
+    wanted: Option<Asked>,
+    taken: UnboundedSender<(Asked, Result<Receiving, MediaSetupError>)>,
     /// Whether the file could be reached, was refused, and had no way here from the start, when
     /// the interface last heard.
     reach: Option<(bool, bool, bool)>,
@@ -1428,37 +1433,39 @@ impl Member {
         self.renewed(None);
     }
 
-    fn take(&mut self, info: SharedInfo, uploads: Uploads) {
+    fn take(&mut self, asked: Asked, uploads: Uploads) {
         let Some(me) = self.view.me else {
-            self.agreed = Some((info, uploads));
+            self.agreed = Some((asked, uploads));
             return;
         };
         self.receiving = None;
-        self.wanted = Some(info);
+        self.wanted = Some(asked);
         let taken = self.taken.clone();
         tokio::spawn(async move {
-            let _ = taken.send((info, Receiving::start(info, me, uploads).await));
+            let _ = taken.send((asked, Receiving::start(asked.0, me, uploads).await));
         });
     }
 
-    /// The file agreed to is set up. One the host moved on from meanwhile is let go.
-    fn taken(&mut self, info: SharedInfo, taken: Result<Receiving, MediaSetupError>) {
-        if self.wanted.take_if(|wanted| *wanted == info).is_none() {
+    /// The file agreed to is set up. One the host moved on from meanwhile, or an earlier try at
+    /// the same one, is let go.
+    fn taken(&mut self, asked: Asked, taken: Result<Receiving, MediaSetupError>) {
+        if self.wanted.take_if(|wanted| *wanted == asked).is_none() {
             return;
         }
         trace(|| format!("member takes the file ok={}", taken.is_ok()));
         let taken = taken.map(Arc::new);
         self.receiving = taken.as_ref().ok().cloned();
         self.reach = None;
-        self.events.send(Event::Taken(info, taken));
+        self.events.send(Event::Taken(asked.0, asked.1, taken));
     }
 
     /// Keeps the file only while the host plays it.
     fn keep_file(&mut self, playing: Option<SharedInfo>) {
         self.receiving
             .take_if(|receiving| Some(receiving.info) != playing);
-        self.wanted.take_if(|wanted| Some(*wanted) != playing);
-        self.agreed.take_if(|(agreed, _)| Some(*agreed) != playing);
+        self.wanted.take_if(|(wanted, _)| Some(*wanted) != playing);
+        self.agreed
+            .take_if(|((agreed, _), _)| Some(*agreed) != playing);
     }
 
     /// Tells the interface when the file became reachable, unreachable or refused.
@@ -1561,7 +1568,11 @@ impl Member {
             }
             Input::Renew { film, answer } => self.renew(film, answer),
             Input::Sync(sync) => self.view.sync = sync,
-            Input::Take { info, uploads } => self.take(info, uploads),
+            Input::Take {
+                info,
+                take,
+                uploads,
+            } => self.take((info, take), uploads),
             Input::Resume(receiving) => self.receiving = Some(receiving),
             Input::Media { .. }
             | Input::Share { .. }
@@ -1607,8 +1618,8 @@ impl Member {
                     if let Some(receiving) = &self.receiving {
                         receiving.retry(member_id);
                     }
-                    if let Some((info, uploads)) = self.agreed.take() {
-                        self.take(info, uploads);
+                    if let Some((asked, uploads)) = self.agreed.take() {
+                        self.take(asked, uploads);
                     }
                 }
                 MemberOutput::Load(media) => {
@@ -1946,13 +1957,14 @@ mod tests {
         let (mut member, _events, _open) = joining();
         member.input(Input::Take {
             info: info(1),
+            take: 1,
             uploads: UPLOADS,
         });
         assert_eq!(member.wanted, None, "nobody to tell yet");
         member.handle(MemberInput::Down(Down::Welcome { member_id: 4 }));
-        assert_eq!(member.wanted, Some(info(1)));
+        assert_eq!(member.wanted, Some((info(1), 1)));
         member.handle(plays(info(1), 1));
-        assert_eq!(member.wanted, Some(info(1)));
+        assert_eq!(member.wanted, Some((info(1), 1)));
     }
 
     #[tokio::test]
@@ -1960,11 +1972,33 @@ mod tests {
         let (mut member, mut events, _open) = joining();
         member.input(Input::Take {
             info: info(1),
+            take: 1,
             uploads: UPLOADS,
         });
         member.handle(MemberInput::Down(Down::Welcome { member_id: 4 }));
         member.handle(plays(info(2), 1));
         assert_eq!((member.agreed, member.wanted), (None, None));
         assert!(matches!(events.next().await, Some(Event::Load(_))));
+    }
+
+    #[tokio::test]
+    async fn an_earlier_try_that_fails_late_leaves_the_next_one_waiting() {
+        let (mut member, mut events, _open) = joining();
+        member.handle(MemberInput::Down(Down::Welcome { member_id: 4 }));
+        for take in [1, 2] {
+            member.input(Input::Take {
+                info: info(1),
+                take,
+                uploads: UPLOADS,
+            });
+        }
+        member.taken((info(1), 1), Err(MediaSetupError));
+        assert_eq!(member.wanted, Some((info(1), 2)));
+        member.taken((info(1), 2), Err(MediaSetupError));
+        assert_eq!(member.wanted, None);
+        assert!(matches!(
+            events.next().await,
+            Some(Event::Taken(_, 2, Err(_)))
+        ));
     }
 }
