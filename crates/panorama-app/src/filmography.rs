@@ -1,5 +1,5 @@
 //! Someone's films, for Explore's directors and a person's page: the ones already on this
-//! computer, what the addons find under their name, and TMDB's credits when there is a key.
+//! computer, what the addons find under their name, and TMDB's credits.
 use crate::{app_state::AppState, routes::festival::release_year};
 use futures::StreamExt;
 use gpui::{Context, Entity, Subscription, Task, Window};
@@ -14,8 +14,12 @@ use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
     sync::{Arc, LazyLock, Mutex},
+    time::Duration,
 };
 use url::Url;
+
+/// The films show together once most of them are known, or after this long with those there are.
+const PATIENCE: Duration = Duration::from_millis(2500);
 
 /// A director with films to show.
 #[derive(Clone, Debug, PartialEq)]
@@ -69,6 +73,23 @@ pub fn directors(films: &[FilmDetails], sort: DirectorSort) -> Vec<Director> {
         (first, fold_name(&director.name))
     });
     found
+}
+
+/// `shown` with what is now known about each, then everyone else in `found`.
+pub fn join(shown: &[Director], found: Vec<Director>) -> Vec<Director> {
+    let places = shown
+        .iter()
+        .enumerate()
+        .map(|(at, director)| (fold_name(&director.name), at))
+        .collect::<HashMap<_, _>>();
+    let mut joined = shown.to_vec();
+    for director in found {
+        match places.get(&fold_name(&director.name)) {
+            Some(&at) => joined[at] = director,
+            None => joined.push(director),
+        }
+    }
+    joined
 }
 
 fn year(film: &FilmDetails) -> Option<i32> {
@@ -169,6 +190,31 @@ fn current(asked: Option<&Asked>, addons: &Arc<[Descriptor]>, tmdb_revision: u64
     asked.is_some_and(|(asked, revision)| Arc::ptr_eq(asked, addons) && *revision == tmdb_revision)
 }
 
+/// Which sources have answered.
+#[derive(Clone, Copy, Debug, Default)]
+struct Heard {
+    /// Films saved on this computer.
+    known: bool,
+    /// Whether TMDB answered, and if so whether it knows the person.
+    profile: Option<bool>,
+    search: bool,
+    /// [`PATIENCE`] ran out.
+    late: bool,
+}
+
+impl Heard {
+    fn everyone(self) -> bool {
+        self.known && self.profile.is_some() && self.search
+    }
+
+    /// Whether the films can show: TMDB's credits are nearly all of them, and without those the
+    /// addons' search is. What arrives after that waits for the last source, so the list changes
+    /// once at most.
+    fn enough(self) -> bool {
+        self.late || self.everyone() || (self.known && self.profile == Some(true))
+    }
+}
+
 /// One person's films, gathered while the view that owns this shows them.
 pub struct Filmography {
     pub name: String,
@@ -181,10 +227,7 @@ pub struct Filmography {
     pub photo: Option<Url>,
     known: Vec<FilmDetails>,
     searched: Vec<FilmDetails>,
-    /// TMDB hasn't answered yet, so a missing portrait or biography may still come.
-    pub profile_pending: bool,
-    finding: bool,
-    searching: bool,
+    heard: Heard,
     /// Why the addons could not be searched; an empty list then says nothing about them.
     pub failure: Option<FailureKind>,
     asked: Option<Asked>,
@@ -209,9 +252,7 @@ impl Filmography {
             photo: None,
             known: vec![],
             searched: vec![],
-            profile_pending: true,
-            finding: true,
-            searching: true,
+            heard: Heard::default(),
             failure: None,
             asked: None,
             tasks: vec![],
@@ -223,7 +264,12 @@ impl Filmography {
 
     /// Whether more films may still arrive.
     pub fn loading(&self) -> bool {
-        self.profile_pending || self.finding || self.searching
+        !self.heard.everyone()
+    }
+
+    /// TMDB hasn't answered yet, so a missing portrait or biography may still come.
+    pub fn profile_pending(&self) -> bool {
+        self.heard.profile.is_none()
     }
 
     /// Ask everywhere once more, after a search that failed.
@@ -253,7 +299,7 @@ impl Filmography {
             .as_ref()
             .map(|page| page.films.to_vec())
             .unwrap_or_default();
-        (self.profile_pending, self.finding, self.searching) = (true, true, true);
+        self.heard = Heard::default();
         let mut known = services.known_films(addons.clone());
         let mut person = services.person(Priority::Visible, self.name.clone());
         let (search, mut results) = services.search_person(addons, self.name.clone());
@@ -265,7 +311,7 @@ impl Filmography {
                     let person = fold_name(&this.name);
                     found.retain(|film| credits(film, &person, this.directed));
                     this.known = found;
-                    this.finding = false;
+                    this.heard.known = true;
                     this.gather(cx);
                 });
             }),
@@ -273,7 +319,7 @@ impl Filmography {
                 let found = (&mut person.0).await.ok().flatten().flatten();
                 let _ = this.update(cx, |this, cx| {
                     this.profile = found.or(this.profile.take());
-                    this.profile_pending = false;
+                    this.heard.profile = Some(this.profile.is_some());
                     this.gather(cx);
                 });
             }),
@@ -292,8 +338,15 @@ impl Filmography {
                     }
                 }
                 let _ = this.update(cx, |this, cx| {
-                    this.searching = false;
-                    cx.notify();
+                    this.heard.search = true;
+                    this.gather(cx);
+                });
+            }),
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(PATIENCE).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.heard.late = true;
+                    this.gather(cx);
                 });
             }),
         ];
@@ -308,7 +361,8 @@ impl Filmography {
             .flat_map(|film| &film.people)
             .find(|p| p.photo.is_some() && fold_name(&p.name) == person)
             .and_then(|p| p.photo.clone());
-        if *films != *self.films {
+        let settled = self.films.is_empty() || self.heard.everyone();
+        if self.heard.enough() && settled && *films != *self.films {
             self.films = films.into();
         }
         cx.notify();
@@ -429,6 +483,27 @@ mod tests {
     }
 
     #[test]
+    fn films_wait_for_tmdb_or_every_addon_but_not_for_ever() {
+        let heard = |known, profile, search, late| Heard {
+            known,
+            profile,
+            search,
+            late,
+        };
+        assert!(
+            !heard(true, None, true, false).enough(),
+            "TMDB is on its way"
+        );
+        assert!(heard(true, Some(true), false, false).enough());
+        assert!(
+            !heard(true, Some(false), false, false).enough(),
+            "only the addons are left to ask"
+        );
+        assert!(heard(true, Some(false), true, false).enough());
+        assert!(heard(false, None, false, true).enough());
+    }
+
+    #[test]
     fn directors_are_counted_once_a_film_and_sorted() {
         let films = [
             film("tt1", "Paris, Texas", "1984", &["Wim Wenders"]),
@@ -461,6 +536,20 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["Agnès Varda", "Charlotte Wells", "JR", "Wim Wenders"]
         );
+    }
+
+    #[test]
+    fn directors_found_later_go_after_the_ones_shown() {
+        let one = film("tt1", "Paris, Texas", "1984", &["Wim Wenders"]);
+        let more = [
+            film("tt3", "Vagabond", "1985", &["Agnès Varda"]),
+            film("tt4", "Cléo from 5 to 7", "1962", &["Agnès Varda"]),
+            one.clone(),
+        ];
+        let shown = directors(&[one], DirectorSort::Titles);
+        let joined = join(&shown, directors(&more, DirectorSort::Titles));
+        let names = joined.iter().map(|d| d.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(names, ["Wim Wenders", "Agnès Varda"]);
     }
 
     #[test]

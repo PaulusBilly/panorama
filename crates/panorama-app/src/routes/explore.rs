@@ -1,5 +1,4 @@
 //! Explore: every title the installed addons list, by genre, and by who directed it.
-use crate::a11y::Spoken;
 use crate::{
     app::AppShell,
     app_state::AppState,
@@ -13,11 +12,15 @@ use crate::{
     router::{ExploreTab, Route},
     services::Job,
     tab_strip::{self, Slide},
-    theme::{Place, Typography, focus_ring, space, typography::display},
-    ui::{browse_title, empty_state::EmptyState},
+    theme::{Place, Typography, focus_ring, space},
+    ui::{browse_title, empty_state::EmptyState, page_header_tabs},
     zoom::CardArt,
 };
-use futures::StreamExt;
+use browse::Filter;
+use futures::{
+    FutureExt, StreamExt,
+    future::{Either, select},
+};
 use gpui::{
     Context, Div, Entity, FocusHandle, ScrollHandle, Stateful, Subscription, Task, WeakEntity,
     Window, div, point, prelude::*, px,
@@ -26,7 +29,10 @@ use panorama_core::{
     addons::{CatalogRef, FailureKind, FilmDetails, Genres, Kind, ResourceEvent, genre_key},
     stremio::Descriptor,
 };
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 mod browse;
 mod controls;
@@ -36,9 +42,21 @@ pub(crate) mod directors;
 const CONTROLS: f32 = crate::ui::pill::HEIGHT;
 /// Film catalogs, and genres of the first one, asked for directors beyond the saved ones.
 const DIRECTOR_CATALOGS: usize = 3;
-const DIRECTOR_GENRES: [&str; 4] = ["Drama", "Comedy", "Thriller", "Crime"];
-/// With this many found, more wait until all have answered, so portraits don't move about.
+const DIRECTOR_GENRES: [&str; 8] = [
+    "Drama",
+    "Comedy",
+    "Thriller",
+    "Crime",
+    "Horror",
+    "Romance",
+    "Sci-Fi",
+    "Animation",
+];
+/// The portraits show together once this many directors are known, or after `PATIENCE`.
 const ENOUGH_DIRECTORS: usize = 30;
+const PATIENCE: Duration = Duration::from_millis(2500);
+/// How long the first catalog to answer waits for the others, so a page shows at once.
+const TOGETHER: Duration = Duration::from_millis(700);
 /// Batches in a row that add nothing, after which the catalogs are taken to be done: an addon
 /// that repeats a page would otherwise be asked for ever.
 const STALL_LIMIT: usize = 5;
@@ -66,6 +84,10 @@ struct Discovery {
     /// Which search is in force; an older one's answers are dropped.
     generation: u64,
     task: Option<Task<()>>,
+    /// Ends the wait for [`ENOUGH_DIRECTORS`].
+    patience: Option<Task<()>>,
+    /// That wait is over.
+    late: bool,
 }
 
 impl Discovery {
@@ -77,7 +99,7 @@ impl Discovery {
     /// Forgets the films and the search under way; returns the next one's generation.
     fn restart(&mut self) -> u64 {
         self.known.clear();
-        self.task = None;
+        (self.task, self.patience, self.late) = (None, None, false);
         self.generation += 1;
         self.generation
     }
@@ -98,8 +120,7 @@ pub struct Explore {
     /// History entry.
     id: u64,
     tab: ExploreTab,
-    genre: Option<String>,
-    kind: Option<Kind>,
+    filter: Filter,
     /// Set for a page opened on one director's films.
     director: Option<String>,
     genres: Genres,
@@ -110,6 +131,8 @@ pub struct Explore {
     /// Batches in a row that added nothing.
     stalled: usize,
     loading: bool,
+    /// The films were asked for since the addons last changed.
+    listed: bool,
     error: Option<&'static str>,
     request: Option<Task<()>>,
     discovery: Discovery,
@@ -122,6 +145,8 @@ pub struct Explore {
     asked: Option<Arc<[Descriptor]>>,
     opening: Option<Task<()>>,
     grid: FilmGrid,
+    /// A director's films, waiting to go in the grid.
+    arrived: Option<Arc<[FilmDetails]>>,
     trailer_pacer: crate::trailer_preview::TrailerPacer,
     top: Top,
     scroll: ScrollHandle,
@@ -172,7 +197,8 @@ impl Explore {
         });
         let film_observer = filmography.as_ref().map(|of| {
             cx.observe(of, |explore, of, cx| {
-                explore.grid.set_films(of.read(cx).films.clone(), cx);
+                let films = &of.read(cx).films;
+                explore.arrived = (*explore.grid.films != **films).then(|| films.clone());
                 cx.notify();
             })
         });
@@ -181,14 +207,17 @@ impl Explore {
             state,
             id,
             tab,
-            genre: genre.filter(|_| !series),
-            kind: series.then_some(Kind::Series),
+            filter: Filter {
+                genre: genre.filter(|_| !series),
+                kind: series.then_some(Kind::Series),
+            },
             director,
             genres: Genres::default(),
             catalog: vec![],
             sources: vec![],
             stalled: 0,
             loading: true,
+            listed: false,
             error: None,
             request: None,
             discovery: Discovery::default(),
@@ -200,6 +229,7 @@ impl Explore {
             asked: None,
             opening: None,
             grid: FilmGrid::new(args.hover_first_card, cx),
+            arrived: None,
             trailer_pacer: Default::default(),
             top: Top::default(),
             scroll: ScrollHandle::new(),
@@ -241,26 +271,29 @@ impl Explore {
         self.discovery.restart();
         self.directors.clear();
         self.finding = true;
+        self.listed = false;
         self.load_tab(cx);
     }
 
     fn load_tab(&mut self, cx: &mut Context<Self>) {
         match (self.tab, &self.director) {
+            (ExploreTab::FilmsAndSeries, _) if self.listed => {}
             (ExploreTab::FilmsAndSeries, _) => self.load(cx),
             (ExploreTab::Directors, None) => self.find_directors(false, cx),
             (ExploreTab::Directors, Some(_)) => {}
         }
     }
 
-    fn choices(&self) -> Vec<browse::Choice> {
-        browse::choices(&self.genres, self.genre.as_deref(), self.kind)
+    fn in_force(&self, choices: &[browse::Choice]) -> Option<usize> {
+        browse::in_force(&self.genres, choices, &self.catalog, &self.filter)
     }
 
-    /// The catalog in force: the one picked while it can answer, else the first.
-    fn choice(&self) -> Option<browse::Choice> {
-        let mut choices = self.choices();
-        let picked = browse::position(&choices, &self.catalog).unwrap_or(0);
-        (picked < choices.len()).then(|| choices.swap_remove(picked))
+    /// The catalogs the grid lists.
+    fn catalogs(&self) -> Vec<CatalogRef> {
+        let choices = browse::choices(&self.genres);
+        self.in_force(&choices).map_or_else(Vec::new, |at| {
+            browse::answering(&self.genres, &choices[at], &self.filter)
+        })
     }
 
     /// The first page of the filter in force.
@@ -268,11 +301,11 @@ impl Explore {
         self.grid.set_films(Arc::from([]), cx);
         self.error = None;
         self.loading = true;
+        self.listed = true;
         self.stalled = 0;
         self.sources = self
-            .choice()
+            .catalogs()
             .into_iter()
-            .flat_map(|choice| choice.catalogs)
             .map(|catalog| Source {
                 catalog,
                 skip: 0,
@@ -297,8 +330,8 @@ impl Explore {
         self.request = Some(cx.spawn(async move |entity, cx| {
             let found = (&mut known.0).await.unwrap_or_default();
             let _ = entity.update(cx, |explore, cx| {
-                let genre = explore.genre.as_deref();
-                let films = browse::of_genre(&found, genre, explore.kind);
+                let genre = explore.filter.genre.as_deref();
+                let films = browse::of_genre(&found, genre, explore.filter.kind);
                 explore.grid.set_films(films.into(), cx);
                 explore.loading = false;
                 cx.notify();
@@ -306,8 +339,9 @@ impl Explore {
         }));
     }
 
-    /// The next page of every catalog that has one. The first page shows as each answers; later
-    /// ones are added together, so no card moves once it is on screen.
+    /// The next page of every catalog that has one, added together, so no card moves once it is
+    /// on screen. The first page waits `TOGETHER` for a slow catalog, whose films then go after
+    /// the ones shown.
     fn load_more(&mut self, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
         let Some(services) = state.services.clone() else {
@@ -321,40 +355,70 @@ impl Explore {
             .map(|&at| (self.sources[at].catalog.clone(), self.sources[at].skip))
             .collect::<Vec<_>>();
         let installed = state.account.installed.clone();
-        let (job, mut receiver) = services.browse(installed, picks, self.genre.clone());
-        let shown = self.grid.films.clone();
+        let (job, mut receiver) = services.browse(installed, picks, self.filter.genre.clone());
+        let first = self.grid.is_empty();
+        let had = self.grid.len();
         self.loading = true;
         self.request = Some(cx.spawn(async move |entity, cx| {
             let _job = job;
-            let mut pages = vec![vec![]; asked.len()];
+            let mut pages: Vec<Option<Vec<FilmDetails>>> = vec![None; asked.len()];
             let mut failure = None;
-            while let Some((index, event)) = receiver.next().await {
-                let updated = entity.update(cx, |explore, cx| match event {
-                    ResourceEvent::CacheHit(page) | ResourceEvent::Fresh(page) => {
-                        let source = &mut explore.sources[asked[index]];
-                        source.skip = page.skip;
-                        source.more = page.has_more;
-                        pages[index] = page.films.to_vec();
-                        if shown.is_empty() {
-                            let films = browse::interleave(&[], &pages);
-                            explore.grid.set_films(films.into(), cx);
-                            cx.notify();
+            // Films on screen that a catalog has since replaced with newer ones.
+            let mut outdated = false;
+            let mut patience = futures::future::pending().boxed();
+            loop {
+                let event = match select(receiver.next(), &mut patience).await {
+                    Either::Left((Some(event), _)) => Some(event),
+                    Either::Left((None, _)) => break,
+                    Either::Right(_) => None,
+                };
+                let late = event.is_none();
+                let updated = entity.update(cx, |explore, cx| {
+                    match event {
+                        Some((
+                            index,
+                            ResourceEvent::CacheHit(page) | ResourceEvent::Fresh(page),
+                        )) => {
+                            let source = &mut explore.sources[asked[index]];
+                            source.skip = page.skip;
+                            source.more = page.has_more;
+                            let films = page.films.to_vec();
+                            outdated |= pages[index].as_ref().is_some_and(|had| *had != films);
+                            pages[index] = Some(films);
                         }
+                        Some((_, ResourceEvent::Failed(kind))) => failure = Some(kind),
+                        None => {}
                     }
-                    ResourceEvent::Failed(kind) => failure = Some(kind),
+                    if first
+                        && explore.grid.is_empty()
+                        && (late || pages.iter().all(Option::is_some))
+                    {
+                        explore.add(&pages, cx);
+                        outdated = false;
+                    }
                 });
                 if updated.is_err() {
                     return;
                 }
+                if late {
+                    patience = futures::future::pending().boxed();
+                } else if first && pages.iter().flatten().count() == 1 {
+                    patience = cx.background_executor().timer(TOGETHER).boxed();
+                }
             }
             let _ = entity.update(cx, |explore, cx| {
                 explore.loading = false;
-                let next = browse::interleave(&shown, &pages);
-                if !shown.is_empty() && !next.is_empty() {
-                    let films = [&shown[..], &next].concat();
+                // Newer films take their place only while nobody has moved among the old ones.
+                let at_top = f32::from(explore.scroll.offset().y) > -1.0;
+                if first && outdated && at_top && explore.grid.resting() {
+                    let films =
+                        browse::interleave(&[], &pages.iter().flatten().collect::<Vec<_>>());
                     explore.grid.set_films(films.into(), cx);
+                } else {
+                    explore.add(&pages, cx);
                 }
-                if next.is_empty() {
+                let added = explore.grid.len() - had;
+                if added == 0 {
                     explore.error = failure.map(|kind| match kind {
                         FailureKind::Offline => "Can't load these titles. Check your connection.",
                         FailureKind::Timeout => "Loading these titles took too long. Try again.",
@@ -362,11 +426,22 @@ impl Explore {
                     });
                 }
                 if failure.is_none() {
-                    settle(&mut explore.sources, &mut explore.stalled, next.len());
+                    settle(&mut explore.sources, &mut explore.stalled, added);
                 }
                 cx.notify();
             });
         }));
+    }
+
+    /// Puts what `pages` have beyond the grid's films after them.
+    fn add(&mut self, pages: &[Option<Vec<FilmDetails>>], cx: &mut Context<Self>) {
+        let pages = pages.iter().flatten().collect::<Vec<_>>();
+        let next = browse::interleave(&self.grid.films, &pages);
+        if !next.is_empty() {
+            let films = [&self.grid.films[..], &next].concat();
+            self.grid.set_films(films.into(), cx);
+            cx.notify();
+        }
     }
 
     /// Whether nothing shows yet but the catalogs have further pages to try.
@@ -410,6 +485,13 @@ impl Explore {
         let mut saved = services.known_films(addons);
         let generation = self.discovery.restart();
         self.finding = true;
+        self.discovery.patience = Some(cx.spawn(async move |entity, cx| {
+            cx.background_executor().timer(PATIENCE).await;
+            let _ = entity.update(cx, |explore, cx| {
+                explore.discovery.late = true;
+                explore.add_directors(cx);
+            });
+        }));
         self.discovery.task = Some(cx.spawn(async move |entity, cx| {
             let _jobs = jobs;
             let mut found = (&mut saved.0).await.unwrap_or_default();
@@ -420,9 +502,7 @@ impl Explore {
                         return;
                     }
                     explore.finding = !done;
-                    if done || explore.directors.len() < ENOUGH_DIRECTORS {
-                        explore.list_directors(cx);
-                    }
+                    explore.add_directors(cx);
                 }
             };
             if entity.update(cx, add(found, false)).is_err() {
@@ -438,6 +518,23 @@ impl Explore {
             }
             let _ = entity.update(cx, add(vec![], true));
         }));
+    }
+
+    /// Shows the directors once there are enough or the wait for them is over. Those on screen
+    /// keep their places, and ones found later go after them, unless the list is by name.
+    fn add_directors(&mut self, cx: &mut Context<Self>) {
+        let found = filmography::directors(&self.discovery.known, self.sort);
+        if self.directors.is_empty() {
+            let ready = !self.finding || self.discovery.late || found.len() >= ENOUGH_DIRECTORS;
+            if ready {
+                self.directors = found;
+            }
+        } else if self.sort == DirectorSort::Name {
+            self.directors = found;
+        } else {
+            self.directors = filmography::join(&self.directors, found);
+        }
+        cx.notify();
     }
 
     fn list_directors(&mut self, cx: &mut Context<Self>) {
@@ -471,14 +568,14 @@ impl Explore {
 
     /// `None` is every genre; the series pill is a kind, not a genre.
     fn pick_genre(&mut self, genre: Option<String>, series: bool, cx: &mut Context<Self>) {
-        let by_series = self.genre.is_none() && self.kind == Some(Kind::Series);
-        self.kind = match (series, &genre) {
+        let by_series = self.filter.genre.is_none() && self.filter.kind == Some(Kind::Series);
+        self.filter.kind = match (series, &genre) {
             (true, _) => Some(Kind::Series),
             // Films or series only, chosen in the menu, holds from one genre to the next.
-            (false, Some(_)) if !by_series => self.kind,
+            (false, Some(_)) if !by_series => self.filter.kind,
             _ => None,
         };
-        self.genre = genre;
+        self.filter.genre = genre;
         self.retitle(cx);
         self.scroll.set_offset(point(px(0.0), px(0.0)));
         self.load(cx);
@@ -487,10 +584,10 @@ impl Explore {
     /// Record the filter on the history entry, so Back returns to it.
     fn retitle(&self, cx: &mut Context<Self>) {
         let films = self.tab == ExploreTab::FilmsAndSeries;
-        let series = (self.kind == Some(Kind::Series)).then(|| Route::SERIES.to_owned());
+        let series = (self.filter.kind == Some(Kind::Series)).then(|| Route::SERIES.to_owned());
         let route = Route::Explore {
             tab: self.tab,
-            genre: self.genre.clone().or(series).filter(|_| films),
+            genre: self.filter.genre.clone().or(series).filter(|_| films),
             director: self.director.clone(),
         };
         let id = self.id;
@@ -499,8 +596,8 @@ impl Explore {
 
     /// Every pill: its label, whether it is in force, and the genre it sets.
     fn filters(&self) -> Vec<(String, bool, Option<String>, bool)> {
-        let picked = self.genre.as_deref().map(genre_key);
-        let series = self.kind == Some(Kind::Series);
+        let picked = self.filter.genre.as_deref().map(genre_key);
+        let series = self.filter.kind == Some(Kind::Series);
         let mut pills = vec![
             ("All".to_owned(), picked.is_none() && !series, None, false),
             (
@@ -511,7 +608,7 @@ impl Explore {
             ),
         ];
         // A film can carry a genre no catalog offers; it is still the one showing.
-        if let Some(genre) = &self.genre
+        if let Some(genre) = &self.filter.genre
             && !self
                 .genres
                 .names
@@ -555,20 +652,22 @@ impl Explore {
                 }))
             })
             .collect::<Vec<_>>();
-        let room = (width - controls::WIDTH - tab_strip::PAGER_ROOM).max(0.0);
+        tab_strip::pills(
+            "explore-filters",
+            "Genres",
+            width,
+            view,
+            &self.pill_slide,
+            window,
+            pills,
+        )
+    }
+
+    /// The control at the end of its own row, in the same place on both tabs.
+    fn control_row(&self, view: ViewSettings, window: &Window, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
-            .items_center()
-            .justify_between()
-            .child(tab_strip::pills(
-                "explore-filters",
-                "Genres",
-                room,
-                view,
-                &self.pill_slide,
-                window,
-                pills,
-            ))
+            .justify_end()
             .child(self.control(view, window, cx))
     }
 
@@ -580,7 +679,7 @@ impl Explore {
                 Some(error) => (error.into(), "Try again"),
                 None if self.loading || self.continuing() || !self.grid.is_empty() => return None,
                 None => {
-                    let what = self.genre.as_deref().unwrap_or("this catalog");
+                    let what = self.filter.genre.as_deref().unwrap_or("this catalog");
                     (format!("No titles found in {what}."), "Show all")
                 }
             }
@@ -617,7 +716,7 @@ impl Explore {
                     explore.load_more(cx);
                 }
                 _ if !films => explore.find_directors(true, cx),
-                _ => explore.load_tab(cx),
+                _ => explore.load(cx),
             })),
         )
     }
@@ -738,6 +837,14 @@ impl Render for Explore {
         let view = grid_page::settings(&self.shell, self.id, window, cx);
         let theme = view.theme;
         let col = view.column();
+        grid_page::land(
+            &mut self.grid,
+            &mut self.arrived,
+            (&self.top, &self.scroll),
+            view,
+            window,
+            cx,
+        );
         if view.active {
             self.images.update(cx, |images, _| images.begin_frame());
         }
@@ -771,11 +878,13 @@ impl Render for Explore {
             tabs,
         );
         let controls = match (self.tab, self.director.clone()) {
-            (ExploreTab::FilmsAndSeries, _) => self.filter_row(col.width, view, window, cx),
-            (ExploreTab::Directors, None) => div()
+            (ExploreTab::FilmsAndSeries, _) => div()
                 .flex()
-                .justify_end()
-                .child(self.control(view, window, cx)),
+                .flex_col()
+                .gap(space::MD)
+                .child(self.filter_row(col.width, view, window, cx))
+                .child(self.control_row(view, window, cx)),
+            (ExploreTab::Directors, None) => self.control_row(view, window, cx),
             (ExploreTab::Directors, Some(name)) => self.director_filter(&name, view, window, cx),
         };
         let loading = match (self.tab, &self.filmography) {
@@ -791,17 +900,9 @@ impl Render for Explore {
                 (self.loading && self.tab == ExploreTab::FilmsAndSeries && !self.grid.is_empty())
                     .then(|| crate::film_grid::loading_more(view)),
             )
-            .child(
-                display(view.width)
-                    .apply(div())
-                    .id("explore-title")
-                    .titled("Explore", 1)
-                    .text_color(theme.ink)
-                    .child(browse_title("Explore")),
-            )
-            .child(div().mt(space::LG).child(strip))
+            .child(page_header_tabs(view.width, "Explore", strip))
             .child(div().mt(space::LG).child(controls))
-            .child(div().h(space::XL));
+            .child(div().h(space::LG));
         section = section.child(self.top.marker(&self.scroll));
         if self.lists_films() {
             if loading || !self.grid.is_empty() {

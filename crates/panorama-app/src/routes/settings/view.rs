@@ -7,6 +7,7 @@ use crate::{
     home_layout::ViewSettings,
     tab_strip,
     theme::{Theme, Typography, focus_ring},
+    ui::{browse_title, page_header_tabs},
 };
 use gpui::{Div, Render, Stateful, Window, div, px};
 
@@ -416,7 +417,7 @@ impl Render for Page {
                 tab_strip::tab(
                     ("settings-tab", index),
                     index,
-                    label,
+                    &browse_title(label),
                     self.tab == tab,
                     &self.slide,
                     focus,
@@ -430,23 +431,19 @@ impl Render for Page {
             .in_column(col)
             .page_ends()
             .text_color(theme.ink)
-            .child(
-                div()
-                    .id("settings-title")
-                    .role(gpui::Role::Heading)
-                    .aria_label("Settings")
-                    .title()
-                    .child("Settings"),
-            )
-            .child(div().mt(space::XXL).child(tab_strip::strip(
-                "settings-tabs",
+            .child(page_header_tabs(
+                view.width,
                 "Settings",
-                col.width,
-                view,
-                &self.slide,
-                window,
-                tabs,
-            )));
+                tab_strip::strip(
+                    "settings-tabs",
+                    "Settings",
+                    col.width,
+                    view,
+                    &self.slide,
+                    window,
+                    tabs,
+                ),
+            ));
         if let Some(error) = self.error {
             page = page.child(
                 div()

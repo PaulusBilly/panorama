@@ -106,6 +106,24 @@ describe("tmdbRequest", () => {
     expect(tmdbRequest("tv/1396", q(`language=en-US&append_to_response=${seasons}`))).not.toBeNull();
   });
 
+  it("allows a person by name, their credits, and a title's other ids", () => {
+    const eastwood = "search/person?query=clint+eastwood&include_adult=false";
+    expect(tmdbRequest("search/person", q("query=Clint+Eastwood&include_adult=false"))?.path).toBe(eastwood);
+    expect(tmdbRequest("search/person", q("query=+clint%20eastwood+"))?.path).toBe(eastwood);
+    // An accent typed as two characters is the same name.
+    expect(tmdbRequest("search/person", q("query=Agne%CC%80s"))).toEqual(tmdbRequest("search/person", q("query=agn%C3%A8s")));
+    // Nothing in a name can add a parameter.
+    expect(tmdbRequest("search/person", q("query=a%26api_key%3Dx"))?.path).toBe(
+      "search/person?query=a%26api_key%3Dx&include_adult=false",
+    );
+    expect(tmdbRequest("person/190", q("language=en-US&append_to_response=combined_credits"))?.path).toBe(
+      "person/190?language=en-US&append_to_response=combined_credits",
+    );
+    expect(tmdbRequest("movie/70", q(""))?.path).toBe("movie/70?language=en-US");
+    expect(tmdbRequest("movie/70/external_ids", q(""))?.path).toBe("movie/70/external_ids");
+    expect(tmdbRequest("tv/70/external_ids", q(""))?.path).toBe("tv/70/external_ids");
+  });
+
   it("caches episodes for a day and the rest for a week", () => {
     expect(tmdbRequest("tv/1", q("append_to_response=season/1"))?.ttl).toBe(24 * 3600);
     expect(tmdbRequest("tv/1", q("append_to_response=credits"))?.ttl).toBe(7 * 24 * 3600);
@@ -116,6 +134,17 @@ describe("tmdbRequest", () => {
       ["configuration", ""],
       ["search/movie", "query=x"],
       ["account", ""],
+      ["search/person", ""],
+      ["search/person", "query=+"],
+      ["search/person", "query=x&page=2"],
+      ["search/person", "query=x&include_adult=true"],
+      ["search/person", "query=a%0Ab"],
+      ["search/person", `query=${"x".repeat(101)}`],
+      ["person/popular", ""],
+      ["person/190", ""],
+      ["person/190", "language=en-US&append_to_response=combined_credits,images"],
+      ["person/190/images", ""],
+      ["movie/70/external_ids", "language=en-US"],
       ["find/tt1", "external_source=tvdb_id"],
       ["find/tt1", "external_source=imdb_id&api_key=x"],
       ["find/nm123", "external_source=imdb_id"],
@@ -160,6 +189,43 @@ describe("GET /v1/tmdb/...", () => {
     const again = await call(path);
     expect(await again.text()).toBe(JSON.stringify(TRIMMED));
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps only what the app reads of a person", async () => {
+    const person = { id: 190, name: "Clint Eastwood", original_name: "Clint Eastwood", adult: false };
+    tmdb(() => Response.json({ page: 1, results: [{ ...person, popularity: 9, known_for: [{ id: 1 }] }] }));
+    const found = await call(`search/person?query=person${freshId()}`);
+    expect(await found.json()).toEqual({ page: 1, results: [person] });
+    vi.restoreAllMocks();
+
+    const film = {
+      id: 70,
+      media_type: "movie",
+      title: "Million Dollar Baby",
+      release_date: "2004-12-15",
+      vote_count: 9000,
+      adult: false,
+      overview: "A trainer.",
+      backdrop_path: "/b.jpg",
+      poster_path: "/p.jpg",
+    };
+    const extra = { genre_ids: [18], popularity: 3, credit_id: "x", original_language: "en", video: false };
+    tmdb(() =>
+      Response.json({
+        id: 190,
+        biography: "An American actor.",
+        combined_credits: {
+          cast: [{ ...film, ...extra, character: "Frankie" }],
+          crew: [{ ...film, ...extra, job: "Director", department: "Directing" }],
+        },
+      }),
+    );
+    const details = await call(`person/${freshId()}?language=en-US&append_to_response=combined_credits`);
+    expect(await details.json()).toEqual({
+      id: 190,
+      biography: "An American actor.",
+      combined_credits: { cast: [{ ...film, character: "Frankie" }], crew: [{ ...film, job: "Director" }] },
+    });
   });
 
   it("passes a body with nothing to cut byte for byte", async () => {

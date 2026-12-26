@@ -35,6 +35,16 @@ enum Notice {
     Colors,
 }
 
+impl Notice {
+    /// What a screen reader announces: the problem without its rates, which keep changing.
+    fn news(self) -> &'static str {
+        match self {
+            Self::Heavy => "The connection is too slow for this source.",
+            Self::Colors => "This source’s colors may look wrong.",
+        }
+    }
+}
+
 /// The video and source each kind of notice was dismissed for.
 #[derive(Default)]
 pub(super) struct Dismissed([Option<(String, SourceRef)>; 2]);
@@ -316,8 +326,6 @@ impl Player {
             .py(space::MD)
             .px(space::LG)
             .bg(theme.player_canvas.opacity(0.75))
-            // Not the caption, whose speeds and percentages change every second.
-            .announced(label.split(" · ").next().unwrap_or_default().to_owned())
             .child(
                 svg()
                     .path("player-loader-2.svg")
@@ -329,14 +337,27 @@ impl Player {
                         )))
                     }),
             )
-            .child(div().child(label).when_some(caption, |column, caption| {
-                column.child(
-                    div()
-                        .caption()
-                        .text_color(theme.ink.opacity(0.65))
-                        .child(caption),
-                )
-            }))
+            .child(
+                div()
+                    .child(
+                        div()
+                            .id("player-buffering-label")
+                            .announced(label.split(" · ").next().unwrap_or_default().to_owned())
+                            .child(label),
+                    )
+                    // Read when the reader gets to it and never announced: its speeds and
+                    // percentages change every second.
+                    .when_some(caption, |column, caption| {
+                        column.child(
+                            div()
+                                .id("player-buffering-caption")
+                                .spoken(caption.clone())
+                                .caption()
+                                .text_color(theme.ink.opacity(0.65))
+                                .child(caption),
+                        )
+                    }),
+            )
     }
 
     fn text_button(
@@ -547,10 +568,14 @@ impl Player {
                         .bg(theme.player_canvas.opacity(0.85))
                         .px(space::LG)
                         .py(space::LG)
+                        .child(crate::a11y::status(
+                            "player-source-notice-news",
+                            notice.news().into(),
+                        ))
                         .child(
                             div()
                                 .id("player-source-notice-text")
-                                .announced(copy.clone())
+                                .spoken(copy.clone())
                                 .min_w(px(288.0))
                                 .flex_1()
                                 .child(copy),

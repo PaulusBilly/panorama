@@ -35,6 +35,8 @@ use panorama_core::{
 };
 use std::{collections::HashMap, sync::Arc};
 
+/// Height of the darker foot of the hero, behind the years.
+const YEARS_SCRIM: f32 = 240.0;
 /// The festival's white logo is drawn inside this box, as large as MUBI's.
 const LOGO: (f32, f32) = (360.0, 140.0);
 const GRID_GAP: f32 = 56.0;
@@ -664,31 +666,23 @@ impl Render for Festival {
         }
         let services = self.state.read(cx).services.clone();
         let hero_height = Self::hero_height(view);
-        let image = |url: Option<&url::Url>,
-                     bounds: (f32, f32),
-                     this: &mut Self,
-                     cx: &mut Context<Self>| {
-            let (url, services) = (url?, services.as_ref()?);
-            if !view.active {
-                return None;
-            }
-            this.images.update(cx, |images, cx| {
-                images.request(url.as_str(), bounds, services, window, cx)
-            })
-        };
         let event = self.event.clone();
-        let cover = image(
-            event.as_ref().and_then(|event| event.event.cover.as_ref()),
-            (view.width, hero_height),
-            self,
-            cx,
-        );
-        let logo = image(
-            event.as_ref().and_then(|event| event.event.logo.as_ref()),
-            LOGO,
-            self,
-            cx,
-        );
+        let (cover, logo) = match (&event, &services) {
+            (Some(event), Some(services)) if view.active => self.images.update(cx, |images, cx| {
+                let cover = event.event.cover.as_ref().and_then(|url| {
+                    let bounds = (view.width, hero_height);
+                    images.request(url.as_str(), bounds, services, window, cx)
+                });
+                let logo = event.event.logo.as_ref().and_then(|url| {
+                    let services = Some(services);
+                    images
+                        .request_logo(url.as_str(), LOGO, services, window, cx)
+                        .0
+                });
+                (cover, logo)
+            }),
+            _ => (None, None),
+        };
 
         let mut hero = div()
             .relative()
@@ -717,7 +711,9 @@ impl Render for Festival {
         hero = hero
             .child(scrim(theme, Edge::Top, relative(0.3), 0.6))
             .child(scrim(theme, Edge::Left, relative(0.6), 0.85))
-            .child(scrim(theme, Edge::Bottom, relative(0.55), 1.0));
+            .child(scrim(theme, Edge::Bottom, relative(0.55), 1.0))
+            // Nearly black behind the years, whose row fades into the page at its ends.
+            .child(scrim(theme, Edge::Bottom, px(YEARS_SCRIM), 1.0));
 
         let title = event.as_ref().map(|event| match self.year {
             Some(year) => format!("{} {year}", event.name),

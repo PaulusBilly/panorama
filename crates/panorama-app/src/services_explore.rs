@@ -2,7 +2,7 @@ use super::*;
 use panorama_core::{
     addons::Genres,
     store::{Entry, Key},
-    tmdb::{PersonProfile, TmdbAccess, TmdbError},
+    tmdb::{PersonProfile, TmdbError},
 };
 use std::time::Duration;
 
@@ -93,8 +93,7 @@ impl Services {
     }
 
     /// TMDB's page for the person called `name`, kept in the local store: `Some(None)` when TMDB
-    /// knows nobody by that name, `None` when it could not be asked. It takes the user's own
-    /// key: the shared one answers for titles only.
+    /// knows nobody by that name, `None` when it could not be asked.
     pub fn person(
         self: &Arc<Self>,
         priority: Priority,
@@ -123,9 +122,6 @@ impl Services {
             .ok()?;
             if saved.is_some() {
                 return saved;
-            }
-            if access == TmdbAccess::Shared {
-                return None;
             }
             let found = tmdb.at(class).person(&access, &name).await.ok()?;
             let (kept, stored) = (serde_json::to_vec(&found), services.clone());

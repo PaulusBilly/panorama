@@ -41,9 +41,12 @@ Only these pass, rebuilt from validated parts; anything else is `400 bad_request
 | --- | --- |
 | `find/tt{digits}` | `external_source=imdb_id` |
 | `movie/{id}` | `language=en-US`, `append_to_response=alternative_titles` (both optional) |
+| `movie/{id}/external_ids`, `tv/{id}/external_ids` | none |
+| `search/person` | `query` of up to 100 characters, `include_adult=false` (optional) |
+| `person/{id}` | `language=en-US`, `append_to_response=combined_credits` (both required) |
 | `tv/{id}` | `language=en-US`, `append_to_response` of up to 20 of `alternative_titles`, `aggregate_credits`, `credits`, `season/{n}` |
 
-TMDB's body passes through as `200`, less what the app never reads: in `credits` and `aggregate_credits`, the cast and every crew member who isn't a director, and in each `season/{n}`, the episodes' `crew` and `guest_stars`. A body with none of those passes byte for byte. A film TMDB doesn't know is `404 not_found`. TMDB's own limit is `429 rate_limited` with `Retry-After`; a refused key, an error or a timeout is `503 unavailable`.
+TMDB's body passes through as `200`, less what the app never reads: in `credits` and `aggregate_credits`, the cast and every crew member who isn't a director, and in each `season/{n}`, the episodes' `crew` and `guest_stars`; of a person found by name and of each of their credits, every field but the ones it reads. A body with none of those passes byte for byte. A film TMDB doesn't know is `404 not_found`. TMDB's own limit is `429 rate_limited` with `Retry-After`; a refused key, an error or a timeout is `503 unavailable`.
 
 Answers are kept in the edge cache by lookup, never by client: a week, a day for a show's seasons (so new episodes appear) and for a film TMDB doesn't know. Failures aren't cached. Each client network may make 300 lookups a minute (the `TMDB_LIMIT` rate-limit binding, counted by the same hashed client key as invites).
 

@@ -9,9 +9,10 @@ use serde_json::Value;
 use std::collections::HashMap;
 use url::Url;
 
-/// Most films kept for one person, best known first.
-const CREDITS: usize = 80;
-const BIOGRAPHY: usize = 1500;
+/// Most films kept for one person, best known first: more than the busiest career has.
+const CREDITS: usize = 1000;
+const BIOGRAPHY: usize = 4000;
+const OVERVIEW: usize = 600;
 /// Longest name asked for.
 const NAME: usize = 100;
 
@@ -20,7 +21,7 @@ const NAME: usize = 100;
 pub struct PersonProfile {
     pub name: String,
     pub portrait: Option<Url>,
-    /// "Director", "Screenwriter", "Producer" and "Actor", what they are known for first.
+    /// The roles [`role`] and the cast name, what they are known for first.
     pub roles: Vec<String>,
     pub biography: Option<String>,
     pub credits: Vec<PersonCredit>,
@@ -102,7 +103,7 @@ impl TmdbClient {
                 &format!("/person/{id}"),
                 &[
                     ("language", "en-US"),
-                    ("append_to_response", "combined_credits,external_ids"),
+                    ("append_to_response", "combined_credits"),
                 ],
             )
             .await?;
@@ -150,6 +151,9 @@ fn role(job: &str) -> Option<&'static str> {
         "Director" | "Co-Director" | "Series Director" => Some("Director"),
         "Screenplay" | "Writer" | "Co-Writer" | "Teleplay" => Some("Screenwriter"),
         "Producer" | "Executive Producer" | "Co-Producer" => Some("Producer"),
+        "Original Music Composer" | "Music" => Some("Composer"),
+        "Director of Photography" | "Cinematography" => Some("Cinematographer"),
+        "Editor" => Some("Editor"),
         _ => None,
     }
 }
@@ -201,6 +205,9 @@ pub fn profile_from(details: &Value, today: &str) -> Option<PersonProfile> {
         Some("Writing") => "Screenwriter",
         Some("Production") => "Producer",
         Some("Acting") => "Actor",
+        Some("Sound") => "Composer",
+        Some("Camera") => "Cinematographer",
+        Some("Editing") => "Editor",
         _ => "",
     };
     counts.sort_by_key(|(role, count)| (*role != known_for, std::cmp::Reverse(*count)));
@@ -235,7 +242,7 @@ fn credit_from(credit: &Value, today: &str) -> Option<(u64, PersonCredit)> {
             kind,
             title: text(&credit[title])?,
             released,
-            overview: paragraph(&credit["overview"], BIOGRAPHY),
+            overview: paragraph(&credit["overview"], OVERVIEW),
             backdrop: picture("backdrop_path"),
             poster: picture("poster_path"),
             roles: vec![],
@@ -273,7 +280,6 @@ mod tests {
         json!({
             "id": 2303, "name": "Wim Wenders", "known_for_department": "Directing",
             "profile_path": "/w.jpg", "biography": "A German\n\nfilmmaker.",
-            "external_ids": {"imdb_id": "nm0000694"},
             "combined_credits": {
                 "cast": [
                     {"id": 9, "media_type": "tv", "name": "A Talk Show", "character": "Self - Guest",
@@ -330,6 +336,27 @@ mod tests {
     }
 
     #[test]
+    fn everyone_who_wears_many_hats_is_named_for_each() {
+        let film = |id: u64, job: &str| {
+            json!({"id": id, "media_type": "movie", "title": format!("Film {id}"), "job": job,
+                   "release_date": "2004-12-15", "vote_count": id})
+        };
+        let details = json!({
+            "name": "Clint Eastwood", "known_for_department": "Acting",
+            "combined_credits": {
+                "cast": [{"id": 1, "media_type": "movie", "title": "Film 1", "character": "Frankie",
+                          "release_date": "2004-12-15"}],
+                "crew": [film(1, "Director"), film(2, "Director"), film(3, "Director"),
+                         film(1, "Producer"), film(2, "Executive Producer"),
+                         film(1, "Original Music Composer")],
+            },
+        });
+        let person = profile_from(&details, "2026-01-01").unwrap();
+        assert_eq!(person.roles, ["Actor", "Director", "Producer", "Composer"]);
+        assert_eq!(person.credits.len(), 3);
+    }
+
+    #[test]
     fn only_someone_of_that_name_is_taken() {
         let found = json!({"results": [
             {"id": 1, "name": "Wim Wenders Jr"},
@@ -347,7 +374,7 @@ mod tests {
         let mut details = wenders();
         details["biography"] = json!("word ".repeat(2000));
         details["profile_path"] = json!("https://elsewhere.test/a.jpg");
-        details["combined_credits"]["crew"] = (0..500)
+        details["combined_credits"]["crew"] = (0..1500)
             .map(|id| {
                 json!({"id": id, "media_type": "movie", "title": "x".repeat(5000),
                        "job": "Director", "release_date": "2000-01-01"})

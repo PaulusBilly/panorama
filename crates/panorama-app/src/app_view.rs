@@ -242,6 +242,7 @@ impl Render for AppShell {
                 if let Route::Player { id } = shell.history.current()
                     && shell.lobby.is_none()
                     && shell.prompt.is_none()
+                    && shell.update_dialog.is_none()
                     && let Some(player) = shell.mounted.as_ref().and_then(|mounted| {
                         mounted
                             .view

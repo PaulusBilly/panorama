@@ -27,8 +27,8 @@ const TEXT: f32 = TEXT_TOP
     + CAPTION.size * CAPTION.line_height;
 const ROW_GAP: f32 = space::px(space::LG);
 
-/// "3 titles", as the count under a portrait reads.
-fn titles(count: usize) -> String {
+/// "3 titles", as the count under a portrait or over someone's films reads.
+pub(crate) fn titles(count: usize) -> String {
     match count {
         1 => "1 title".into(),
         _ => format!("{count} titles"),
@@ -110,12 +110,22 @@ impl Explore {
             window,
             cx,
         );
+        // TMDB's count is everything they directed; until it answers there is none, so the
+        // number never changes under the reader.
+        let count = match portraits::lookup(&director.name, services.as_ref(), cx) {
+            Lookup::Pending => None,
+            Lookup::Settled(found) => Some(found.directed.unwrap_or(director.titles)),
+        };
+        let count = count.map(titles);
         let name = director.name.clone();
         let tile = div()
             .id(("director", index))
             .group("director")
             .role(gpui::Role::Link)
-            .aria_label(format!("{name}, {}", titles(director.titles)))
+            .aria_label(match &count {
+                Some(count) => format!("{name}, {count}"),
+                None => name.clone(),
+            })
             .cursor_pointer()
             .w(px(width))
             .flex()
@@ -144,12 +154,12 @@ impl Explore {
                             .group_hover("director", |style| style.underline())
                             .child(browse_title(&director.name)),
                     )
-                    .child(
+                    .children(count.map(|count| {
                         div()
                             .caption()
                             .text_color(theme.ink_muted)
-                            .child(browse_title(&titles(director.titles))),
-                    ),
+                            .child(browse_title(&count))
+                    })),
             );
         focus_ring(
             tile,
@@ -239,7 +249,7 @@ pub(crate) fn photo(
     let found = match portraits::lookup(name, services, cx) {
         Lookup::Pending if sent.is_none() => return Photo::Coming,
         Lookup::Pending => None,
-        Lookup::Settled(found) => found,
+        Lookup::Settled(found) => found.portrait,
     };
     let Some(services) = services else {
         return Photo::Coming;

@@ -32,6 +32,8 @@ pub enum FixtureState {
     Subtitled,
     /// Ready with an addon's Indonesian subtitle selected, its timing at this point.
     Timed(Option<Timing>),
+    /// Ready during a chapter named as the intro.
+    Intro,
     /// Ready with an image (PGS) subtitle track selected.
     Bitmap,
     /// A torrent still looking for peers, with nothing known yet.
@@ -70,6 +72,7 @@ impl FixtureState {
             "error" => Some(Self::Error),
             "ended" => Some(Self::Ended),
             "ready" => Some(Self::Ready),
+            "intro" => Some(Self::Intro),
             "subtitled" => Some(Self::Subtitled),
             "timing" => Some(Self::Timed(None)),
             "timing-checking" => Some(Self::Timed(Some(Timing::Checking))),
@@ -234,6 +237,16 @@ impl Backend for FakeBackend {
                     FixtureState::Ended => {
                         events.push(PlayerEvent::TimePos(Some(6099.0)));
                         events.push(PlayerEvent::EofReached(true));
+                    }
+                    FixtureState::Intro => {
+                        let chapter = |time, title: &str| panorama_mpv::Chapter {
+                            time,
+                            title: Some(title.into()),
+                        };
+                        events.push(PlayerEvent::Chapters(vec![
+                            chapter(1180.0, "Intro"),
+                            chapter(1270.0, "Part 1"),
+                        ]));
                     }
                     FixtureState::Heavy => {
                         // A stall only counts once this load has moved.

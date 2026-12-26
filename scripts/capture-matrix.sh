@@ -101,6 +101,7 @@ player-buffering|--player-state buffering --screenshot $PLAY
 player-error|--player-state error --screenshot $PLAY
 player-ended|--player-state ended --screenshot $PLAY
 player-subtitled|--player-state subtitled --screenshot $PLAY
+player-skip|--player-state intro --screenshot $PLAY
 player-seek-hover|--player-state ready --hover-seek --screenshot $PLAY
 player-panel-audio|--player-state ready --open-panel audio --screenshot $PLAY
 player-panel-sources|--player-state ready --open-panel sources --screenshot $PLAY

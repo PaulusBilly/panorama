@@ -22,7 +22,7 @@ use gpui::{
 use panorama_core::{addons::FilmDetails, mdblist::SHARED_BATCH};
 use std::{
     cell::Cell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -151,6 +151,8 @@ pub struct FilmGrid {
     /// Has a capture open the pinned card once its trailer shows, as a click would.
     pub capture_open: bool,
     capture_opened: Cell<bool>,
+    /// Titles fade in together when films take the placeholders' place.
+    arriving: Tween,
 }
 
 impl FilmGrid {
@@ -198,10 +200,20 @@ impl FilmGrid {
             capture_trailer: false,
             capture_open: false,
             capture_opened: Cell::new(false),
+            arriving: Tween::fixed(1.0),
+        }
+    }
+    /// Before the films change from none to `count`.
+    fn arrive(&mut self, count: usize) {
+        if self.films.is_empty() && count > 0 && !self.pinned {
+            self.arriving = Tween::fixed(0.0);
+            self.arriving
+                .retarget(1.0, DURATION_DELIBERATE, Some(EASE_ENTER), Instant::now());
         }
     }
     /// Replace the films, keeping one focus handle per card.
     pub fn set_films(&mut self, films: Arc<[FilmDetails]>, cx: &mut App) {
+        self.arrive(films.len());
         self.cards.resize_with(films.len(), || cx.focus_handle());
         self.films = films;
         self.notes = Arc::from([]);
@@ -223,10 +235,11 @@ impl FilmGrid {
     /// Replace the films with a list that may put new ones between them: keyboard focus stays
     /// with its film, and a pointer resting on a card that now shows another starts over.
     pub fn grow(&mut self, films: Arc<[FilmDetails]>, cx: &mut App) {
+        self.arrive(films.len());
         let old = self.films.iter().map(|film| film.id.as_str());
         self.cards = follow(
             old.zip(std::mem::take(&mut self.cards)),
-            films.iter().map(|film| film.id.as_str()),
+            former_ids(&self.films, &films),
             || cx.focus_handle(),
         );
         if let Preview::Dwelling { index, since } = &mut self.preview
@@ -236,6 +249,10 @@ impl FilmGrid {
         }
         self.films = films;
         self.notes = Arc::from([]);
+    }
+    /// No card is lifted or about to be.
+    pub fn resting(&self) -> bool {
+        matches!(self.preview, Preview::Closed) && self.fading.is_none()
     }
     /// The card to keep in place when films land around it: a lifted one, or else the one that
     /// has keyboard focus.
@@ -309,7 +326,7 @@ impl FilmGrid {
             Preview::Dwelling { .. } => (true, false),
             Preview::Open { tween, .. } => (false, tween.moving(now, reduced)),
         };
-        fading || trailer || dwell || open
+        fading || trailer || dwell || open || self.arriving.moving(now, reduced)
     }
     /// Whether a card's trailer is playing, which needs redraws at its own rate.
     pub fn trailer_playing(&self) -> bool {
@@ -343,6 +360,7 @@ impl FilmGrid {
         let start = start.saturating_sub(1).min(rows);
         let end = (((view.height - offset) / grid.stride()).ceil().max(0.0) as usize + 2).min(rows);
         let films = self.films.clone();
+        let arriving = self.arriving.value(Instant::now(), view.reduced);
         let notes = self.notes.clone();
         let origin = self.origin.clone();
         let mut result = div()
@@ -396,7 +414,7 @@ impl FilmGrid {
                         focus: self.cards.get(index).unwrap_or(&self.spare),
                         note: notes.get(index).and_then(Option::as_deref),
                         caption: film.map_or(1.0, |film| {
-                            crate::zoom::caption_opacity(self.quiet.as_ref(), &film.id)
+                            crate::zoom::caption_opacity(self.quiet.as_ref(), &film.id) * arriving
                         }),
                         trailer: film.and_then(|film| {
                             crate::trailer_preview::Handoff::landed(
@@ -881,6 +899,25 @@ fn follow<'a, T>(
     let mut old = old.collect::<HashMap<_, _>>();
     new.map(|id| old.remove(id).unwrap_or_else(&fresh))
         .collect()
+}
+
+/// The id each of `new` had in `old`: its own, or that of the same film listed under another
+/// source's id before.
+fn former_ids<'a>(old: &'a [FilmDetails], new: &'a [FilmDetails]) -> impl Iterator<Item = &'a str> {
+    let ids = |films: &'a [FilmDetails]| films.iter().map(|f| f.id.as_str()).collect();
+    let (had, kept): (HashSet<&str>, HashSet<&str>) = (ids(old), ids(new));
+    let renamed = old
+        .iter()
+        .filter(|film| !kept.contains(film.id.as_str()))
+        .map(|film| ((film.kind, film.name.as_str()), film.id.as_str()))
+        .collect::<HashMap<_, _>>();
+    new.iter().map(move |film| {
+        let id = film.id.as_str();
+        if had.contains(id) {
+            return id;
+        }
+        *renamed.get(&(film.kind, film.name.as_str())).unwrap_or(&id)
+    })
 }
 
 /// How many rows the film at `anchor` moves down when `new` replaces `old`, which is how far to

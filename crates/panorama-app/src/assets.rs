@@ -33,7 +33,7 @@ impl AssetSource for Assets {
             "tomato-fresh.svg" => Some(include_bytes!("../assets/icons/tomato-fresh.svg")),
             "tomato-rotten.svg" => Some(include_bytes!("../assets/icons/tomato-rotten.svg")),
             "imdb.svg" => Some(include_bytes!("../assets/icons/imdb.svg")),
-            "clock-filled.svg" => Some(include_bytes!("../assets/icons/clock-filled.svg")),
+            "clock.svg" => Some(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="9" r="8.325" stroke-opacity=".725"/><path d="M9 4.75V9l2.75 1.75"/></svg>"#),
             // Tabler Icons "award" (MIT), the mark for an award with no bundled logo.
             "award.svg" => Some(include_bytes!("../assets/icons/award.svg")),
             // Tabler Icons "users" (MIT), the watch party.

@@ -154,7 +154,7 @@ fn key_formats_and_classes() {
         ),
         (
             Key::tmdb_person("Agnès | Varda/").unwrap(),
-            "meta:person1|agnesvarda",
+            "meta:person2|agnesvarda",
             KeyClass::Cache,
         ),
     ];

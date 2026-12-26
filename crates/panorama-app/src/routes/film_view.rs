@@ -15,10 +15,13 @@ use crate::{
     titlebar::SAFE_TOP,
     transition::bezier,
 };
-use gpui::{Div, Render, div, img, point, prelude::*, px, relative, svg};
+use gpui::{Div, Render, div, img, point, prelude::*, px, relative};
 
-/// Space above the genre, ratings and quality lines, so each sits evenly under the last.
-const GENRE_GAP: gpui::Rems = space::MD;
+/// Space above the genre line. Text carries its own leading, so it takes less than
+/// [`FACTS_GAP`] to sit as close as MUBI sets it.
+const GENRE_GAP: gpui::Rems = space::XS;
+/// Space above the ratings and quality lines, whose marks fill their height.
+const FACTS_GAP: gpui::Rems = space::SM;
 /// Windows wider than this split the synopsis into its own column, as MUBI does.
 const SPLIT_MIN: f32 = 960.0;
 use crate::hero::FILM_LOGO;
@@ -35,8 +38,6 @@ const REVEAL_LIMIT: Duration = Duration::from_secs(4);
 /// A text title wraps here. On wide windows it has its own row, so it never moves the synopsis.
 const TITLE_WIDTH: f32 = 560.0;
 use crate::ui::badge::HEIGHT as BADGE;
-/// The clock glyph's disc is 20 of the icon's 24 units, so the icon is drawn this much larger.
-const CLOCK_INSET: f32 = 24.0 / 20.0;
 
 impl Film {
     fn metadata_content(
@@ -50,7 +51,7 @@ impl Film {
         let logo = meta
             .logo
             .as_ref()
-            .map(|url| self.image(url, FILM_LOGO, view, window, cx));
+            .map(|url| self.logo(url, FILM_LOGO, view, window, cx));
         // The title may show as a logo, which nothing would read.
         let mut title = div()
             .id("film-title")
@@ -104,14 +105,20 @@ impl Film {
             ))
             .when(!meta.genres.is_empty(), |column| {
                 column.child(
-                    BODY.apply(self.links(
-                        "film-genre",
-                        &meta.genres,
-                        Route::genre,
-                        view,
-                        window,
-                        cx,
-                    ))
+                    BODY.apply(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_x(space::XS)
+                            .children(self.links(
+                                "film-genre",
+                                &meta.genres,
+                                Route::genre,
+                                view,
+                                window,
+                                cx,
+                            )),
+                    )
                     .mt(GENRE_GAP)
                     .text_color(theme.ink_muted),
                 )
@@ -121,7 +128,7 @@ impl Film {
             column = column.child(
                 crate::ui::rating::row(&ratings, theme)
                     .min_h(px(BODY.size * BODY.line_height))
-                    .mt(GENRE_GAP),
+                    .mt(FACTS_GAP),
             );
         }
         let mut facts = LABEL
@@ -148,12 +155,7 @@ impl Film {
                     .flex()
                     .items_center()
                     .gap(space::XS)
-                    .child(
-                        svg()
-                            .path("clock-filled.svg")
-                            .size(px(BADGE * CLOCK_INSET))
-                            .text_color(theme.ink_muted),
-                    )
+                    .child(crate::ui::badge::clock())
                     .id("film-runtime")
                     .spoken(film_display::runtime(runtime))
                     .child(film_display::runtime(runtime)),
@@ -161,7 +163,7 @@ impl Film {
         }
         // The row holds its height for quality badges, so late sources never move the title.
         if any || self.sources_loading {
-            column = column.child(facts.min_h(px(BADGE)).mt(GENRE_GAP));
+            column = column.child(facts.min_h(px(BADGE)).mt(FACTS_GAP));
         }
         let synopsis = meta
             .description
@@ -201,7 +203,7 @@ impl Film {
             .clone()
     }
 
-    /// `names` as a list with commas, each opening the page `to` gives it.
+    /// `names` with commas between, each opening the page `to` gives it, for a wrapping row.
     fn links(
         &mut self,
         row: &'static str,
@@ -210,8 +212,7 @@ impl Film {
         view: ViewSettings,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> Div {
-        let last = names.len().saturating_sub(1);
+    ) -> Vec<Div> {
         let links = names
             .iter()
             .enumerate()
@@ -220,21 +221,18 @@ impl Film {
                 let link = crate::ui::text_link((row, index), name.clone(), name.clone()).on_click(
                     cx.listener(move |film, _, window, cx| film.follow(route.clone(), window, cx)),
                 );
-                div()
-                    .flex()
-                    .child(focus_ring(
-                        link,
-                        &focus,
-                        view.theme,
-                        view.active,
-                        view.keyboard,
-                        0.0,
-                        window,
-                    ))
-                    .when(index < last, |item| item.child(","))
+                focus_ring(
+                    link,
+                    &focus,
+                    view.theme,
+                    view.active,
+                    view.keyboard,
+                    0.0,
+                    window,
+                )
             })
             .collect::<Vec<_>>();
-        div().flex().flex_wrap().gap_x(space::XS).children(links)
+        hero::listed(links.into_iter())
     }
 
     fn director_links(
@@ -243,7 +241,7 @@ impl Film {
         view: ViewSettings,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    ) -> Option<Vec<Div>> {
         let names = crate::series_directors::names(meta)?;
         let to = |name: &str| Route::person(name, "Director");
         Some(self.links("film-director", &names, to, view, window, cx))
@@ -316,7 +314,7 @@ impl Render for Film {
         if self.revealed.is_none() {
             let logo = self.metadata.as_ref().and_then(|meta| meta.logo.clone());
             let logo_pending = logo.is_some_and(|url| {
-                matches!(self.image(&url, FILM_LOGO, view, window, cx), (None, false))
+                matches!(self.logo(&url, FILM_LOGO, view, window, cx), (None, false))
             });
             let ratings_pending = crate::ratings::pending(kind, &id);
             let waiting = logo_pending || self.original_pending || ratings_pending;

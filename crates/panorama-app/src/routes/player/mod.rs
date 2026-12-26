@@ -116,6 +116,7 @@ pub struct Player {
     up_next: up_next::UpNext,
     /// When the intro, recap and credits play, as other viewers timed them.
     online: skip::Online,
+    offer: skip::Offer,
     streak: up_next::Streak,
     party: party::PartyTap,
     surface_shown: bool,
@@ -298,6 +299,7 @@ impl Player {
             audio_restored: false,
             up_next: Default::default(),
             online: Default::default(),
+            offer: Default::default(),
             streak: Default::default(),
             party: Default::default(),
             surface_shown: false,
