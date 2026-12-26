@@ -798,10 +798,10 @@ impl GridHost for Explore {
         cx.notify();
     }
     fn hover_card(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
-        if let Some(of) = &self.filmography {
-            if let Some(film) = self.grid.films.get(index) {
-                filmography::warm(of, film, cx);
-            }
+        if let Some(of) = &self.filmography
+            && let Some(film) = self.grid.films.get(index)
+        {
+            filmography::warm(of, film, cx);
         }
         crate::prefetch::hovered(&self.state, &self.grid.films, index, window, cx);
     }
