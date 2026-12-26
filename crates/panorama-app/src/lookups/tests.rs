@@ -525,3 +525,14 @@ fn an_answer_that_came_with_something_else_is_not_asked_for() {
     table.learn(&"tmdb:1", 2, now);
     assert_eq!(table.progress(&"tmdb:1", now), Some(Progress::Found(1)));
 }
+
+#[test]
+fn a_request_still_running_does_not_replace_an_answer_that_came_first() {
+    let (mut table, now) = (Lookups::<&str, u8>::new(10, 1), Instant::now());
+    table.ask(&"tmdb:1", now);
+    assert_eq!(table.turn(now), Turn::Ask("tmdb:1"));
+    table.learn(&"tmdb:1", 1, now);
+    table.finish(&"tmdb:1", None, now);
+    table.finish(&"tmdb:1", Some(2), now);
+    assert_eq!(table.progress(&"tmdb:1", now), Some(Progress::Found(1)));
+}

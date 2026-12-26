@@ -2,11 +2,13 @@ use super::*;
 use futures::{StreamExt, channel::mpsc};
 use panorama_core::{
     addons::{ResourceEvent, StreamState},
+    net::Priority,
     stremio::FilmMeta,
 };
 
 impl Film {
-    pub(super) fn load_details(&mut self, cx: &mut Context<Self>) {
+    /// `anew` asks the addons even when a recent answer is saved, as trying again must.
+    pub(super) fn load_details(&mut self, anew: bool, cx: &mut Context<Self>) {
         let Some(services) = self.state.read(cx).services.clone() else {
             return;
         };
@@ -21,7 +23,11 @@ impl Film {
             let (_held, receiver) = mpsc::unbounded();
             (None, receiver)
         } else {
-            let (job, receiver) = services.details(self.kind, id.clone());
+            let (job, receiver) = if anew {
+                services.details_anew(Priority::Visible, self.kind, id.clone())
+            } else {
+                services.details(self.kind, id.clone())
+            };
             (Some(job), receiver)
         };
         let kind = self.kind;

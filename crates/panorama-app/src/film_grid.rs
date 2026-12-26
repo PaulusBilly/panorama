@@ -942,7 +942,10 @@ fn follow<K: Eq + std::hash::Hash, T>(
 
 /// The id each of `new` had in `old`: its own, or that of the same film listed under another
 /// source's id before.
-fn former_ids<'a>(old: &'a [FilmDetails], new: &'a [FilmDetails]) -> impl Iterator<Item = &'a str> {
+pub(crate) fn former_ids<'a>(
+    old: &'a [FilmDetails],
+    new: &'a [FilmDetails],
+) -> impl Iterator<Item = &'a str> {
     let ids = |films: &'a [FilmDetails]| films.iter().map(|f| f.id.as_str()).collect();
     let (had, kept): (HashSet<&str>, HashSet<&str>) = (ids(old), ids(new));
     let renamed = old

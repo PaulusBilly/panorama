@@ -335,12 +335,19 @@ impl AddonClient {
         .map_err(|_| FailureKind::Storage)?
     }
 
-    /// Whether `key` was written within `age`.
-    async fn newer_than(&self, key: Key, age: Duration) -> bool {
+    /// [`Self::read`], if it was written within `age`.
+    async fn read_newer<T: DeserializeOwned + Send + 'static>(
+        &self,
+        key: Key,
+        age: Duration,
+    ) -> Option<T> {
         let store = Arc::clone(&self.store);
-        tokio::task::spawn_blocking(move || store.get_newer_than(&key, age))
-            .await
-            .is_ok_and(|found| matches!(found, Ok(Some(_))))
+        tokio::task::spawn_blocking(move || {
+            let bytes = store.get_newer_than(&key, age).ok()??;
+            serde_json::from_slice(&bytes).ok()
+        })
+        .await
+        .ok()?
     }
 
     async fn write<T: Serialize>(&self, key: Key, value: &T) -> Result<(), FailureKind> {

@@ -310,7 +310,7 @@ impl Film {
             film.state
                 .update(cx, |state, _| state.party.host_on_open = None);
         }
-        film.load_details(cx);
+        film.load_details(false, cx);
         film.load_sources(false, cx);
         film.load_credits(cx);
         film.subscribe_library(cx);

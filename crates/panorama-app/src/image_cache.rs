@@ -33,6 +33,13 @@ pub fn bucket(logical: f32, scale: f32) -> u32 {
     ((logical * scale).ceil().min(4096.0) as u32).div_ceil(64) * 64
 }
 
+/// The height that gives a fading copy `width` across the shape of `bounds`, which rounding both
+/// sides up would lose. In small steps, so a resize can still reuse one.
+fn fading_height(width: u32, bounds: (f32, f32)) -> u32 {
+    let height = width as f32 * bounds.1 / bounds.0.max(1.0);
+    ((height / 8.0).round().clamp(1.0, 512.0) as u32) * 8
+}
+
 /// Convert straight RGBA8 to GPUI's straight BGRA8 image frames.
 pub fn render_image(mut decoded: DecodedImage) -> Result<Arc<RenderImage>, ImageError> {
     if decoded.width == 0
@@ -696,9 +703,11 @@ impl ImageCache {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<CachedImage> {
+        let key = self.key(url, bounds, window.scale_factor())?;
         let key = Key {
             look: Look::Fading,
-            ..self.key(url, bounds, window.scale_factor())?
+            height: fading_height(key.width, bounds),
+            ..key
         };
         self.fetch(key, services, window, cx)
     }
@@ -880,6 +889,15 @@ impl ImageCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fading_copy_has_its_cards_shape() {
+        for (bounds, scale) in [((360.0, 307.0), 1.25), ((360.0, 307.0), 2.0)] {
+            let width = bucket(bounds.0, scale);
+            let shape = fading_height(width, bounds) as f32 / width as f32;
+            assert!((shape - bounds.1 / bounds.0).abs() < 0.01, "{shape}");
+        }
+    }
 
     #[test]
     fn a_fading_copy_keeps_the_whole_still_over_its_soft_reflection() {

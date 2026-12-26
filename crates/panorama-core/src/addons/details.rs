@@ -100,7 +100,18 @@ impl AddonClient {
                 let installed = client.installations(&addons).collect::<Vec<_>>();
                 let cinemeta = client.cinemeta();
                 let mut shown = None;
-                match client.read::<CachedMeta>(key.clone()).await {
+                // The answer shown and its age come from one read, or a newer one saved in between
+                // would make an old one look recent.
+                let recent = match client.reuse {
+                    true => client.read_newer(key.clone(), fresh_for(kind)).await,
+                    false => None,
+                };
+                let is_recent = recent.is_some();
+                let saved = match recent {
+                    Some(recent) => Ok(Some(recent)),
+                    None => client.read::<CachedMeta>(key.clone()).await,
+                };
+                match saved {
                     Ok(Some(cached))
                         if cached.details.id == id
                             && (installed.iter().any(|addon| addon.key == cached.addon)
@@ -142,10 +153,9 @@ impl AddonClient {
                     plan.push(cinemeta);
                 }
                 // Another addon's answer stood in for the first choice's, which may have one now.
-                if client.reuse
+                if is_recent
                     && shown.is_some()
                     && shown.as_ref() == plan.first().map(|addon| &addon.key)
-                    && client.newer_than(key.clone(), fresh_for(kind)).await
                 {
                     return;
                 }

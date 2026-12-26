@@ -323,7 +323,7 @@ impl Render for Film {
                 || match &artwork {
                     Some(art) => film_card::fade_in(art, view.reduced) < 1.0,
                     // One that failed hands over to the next, and none is left at the end.
-                    None => self.stills().next().is_some(),
+                    None => self.stills_left(view, window, cx),
                 };
             let waiting =
                 banner_pending || logo_pending || self.original_pending || ratings_pending;

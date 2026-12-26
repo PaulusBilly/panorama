@@ -174,7 +174,7 @@ impl ContinueWatching {
                         let id = id.clone();
                         let Ok(settled) = entity.update(cx, |this, cx| {
                             // A kept answer may predate the episode the show now points at.
-                            let settled = fresh || resolves(&this.items, &details);
+                            let settled = fresh || suffices(&this.items, &details);
                             this.details.insert(id, Arc::new(details));
                             this.rebuild();
                             cx.notify();
@@ -241,6 +241,16 @@ fn resolves(items: &[ContinueItem], film: &FilmDetails) -> bool {
             let at = item.resume.video_id.as_deref();
             (film.episodes.iter()).any(|episode| Some(episode.id.as_str()) == at)
         })
+}
+
+/// Whether a kept answer will do for `film`'s card. After a finished episode it must list a later
+/// one, aired or not: without one, the show may have gone on since.
+fn suffices(items: &[ContinueItem], film: &FilmDetails) -> bool {
+    resolves(items, film)
+        && items
+            .iter()
+            .filter(|item| item.film.id == film.id && item.standing == Standing::Ended)
+            .all(|item| continues_at(item, film, "9999-12-31").is_some())
 }
 
 fn build_cards(
@@ -427,6 +437,17 @@ mod tests {
         let unknown = pointing("tmdb:200:9:9");
         assert!(resolves(&known, &show));
         assert!(!resolves(&unknown, &show));
+        let mut finished = known.clone();
+        finished[0].standing = Standing::Ended;
+        assert!(suffices(&finished, &show));
+        let mut kept = show.clone();
+        kept.episodes.truncate(2);
+        assert!(resolves(&finished, &kept));
+        assert!(
+            !suffices(&finished, &kept),
+            "nothing after the last one kept"
+        );
+        assert!(suffices(&known, &kept));
         let details = HashMap::from([(show.id.clone(), Arc::new(show.clone()))]);
         let none = HashMap::<String, ()>::new();
         assert_eq!(

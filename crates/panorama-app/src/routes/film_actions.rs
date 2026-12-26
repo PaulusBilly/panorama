@@ -15,7 +15,7 @@ impl Film {
             return;
         }
         if self.missing_episodes().is_some() {
-            self.load_details(cx);
+            self.load_details(true, cx);
             return;
         }
         if self.selected.is_none() {
@@ -294,6 +294,6 @@ impl Film {
             .leading(Icon::Retry)
             .focus(&self.retry_details, view.keyboard)
             .tab_stop(view.active)
-            .on_click(cx.listener(|film, _, _, cx| film.load_details(cx)))
+            .on_click(cx.listener(|film, _, _, cx| film.load_details(true, cx)))
     }
 }

@@ -1,5 +1,6 @@
 //! Where a grid's cards go when they are split under headings, as a person's films are by role.
 use crate::{
+    film_grid::former_ids,
     home_layout::Grid,
     theme::{space, typography::HEADING},
 };
@@ -96,10 +97,8 @@ pub fn moved(
     anchor: usize,
     grid: Grid,
 ) -> Option<f32> {
-    let ids = |films: &'_ [FilmDetails]| films.iter().map(|f| f.id.clone()).collect::<Vec<_>>();
-    let (had, has) = (ids(old.0), ids(new.0));
-    let key = keys(old.1, had.iter().map(String::as_str)).nth(anchor)?;
-    let now = keys(new.1, has.iter().map(String::as_str)).position(|other| other == key)?;
+    let key = keys(old.1, old.0.iter().map(|film| film.id.as_str())).nth(anchor)?;
+    let now = keys(new.1, former_ids(old.0, new.0)).position(|other| other == key)?;
     let top = |(films, sections): (&[FilmDetails], &[Section]), index| {
         Layout::new(sections, films.len(), grid).place(index).1
     };
@@ -144,6 +143,25 @@ mod tests {
         assert_eq!(layout.place(6), (0, 2.0 * GRID.stride()));
         assert_eq!(layout.height, 2.0 * GRID.stride() + GRID.height());
         assert_eq!(Layout::new(&[], 0, GRID).height, 0.0);
+    }
+
+    #[test]
+    fn a_film_listed_under_another_id_is_still_followed() {
+        let film = |id: &str, name: &str| {
+            let mut film = crate::fixtures::films().remove(0);
+            (film.id, film.name) = (id.into(), name.into());
+            film
+        };
+        let old = [film("a", "A"), film("tmdb:1", "One")];
+        let new = [film("a", "A"), film("b", "B"), film("tt1", "One")];
+        let grid = Grid { columns: 1, ..GRID };
+        let shift = moved(
+            (&old, &[section("Actor", 1), section("Director", 1)]),
+            (&new, &[section("Actor", 2), section("Director", 1)]),
+            1,
+            grid,
+        );
+        assert_eq!(shift, Some(grid.stride()));
     }
 
     #[test]

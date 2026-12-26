@@ -677,7 +677,7 @@ pub fn party_group() -> Option<StreamGroup> {
     })
 }
 
-/// Cast and crew for the film page: a few with stills for photos, the rest with none.
+/// The people below whose name has `query` in it, as search finds them.
 pub fn found_people(query: &str) -> Vec<panorama_core::tmdb::FoundPerson> {
     use panorama_core::credits::fold_name;
     let query = fold_name(query);
@@ -685,14 +685,21 @@ pub fn found_people(query: &str) -> Vec<panorama_core::tmdb::FoundPerson> {
         .into_iter()
         .filter(|person| fold_name(&person.name).contains(&query))
         .map(|person| panorama_core::tmdb::FoundPerson {
+            role: Some(match person.role.as_str() {
+                "Cast" => "Actor",
+                "Cinematography" => "Cinematographer",
+                "Editor" => "Editor",
+                "Music" => "Composer",
+                _ => "Director",
+            }),
             name: person.name,
-            role: Some("Actor"),
             photo: person.photo,
             described: true,
         })
         .collect()
 }
 
+/// Cast and crew for the film page: a few with stills for photos, the rest with none.
 pub fn people() -> Vec<panorama_core::credits::Person> {
     [
         ("Charlotte Wells", "Director, Screenplay", Some(0)),

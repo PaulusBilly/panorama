@@ -197,6 +197,14 @@ impl<K: Clone + Eq + Hash, V: Clone> Lookups<K, V> {
         }
     }
 
+    /// [`Self::settle`] for a request, unless the answer came another way while it ran.
+    fn finish(&mut self, title: &K, answer: Option<V>, now: Instant) {
+        let known = self.known.get(title);
+        if !known.is_some_and(|entry| matches!(entry.answer, Answer::Found(_))) {
+            self.settle(title, answer, now);
+        }
+    }
+
     /// Keeps an answer that came with something else, unless `title` has one.
     pub fn learn(&mut self, title: &K, answer: V, now: Instant) {
         if self
@@ -291,7 +299,7 @@ async fn work<K, V, F, P>(
         match turn {
             Turn::Ask(title) => {
                 let answer = fetch(title.clone()).await;
-                lock(table).settle(&title, answer, Instant::now());
+                lock(table).finish(&title, answer, Instant::now());
                 landed();
             }
             Turn::Wait(time) => pause(time).await,
