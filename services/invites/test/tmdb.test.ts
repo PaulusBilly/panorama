@@ -102,6 +102,9 @@ describe("tmdbRequest", () => {
     expect(
       tmdbRequest("tv/1396", q("language=en-US&append_to_response=alternative_titles,aggregate_credits,credits"))?.path,
     ).toBe("tv/1396?language=en-US&append_to_response=alternative_titles%2Caggregate_credits%2Ccredits");
+    expect(tmdbRequest("movie/1398", q("language=en-US&append_to_response=credits"))?.path).toBe(
+      "movie/1398?language=en-US&append_to_response=credits",
+    );
     const seasons = Array.from({ length: 20 }, (_, i) => `season/${i + 1}`).join(",");
     expect(tmdbRequest("tv/1396", q(`language=en-US&append_to_response=${seasons}`))).not.toBeNull();
   });
@@ -151,6 +154,7 @@ describe("tmdbRequest", () => {
       ["movie/0", ""],
       ["movie/12/videos", ""],
       ["movie/12", "append_to_response=season/1"],
+      ["movie/12", "append_to_response=aggregate_credits"],
       ["movie/12", "language=fr-FR"],
       ["tv/12", "append_to_response=images"],
       ["tv/12", "append_to_response=credits,credits"],
@@ -189,6 +193,14 @@ describe("GET /v1/tmdb/...", () => {
     const again = await call(path);
     expect(await again.text()).toBe(JSON.stringify(TRIMMED));
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps only the directors of a film's credits", async () => {
+    const director = { id: 1, name: "Andrei Tarkovsky", job: "Director" };
+    const crew = [{ id: 2, name: "Eduard Artemyev", job: "Original Music Composer" }, director];
+    tmdb(() => Response.json({ id: 1398, imdb_id: "tt0079944", credits: { cast: [{ id: 3 }], crew } }));
+    const film = await call(`movie/${freshId()}?language=en-US&append_to_response=credits`);
+    expect(await film.json()).toEqual({ id: 1398, imdb_id: "tt0079944", credits: { crew: [director] } });
   });
 
   it("keeps only what the app reads of a person", async () => {

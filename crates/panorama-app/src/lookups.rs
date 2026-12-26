@@ -197,6 +197,20 @@ impl<K: Clone + Eq + Hash, V: Clone> Lookups<K, V> {
         }
     }
 
+    /// Keeps an answer that came with something else, unless `title` has one.
+    pub fn learn(&mut self, title: &K, answer: V, now: Instant) {
+        if self
+            .known
+            .get(title)
+            .is_some_and(|had| matches!(had.answer, Answer::Found(_)))
+        {
+            return;
+        }
+        self.ask(title, now);
+        self.queue.retain(|queued| queued != title);
+        self.settle(title, Some(answer), now);
+    }
+
     /// `to` is the title known as `from` until now: it starts with that one's answer, unless it
     /// has its own, so a card on screen isn't emptied to ask again.
     pub fn rename(&mut self, from: &K, to: &K) {

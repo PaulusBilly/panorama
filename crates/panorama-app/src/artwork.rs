@@ -95,8 +95,11 @@ pub fn lookup(
         let mut job = services.artwork(Priority::Visible, title.0, title.1.clone());
         async move {
             let found = (&mut job.0).await.ok()??;
-            if let Some(imdb) = found.as_ref().and_then(|art| art.imdb.as_ref()) {
-                crate::filmography::learn(title.0, &title.1, imdb);
+            if let Some(art) = &found {
+                if let Some(imdb) = &art.imdb {
+                    crate::filmography::learn(title.0, &title.1, imdb);
+                }
+                crate::missing_credits::learn(title.0, &title.1, art);
             }
             Some(found.map(Arc::new))
         }
@@ -165,7 +168,7 @@ mod tests {
         Artwork {
             backdrop: Some("https://image.tmdb.org/t/p/original/a.jpg".parse().unwrap()),
             poster: None,
-            imdb: None,
+            ..Default::default()
         }
     }
 

@@ -514,3 +514,14 @@ fn a_renamed_title_keeps_its_answer() {
     table.rename(&"tmdb:1", &"tt1");
     assert_eq!(table.progress(&"tt1", now), Some(Progress::Found(2)));
 }
+
+#[test]
+fn an_answer_that_came_with_something_else_is_not_asked_for() {
+    let (mut table, now) = (Lookups::<&str, u8>::new(10, 1), Instant::now());
+    table.learn(&"tmdb:1", 1, now);
+    assert_eq!(table.progress(&"tmdb:1", now), Some(Progress::Found(1)));
+    assert!(!table.ask(&"tmdb:1", now));
+    assert_eq!(table.turn(now), Turn::Done);
+    table.learn(&"tmdb:1", 2, now);
+    assert_eq!(table.progress(&"tmdb:1", now), Some(Progress::Found(1)));
+}

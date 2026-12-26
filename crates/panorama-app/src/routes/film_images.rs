@@ -131,7 +131,7 @@ mod tests {
         let tmdb = panorama_core::tmdb::Artwork {
             backdrop: None,
             poster: Some(url("tmdb-poster")),
-            imdb: None,
+            ..Default::default()
         };
         card.background = Some(url("card"));
         let order: Vec<_> = artwork::stills(Some(&tmdb), [Some(&card)])

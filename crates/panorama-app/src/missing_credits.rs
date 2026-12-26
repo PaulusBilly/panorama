@@ -8,7 +8,10 @@ use crate::{
 };
 use futures::StreamExt;
 use gpui::{App, Window};
-use panorama_core::addons::{FilmDetails, Kind, ResourceEvent};
+use panorama_core::{
+    addons::{FilmDetails, Kind, ResourceEvent},
+    tmdb::Artwork,
+};
 use std::{
     sync::{Arc, LazyLock, Mutex},
     time::Duration,
@@ -41,6 +44,18 @@ static TABLE: LazyLock<Mutex<Directors>> =
 /// The window starts drawing. Cards not drawn again are off screen.
 pub fn next_frame() {
     lookups::lock(&TABLE).next_frame();
+}
+
+/// TMDB named a title's directors along with its artwork, so they needn't be asked for.
+pub fn learn(kind: Kind, id: &str, art: &Artwork) {
+    if art.directors.is_empty() {
+        return;
+    }
+    let credits = Credits {
+        directors: art.directors.clone().into(),
+        country: art.country.clone(),
+    };
+    lookups::lock(&TABLE).learn(&(kind, id.to_owned()), credits, Instant::now());
 }
 
 /// A title's card goes on under another id, with the credits it shows.

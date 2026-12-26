@@ -19,6 +19,7 @@ const MAX_APPEND = 20;
 /** Longest name asked for, as the app cuts it. */
 const MAX_NAME = 100;
 
+const FILM_APPEND = /^(alternative_titles|credits)$/;
 const SHOW_APPEND = /^(alternative_titles|aggregate_credits|credits|season\/\d{1,4})$/;
 
 export type TmdbFailure = "rate_limited" | "not_found" | "unavailable";
@@ -64,8 +65,8 @@ export function tmdbRequest(path: string, query: URLSearchParams): { path: strin
   const append = params.get("append_to_response");
   const extras = append === undefined ? [] : append.split(",");
   if (extras.length > MAX_APPEND || new Set(extras).size !== extras.length) return null;
-  const allowed = kind === "movie" ? (extra: string) => extra === "alternative_titles" : (extra: string) => SHOW_APPEND.test(extra);
-  if (!extras.every(allowed)) return null;
+  const allowed = kind === "movie" ? FILM_APPEND : SHOW_APPEND;
+  if (!extras.every((extra) => allowed.test(extra))) return null;
 
   const search = new URLSearchParams({ language: "en-US" });
   if (extras.length) search.set("append_to_response", extras.join(","));
@@ -152,7 +153,7 @@ const CREDIT = new Set([
 ]);
 
 /**
- * Cuts, in place, what `panorama-core`'s `tmdb.rs` never reads: from a show's details, the cast
+ * Cuts, in place, what `panorama-core`'s `tmdb.rs` never reads: from a title's details, the cast
  * and the crew other than directors in its credits, and each episode's crew and guest stars;
  * from a person, every field of a search result or a credit it has no use for.
  * Whether anything went.
