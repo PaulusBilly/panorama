@@ -24,7 +24,12 @@ use tokio_rustls::{
 use super::SystemProxy;
 
 /// The names an [`Origin`]'s certificate is for.
-const NAMES: [&str; 3] = ["media.example", "cdn.example", "other.example"];
+const NAMES: [&str; 4] = [
+    "media.example",
+    "cdn.example",
+    "other.example",
+    crate::party::code::SHORT_HOST,
+];
 
 type Heads = Arc<Mutex<Vec<String>>>;
 
