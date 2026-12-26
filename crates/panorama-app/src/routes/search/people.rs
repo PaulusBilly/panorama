@@ -8,7 +8,7 @@ use crate::{
     },
 };
 use gpui::{Div, Stateful};
-use panorama_core::tmdb::{FoundPeople, FoundPerson};
+use panorama_core::tmdb::FoundPerson;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Tab {
@@ -22,7 +22,7 @@ pub(super) enum Tab {
 pub(super) enum Found {
     #[default]
     Waiting,
-    People(FoundPeople),
+    People(Vec<FoundPerson>),
     Failed,
 }
 
@@ -31,31 +31,21 @@ impl Found {
         matches!(self, Self::Waiting)
     }
 
-    /// The count on the tab: `None` until it is known. TMDB answers a page at a time, so a
-    /// longer list says it goes on.
-    fn count(&self) -> Option<String> {
-        let Self::People(found) = self else {
-            return None;
-        };
-        let more = if found.more { "+" } else { "" };
-        Some(format!("{}{more}", found.people.len()))
-    }
-
     pub fn spoken(&self) -> String {
         match self {
             Self::Waiting => "Searching".into(),
-            Self::People(found) if found.people.len() == 1 => "1 person".into(),
+            Self::People(found) if found.len() == 1 => "1 person".into(),
             // Nobody, or a failure, is said by the message on the page.
-            Self::People(found) if found.people.is_empty() => String::new(),
+            Self::People(found) if found.is_empty() => String::new(),
             Self::Failed => String::new(),
-            Self::People(found) => format!("{} people", found.people.len()),
+            Self::People(found) => format!("{} people", found.len()),
         }
     }
 }
 
 /// The tab to show once the films are in: with none of them, the people there are instead.
 fn settled(tab: Tab, picked: bool, films: bool, people: &Found) -> Tab {
-    let anyone = matches!(people, Found::People(found) if !found.people.is_empty());
+    let anyone = matches!(people, Found::People(found) if !found.is_empty());
     if tab == Tab::Films && !picked && !films && anyone {
         Tab::People
     } else {
@@ -105,30 +95,24 @@ impl Search {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let films =
-            (!self.loading && self.error.is_none()).then(|| self.grid.films.len().to_string());
-        let tabs = [
-            ("Films & Series", Tab::Films, films),
-            ("Cast & Crew", Tab::People, self.people.count()),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(index, (label, tab, count))| {
-            tab_strip::counted(
-                ("search-tab", index),
-                index,
-                &browse_title(label),
-                count,
-                self.tab == tab,
-                &self.tab_slide,
-                &self.tabs[index],
-                view,
-                window,
-            )
-            .on_click(cx.listener(move |search, _, _, cx| search.pick_tab(tab, cx)))
-        })
-        .collect::<Vec<_>>();
-        tab_strip::counted_strip(
+        let tabs = [("Films & Series", Tab::Films), ("Cast & Crew", Tab::People)]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (label, tab))| {
+                tab_strip::tab(
+                    ("search-tab", index),
+                    index,
+                    &browse_title(label),
+                    self.tab == tab,
+                    &self.tab_slide,
+                    &self.tabs[index],
+                    view,
+                    window,
+                )
+                .on_click(cx.listener(move |search, _, _, cx| search.pick_tab(tab, cx)))
+            })
+            .collect::<Vec<_>>();
+        tab_strip::strip(
             "search-tabs",
             "Search results",
             width,
@@ -151,11 +135,11 @@ impl Search {
                 let message = "Could not search cast and crew. Try again.".into();
                 return self.alert(message, "Try again", view, cx);
             }
-            Found::People(found) if found.people.is_empty() => {
+            Found::People(found) if found.is_empty() => {
                 let message = format!("No cast or crew found for \u{201c}{}\u{201d}.", self.query);
                 return self.alert(message, "Clear search", view, cx);
             }
-            Found::People(found) => found.people.clone(),
+            Found::People(found) => found.clone(),
         };
         self.people_focus
             .resize_with(people.len(), || cx.focus_handle());
@@ -257,15 +241,11 @@ mod tests {
             photo: None,
             described: true,
         };
-        let found = |people: Vec<FoundPerson>, more| Found::People(FoundPeople { people, more });
-        let someone = found(vec![person], true);
+        let someone = Found::People(vec![person]);
         assert_eq!(settled(Tab::Films, false, false, &someone), Tab::People);
         assert_eq!(settled(Tab::Films, false, true, &someone), Tab::Films);
         assert_eq!(settled(Tab::Films, true, false, &someone), Tab::Films);
-        let nobody = found(vec![], false);
+        let nobody = Found::People(vec![]);
         assert_eq!(settled(Tab::Films, false, false, &nobody), Tab::Films);
-        assert_eq!(someone.count().as_deref(), Some("1+"));
-        assert_eq!(nobody.count().as_deref(), Some("0"));
-        assert_eq!(Found::Waiting.count(), None);
     }
 }

@@ -88,20 +88,16 @@ pub struct FoundPerson {
     pub described: bool,
 }
 
-/// The first page of a search for people, best known first.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct FoundPeople {
-    pub people: Vec<FoundPerson>,
-    /// There are more than these.
-    pub more: bool,
-}
-
 impl TmdbClient {
-    /// Everyone whose name matches `query`, as many as one answer holds.
-    pub async fn people(&self, access: &TmdbAccess, query: &str) -> Result<FoundPeople, TmdbError> {
+    /// Everyone whose name matches `query`, best known first, as many as one answer holds.
+    pub async fn people(
+        &self,
+        access: &TmdbAccess,
+        query: &str,
+    ) -> Result<Vec<FoundPerson>, TmdbError> {
         let query: String = query.trim().chars().take(NAME).collect();
         if fold_name(&query).is_empty() {
-            return Ok(FoundPeople::default());
+            return Ok(vec![]);
         }
         let asked = [("query", query.as_str()), ("include_adult", "false")];
         let found = self.get(access, "/search/person", &asked).await?;
@@ -159,10 +155,10 @@ impl TmdbClient {
     }
 }
 
-fn people_from(found: &Value) -> FoundPeople {
+fn people_from(found: &Value) -> Vec<FoundPerson> {
     let mut names = std::collections::HashSet::new();
     let results = found["results"].as_array().into_iter().flatten();
-    let people = results
+    results
         .filter(|person| person["adult"].as_bool() != Some(true))
         .filter_map(|person| {
             let name = super::text(&person["name"])?;
@@ -174,11 +170,7 @@ fn people_from(found: &Value) -> FoundPeople {
                 name,
             })
         })
-        .collect();
-    FoundPeople {
-        people,
-        more: found["total_pages"].as_u64().is_some_and(|pages| pages > 1),
-    }
+        .collect()
 }
 
 /// What someone best known for work in `department` is called.
@@ -457,14 +449,13 @@ mod tests {
 
     #[test]
     fn a_search_lists_each_name_once_with_what_they_are_known_for() {
-        let found = people_from(&json!({ "total_pages": 3, "results": [
+        let found = people_from(&json!({ "results": [
             { "name": "Greta Lee", "known_for_department": "Acting", "profile_path": "/g.jpg" },
             { "name": "Greta  Lee", "known_for_department": "Art", "profile_path": null },
             { "name": "Someone", "adult": true },
             { "name": "Greta Gerwig" },
         ]}));
-        assert!(found.more);
-        let [lee, gerwig] = &found.people[..] else {
+        let [lee, gerwig] = &found[..] else {
             panic!("{found:?}");
         };
         assert_eq!((lee.role, lee.described), (Some("Actor"), true));

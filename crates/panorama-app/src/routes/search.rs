@@ -34,7 +34,7 @@ const FIELD_PAD: f32 = space::px(space::MD);
 const STATUS: f32 = 16.0 + 20.0;
 const GRID_GAP: f32 = space::px(space::XXL);
 /// From the field's rule to under the tabs, which stand in the status line's place.
-const TABS: f32 = space::px(space::LG) + tab_strip::COUNTED + 1.0;
+const TABS: f32 = space::px(space::LG) + tab_strip::ROW + 1.0;
 
 pub struct Search {
     shell: WeakEntity<AppShell>,
