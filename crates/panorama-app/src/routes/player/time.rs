@@ -23,9 +23,54 @@ pub fn remaining(duration: Option<f64>, shown: f64) -> String {
     }
 }
 
+/// A time in words, for a screen reader: "1 hour 2 minutes 5 seconds".
+pub fn spoken(value: f64) -> String {
+    let total = if value.is_finite() {
+        value.max(0.0) as u64
+    } else {
+        0
+    };
+    let parts = [
+        (total / 3600, "hour"),
+        (total / 60 % 60, "minute"),
+        (total % 60, "second"),
+    ];
+    let words: Vec<_> = parts
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, unit)| format!("{count} {unit}{}", if count == 1 { "" } else { "s" }))
+        .collect();
+    if words.is_empty() {
+        "0 seconds".into()
+    } else {
+        words.join(" ")
+    }
+}
+
+/// Where the film is, for a screen reader.
+pub fn spoken_position(shown: f64, duration: Option<f64>) -> String {
+    match duration {
+        Some(duration) => format!("{} of {}", spoken(shown), spoken(duration)),
+        None => spoken(shown),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_position_is_read_in_words() {
+        assert_eq!(spoken(0.4), "0 seconds");
+        assert_eq!(spoken(61.9), "1 minute 1 second");
+        assert_eq!(spoken(3725.0), "1 hour 2 minutes 5 seconds");
+        assert_eq!(spoken(f64::NAN), "0 seconds");
+        assert_eq!(
+            spoken_position(754.0, Some(6060.0)),
+            "12 minutes 34 seconds of 1 hour 41 minutes"
+        );
+        assert_eq!(spoken_position(5.0, None), "5 seconds");
+    }
 
     #[test]
     fn formats_playback_time() {

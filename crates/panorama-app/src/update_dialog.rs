@@ -1,5 +1,6 @@
 //! What's new in a newer Panorama, and the one button that installs it. Opened from the sidebar's
 //! update item, Settings' Check for updates, and Panorama → Check for Updates… on the Mac.
+use crate::a11y::Spoken;
 use crate::theme::Place;
 use crate::theme::space;
 use crate::{
@@ -165,6 +166,10 @@ pub struct UpdateDialog {
     dismiss: FocusHandle,
     action: FocusHandle,
     browser: FocusHandle,
+    /// Opens the release page, when what's new couldn't load.
+    page: FocusHandle,
+    /// The arrow keys scroll what's new; nothing in it takes the focus.
+    notes: gpui::ScrollHandle,
     /// What had focus before, to hand back on close.
     back: Option<FocusHandle>,
     presence: Tween,
@@ -193,6 +198,8 @@ impl UpdateDialog {
             dismiss,
             action,
             browser: cx.focus_handle(),
+            page: cx.focus_handle(),
+            notes: gpui::ScrollHandle::new(),
             back,
             presence,
         }
@@ -251,7 +258,9 @@ impl UpdateDialog {
         );
         // Only the buttons that show: focus on another would leave the dialog, and Escape with it.
         // One at work shows no focus and does nothing.
-        let mut stops = vec![&self.dismiss];
+        let unread = matches!(Shows::of(state), Shows::Available(it) if it.releases.is_none());
+        let mut stops = Vec::from_iter(unread.then_some(&self.page));
+        stops.push(&self.dismiss);
         stops.extend(words.browser.map(|_| &self.browser));
         stops.extend(words.action.filter(|_| !words.busy).map(|_| &self.action));
         let at = stops.iter().position(|stop| stop.is_focused(window));
@@ -295,7 +304,13 @@ impl Render for UpdateDialog {
         let width = (f32::from(viewport.width) - 40.0).min(WIDTH);
         let tall = f32::from(viewport.height) - crate::titlebar::SAFE_TOP - MARGIN * 2.0;
         let notes = match &shows {
-            Shows::Available(available) => Some(changelog(available, theme, cx)),
+            Shows::Available(available) => Some(changelog(
+                available,
+                &self.notes,
+                (&self.page, keyboard),
+                theme,
+                cx,
+            )),
             _ => None,
         };
         let downloading = match install {
@@ -334,6 +349,8 @@ impl Render for UpdateDialog {
                                 } else {
                                     theme.ink_muted
                                 })
+                                .id("update-status")
+                                .announced(said_once(&status).to_owned())
                                 .child(status),
                         )
                     })
@@ -389,12 +406,20 @@ impl Render for UpdateDialog {
                     } else {
                         space::XS
                     })
-                    .child(div().title().child(words.title.clone()))
+                    .child(
+                        div()
+                            .id("update-title")
+                            .titled(words.title.clone(), 1)
+                            .title()
+                            .child(words.title.clone()),
+                    )
                     .child(
                         div()
                             .mt(space::SM)
                             .label()
                             .text_color(theme.ink_muted)
+                            .id("update-subtitle")
+                            .announced(words.subtitle.clone())
                             .child(words.subtitle.clone()),
                     ),
             )
@@ -407,8 +432,24 @@ impl Render for UpdateDialog {
             .occlude()
             .key_context("PanoramaLobby")
             .track_focus(&self.root)
+            .on_key_down(cx.listener(|dialog, event: &gpui::KeyDownEvent, _, cx| {
+                let by = match event.keystroke.key.as_str() {
+                    "up" => 60.0,
+                    "down" => -60.0,
+                    "pageup" => 300.0,
+                    "pagedown" => -300.0,
+                    _ => return,
+                };
+                let lowest = -f32::from(dialog.notes.max_offset().y);
+                let offset = dialog.notes.offset();
+                let y = (f32::from(offset.y) + by).clamp(lowest.min(0.0), 0.0);
+                dialog.notes.set_offset(gpui::point(offset.x, px(y)));
+                cx.stop_propagation();
+                cx.notify();
+            }))
             .role(gpui::Role::Dialog)
             .aria_label(words.title)
+            .modal()
             .on_action(
                 cx.listener(|dialog, _: &NextControl, window, cx| dialog.cycle(true, window, cx)),
             )
@@ -439,6 +480,8 @@ impl Render for UpdateDialog {
 /// Every release since this one, newest first, in a scrolling column.
 fn changelog(
     available: &Available,
+    scroll: &gpui::ScrollHandle,
+    (page, keyboard): (&FocusHandle, bool),
     theme: Theme,
     cx: &mut Context<UpdateDialog>,
 ) -> gpui::Stateful<gpui::Div> {
@@ -447,6 +490,7 @@ fn changelog(
         .flex_1()
         .min_h(px(120.0))
         .overflow_y_scroll()
+        .track_scroll(scroll)
         .border_t_1()
         .border_color(theme.rule)
         .px(space::XL)
@@ -462,11 +506,14 @@ fn changelog(
                 .child(
                     NOTE.apply(div())
                         .text_color(theme.ink_muted)
-                        .child("Couldn't load what's new. The release page lists every change."),
+                        .child(crate::a11y::said(
+                            "Couldn't load what's new. The release page lists every change.",
+                        )),
                 )
                 .child(
                     Button::glass("update-release-page", "Open release page")
                         .compact()
+                        .focus(page, keyboard)
                         .on_click(
                             cx.listener(|_, _, _, cx| cx.open_url(crate::updater::feed::PAGE)),
                         ),
@@ -479,6 +526,7 @@ fn changelog(
             head = format!("{head} · {date}");
         }
         div()
+            .id(index)
             .pt(space::LG)
             .when(index > 0, |section| {
                 section.mt(space::SM).border_t_1().border_color(theme.rule)
@@ -487,9 +535,14 @@ fn changelog(
                 SMALL
                     .apply(div())
                     .text_color(theme.ink_muted)
+                    .id("version")
+                    .titled(head.clone(), 2)
                     .child(head.clone()),
             )
-            .children(release.notes.iter().map(|block| render_block(block, theme)))
+            .children(
+                (release.notes.iter().enumerate())
+                    .map(|(index, block)| render_block(index, block, theme)),
+            )
             .when(release.notes.is_empty(), |section| {
                 section.child(
                     NOTE.apply(div())
@@ -501,12 +554,35 @@ fn changelog(
     }))
 }
 
-fn render_block(block: &Block, theme: Theme) -> gpui::Div {
+/// What of a status to announce: "Downloading… 40%" is news once, not at every percent.
+fn said_once(status: &str) -> &str {
+    match status.find('…') {
+        Some(end) => &status[..end + '…'.len_utf8()],
+        None => status,
+    }
+}
+
+fn render_block(index: usize, block: &Block, theme: Theme) -> gpui::Stateful<gpui::Div> {
+    let text = |runs: &[crate::updater::notes::Run]| {
+        runs.iter().map(|run| run.text.as_str()).collect::<String>()
+    };
     match block {
-        Block::Heading(text) => NOTE_HEADING.apply(div()).mt(space::LG).child(text.clone()),
-        Block::Paragraph(runs) => NOTE.apply(div()).mt(space::SM).child(styled(runs)),
+        Block::Heading(text) => NOTE_HEADING
+            .apply(div())
+            .id(index)
+            .titled(text.clone(), 3)
+            .mt(space::LG)
+            .child(text.clone()),
+        Block::Paragraph(runs) => NOTE
+            .apply(div())
+            .id(index)
+            .spoken(text(runs))
+            .mt(space::SM)
+            .child(styled(runs)),
         Block::Bullet(runs) => NOTE
             .apply(div())
+            .id(index)
+            .spoken(text(runs))
             .mt(space::SM)
             .flex()
             .gap(space::SM)
@@ -587,6 +663,8 @@ mod tests {
         let downloading = wording(&available(), &Install::Downloading(40), false);
         assert!(downloading.busy);
         assert_eq!(downloading.status.as_deref(), Some("Downloading… 40%"));
+        assert_eq!(said_once("Downloading… 40%"), "Downloading…");
+        assert_eq!(said_once("Couldn't download it."), "Couldn't download it.");
         let ready = wording(
             &available(),
             &Install::Ready(crate::updater::Ready::preview("9.0.0")),

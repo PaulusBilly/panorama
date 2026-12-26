@@ -1,5 +1,6 @@
 //! Rolling into the next episode: offered near the end, then counted down once it has ended.
 use super::*;
+use crate::a11y::Spoken;
 use crate::theme::space;
 use crate::{
     button::Button,
@@ -220,7 +221,12 @@ impl Player {
         cx.notify();
     }
 
-    pub(super) fn up_next_card(&self, theme: Theme, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn up_next_card(
+        &self,
+        theme: Theme,
+        keyboard: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let shown = matches!(
             self.up_next,
             UpNext::Offered | UpNext::Counting(_) | UpNext::Asking(_)
@@ -231,6 +237,14 @@ impl Player {
             (true, Some(seconds)) => format!("Still watching? Closing in {seconds}"),
             (false, Some(seconds)) => format!("Next episode in {seconds}"),
             _ => "Next episode".to_owned(),
+        };
+        // Said once: a count read out every second would talk over everything else.
+        let spoken = match self.up_next {
+            UpNext::Asking(_) => "Still watching? The player closes by itself soon.".to_owned(),
+            UpNext::Counting(_) => {
+                format!("Next episode starts by itself soon: {}", episode_line(next))
+            }
+            _ => format!("Next episode: {}", episode_line(next)),
         };
         let (play, stop) = if asking {
             ("Keep watching", "Close")
@@ -251,7 +265,7 @@ impl Player {
                 .child(
                     div()
                         .id("player-up-next")
-                        .role(gpui::Role::Status)
+                        .announced(spoken)
                         .label()
                         .text_color(theme.ink_muted)
                         .child(heading),
@@ -270,24 +284,30 @@ impl Player {
                         .mt(space::LG)
                         .flex()
                         .gap(space::SM)
-                        .child(Button::primary("up-next-play", play).compact().on_click(
-                            cx.listener(move |player, _, _, cx| {
-                                if asking {
-                                    player.keep_watching(cx);
-                                } else {
-                                    player.play_next(cx);
-                                }
-                            }),
-                        ))
-                        .child(Button::glass("up-next-cancel", stop).compact().on_click(
-                            cx.listener(move |player, _, window, cx| {
-                                if asking {
-                                    player.close(window, cx);
-                                } else {
-                                    player.dismiss_up_next(cx);
-                                }
-                            }),
-                        )),
+                        .child(
+                            Button::primary("up-next-play", play)
+                                .compact()
+                                .focus(&self.focus.up_next_play, keyboard)
+                                .on_click(cx.listener(move |player, _, _, cx| {
+                                    if asking {
+                                        player.keep_watching(cx);
+                                    } else {
+                                        player.play_next(cx);
+                                    }
+                                })),
+                        )
+                        .child(
+                            Button::glass("up-next-cancel", stop)
+                                .compact()
+                                .focus(&self.focus.up_next_stop, keyboard)
+                                .on_click(cx.listener(move |player, _, window, cx| {
+                                    if asking {
+                                        player.close(window, cx);
+                                    } else {
+                                        player.dismiss_up_next(cx);
+                                    }
+                                })),
+                        ),
                 ),
         )
     }

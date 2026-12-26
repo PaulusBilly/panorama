@@ -2,10 +2,10 @@
 //!
 //! Title is `label`, the description `body` in muted ink, and rows part with a rule. A narrow
 //! column stacks the control under the text.
+use crate::a11y::Spoken;
 use crate::theme::{Theme, Typography, space};
 use gpui::{
-    AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
-    prelude::FluentBuilder,
+    AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Window, div, prelude::*,
 };
 
 #[derive(IntoElement)]
@@ -58,9 +58,23 @@ impl RenderOnce for SettingRow {
                     .flex()
                     .flex_col()
                     .gap(space::XS)
-                    .child(div().label().text_color(theme.ink).child(self.title))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("{}, title", self.title)))
+                            .spoken(self.title.clone())
+                            .label()
+                            .text_color(theme.ink)
+                            .child(self.title.clone()),
+                    )
                     .when(!description.is_empty(), |text| {
-                        text.child(div().body().text_color(theme.ink_muted).child(description))
+                        text.child(
+                            div()
+                                .id(SharedString::from(format!("{}, description", self.title)))
+                                .spoken(description.clone())
+                                .body()
+                                .text_color(theme.ink_muted)
+                                .child(description),
+                        )
                     }),
             )
             .child(

@@ -1,4 +1,5 @@
 //! Someone's page: their portrait, what they do, a short biography, and their films.
+use crate::a11y::Spoken;
 use crate::{
     app::AppShell,
     app_state::AppState,
@@ -190,6 +191,8 @@ impl Person {
         let roles = roles(known, self.role.as_deref());
         let title = display(view.width);
         let mut line = div()
+            .id("person-roles")
+            .spoken(roles.join(", "))
             .mt(space::MD)
             .flex()
             .flex_wrap()
@@ -218,6 +221,8 @@ impl Person {
                     .child(
                         title
                             .apply(div())
+                            .id("person-name")
+                            .titled(name.to_owned(), 1)
                             .text_color(theme.ink)
                             .line_clamp(3)
                             .child(browse_title(name)),
@@ -225,6 +230,8 @@ impl Person {
                     .when(!roles.is_empty(), |column| column.child(line))
                     .children(profile.and_then(|person| person.biography).map(|text| {
                         div()
+                            .id("person-biography")
+                            .spoken(text.clone())
                             .mt(space::XL)
                             .max_w(px(BIOGRAPHY_WIDTH))
                             .prose()

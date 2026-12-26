@@ -289,7 +289,19 @@ impl AppShell {
         self.sources = None;
         self.zoom = None;
         self.stop_playback_test(cx);
-        window.focus(&self.focus, cx);
+        if self.keyboard_navigation
+            && let (Some(left), Some(place)) = (self.mounted.as_ref(), window.focused(cx))
+        {
+            self.places.insert(left.id, place.downgrade());
+        }
+        self.places.retain(|id, _| self.history.contains(*id));
+        // Someone at the keyboard comes back to the control they left from.
+        let place = self
+            .places
+            .get(&self.history.current_id())
+            .filter(|_| self.keyboard_navigation)
+            .and_then(|place| place.upgrade());
+        window.focus(place.as_ref().unwrap_or(&self.focus), cx);
         self.present(window, cx);
         cx.notify();
     }
@@ -341,6 +353,29 @@ impl AppShell {
         }
     }
 
+    /// A resize or a scroll closes the popovers at once. The keyboard, if it was in one, goes back
+    /// to the button that opened it.
+    pub(super) fn dismiss_popovers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let opener = if self.menu.holds_focus(window) {
+            Some(self.sidebar.account.clone())
+        } else if self.join.holds_focus(window, cx) {
+            Some(self.sidebar.join.clone())
+        } else {
+            None
+        };
+        self.menu.dismiss();
+        self.join.dismiss();
+        if let Some(opener) = opener {
+            window.defer(cx, move |window, cx| window.focus(&opener, cx));
+        }
+    }
+
+    pub(crate) fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu.set_open(false);
+        self.sidebar.account.clone().focus(window, cx);
+        cx.notify();
+    }
+
     pub(super) fn key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -368,11 +403,7 @@ impl AppShell {
         let input = window.has_focused_input(cx);
         let sidebar = self.history.current().has_sidebar();
         match key {
-            "escape" if self.menu.open => {
-                self.menu.set_open(false);
-                self.sidebar.account.clone().focus(window, cx);
-                cx.notify();
-            }
+            "escape" if self.menu.open => self.close_menu(window, cx),
             "escape" if self.join.open => self.close_join(window, cx),
             "left" if modifiers.alt => self.back(window, cx),
             "right" if modifiers.alt => self.forward(window, cx),

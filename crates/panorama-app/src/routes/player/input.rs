@@ -13,7 +13,9 @@ use super::{
 use crate::playback::host::Command;
 use gpui::{
     Canvas, Context, DispatchPhase, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Styled, Window, canvas,
+    MouseUpEvent, Pixels, Point, Styled, Window,
+    accesskit::{Action, ActionData},
+    canvas,
 };
 use std::{rc::Rc, time::Instant};
 
@@ -206,6 +208,51 @@ impl Player {
             self.seek_target = Some(seconds);
             self.send(Command::Seek(seconds), cx);
         }
+        cx.notify();
+    }
+
+    /// How far one key press or screen reader step moves a range.
+    pub(super) fn range_step(&self, id: RangeId) -> f64 {
+        match id {
+            RangeId::Volume => KEY_STEP,
+            RangeId::Seek => self.controls.seek_step(false),
+        }
+    }
+
+    /// A screen reader moves a range, with no key or pointer behind it.
+    pub(super) fn range_action(
+        &mut self,
+        id: RangeId,
+        action: Action,
+        data: Option<&ActionData>,
+        cx: &mut Context<Self>,
+    ) {
+        self.chrome.activity(Instant::now());
+        match (action, data) {
+            (Action::Increment, _) => {
+                self.step_range(id, "right", self.range_step(id), cx);
+            }
+            (Action::Decrement, _) => {
+                self.step_range(id, "left", self.range_step(id), cx);
+            }
+            (Action::SetValue, Some(ActionData::NumericValue(value))) => match id {
+                RangeId::Volume => self.set_volume(value.round().clamp(0.0, 100.0) as u8, cx),
+                RangeId::Seek => {
+                    self.scrub.preview(*value, self.model.duration);
+                    self.commit_scrub(cx);
+                }
+            },
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Tab moved the focus, or a screen reader pressed a control. Neither comes by [`Self::key_down`],
+    /// and like the keys that do, they show the controls and open panels with their focus.
+    pub fn keyboard_arrived(&mut self, cx: &mut Context<Self>) {
+        self.keyboard_active = true;
+        self.panels.release_press();
+        self.chrome.activity(Instant::now());
         cx.notify();
     }
 

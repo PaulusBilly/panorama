@@ -1,3 +1,4 @@
+use crate::a11y::Spoken;
 use crate::theme::Place;
 use crate::theme::space;
 use crate::{
@@ -132,6 +133,8 @@ impl ContinueRow {
             .child(
                 HEADING
                     .apply(div())
+                    .id("continue-heading")
+                    .titled("Continue", 2)
                     .at_column(col)
                     .mb(px(HEADING_GAP))
                     .text_color(theme.ink)

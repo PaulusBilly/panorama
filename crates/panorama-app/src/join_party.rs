@@ -1,10 +1,12 @@
 //! The sidebar's way into a watch party: a field for the room code or invite link the host sent.
 use crate::theme::space;
 use crate::{
+    a11y::Spoken,
     app::AppShell,
     assets::Weighted,
     button::Button,
     home_layout::ViewSettings,
+    party_lobby::{NextControl, PreviousControl},
     sidebar::{SIDEBAR_WIDTH, join_bounds},
     theme::{Typography, motion::*},
     transition::Tween,
@@ -96,6 +98,13 @@ impl JoinParty {
         self.presence = Tween::fixed(0.0);
     }
 
+    pub fn holds_focus(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.open
+            && (self.submit.is_focused(window)
+                || (self.input.as_ref())
+                    .is_some_and(|input| input.focus_handle(cx).is_focused(window)))
+    }
+
     pub fn moving(&self, reduced: bool) -> bool {
         self.presence.moving(Instant::now(), reduced)
     }
@@ -149,6 +158,17 @@ impl AppShell {
     pub(crate) fn close_join(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.join.set_open(false);
         self.sidebar.join.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Between the field and Join, the popover's two stops.
+    fn cycle_join(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.join.input {
+            Some(input) if self.join.submit.is_focused(window) => {
+                input.focus_handle(cx).focus(window, cx)
+            }
+            _ => self.join.submit.focus(window, cx),
+        }
         cx.notify();
     }
 
@@ -212,6 +232,14 @@ impl AppShell {
             .id("join-party")
             .role(gpui::Role::Dialog)
             .aria_label(title)
+            // Tab stays in the popover for as long as it covers the page.
+            .key_context("PanoramaLobby")
+            .on_action(
+                cx.listener(|shell, _: &NextControl, window, cx| shell.cycle_join(window, cx)),
+            )
+            .on_action(
+                cx.listener(|shell, _: &PreviousControl, window, cx| shell.cycle_join(window, cx)),
+            )
             .absolute()
             .when(has_sidebar, |popover| {
                 popover
@@ -232,9 +260,18 @@ impl AppShell {
             .opacity(progress)
             .occlude()
             .shadow(shadow)
-            .child(div().label().weight(FontWeight::MEDIUM).child(title))
             .child(
                 div()
+                    .id("join-party-title")
+                    .titled(title, 1)
+                    .label()
+                    .weight(FontWeight::MEDIUM)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .id("join-party-detail")
+                    .spoken(detail)
                     .mt(space::XS)
                     .caption()
                     .text_color(theme.ink_muted)

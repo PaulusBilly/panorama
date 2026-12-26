@@ -1,4 +1,5 @@
 use super::{measure::probe, panel::PanelId, range::RangeId, *};
+use crate::a11y::Spoken;
 use crate::theme::space;
 use crate::{
     playback::model::Status,
@@ -64,7 +65,13 @@ impl Render for Player {
                 .justify_center()
                 .gap(space::LG)
                 .text_color(theme.ink)
-                .child(div().heading().child(message))
+                .child(
+                    div()
+                        .id("external-status")
+                        .announced(message)
+                        .heading()
+                        .child(message),
+                )
                 .child(
                     div()
                         .flex()
@@ -135,6 +142,15 @@ impl Render for Player {
         let popups = self.popups(theme, cx);
         let cue = self.cue_overlay();
         let band = self.video_top(window);
+        let controls = matches!(status, Status::Ready | Status::Buffering);
+        let top_visible = shown.top || fade > 0.001;
+        // Hidden controls stay within reach of the keyboard and a screen reader, under the video.
+        let hidden_top = (!preparing && !top_visible)
+            .then(|| self.top_bar(theme, keyboard, 0.0, window, cx))
+            .map(crate::a11y::unseen);
+        let hidden_bottom = (!preparing && controls && !shown.bottom)
+            .then(|| self.bottom_bar(theme, keyboard, window, cx))
+            .map(crate::a11y::unseen);
         div()
             .relative()
             .size_full()
@@ -158,6 +174,8 @@ impl Render for Player {
             .child(probe(&self.measures, |measures, bounds| {
                 measures.root.set(bounds)
             }))
+            .children(hidden_top)
+            .children(hidden_bottom)
             .child(
                 div()
                     .id("player-video")
@@ -181,8 +199,7 @@ impl Render for Player {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .role(gpui::Role::Status)
-                        .aria_label("Preparing playback")
+                        .announced("Preparing playback. Press Escape to go back.")
                         .child(
                             div()
                                 .relative()
@@ -201,8 +218,8 @@ impl Render for Player {
                 let root = root
                     .when_some(cue, |root, cue| root.child(cue))
                     .child(self.overlays(theme, reduced, keyboard, cx))
-                    .children(self.up_next_card(theme, cx))
-                    .children(self.skip_button(cx))
+                    .children(self.up_next_card(theme, keyboard, cx))
+                    .children(self.skip_button(keyboard, cx))
                     .when_some(self.pause_flash(theme, reduced, now), |root, flash| {
                         root.child(flash)
                     })
@@ -210,7 +227,7 @@ impl Render for Player {
                     .when_some(self.party_toast(theme, reduced, now), |root, toast| {
                         root.child(toast)
                     });
-                let root = if shown.top || fade > 0.001 {
+                let root = if top_visible {
                     root.child(self.top_bar(theme, keyboard, fade, window, cx))
                 } else {
                     root

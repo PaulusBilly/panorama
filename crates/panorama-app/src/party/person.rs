@@ -1,5 +1,6 @@
 //! One person in the party, drawn the same way in the lobby and in the player's panel.
 use super::{HeardHealth, PartyView, RosterRow};
+use crate::a11y::Spoken;
 use crate::playback::health::format_mbps;
 use crate::theme::space;
 use crate::theme::{
@@ -166,7 +167,7 @@ pub fn row(
     watching: Option<Watching>,
     theme: Theme,
     reduced: bool,
-) -> Div {
+) -> gpui::Stateful<Div> {
     let playing = watching.is_some();
     let member = &row.member;
     let mine = view.me == Some(member.member_id) || (member.is_host && view.is_host());
@@ -184,6 +185,17 @@ pub fn row(
         .filter(|_| watching.is_some_and(|watching| watching.figures))
         .map(|heard| streaming_line(heard, Instant::now()));
     let status = status(member.state, member.late, playing);
+    let spoken = [
+        Some(member.name.as_str()),
+        self::role(row, view),
+        Some(status.label),
+        note.map(|(note, _)| note),
+        figures.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(", ");
     let initial: String = member
         .name
         .chars()
@@ -247,6 +259,8 @@ pub fn row(
             )
         });
     div()
+        .id(("party-person", member.member_id as usize))
+        .spoken(spoken)
         .min_h(px(ROW))
         .py(space::XS)
         .flex()

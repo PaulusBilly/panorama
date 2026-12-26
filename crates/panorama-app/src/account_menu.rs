@@ -1,7 +1,9 @@
 use crate::theme::space;
 use crate::{
+    a11y::Spoken,
     app::AppShell,
     app_state::Account,
+    party_lobby::{NextControl, PreviousControl},
     sidebar::SIDEBAR_WIDTH,
     theme::{Typography, focus_ring, motion::*},
     transition::Tween,
@@ -86,6 +88,9 @@ impl AccountMenu {
     pub fn visible(&self, reduced: bool) -> bool {
         self.open || self.moving(reduced)
     }
+    pub fn holds_focus(&self, window: &Window) -> bool {
+        self.open && self.focus.is_focused(window)
+    }
     pub fn focus_first(&self, window: &mut Window, cx: &mut Context<AppShell>) {
         self.focus.focus(window, cx);
     }
@@ -130,6 +135,14 @@ impl AccountMenu {
             .id("account-menu")
             .role(gpui::Role::Menu)
             .aria_label("Account")
+            // Tab closes a menu, back on the button that opened it.
+            .key_context("PanoramaLobby")
+            .on_action(
+                cx.listener(|shell, _: &NextControl, window, cx| shell.close_menu(window, cx)),
+            )
+            .on_action(
+                cx.listener(|shell, _: &PreviousControl, window, cx| shell.close_menu(window, cx)),
+            )
             .absolute()
             .left(px(SIDEBAR_WIDTH + 8.0))
             .bottom(viewport.height - anchor.bottom() - px(rise))
@@ -138,6 +151,8 @@ impl AccountMenu {
             .when_some(email, |menu, email| {
                 menu.child(
                     div()
+                        .id("account-email")
+                        .spoken(format!("Signed in as {email}"))
                         .px(space::MD)
                         .pt(space::SM)
                         .pb(space::MD)

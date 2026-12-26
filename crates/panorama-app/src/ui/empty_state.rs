@@ -1,5 +1,6 @@
 //! What a view shows when it has nothing to list or its data failed to load: one sentence on the
 //! column's leading edge, with the next action as a glass button under it.
+use crate::a11y::Spoken;
 use crate::theme::space;
 use crate::{
     button::Button,
@@ -24,13 +25,7 @@ pub struct EmptyState<'a> {
 
 /// The sentence alone: for a problem Panorama can't fix from a button.
 pub fn notice(message: &'static str, theme: Theme) -> impl IntoElement {
-    frame(theme).child(
-        div()
-            .id("notice")
-            .role(gpui::Role::Status)
-            .body()
-            .child(message),
-    )
+    frame(theme).child(div().id("notice").announced(message).body().child(message))
 }
 
 fn frame(theme: Theme) -> Div {
@@ -47,7 +42,13 @@ impl EmptyState<'_> {
     /// Render it; `on_click` runs when the button is activated.
     pub fn render(self, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
         frame(self.theme)
-            .child(div().body().child(self.message))
+            .child(
+                div()
+                    .id((self.label, 0usize))
+                    .announced(self.message.clone())
+                    .body()
+                    .child(self.message),
+            )
             .child(
                 Button::glass(self.label, self.label)
                     .compact()

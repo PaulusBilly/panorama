@@ -1,4 +1,5 @@
 use super::*;
+use crate::a11y::Spoken;
 use crate::playback::source_prefs::{HdrFilter, Order, SourcePrefs};
 use crate::playback::subtitle_render::{Appearance, bottom_inset};
 use crate::playback::traits::Language;
@@ -56,12 +57,12 @@ impl Controls<'_, '_> {
                         let selected = label == value;
                         self.click(
                             format!("{title}-{label}"),
-                            label.clone(),
+                            format!("{title}, {label}"),
                             action,
                             false,
                             if selected { Hover::Own } else { Hover::Glass },
                         )
-                        .aria_selected(selected)
+                        .choice(selected)
                         .px(space::MD)
                         .bg(t.glass)
                         .when(selected, |b| b.bg(t.ink).text_color(t.canvas))
@@ -146,7 +147,7 @@ impl Controls<'_, '_> {
                 view,
                 "Torrent profile",
                 "Faster profiles allow more peers and may use more bandwidth.",
-                self.options(profiles),
+                self.options("Torrent profile", profiles),
             ))
             .child(section("Disk cache"))
             .child(row(view, "Cache location", path, buttons))
@@ -571,7 +572,7 @@ impl Controls<'_, '_> {
                     false,
                     Hover::Own,
                 )
-                .aria_selected(selected)
+                .choice(selected)
                 .w(px(36.))
                 .when(selected, |b| b.border_2().border_color(t.ink))
                 .when(!selected, |b| {
@@ -675,7 +676,12 @@ impl Controls<'_, '_> {
             )
         });
         page = page
-            .child(row(v, "Font weight", "", self.options(weights)))
+            .child(row(
+                v,
+                "Font weight",
+                "",
+                self.options("Font weight", weights),
+            ))
             .child(self.colors(
                 "Text color",
                 Some(p.text_color),

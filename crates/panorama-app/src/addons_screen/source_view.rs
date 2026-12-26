@@ -4,6 +4,7 @@ use super::{
     model::{error_copy, radio_step},
     widgets::{PANEL_INSET, View, panel, section},
 };
+use crate::a11y::Spoken;
 use crate::theme::space;
 use crate::theme::{Typography, focus_ring};
 use crate::ui::choice_row;
@@ -124,7 +125,7 @@ impl Addons {
                     .mt(space::SM)
                     .label()
                     .text_color(theme.danger)
-                    .role(gpui::Role::Alert)
+                    .alerted(error_copy(error))
                     .child(error_copy(error)),
             );
         }

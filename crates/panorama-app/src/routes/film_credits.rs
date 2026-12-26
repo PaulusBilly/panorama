@@ -1,5 +1,6 @@
 //! Cast & Crew and Awards & Festivals, the sections under the film page's hero.
 use super::*;
+use crate::a11y::Spoken;
 pub(super) use crate::grid_page::{columns, span};
 use crate::theme::Place;
 use crate::theme::space;
@@ -168,6 +169,8 @@ pub(super) fn heading(title: &str, theme: Theme) -> Div {
         .child(
             HEADING
                 .apply(div())
+                .id(gpui::SharedString::from(title.to_string()))
+                .titled(title.to_string(), 2)
                 .text_color(theme.ink)
                 .child(title.to_string()),
         )

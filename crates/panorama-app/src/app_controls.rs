@@ -183,6 +183,9 @@ impl AppShell {
         self.menu.set_open(false);
         let shell = cx.weak_entity();
         let state = self.state.clone();
+        if self.lobby.is_none() {
+            self.lobby_back = window.focused(cx);
+        }
         self.lobby =
             Some(cx.new(|cx| {
                 crate::party_lobby::PartyLobby::new(shell, state, side, film, window, cx)
@@ -219,8 +222,12 @@ impl AppShell {
         if exit == crate::party_lobby::Exit::Started && self.state.read(cx).party_stopped() {
             return self.open_party_lobby_as_member(window, cx);
         }
+        let back = self
+            .lobby_back
+            .take()
+            .filter(|_| exit == crate::party_lobby::Exit::Hide);
         if !self.covers_lobby() {
-            window.focus(&self.focus, cx);
+            window.focus(back.as_ref().unwrap_or(&self.focus), cx);
         }
         if exit == crate::party_lobby::Exit::Choose {
             self.open_player_sources(window, cx);

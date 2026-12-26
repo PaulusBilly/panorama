@@ -1,4 +1,5 @@
 use super::*;
+use crate::a11y::Spoken;
 use crate::theme::space;
 use crate::{
     button::{Button, Icon},
@@ -265,6 +266,8 @@ impl Film {
             .children(problem.map(|problem| {
                 crate::theme::typography::LABEL
                     .apply(div())
+                    .id("film-problem")
+                    .announced(problem.clone())
                     .mt(space::MD)
                     .max_w(px(520.0))
                     .text_color(view.theme.ink_muted)

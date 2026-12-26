@@ -1,4 +1,5 @@
 use super::*;
+use crate::a11y::Spoken;
 use crate::theme::Place;
 use crate::theme::space;
 use crate::{
@@ -50,7 +51,11 @@ impl Film {
             .logo
             .as_ref()
             .map(|url| self.image(url, FILM_LOGO, view, window, cx));
-        let mut title = div().max_w(px(TITLE_WIDTH));
+        // The title may show as a logo, which nothing would read.
+        let mut title = div()
+            .id("film-title")
+            .titled(meta.name.clone(), 1)
+            .max_w(px(TITLE_WIDTH));
         if let Some((Some(logo), false)) = logo.as_ref() {
             let size = logo.image.size(0);
             let ratio = (FILM_LOGO.0 / size.width.0 as f32)
@@ -149,6 +154,8 @@ impl Film {
                             .size(px(BADGE * CLOCK_INSET))
                             .text_color(theme.ink_muted),
                     )
+                    .id("film-runtime")
+                    .spoken(film_display::runtime(runtime))
                     .child(film_display::runtime(runtime)),
             );
         }
@@ -156,12 +163,17 @@ impl Film {
         if any || self.sources_loading {
             column = column.child(facts.min_h(px(BADGE)).mt(GENRE_GAP));
         }
-        let synopsis = PROSE.apply(div()).text_color(theme.ink).child(
-            meta.description
-                .clone()
-                .filter(|text| !text.trim().is_empty())
-                .unwrap_or_else(|| "No synopsis is available for this film.".into()),
-        );
+        let synopsis = meta
+            .description
+            .clone()
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| "No synopsis is available for this film.".into());
+        let synopsis = PROSE
+            .apply(div())
+            .id("film-synopsis")
+            .spoken(synopsis.clone())
+            .text_color(theme.ink)
+            .child(synopsis);
         if !split {
             column = column.child(synopsis.mt(space::LG));
             return self.finish_column(column, view, cx);
@@ -256,7 +268,7 @@ impl Film {
                 LABEL
                     .apply(div())
                     .id("film-watchlist-error")
-                    .role(gpui::Role::Alert)
+                    .alerted("Could not update your Watchlist. Try again.")
                     .mt(space::MD)
                     .text_color(theme.danger)
                     .child("Could not update your Watchlist. Try again."),
@@ -438,6 +450,11 @@ impl Render for Film {
             .flex_col()
             .justify_end();
         if self.details_error {
+            let problem = if self.is_show() {
+                "Unable to load show details. Check your connection and try again."
+            } else {
+                "Unable to load film details. Check your connection and try again."
+            };
             content = content.child(
                 div()
                     .w_full()
@@ -452,13 +469,9 @@ impl Render for Film {
                     .child(
                         div()
                             .id("film-details-error")
-                            .role(gpui::Role::Alert)
+                            .alerted(problem)
                             .body()
-                            .child(if self.is_show() {
-                                "Unable to load show details. Check your connection and try again."
-                            } else {
-                                "Unable to load film details. Check your connection and try again."
-                            }),
+                            .child(problem),
                     )
                     .child(self.retry(view, cx)),
             );
@@ -572,8 +585,7 @@ fn loading(view: ViewSettings) -> gpui::Stateful<Div> {
     };
     div()
         .id("film-loading")
-        .role(gpui::Role::Status)
-        .aria_label("Loading film metadata")
+        .announced("Loading details")
         .flex()
         .flex_col()
         .child(

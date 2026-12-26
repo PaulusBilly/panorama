@@ -6,6 +6,7 @@ use super::{
     time::format_time,
     widgets::{focus_theme, tabular},
 };
+use crate::a11y::Spoken;
 use crate::theme::space;
 use crate::{
     button::{Button, Icon},
@@ -265,8 +266,7 @@ impl Player {
                 .child(
                     div()
                         .id("party-toast")
-                        .role(gpui::Role::Status)
-                        .aria_label(text.clone())
+                        .announced(text.clone())
                         .max_w(px(420.0))
                         .px(space::LG)
                         .py(space::SM)
@@ -296,8 +296,7 @@ impl Player {
             .child(
                 div()
                     .id("party-reconnecting")
-                    .role(gpui::Role::Status)
-                    .aria_label(text)
+                    .announced(text)
                     .max_w(px(420.0))
                     .px(space::LG)
                     .py(space::SM)
@@ -396,7 +395,14 @@ impl Player {
                         self.reduced,
                     )))
                 })
-                .child(div().flex_1().min_w_0().child(ended.unwrap_or_default()));
+                .child(
+                    div()
+                        .id("party-ended-text")
+                        .announced(ended.unwrap_or_default())
+                        .flex_1()
+                        .min_w_0()
+                        .child(ended.unwrap_or_default()),
+                );
             let rejoin = rejoin.map(|invite| {
                 self.party_button(
                     Button::primary("party-rejoin", "Rejoin"),
@@ -484,6 +490,8 @@ impl Player {
                     .flex_none()
                     .caption()
                     .text_color(theme.ink.opacity(0.72))
+                    .id("party-people")
+                    .titled(format!("People, {}", view.roster.len()), 2)
                     .child(format!("PEOPLE · {}", view.roster.len())),
             )
             .child(
@@ -492,6 +500,8 @@ impl Player {
                     .truncate()
                     .body()
                     .text_color(theme.ink.opacity(0.88))
+                    .id("party-summary")
+                    .announced(summary.clone())
                     .child(summary),
             );
         let play_on = self
@@ -780,6 +790,8 @@ impl Player {
                     .id(("party-offset", index))
                     .role(gpui::Role::Button)
                     .aria_label(*spoken)
+                    .aria_value(offset_text(now))
+                    .unavailable(!enabled)
                     .flex_1()
                     .h(px(34.))
                     .flex()
@@ -826,8 +838,7 @@ impl Player {
                     .child(
                         div()
                             .id("party-offset-value")
-                            .role(gpui::Role::Status)
-                            .aria_label(format!("Playback offset {}", offset_text(now)))
+                            .spoken(format!("Playback offset {}", offset_text(now)))
                             .w(px(68.))
                             .flex_none()
                             .body()
@@ -886,10 +897,7 @@ impl Player {
                     .items_start()
                     .justify_between()
                     .child(
-                        detail(line.text.clone(), theme)
-                            .id("party-sound-status")
-                            .role(gpui::Role::Status)
-                            .aria_label(line.text)
+                        super::panel_widgets::live_detail("party-sound-status", line.text, theme)
                             .flex_1()
                             .min_w_0()
                             .when(line.warns, |text| text.text_color(theme.danger)),
@@ -1025,6 +1033,8 @@ impl Player {
             .child(crate::party::person::outside(&knock.name, theme).mr(space::XS))
             .child(
                 div()
+                    .id(("party-knock", conn.0 as usize))
+                    .announced(format!("{name} wants to join"))
                     .flex_1()
                     .min_w_0()
                     .flex()
@@ -1097,6 +1107,8 @@ impl Player {
             .gap(space::MD)
             .child(
                 div()
+                    .id("party-code")
+                    .spoken(format!("Room code {}", code.display()))
                     .subheading()
                     .font_features(tabular())
                     .text_color(theme.ink)

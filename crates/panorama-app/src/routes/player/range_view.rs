@@ -5,9 +5,13 @@ use super::{
     range::{HIT_HEIGHT, RangeId},
     widgets::focus_theme,
 };
-use crate::theme::{Theme, focus_ring};
+use crate::{
+    a11y::Spoken,
+    theme::{Theme, focus_ring},
+};
 use gpui::{
-    Context, Div, MouseButton, MouseDownEvent, Rgba, Window, div, prelude::*, px, relative,
+    Context, Div, MouseButton, MouseDownEvent, Rgba, Window, accesskit::Action, div, prelude::*,
+    px, relative,
 };
 
 /// What one range shows.
@@ -19,6 +23,10 @@ pub(super) struct RangeView {
     /// Buffered fraction, never below played.
     pub buffered: f32,
     pub disabled: bool,
+    /// What a screen reader says it is set to.
+    pub spoken: String,
+    /// The value and the largest it can be: seconds, or percent.
+    pub value: (f64, f64),
 }
 
 impl Player {
@@ -114,6 +122,24 @@ impl Player {
             .id(("player-range", id as usize))
             .role(gpui::Role::Slider)
             .aria_label(view.label)
+            .aria_value(view.spoken)
+            .aria_numeric_value(view.value.0)
+            .aria_min_numeric_value(0.0)
+            .aria_max_numeric_value(view.value.1)
+            .aria_numeric_value_step(self.range_step(id))
+            .unavailable(disabled)
+            .map(|range| {
+                [Action::Increment, Action::Decrement, Action::SetValue]
+                    .into_iter()
+                    .filter(|_| !disabled)
+                    .fold(range, |range, action| {
+                        let player = cx.entity().downgrade();
+                        range.on_a11y_action(action, move |data, _, cx| {
+                            let _ = player
+                                .update(cx, |player, cx| player.range_action(id, action, data, cx));
+                        })
+                    })
+            })
             .w_full()
             .h(px(HIT_HEIGHT))
             .when(disabled, |range| range.opacity(0.5))
