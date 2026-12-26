@@ -15,13 +15,14 @@ const CARDS_MAX: usize = 12;
 /// Portrait height over width.
 const RATIO: f32 = 1.16;
 
-/// A portrait's size in Cast & Crew, whole ones filling `col`, and on that person's own page.
+/// How many whole portraits fill `col`, as in Cast & Crew.
+pub fn across(col: Column) -> usize {
+    columns(col.width, CARD_MIN, col.gap, CARDS_MAX)
+}
+
+/// A portrait's size in Cast & Crew, in Explore's directors and on that person's own page.
 pub fn card(col: Column) -> (f32, f32) {
-    let width = span(
-        col.width,
-        columns(col.width, CARD_MIN, col.gap, CARDS_MAX),
-        col.gap,
-    );
+    let width = span(col.width, across(col), col.gap);
     (width, (width * RATIO).round())
 }
 
@@ -83,7 +84,23 @@ pub fn portrait(name: &str, photo: Photo, size: (f32, f32), style: TypeStyle) ->
 
 #[cfg(test)]
 mod tests {
-    use super::initials;
+    use super::{CARD_MIN, across, card, initials};
+    use crate::theme::Column;
+
+    #[test]
+    fn five_portraits_cross_the_1440_window_and_fewer_a_narrow_one() {
+        for (window, count) in [
+            (960.0, 3),
+            (1024.0, 3),
+            (1280.0, 5),
+            (1440.0, 5),
+            (1920.0, 7),
+        ] {
+            let col = Column::at(window);
+            assert_eq!(across(col), count, "{window}");
+            assert!(card(col).0 >= CARD_MIN, "{window}");
+        }
+    }
 
     #[test]
     fn initials_take_the_first_and_last_names() {

@@ -535,8 +535,8 @@ lifted card it stops its click, since the rest of the ticket opens the film.
 **`ui::portrait(name, photo, size, style)`**. A person, in black and white. No photo: initials in
 `ink_muted` on `surface_strong`. On its way: the blank frame, so initials never flash first.
 An `image_outline` hairline runs around all three, as on a film card.
-Explore, the person page and Cast & Crew use it. `portrait::card` is its size in Cast &
-Crew and on a person's page: at least 190 wide, 1.16 times as tall. The name beside it is `display` held to 36, and the biography `body`, four lines
+Explore, the person page and Cast & Crew use it. `portrait::card` is its size in all
+three: at least 190 wide, 1.16 times as tall. The name beside it is `display` held to 36, and the biography `body`, four lines
 of it until "Read more" opens the rest.
 
 **`film_grid::sections`**. A film grid split under headings, for a person's page: a

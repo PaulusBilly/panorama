@@ -1,24 +1,17 @@
-//! Explore's Directors tab: square portraits, or the films of the one picked.
+//! Explore's Directors tab: portraits, or the films of the one picked.
 use super::*;
 use crate::{
     filmography::Director,
-    grid_page::{columns, span},
     portraits::{self, Lookup},
-    theme::{
-        Column,
-        typography::{CAPTION, LABEL, TITLE},
-    },
+    theme::typography::{CAPTION, LABEL, TITLE},
     ui::{
         browse_title,
-        portrait::{Photo, portrait},
+        portrait::{self, Photo, portrait},
     },
 };
 
-/// Narrowest portrait: six across the 1440 window's column.
-const TILE_MIN: f32 = 170.0;
-const TILES_MAX: usize = 14;
 /// Portraits held blank while the first directors are found.
-const SKELETONS: usize = 18;
+const SKELETONS: usize = 15;
 /// Under a portrait: the space, a name of two lines at most, and its count.
 const TEXT_TOP: f32 = space::px(space::SM);
 const TEXT: f32 = TEXT_TOP
@@ -35,12 +28,6 @@ pub(crate) fn titles(count: usize) -> String {
     }
 }
 
-/// How many portraits fit across, and the width of each.
-fn tiles(col: Column) -> (usize, f32) {
-    let count = columns(col.width, TILE_MIN, col.gap, TILES_MAX);
-    (count, span(col.width, count, col.gap))
-}
-
 impl Explore {
     pub(super) fn directors_grid(
         &mut self,
@@ -49,7 +36,7 @@ impl Explore {
         cx: &mut Context<Self>,
     ) -> Div {
         let col = view.column();
-        let (across, width) = tiles(col);
+        let (across, size) = (portrait::across(col), portrait::card(col));
         let waiting = self.directors.is_empty() && self.finding;
         let count = if waiting {
             SKELETONS
@@ -58,7 +45,7 @@ impl Explore {
         };
         self.director_focus
             .resize_with(self.directors.len(), || cx.focus_handle());
-        let stride = width + TEXT + ROW_GAP;
+        let stride = size.1 + TEXT + ROW_GAP;
         let rows = count.div_ceil(across);
         let offset = self.top.offset(&self.scroll);
         let start = ((-offset / stride).floor().max(0.0) as usize)
@@ -79,9 +66,9 @@ impl Explore {
             for index in row * across..((row + 1) * across).min(count) {
                 line = match self.directors.get(index).cloned() {
                     Some(director) => {
-                        line.child(self.director_tile(index, &director, width, view, window, cx))
+                        line.child(self.director_tile(index, &director, size, view, window, cx))
                     }
-                    None => line.child(portrait("", Photo::Coming, (width, width), TITLE)),
+                    None => line.child(portrait("", Photo::Coming, size, TITLE)),
                 };
             }
             grid = grid.child(line);
@@ -93,7 +80,7 @@ impl Explore {
         &self,
         index: usize,
         director: &Director,
-        width: f32,
+        size: (f32, f32),
         view: ViewSettings,
         window: &Window,
         cx: &mut Context<Self>,
@@ -103,7 +90,7 @@ impl Explore {
         let photo = photo(
             &director.name,
             director.photo.as_ref(),
-            width,
+            size.0,
             &self.images,
             services.as_ref(),
             view,
@@ -127,7 +114,7 @@ impl Explore {
                 None => name.clone(),
             })
             .cursor_pointer()
-            .w(px(width))
+            .w(px(size.0))
             .flex()
             .flex_col()
             .on_click(cx.listener(move |explore, _, window, cx| {
@@ -138,7 +125,7 @@ impl Explore {
                 };
                 explore.follow(route, window, cx);
             }))
-            .child(portrait(&director.name, photo, (width, width), TITLE))
+            .child(portrait(&director.name, photo, size, TITLE))
             .child(
                 div()
                     .pt(px(TEXT_TOP))
@@ -254,7 +241,7 @@ pub(crate) fn photo(
     let Some(services) = services else {
         return Photo::Coming;
     };
-    // A portrait is taller than its square frame, so it is asked for at the height that covers.
+    // A portrait is taller than its frame, so it is asked for at the height that covers.
     let bounds = (width, width * 1.5);
     for url in found.iter().chain(sent) {
         let failed = images.update(cx, |images, _| {
@@ -276,18 +263,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn six_portraits_cross_the_1440_window_and_fewer_a_narrow_one() {
-        for (window, across) in [
-            (960.0, 4),
-            (1024.0, 4),
-            (1280.0, 6),
-            (1440.0, 6),
-            (1920.0, 8),
-        ] {
-            let (count, width) = tiles(Column::at(window));
-            assert_eq!(count, across, "{window}");
-            assert!(width >= TILE_MIN, "{window}: {width}");
-        }
+    fn one_title_is_not_counted_as_several() {
         assert_eq!(
             (titles(1), titles(12)),
             ("1 title".into(), "12 titles".into())

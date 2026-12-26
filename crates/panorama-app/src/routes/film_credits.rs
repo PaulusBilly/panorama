@@ -611,9 +611,9 @@ mod tests {
 
     #[test]
     fn grids_and_groups() {
-        assert_eq!(columns(1240.0, CARD_MIN, 24.0, CARDS_MAX), 5);
-        assert_eq!(columns(1720.0, CARD_MIN, 24.0, CARDS_MAX), 8);
-        assert_eq!(columns(400.0, CARD_MIN, 24.0, CARDS_MAX), 2);
+        assert_eq!(columns(1240.0, 190.0, 24.0, 12), 5);
+        assert_eq!(columns(1720.0, 190.0, 24.0, 12), 8);
+        assert_eq!(columns(400.0, 190.0, 24.0, 12), 2);
         let award = |body: &str, year, result| Award {
             body: body.into(),
             category: None,
