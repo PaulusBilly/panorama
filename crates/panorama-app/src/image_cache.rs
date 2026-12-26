@@ -181,12 +181,46 @@ fn fade_at(y: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Drop the empty columns at both sides of a logo, which its file carries to centre it, so its
+/// lettering starts where the copy under it does. The height stays: it sets the logo's size.
+fn trim_sides(decoded: DecodedImage) -> DecodedImage {
+    let stride = decoded.width as usize * 4;
+    let inked = |pixel: &[u8; 4]| pixel[3] >= LOGO_INK;
+    let (mut first, mut last) = (decoded.width as usize, 0);
+    for row in decoded.rgba.chunks_exact(stride.max(4)) {
+        let pixels = row.as_chunks::<4>().0;
+        if let Some(x) = pixels.iter().position(inked) {
+            first = first.min(x);
+        }
+        if let Some(x) = pixels.iter().rposition(inked) {
+            last = last.max(x + 1);
+        }
+    }
+    if first >= last || last - first == decoded.width as usize {
+        return decoded;
+    }
+    let rgba = (decoded.rgba.chunks_exact(stride))
+        .flat_map(|row| &row[first * 4..last * 4])
+        .copied()
+        .collect();
+    DecodedImage {
+        width: (last - first) as u32,
+        height: decoded.height,
+        rgba,
+    }
+}
+
+/// The least alpha that counts as part of a logo. Under a tenth is the end of a soft shadow.
+const LOGO_INK: u8 = 26;
+
 /// What a load does to the decoded pixels.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Look {
     Sharp,
     /// Cropped to the key's bounds and blurred toward the bottom.
     Fading,
+    /// Without the empty space at a logo's sides.
+    Trimmed,
 }
 
 /// Everything a finished load needs, computed before the pixels reach GPUI.
@@ -199,6 +233,7 @@ fn prepare(
     let decoded = match look {
         Look::Sharp => decoded,
         Look::Fading => fade_down(decoded, bounds.0, bounds.1)?,
+        Look::Trimmed => trim_sides(decoded),
     };
     Ok((render_image(decoded)?, tint))
 }
@@ -641,6 +676,30 @@ impl ImageCache {
         };
         self.fetch(key, services, window, cx)
     }
+    /// A title's logo without the empty space at its sides, and whether it failed, so the title
+    /// is set in type instead.
+    pub fn request_logo(
+        &mut self,
+        url: &str,
+        bounds: (f32, f32),
+        services: Option<&Arc<Services>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> (Option<CachedImage>, bool) {
+        let Some(key) = self.key(url, bounds, window.scale_factor()) else {
+            return (None, true);
+        };
+        let key = Key {
+            look: Look::Trimmed,
+            ..key
+        };
+        self.visible.insert(key.clone());
+        if self.failed.contains(&key) {
+            return (None, true);
+        }
+        let image = services.and_then(|services| self.fetch(key, services, window, cx));
+        (image, false)
+    }
     fn fetch(
         &mut self,
         key: Key,
@@ -824,6 +883,28 @@ mod tests {
         assert_eq!(contrast(10), 255);
         assert!(contrast(170) < 40, "{}", contrast(170));
         assert_eq!((fade_at(0.3), fade_at(0.9)), (0.0, 1.0));
+    }
+    #[test]
+    fn a_logo_loses_the_empty_space_at_its_sides_only() {
+        // Six by three, inked from the second column to the fourth, with a faint edge at the
+        // fifth and an empty first row.
+        let logo = |ink: &dyn Fn(u32, u32) -> u8| DecodedImage {
+            width: 6,
+            height: 3,
+            rgba: (0..18)
+                .flat_map(|i| [i as u8, 0, 0, ink(i % 6, i / 6)])
+                .collect(),
+        };
+        let trimmed = trim_sides(logo(&|x, y| match (x, y) {
+            (1, 2) | (3, 1) => 255,
+            (4, _) => 10,
+            _ => 0,
+        }));
+        assert_eq!((trimmed.width, trimmed.height), (3, 3));
+        let columns: Vec<u8> = trimmed.rgba.chunks(4).map(|pixel| pixel[0]).collect();
+        assert_eq!(columns, [1, 2, 3, 7, 8, 9, 13, 14, 15]);
+        assert_eq!(trim_sides(logo(&|_, _| 0)).width, 6, "nothing to align");
+        assert_eq!(trim_sides(logo(&|_, _| 255)).width, 6, "an opaque logo");
     }
     #[test]
     fn physical_size_buckets() {

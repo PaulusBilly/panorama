@@ -51,7 +51,7 @@ impl Film {
         let logo = meta
             .logo
             .as_ref()
-            .map(|url| self.image(url, FILM_LOGO, view, window, cx));
+            .map(|url| self.logo(url, view, window, cx));
         // The title may show as a logo, which nothing would read.
         let mut title = div()
             .id("film-title")
@@ -313,9 +313,8 @@ impl Render for Film {
         }
         if self.revealed.is_none() {
             let logo = self.metadata.as_ref().and_then(|meta| meta.logo.clone());
-            let logo_pending = logo.is_some_and(|url| {
-                matches!(self.image(&url, FILM_LOGO, view, window, cx), (None, false))
-            });
+            let logo_pending =
+                logo.is_some_and(|url| matches!(self.logo(&url, view, window, cx), (None, false)));
             let ratings_pending = crate::ratings::pending(kind, &id);
             let waiting = logo_pending || self.original_pending || ratings_pending;
             if view.active && !self.loading && (!waiting || self.launched.elapsed() >= REVEAL_LIMIT)

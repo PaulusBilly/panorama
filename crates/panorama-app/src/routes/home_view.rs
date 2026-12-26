@@ -63,24 +63,17 @@ impl Home {
             }
             None => None,
         };
-        let logo_url = film
-            .as_ref()
-            .and_then(|film| film.logo.clone())
-            .filter(|url| {
-                !self.images.update(cx, |images, _| {
-                    images.failed(url.as_str(), hero::LOGO, window.scale_factor())
-                })
-            });
-        let logo = logo_url.as_ref().filter(|_| visible).and_then(|url| {
-            let services = services.clone()?;
+        let logo_url = film.as_ref().and_then(|film| film.logo.clone());
+        let (logo, logo_failed) = logo_url.map_or((None, true), |url| {
+            let services = services.as_ref().filter(|_| visible);
             self.images.update(cx, |images, cx| {
-                images.request(url.as_str(), hero::LOGO, &services, window, cx)
+                images.request_logo(url.as_str(), hero::LOGO, services, window, cx)
             })
         });
         let mut content = div().absolute().inset_0().flex().flex_col();
         if let Some(featured) = lineup.hero {
             let state = HeroState {
-                logo_pending: logo_url.is_some() && logo.is_none(),
+                logo_pending: logo.is_none() && !logo_failed,
                 logo,
                 signed_in,
                 together: self.state.read(cx).active_party().is_none(),
