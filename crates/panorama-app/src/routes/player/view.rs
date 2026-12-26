@@ -29,15 +29,19 @@ impl Render for Player {
         }
         self.reduced = reduced;
         if let Some(status) = self.external {
-            use crate::{playback::external::Status, theme::Typography};
+            use crate::{
+                playback::external::Status,
+                theme::{Typography, focus_ring},
+            };
             let message = match status {
                 Status::Opening => "Opening VLC…",
                 Status::Playing => "Playing in VLC",
                 Status::Failed => "Couldn’t open this video in VLC. Check that VLC is installed.",
                 Status::Finished => "Playback ended",
             };
-            let button = |id: &'static str| {
-                div()
+            let ring_window = &*window;
+            let button = |id: &'static str, focus: &gpui::FocusHandle| {
+                let button = div()
                     .id(id)
                     .role(gpui::Role::Button)
                     .aria_label(id)
@@ -47,7 +51,9 @@ impl Render for Player {
                     .py(space::SM)
                     .bg(theme.glass)
                     .hover(|b| b.bg(theme.glass_hover))
-                    .child(id)
+                    .child(id);
+                let radius = crate::ui::pill::HEIGHT / 2.0;
+                focus_ring(button, focus, theme, true, keyboard, radius, ring_window)
             };
             return div()
                 .size_full()
@@ -63,17 +69,20 @@ impl Render for Player {
                     div()
                         .flex()
                         .gap(space::MD)
-                        .child(button("Play in Panorama").on_click(cx.listener(
-                            |player, _, _, cx| {
-                                player.use_internal = true;
-                                player.events = None;
-                                player.external = None;
-                                player.mounted = false;
-                                player.send(Command::Stop, cx);
-                                cx.notify();
-                            },
-                        )))
-                        .child(button("Back to details").on_click(
+                        .child(
+                            button("Play in Panorama", &self.focus.retry).on_click(cx.listener(
+                                |player, _, window, cx| {
+                                    player.release_focus(window, cx);
+                                    player.use_internal = true;
+                                    player.events = None;
+                                    player.external = None;
+                                    player.mounted = false;
+                                    player.send(Command::Stop, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(button("Back to details", &self.focus.back).on_click(
                             cx.listener(|player, _, window, cx| player.close(window, cx)),
                         )),
                 );
