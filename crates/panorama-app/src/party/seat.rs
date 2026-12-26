@@ -63,8 +63,6 @@ pub(super) struct GuestSeat {
     pub no_wait: Option<(String, String)>,
     /// The show, episode and release that last opened here, for the episode after it.
     pub last_release: Option<(String, String, String)>,
-    /// Times this person agreed to a file, to tell the last one's wait from an earlier one's.
-    pub takes: u64,
     /// They pass shared files on to other friends. Off until they say so.
     pub passes_on: bool,
     /// Dropped with the seat, so leaving also stops rejoining.

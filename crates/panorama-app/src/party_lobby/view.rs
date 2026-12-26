@@ -1079,7 +1079,7 @@ impl PartyLobby {
     }
 
     /// The host turned this person away for an older version, and a newer one is out.
-    fn behind(&self, cx: &gpui::App) -> bool {
+    pub(super) fn behind(&self, cx: &gpui::App) -> bool {
         let ended = self
             .state
             .read(cx)

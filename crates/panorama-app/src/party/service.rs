@@ -63,6 +63,9 @@ pub(super) const BURST: f64 = 60.0;
 const MAX_PEERS: usize = MAX_MEMBERS * 2;
 /// How long someone turned away at the door waits before knocking again.
 const KNOCK_COOLDOWN: Duration = Duration::from_secs(120);
+/// The least a room code is kept before another is asked for, however late this computer's clock
+/// says it is. The service lets one go after 12 hours.
+const CODE_SHOWN: Duration = Duration::from_secs(60 * 60);
 /// How long ending the party waits for the invite service to forget the room code.
 const REVOKE_WAIT: Duration = Duration::from_secs(3);
 
@@ -710,6 +713,10 @@ impl Host {
                 }
                 _ = tick.tick() => {
                     host.measure_paths();
+                    if host.codes.lapsed() {
+                        trace(|| "host code lapsed".into());
+                        host.replace_code();
+                    }
                     host.handle(HostInput::Tick);
                     host.refresh_rows();
                     host.report();
@@ -829,9 +836,7 @@ impl Host {
             }
             Input::NewCode => {
                 trace(|| "host new code".into());
-                self.codes.retire();
-                self.handle(HostInput::Code(None));
-                self.new_code();
+                self.replace_code();
             }
             Input::Release { .. }
             | Input::Offset(_)
@@ -973,6 +978,12 @@ impl Host {
         self.codes.create();
     }
 
+    fn replace_code(&mut self) {
+        self.codes.retire();
+        self.handle(HostInput::Code(None));
+        self.new_code();
+    }
+
     /// The service's answer. One for a code already retired is revoked at once.
     fn issued(&mut self, epoch: u64, issued: Result<Issued, ServiceError>) {
         if epoch != self.codes.epoch() {
@@ -986,7 +997,7 @@ impl Host {
                 trace(|| "host code ready".into());
                 self.view.code = Some(ShortCode::Ready(issued.code));
                 self.handle(HostInput::Code(Some(issued.code)));
-                self.codes.held = Some(issued);
+                self.codes.held = Some((issued, Instant::now()));
             }
             Err(error) => {
                 trace(|| format!("host code failed {error:?}"));
@@ -1112,7 +1123,8 @@ struct Codes {
     /// Shared with requests on their way, so one that answers after the party ended, or
     /// after a newer code, revokes what it got by itself.
     epoch: Arc<AtomicU64>,
-    held: Option<Issued>,
+    /// The code in use, and since when.
+    held: Option<(Issued, Instant)>,
     issued: UnboundedSender<(u64, Result<Issued, ServiceError>)>,
 }
 
@@ -1155,10 +1167,20 @@ impl Codes {
         });
     }
 
+    /// Whether the service has let the code held now go, so a party open for long needs another.
+    fn lapsed(&self) -> bool {
+        (self.held.as_ref()).is_some_and(|(issued, since)| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |now| now.as_secs());
+            lapsed(issued.expires_at, now, since.elapsed())
+        })
+    }
+
     /// Forgets the code held now, here and at the service, and any still on its way.
     fn retire(&mut self) -> Option<JoinHandle<()>> {
         self.epoch.fetch_add(1, Ordering::SeqCst);
-        let held = self.held.take()?;
+        let (held, _) = self.held.take()?;
         self.revoke(held)
     }
 
@@ -1168,6 +1190,12 @@ impl Codes {
             let _ = service.revoke(issued.code, &issued.revoke).await;
         }))
     }
+}
+
+/// Whether a code that ends at `expires_at`, in Unix seconds, is over. This computer's clock may
+/// be wrong, so one just issued never is.
+fn lapsed(expires_at: u64, now: u64, held: Duration) -> bool {
+    now >= expires_at && held >= CODE_SHOWN
 }
 
 /// Why a member never reached the host.
@@ -1734,6 +1762,13 @@ mod tests {
             revision,
             offer: None,
         })
+    }
+
+    #[test]
+    fn a_room_code_is_replaced_once_it_ends_but_never_right_away() {
+        assert!(!lapsed(1_000, 999, CODE_SHOWN));
+        assert!(lapsed(1_000, 1_000, CODE_SHOWN));
+        assert!(!lapsed(1_000, 9_999, Duration::ZERO), "a clock far ahead");
     }
 
     /// A friend whose party connection has yet to be let in.
