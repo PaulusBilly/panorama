@@ -238,7 +238,7 @@ fn a_long_word_shrinks_the_waiting_room_title_instead_of_breaking() {
 fn the_lobby_names_the_episode_it_can_and_numbers_the_rest() {
     let show = crate::fixtures::details("tmdb:200").unwrap();
     let episode = &show.episodes[1];
-    let named = format!("S1, E2 • {}", episode.title);
+    let named = format!("S1, E2  •  {}", episode.title);
     assert_eq!(
         episode_name(Some(&show), &show.id, &episode.id),
         Some(named)
