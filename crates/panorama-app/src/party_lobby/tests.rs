@@ -238,13 +238,13 @@ fn a_long_word_shrinks_the_waiting_room_title_instead_of_breaking() {
 fn the_lobby_names_the_episode_it_can_and_numbers_the_rest() {
     let show = crate::fixtures::details("tmdb:200").unwrap();
     let episode = &show.episodes[1];
-    let named = format!("S1 E2 · {}", episode.title);
+    let named = format!("S1, E2 • {}", episode.title);
     assert_eq!(
         episode_name(Some(&show), &show.id, &episode.id),
         Some(named)
     );
     let numbered = episode_name(None, "tt0944947", "tt0944947:2:5");
-    assert_eq!(numbered.as_deref(), Some("S2 E5"));
+    assert_eq!(numbered.as_deref(), Some("S2, E5"));
     assert_eq!(episode_name(None, "kitsu:1", "kitsu:1:5"), None);
     assert_eq!(episode_name(None, "tt0111161", "tt0111161"), None, "a film");
 }

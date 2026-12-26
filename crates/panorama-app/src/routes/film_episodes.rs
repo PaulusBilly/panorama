@@ -169,7 +169,7 @@ fn follows_play(picked: Option<usize>, from: Option<usize>, to: Option<usize>) -
 
 /// The name an episode goes by on buttons.
 pub(super) fn code(episode: &Episode) -> String {
-    format!("S{} E{}", episode.season, episode.number)
+    crate::film_display::episode_code(episode.season, episode.number)
 }
 
 impl Film {

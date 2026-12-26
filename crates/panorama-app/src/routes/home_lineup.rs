@@ -25,7 +25,11 @@ impl<'a> Featured<'a> {
     pub fn action_label(&self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Resume(card) => match card.episode().filter(|_| card.up_next) {
-                Some(next) => format!("Play S{} E{}", next.season, next.number).into(),
+                Some(next) => format!(
+                    "Play {}",
+                    crate::film_display::episode_code(next.season, next.number)
+                )
+                .into(),
                 None => "Continue".into(),
             },
             Self::Pick(_) => "Watch".into(),

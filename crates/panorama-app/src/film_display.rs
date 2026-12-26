@@ -172,6 +172,11 @@ pub fn all_hidden(episode: bool) -> String {
     format!("Your source settings hide every source for this {this}.")
 }
 
+/// An episode's number wherever one is shown: "S1, E3".
+pub fn episode_code(season: u32, number: u32) -> String {
+    format!("S{season}, E{number}")
+}
+
 /// Optional video and audio badges extracted from a playable source.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Quality {

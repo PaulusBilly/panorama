@@ -43,7 +43,7 @@ pub enum Command {
     ChooseCopy,
 }
 
-/// `S2 E5 · Title` for an episode, or its number alone where only the id is known.
+/// `S2, E5 • Title` for an episode, or its number alone where only the id is known.
 fn episode_name(film: Option<&FilmDetails>, film_id: &str, video_id: &str) -> Option<String> {
     if video_id == film_id {
         return None;
@@ -52,7 +52,7 @@ fn episode_name(film: Option<&FilmDetails>, film_id: &str, video_id: &str) -> Op
     match episodes.iter().find(|episode| episode.id == video_id) {
         Some(episode) => Some(crate::routes::player::up_next::episode_line(episode)),
         None => crate::playback::source::numbered_id(video_id)
-            .map(|(season, number)| format!("S{season} E{number}")),
+            .map(|(season, number)| crate::film_display::episode_code(season, number)),
     }
 }
 

@@ -45,7 +45,10 @@ impl ContinueCard {
     pub fn note(&self) -> Option<String> {
         let episode = self.episode()?;
         Some(if self.up_next {
-            format!("Up next: S{} E{}", episode.season, episode.number)
+            format!(
+                "Up next: {}",
+                crate::film_display::episode_code(episode.season, episode.number)
+            )
         } else {
             crate::routes::player::up_next::episode_line(episode)
         })
@@ -341,7 +344,7 @@ mod tests {
             })
         };
         // Season one has six episodes; the sixth of season two airs in 2099.
-        let next = Some("Up next: S2 E1".to_owned());
+        let next = Some("Up next: S2, E1".to_owned());
         assert_eq!(card(Standing::Next, &ids[6], &details), next);
         assert_eq!(card(Standing::Ended, &ids[5], &details), next);
         assert_eq!(card(Standing::Next, &ids[11], &details), None, "unaired");
