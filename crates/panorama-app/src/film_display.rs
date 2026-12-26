@@ -197,13 +197,27 @@ impl Quality {
                 Some(720..) => Some("HD"),
                 _ => None,
             },
-            surround: upper.contains("5.1") || upper.contains("6CH"),
+            surround: names_surround(&upper) || upper.contains("6CH"),
         }
     }
     /// Inspect names, titles, filenames and additional display hints without logging them.
     pub fn from_source(source: &StreamSource) -> Self {
         Self::parse(&traits::printed(source))
     }
+}
+
+/// Whether `upper` names 5.1 sound, rather than a size or a longer number: "5.1 GB", "15.1".
+fn names_surround(upper: &str) -> bool {
+    upper.match_indices("5.1").any(|(at, found)| {
+        let digit = |c: char| c.is_ascii_digit();
+        let after = &upper[at + found.len()..];
+        let unit = after.trim_start();
+        !upper[..at].ends_with(digit)
+            && !after.starts_with(digit)
+            && !["KB", "MB", "GB", "TB", "MIB", "GIB", "TIB"]
+                .iter()
+                .any(|size| unit.starts_with(size))
+    })
 }
 
 /// Streams of ready groups, in account order, whose target is a URL or torrent info hash.
@@ -432,6 +446,12 @@ mod tests {
             assert!(Quality::parse(text).surround);
         }
         assert_eq!(Quality::parse("480p stereo"), Quality::default());
+        for text in ["AAC 2.0 5.1 GB", "💾 15.1 GB", "5.1gib", "5.15 Mbps"] {
+            assert!(!Quality::parse(text).surround, "{text}");
+        }
+        for text in ["5.1 GB DDP5.1", "AAC.5.1", "DTS 5.1.2", "TrueHD 5.1 24 GB"] {
+            assert!(Quality::parse(text).surround, "{text}");
+        }
     }
     #[test]
     fn rating_visibility() {
