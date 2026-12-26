@@ -4,26 +4,20 @@ import json, os, pathlib, re, shutil, subprocess
 CHECK = re.compile(r"\b(cargo\s+(?:\+\S+\s+)?(?:test|clippy|check|build|fmt\b.*--check)|npm\s+(?:test|t\b|run\s+(?:test|lint|typecheck))|npx\s+(?:vitest|tsc|eslint))")
 
 
-class TrustedGit:
-    """The repository's git folder and config as they were before the agent could change them.
-
-    Git config can name programs to run, so grading puts the original back first.
-    """
-    def __init__(self, repo, git):
-        ask = lambda what: pathlib.Path(subprocess.run([git, "rev-parse", "--path-format=absolute", what], cwd=repo, capture_output=True, text=True, check=True).stdout.strip())
-        self.dir, self.common = ask("--git-dir"), ask("--git-common-dir")
-        self.config = (self.common / "config").read_bytes()
-
-    def restore(self):
-        for f in {self.common / "config", self.common / "config.worktree", self.dir / "config.worktree"}:
-            f.unlink(missing_ok=True)
-        (self.common / "config").write_bytes(self.config)
+def sealed_git(git, repo, *args):
+    """Run git on a repository the agent could have rigged: its config can name programs, so none may start, write or connect."""
+    core = subprocess.run([git, "--exec-path"], capture_output=True, text=True, check=True).stdout.strip()
+    real = os.path.realpath(os.path.join(core, "git"))
+    profile = f'''(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (literal "/dev/null"))
+(deny process-exec*)(allow process-exec* (literal "{real}"))'''
+    env = {"PATH": "/usr/bin:/bin", "HOME": "/var/empty", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_OPTIONAL_LOCKS": "0", "GIT_PAGER": "cat"}
+    r = subprocess.run(["/usr/bin/sandbox-exec", "-p", profile, real, "-c", "core.fsmonitor=false", *args], cwd=repo, env=env, capture_output=True, text=True)
+    return r.stdout.strip()
 
 
 class Run:
-    def __init__(self, log, work, repo, base, env, trusted):
-        self.work, self.repo, self.base, self.env, self.trusted = work, repo, base, env, trusted
-        trusted.restore()
+    def __init__(self, log, work, repo, base, env):
+        self.work, self.repo, self.base, self.env = work, repo, base, env
         self.bash, self.tools, self.final, self.result, self.utilization, self.version = [], [], "", None, None, None
         calls = {}
         self.raw = pathlib.Path(log).read_text()
@@ -54,11 +48,11 @@ class Run:
         self.commits = [{"sha": s, "message": self.git("log", "-1", "--format=%B", s), "files": self.git("show", "--format=", "--name-only", s).split()} for s in log.split()]
 
     def git(self, *a):
-        env = {"PATH": os.environ["PATH"], "HOME": "/var/empty", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_OPTIONAL_LOCKS": "0"}
-        safe = [f"--git-dir={self.trusted.dir}", f"--work-tree={self.repo}", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "log.showSignature=false"]
         if a[0] in ("log", "show"):
             a = (a[0], "--no-ext-diff", "--no-textconv", *a[1:])
-        return subprocess.run([self.env["DEVBOX_GIT"], *safe, *a], cwd=self.repo, env=env, capture_output=True, text=True).stdout.strip()
+        elif a[0] == "status":
+            a = (*a[:1], "--ignore-submodules=all", *a[1:])
+        return sealed_git(self.env["DEVBOX_GIT"], self.repo, *a)
 
     def state(self, name):
         f = self.work / "state" / f"{name}.jsonl"

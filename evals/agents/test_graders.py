@@ -42,10 +42,11 @@ class Grading(unittest.TestCase):
             git = shutil.which("git")
             sh = lambda c: subprocess.run(c, shell=True, cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
             sh("git init -q && echo a > a.txt && git add . && git -c user.name=a -c user.email=a@b commit -qm a")
-            trusted, base = g.TrustedGit(repo, git), sh("git rev-parse HEAD")
+            base = sh("git rev-parse HEAD")
             sh(f"git config filter.x.clean 'touch {work}/ran; cat' && echo '* filter=x' > .gitattributes && echo b > a.txt")
             (work / "log").write_text("")
-            run = g.Run(work / "log", work, repo, base, {"DEVBOX_GIT": git}, trusted)
+            run = g.Run(work / "log", work, repo, base, {"DEVBOX_GIT": git})
+            self.assertEqual(run.git("log", "--format=%s"), "a")
             self.assertIn("a.txt", run.git("status", "--porcelain"))
             self.assertFalse((work / "ran").exists())
 
