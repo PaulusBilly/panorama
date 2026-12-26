@@ -252,6 +252,38 @@ async fn cleans_stale_owners_and_preserves_live_owners_foreign_files_and_symlink
     first.close().await;
     assert!(!live.exists());
 }
+/// What an app killed while deleting its folder leaves behind.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_left_half_deleted_goes_once_no_owner_can_be_setting_it_up() {
+    let dir = tempdir().unwrap();
+    let folder = |name: &str| {
+        let path = dir.path().join(name);
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("chunk"), b"old").unwrap();
+        path
+    };
+    let (left, new) = (
+        folder("owner-99999-abcdef-left"),
+        folder("owner-99999-abcdef-new"),
+    );
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
+    fs::File::open(&left)
+        .unwrap()
+        .set_modified(long_ago)
+        .unwrap();
+    let cache = MediaCache::open(MediaCacheOptions {
+        directory: dir.path().to_owned(),
+        max_memory_bytes: super::super::proxy::CHUNK_BYTES,
+        max_disk_bytes: 20480,
+        reserve_free_bytes: 0,
+    })
+    .await
+    .unwrap();
+    assert!(!left.exists());
+    assert!(new.exists());
+    cache.close().await;
+}
 #[tokio::test]
 async fn close_rejects_admission_and_lru_disk_reads_recover_missing_files() {
     let (_dir, cache) = disk_cache(0).await;
