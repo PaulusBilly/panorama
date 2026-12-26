@@ -363,12 +363,9 @@ mod registry {
             )
         };
         read.ok()?;
-        let len = (capacity as usize / 2).min(buffer.len());
-        Ok(Some(
-            String::from_utf16_lossy(&buffer[..len])
-                .trim_end_matches('\0')
-                .to_owned(),
-        ))
+        // The size counts more than the text when variables were filled in: it ends at the first 0.
+        let text = buffer.split(|unit| *unit == 0).next().unwrap_or_default();
+        Ok(Some(String::from_utf16_lossy(text)))
     }
 
     fn write(subkey: &str, name: Option<&str>, value: &str) -> windows::core::Result<()> {
