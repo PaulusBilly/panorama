@@ -218,7 +218,7 @@ pub fn caption(
         .min_w_0()
         .gap(space::XS)
         .card_credits()
-        .when_some(crate::series_directors::names(film), |row, names| {
+        .when_some(crate::missing_credits::names(film), |row, names| {
             row.child(
                 div()
                     .min_w_0()
@@ -228,7 +228,7 @@ pub fn caption(
             )
         })
         .when_some(
-            film.origin_country
+            crate::missing_credits::country(film)
                 .as_deref()
                 .and_then(panorama_core::addons::country_name),
             |row, country| {
@@ -281,6 +281,6 @@ pub fn caption(
         .child(
             credits
                 .max_h(px(CARD_CREDITS.size * CARD_CREDITS.line_height * shown))
-                .opacity(shown * crate::series_directors::arrived(film, reduced)),
+                .opacity(shown * crate::missing_credits::arrived(film, reduced)),
         )
 }

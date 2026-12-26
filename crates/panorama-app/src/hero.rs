@@ -344,8 +344,7 @@ pub fn credits(
 ) -> Div {
     let line = |style: TypeStyle| px(style.size * style.line_height);
     let year = crate::film_card::first_year(film);
-    let country = film
-        .origin_country
+    let country = crate::missing_credits::country(film)
         .as_deref()
         .and_then(panorama_core::addons::country_name);
     let place = [country.as_deref(), year.as_deref()]
@@ -365,7 +364,7 @@ pub fn credits(
                 // design-system: CREDITS_GAP or CREDITS_GAP_AFTER_ORIGINAL, both steps
                 .mt(px(gap))
                 // Nobody to name leaves no hole; until that is known the row keeps its height.
-                .when(!crate::series_directors::unknown(film), |row| {
+                .when(!crate::missing_credits::unknown(film), |row| {
                     row.min_h(line(SUBHEADING))
                 })
                 .flex()
@@ -373,8 +372,8 @@ pub fn credits(
                 .when(directors.is_none(), |row| row.max_w(px(DIRECTORS_WIDTH)))
                 .items_baseline()
                 .gap_x(space::XS)
-                .opacity(crate::series_directors::arrived(film, reduced))
-                .when_some(crate::series_directors::names(film), |row, names| {
+                .opacity(crate::missing_credits::arrived(film, reduced))
+                .when_some(crate::missing_credits::names(film), |row, names| {
                     let names = directors.unwrap_or_else(|| {
                         listed(names.iter().map(|name| crate::a11y::said(name.clone())))
                     });

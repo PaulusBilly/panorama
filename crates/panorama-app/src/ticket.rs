@@ -37,7 +37,7 @@ const VALUE_HEIGHT: f32 = VALUE.size * VALUE.line_height;
 
 /// The directors, one to a line: two at most, the second counting any more as `+N`.
 fn directors(film: &FilmDetails) -> Vec<String> {
-    let names = crate::series_directors::names(film).unwrap_or_default();
+    let names = crate::missing_credits::names(film).unwrap_or_default();
     match &names[..] {
         [first, second, rest @ ..] if !rest.is_empty() => {
             vec![first.clone(), format!("{second} +{}", rest.len())]
@@ -199,7 +199,7 @@ pub fn fields(
     // The first row takes the directors' height, so the second stays level with the perforation.
     let first = first_row(film);
     let lines = directors(film);
-    let names = crate::series_directors::names(film).unwrap_or_default();
+    let names = crate::missing_credits::names(film).unwrap_or_default();
     let director = if lines.is_empty() {
         text(None, theme)
     } else {

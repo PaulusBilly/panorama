@@ -244,7 +244,7 @@ impl Film {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Vec<Div>> {
-        let names = crate::series_directors::names(meta)?;
+        let names = crate::missing_credits::names(meta)?;
         let to = |name: &str| Route::person(name, "Director");
         Some(self.links("film-director", &names, to, view, window, cx))
     }

@@ -439,7 +439,7 @@ impl FilmGrid {
                     )
                 });
                 if visible && let Some(film) = film {
-                    crate::series_directors::want(film, services, window, cx);
+                    crate::missing_credits::want(film, services, window, cx);
                     let after = &films[index + 1..];
                     let after = &after[..after.len().min(SHARED_BATCH - 1)];
                     crate::ratings::want(film, after, services, cx);

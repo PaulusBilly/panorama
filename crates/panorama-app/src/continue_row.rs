@@ -108,7 +108,7 @@ impl ContinueRow {
             let (image, poster, _) =
                 artwork(images, services, &card.film, size, visible, window, cx);
             if visible {
-                crate::series_directors::want(&card.film, services, window, cx);
+                crate::missing_credits::want(&card.film, services, window, cx);
             }
             row = row.child(self.card(
                 card,

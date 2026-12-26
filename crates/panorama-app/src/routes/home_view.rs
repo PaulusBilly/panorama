@@ -44,7 +44,7 @@ impl Home {
         });
         let services = self.state.read(cx).services.clone();
         if let Some(film) = film.as_ref().filter(|_| visible) {
-            crate::series_directors::want(film, services.as_ref(), window, cx);
+            crate::missing_credits::want(film, services.as_ref(), window, cx);
         }
         // Plays once each time Home shows the hero, as the film page's banner does, and stops
         // once the hero scrolls out of sight or the film changes.

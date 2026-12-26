@@ -513,6 +513,27 @@ pub fn warm(of: &Entity<Filmography>, film: &FilmDetails, cx: &mut gpui::App) {
     .detach();
 }
 
+/// The id addons know a title by: `id` itself, unless it is TMDB's and TMDB says which IMDb one
+/// it is.
+pub async fn addon_id(services: &Arc<crate::services::Services>, kind: Kind, id: String) -> String {
+    let Some(tmdb) = id.strip_prefix("tmdb:").and_then(|id| id.parse().ok()) else {
+        return id;
+    };
+    let known = ids().get(&(kind, tmdb)).cloned();
+    let found = match known {
+        Some(known) => known,
+        None => {
+            let mut job = services.imdb_id(kind, tmdb);
+            let Ok(answer) = (&mut job.0).await else {
+                return id;
+            };
+            remember(&mut ids(), (kind, tmdb), &answer);
+            answer.ok().flatten()
+        }
+    };
+    found.unwrap_or(id)
+}
+
 /// Runs `then` with `film` under the id addons know it by: at once for an addon's own listing,
 /// or once TMDB has said for one of its credits. Keep the task; dropping it cancels.
 pub fn with_addon_id<V: 'static>(

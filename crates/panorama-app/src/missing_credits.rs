@@ -1,30 +1,40 @@
-//! Episode directors for series cards. Addons send no director for a series, so cards on screen
-//! ask TMDB (with the user's key) and redraw as each answer lands.
+//! Directors for cards whose addon named none. Addons send none for a series, so its card asks
+//! TMDB for the episodes' directors. A film's are only in its full details, which a long list or
+//! TMDB's credits come without. Cards on screen ask, and redraw as each answer lands.
 
 use crate::{
     lookups::{self, Lookups, Progress},
     services::Services,
 };
+use futures::StreamExt;
 use gpui::{App, Window};
-use panorama_core::addons::{FilmDetails, Kind};
+use panorama_core::addons::{FilmDetails, Kind, ResourceEvent};
 use std::{
     sync::{Arc, LazyLock, Mutex},
     time::Duration,
 };
 use tokio::time::Instant;
 
-/// Shows remembered at once. Past it the longest asked is forgotten, and asked again if its card
+/// Titles remembered at once. Past it the longest asked is forgotten, and asked again if its card
 /// comes back.
 const REMEMBERED: usize = 500;
-/// Lookups running at once. Each is two requests in a row, so a screen of shows fills in a second
+/// Lookups running at once. Each is two requests in a row, so a screen of cards fills in a second
 /// or two and artwork, asked for beside it, still gets most of the connection.
 const AT_ONCE: usize = 4;
 /// How long a card holds its credits line back for the directors, who come first in it. Past it
 /// the line shows without them.
 const PATIENCE: Duration = Duration::from_secs(3);
 
-/// By a show's kind and id; empty when TMDB names none.
-type Directors = Lookups<(Kind, String), Arc<[String]>>;
+/// What a card's addon left out; empty when nobody else says either.
+#[derive(Clone, Debug, Default)]
+struct Credits {
+    directors: Arc<[String]>,
+    /// A film's, which comes with its directors.
+    country: Option<String>,
+}
+
+/// By a title's kind and id.
+type Directors = Lookups<(Kind, String), Credits>;
 
 static TABLE: LazyLock<Mutex<Directors>> =
     LazyLock::new(|| Mutex::new(Lookups::new(REMEMBERED, AT_ONCE)));
@@ -34,28 +44,37 @@ pub fn next_frame() {
     lookups::lock(&TABLE).next_frame();
 }
 
-/// The directors a card shows: the addon's, or the episode directors TMDB has sent for a series.
+/// The directors a card shows: the addon's, or those looked up since.
 pub fn names(film: &FilmDetails) -> Option<Arc<[String]>> {
     if !film.director.is_empty() {
         return Some(film.director.clone().into());
     }
-    if film.kind == Kind::Movie {
-        return None;
-    }
-    let show = (film.kind, film.id.clone());
-    match lookups::lock(&TABLE).progress(&show, Instant::now()) {
-        Some(Progress::Found(names)) if !names.is_empty() => Some(names),
+    found(film)
+        .map(|credits| credits.directors)
+        .filter(|names| !names.is_empty())
+}
+
+/// The country a card shows: the addon's, or the one that came with a film's directors.
+pub fn country(film: &FilmDetails) -> Option<String> {
+    film.origin_country.clone().or_else(|| found(film)?.country)
+}
+
+fn found(film: &FilmDetails) -> Option<Credits> {
+    let title = (film.kind, film.id.clone());
+    match lookups::lock(&TABLE).progress(&title, Instant::now()) {
+        Some(Progress::Found(credits)) => Some(credits),
         _ => None,
     }
 }
 
-/// How long a show's credits have read as they do now; `None` while they wait for its directors.
+/// How long a title's credits have read as they do now; `None` while they wait for its directors.
 fn settled(table: &Directors, show: &(Kind, String), now: Instant) -> Option<Duration> {
     match table.progress(show, now) {
         None => Some(Duration::MAX),
         Some(Progress::Waiting(time)) => time.checked_sub(PATIENCE),
         Some(answer) => {
-            let named = matches!(&answer, Progress::Found(names) if !names.is_empty());
+            let named =
+                matches!(&answer, Progress::Found(credits) if !credits.directors.is_empty());
             Some(match table.landed(show, now) {
                 // Late, and nobody to add to what the line already says.
                 Some((waited, _)) if waited >= PATIENCE && !named => Duration::MAX,
@@ -66,10 +85,10 @@ fn settled(table: &Directors, show: &(Kind, String), now: Instant) -> Option<Dur
     }
 }
 
-/// How far in a card's credits are, 0 to 1. A series' wait for its directors and fade in as one
-/// line, so a name never pushes the country and year aside.
+/// How far in a card's credits are, 0 to 1. Without a director they wait for one and fade in as
+/// one line, so a name never pushes the country and year aside.
 pub fn arrived(film: &FilmDetails, reduced: bool) -> f32 {
-    if film.kind == Kind::Movie || !film.director.is_empty() {
+    if !film.director.is_empty() {
         return 1.0;
     }
     if crate::artwork::pending(film.kind, &film.id) {
@@ -86,20 +105,20 @@ pub fn arrived(film: &FilmDetails, reduced: bool) -> f32 {
     }
 }
 
-/// Whether TMDB was asked about a series and has no directors for it.
+/// Whether a title's directors were asked for and nobody names any.
 pub fn unknown(film: &FilmDetails) -> bool {
-    if film.kind == Kind::Movie || !film.director.is_empty() {
+    if !film.director.is_empty() {
         return false;
     }
     let show = (film.kind, film.id.clone());
     match lookups::lock(&TABLE).progress(&show, Instant::now()) {
-        Some(Progress::Found(names)) => names.is_empty(),
+        Some(Progress::Found(credits)) => credits.directors.is_empty(),
         Some(Progress::Failed) => true,
         _ => false,
     }
 }
 
-/// Ask for the directors of a series card on screen; nothing happens for films or credited series.
+/// Ask for the directors of a card on screen that names none.
 /// Its artwork goes first, so call this after asking for that: with few requests left before
 /// TMDB's limit, directors would use up those the pictures need. The page is drawn again when the
 /// artwork lands, or has taken too long.
@@ -107,16 +126,22 @@ pub fn want(film: &FilmDetails, services: Option<&Arc<Services>>, window: &Windo
     let Some(services) = services.cloned() else {
         return;
     };
-    if film.kind == Kind::Movie
-        || !film.director.is_empty()
-        || crate::artwork::pending(film.kind, &film.id)
-    {
+    if !film.director.is_empty() || crate::artwork::pending(film.kind, &film.id) {
         return;
     }
     let fetch = move |(kind, id)| {
-        // `knows` skips the Wikidata fallback, which has no directors.
-        let mut job = services.titles(kind, id, true);
-        async move { Some((&mut job.0).await.ok()??.directors.into()) }
+        let services = services.clone();
+        async move {
+            if kind == Kind::Movie {
+                return of_film(&services, id).await;
+            }
+            // `knows` skips the Wikidata fallback, which has no directors.
+            let mut job = services.titles(kind, id, true);
+            Some(Credits {
+                directors: (&mut job.0).await.ok()??.directors.into(),
+                country: None,
+            })
+        }
     };
     let show = (film.kind, film.id.clone());
     if lookups::want(&TABLE, &show, fetch, cx) {
@@ -133,6 +158,28 @@ pub fn want(film: &FilmDetails, services: Option<&Arc<Services>>, window: &Windo
     }
 }
 
+/// A film's credits from its full details, under the id addons know it by.
+async fn of_film(services: &Arc<Services>, id: String) -> Option<Credits> {
+    let id = crate::filmography::addon_id(services, Kind::Movie, id).await;
+    let (_job, mut events) = services.details(Kind::Movie, id);
+    let mut credits = None;
+    while let Some(event) = events.next().await {
+        let (ResourceEvent::CacheHit(film) | ResourceEvent::Fresh(film)) = event else {
+            continue;
+        };
+        let named = !film.director.is_empty();
+        credits = Some(Credits {
+            directors: film.director.into(),
+            country: film.origin_country,
+        });
+        // Kept details that name someone need no fresh copy.
+        if named {
+            break;
+        }
+    }
+    credits
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,7 +194,12 @@ mod tests {
             table.ask(&show, start);
             table
         };
-        let named = || Some(vec!["Jane".to_owned()].into());
+        let named = || {
+            Some(Credits {
+                directors: vec!["Jane".to_owned()].into(),
+                country: None,
+            })
+        };
         let ms = |ms| Some(Duration::from_millis(ms));
 
         let mut table = asked();

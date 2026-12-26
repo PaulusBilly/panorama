@@ -206,7 +206,7 @@ impl Scene {
                 if self.art {
                     page.want(|page| &page.art, &title, 1, &tmdb);
                 }
-                // As `series_directors::want` has it.
+                // As `missing_credits::want` has it.
                 let art = lock(&page.art).progress(&title, Instant::now());
                 if self.directors && !matches!(art, Some(Progress::Waiting(_))) {
                     page.want(|page| &page.directors, &title, 2, &tmdb);
