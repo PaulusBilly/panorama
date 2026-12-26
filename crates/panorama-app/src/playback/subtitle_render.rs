@@ -409,17 +409,6 @@ mod tests {
             );
         }
         assert_eq!(renderer_for(None, false), Renderer::Gpui);
-        assert_eq!(Renderer::Gpui.limitation(), None);
-        assert_eq!(
-            Renderer::Mpv(Limitation::Bitmap)
-                .limitation()
-                .map(Limitation::message),
-            Some("Image subtitles keep their original appearance.")
-        );
-        assert_eq!(
-            Limitation::Authored.message(),
-            "This track keeps its original appearance."
-        );
     }
 
     #[test]

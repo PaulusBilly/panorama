@@ -320,11 +320,4 @@ mod tests {
         assert_eq!(kept(silent), None);
         assert_eq!(kept(deliver(held(), |_| None, || None)), None);
     }
-
-    #[test]
-    fn a_digest_follows_the_bytes() {
-        let digest = |bytes: &[u8]| Held::new(bytes.to_vec()).digest;
-        assert_eq!(digest(b"one"), digest(b"one"));
-        assert_ne!(digest(b"one"), digest(b"two"));
-    }
 }

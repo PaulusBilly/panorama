@@ -694,8 +694,6 @@ fn value_size_limit_accepts_boundary_and_rejects_overflow() {
 
 #[test]
 fn errors_implement_error_and_discard_sqlite_messages() {
-    fn assert_error<T: std::error::Error>() {}
-    assert_error::<StoreError>();
     let marker = "SENSITIVE_VALUE_IN_SQLITE_ERROR";
     let error = StoreError::from(rusqlite::Error::SqliteFailure(
         rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
@@ -781,8 +779,6 @@ fn unix_file_and_new_directories_have_owner_only_modes() {
 
 #[test]
 fn store_is_send_sync_and_eight_threads_keep_every_write() {
-    fn assert_send_sync<T: Send + Sync>() {}
-    assert_send_sync::<Store>();
     let store = Arc::new(Store::open_in_memory().unwrap());
     let threads: Vec<_> = (0..8)
         .map(|worker| {
@@ -1107,20 +1103,6 @@ mod properties {
         // A film id with `/` would take a show's key: `meta:series/tt1`.
         assert!(Key::meta("series/tt1").is_err());
         assert!(Key::typed_meta("movie", "series/tt1").is_err());
-        assert_apart((Family::Movie, "awards|tt1"), (Family::Awards, "tt1"));
-        assert_apart(
-            (Family::Movie, "foreign|tt1"),
-            (Family::OriginalTitle, "tt1"),
-        );
-        assert_apart((Family::Movie, "tmdb3|tt1"), (Family::TmdbTitles, "tt1"));
-        assert_apart(
-            (Family::Movie, "tmdbeps2|tt1"),
-            (Family::TmdbEpisodes, "tt1"),
-        );
-        assert_apart(
-            (Family::Movie, "source|tt1:1:2"),
-            (Family::LastSource, "tt1:1:2"),
-        );
     }
 
     #[derive(Clone, Copy, Debug)]

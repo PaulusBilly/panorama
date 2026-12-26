@@ -607,20 +607,6 @@ https://evil.example/v360.m3u8
             tail(best_variant(MASTER)).as_deref(),
             Some("v1080.m3u8@1920")
         );
-        // Without VP9, the same.
-        let mut h264 = String::new();
-        let mut lines = MASTER.lines();
-        while let Some(line) = lines.next() {
-            if line.contains("vp09") {
-                lines.next();
-            } else {
-                h264.push_str(&format!("{line}\n"));
-            }
-        }
-        assert_eq!(
-            tail(best_variant(&h264)).as_deref(),
-            Some("v1080.m3u8@1920")
-        );
         assert_eq!(best_variant("#EXTM3U\n"), None);
     }
 

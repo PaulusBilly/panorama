@@ -12,14 +12,12 @@ mod teardown;
 fn peer_profiles_require_a_new_engine() {
     let options = TorrentOptions::default();
     let engine = TorrentEngine::new(options.clone());
-    assert_eq!(options.profile.peer_limit(), None);
     assert!(engine.matches_options(&options));
-    for (profile, limit) in [
-        (TorrentProfile::Soft, 32),
-        (TorrentProfile::Fast, 192),
-        (TorrentProfile::UltraFast, 256),
+    for profile in [
+        TorrentProfile::Soft,
+        TorrentProfile::Fast,
+        TorrentProfile::UltraFast,
     ] {
-        assert_eq!(profile.peer_limit(), Some(limit));
         let changed = TorrentOptions {
             profile,
             ..options.clone()

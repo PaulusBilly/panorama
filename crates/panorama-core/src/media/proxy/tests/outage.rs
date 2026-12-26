@@ -68,7 +68,6 @@ struct World {
 }
 
 async fn world(failures: usize) -> World {
-    let dir = tempfile::tempdir().unwrap();
     let fixture = Fixture::sized(16 * 1_048_576);
     lock(&fixture.0.faults).part_time = Duration::from_millis(5);
     let (net, calls, resolves) = (
@@ -76,28 +75,18 @@ async fn world(failures: usize) -> World {
         Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicUsize::new(0)),
     );
-    let mut options = ProxyOptions::default();
-    options.cache.directory = dir.path().to_owned();
-    options.cache.reserve_free_bytes = 0;
     let fetch = Flaky {
         fixture: fixture.clone(),
         net: net.clone(),
         calls: calls.clone(),
     };
-    let mut proxy = MediaProxy::with_fetch(options, Arc::new(fetch), None)
-        .await
-        .unwrap();
-    let events = Arc::new(Mutex::new(Vec::new()));
-    let recorder = events.clone();
-    proxy.set_event_sink(Some(Arc::new(move |event| lock(&recorder).push(event))));
     let resolver = Resolver {
         hits: resolves.clone(),
         failures,
     };
-    let handle = proxy
-        .create_session_with_resolver(Fixture::source(), Some(Arc::new(resolver)))
-        .await
-        .unwrap();
+    let (dir, proxy, handle) =
+        set_up(fetch, ProxyOptions::default(), Some(Arc::new(resolver))).await;
+    let events = record(&proxy);
     World {
         _dir: dir,
         proxy,
@@ -126,6 +115,15 @@ async fn pass<T>(
         tokio::time::advance(Duration::from_secs(1)).await;
     }
 }
+/// Plays the opening, so there is a film to lose.
+async fn started(world: &World) {
+    drive(world.handle.session.prepare()).await.unwrap();
+    drive_real(until(|| {
+        !lock(&world.handle.session.state).samples.is_empty()
+    }))
+    .await;
+    world.handle.played();
+}
 fn seen(world: &World, wanted: fn(&MediaProxyEvent) -> bool) -> usize {
     lock(&world.events)
         .iter()
@@ -137,12 +135,7 @@ fn seen(world: &World, wanted: fn(&MediaProxyEvent) -> bool) -> usize {
 async fn a_session_that_has_played_waits_out_an_outage_and_resumes_when_the_host_returns() {
     let mut world = world(0).await;
     let end = world.fixture.0.bytes.len() as u64 - 1;
-    drive(world.handle.session.prepare()).await.unwrap();
-    drive_real(until(|| {
-        !lock(&world.handle.session.state).samples.is_empty()
-    }))
-    .await;
-    world.handle.played();
+    started(&world).await;
     lock(&world.net).down = true;
     let reading = read(&world.handle, 0, end);
     tokio::pin!(reading);
@@ -179,12 +172,7 @@ async fn a_fresh_link_is_asked_for_through_the_outage_and_carries_the_film_on() 
     // The old link never comes back; the refresh is refused three times, a minute apart.
     let mut world = world(3).await;
     let end = world.fixture.0.bytes.len() as u64 - 1;
-    drive(world.handle.session.prepare()).await.unwrap();
-    drive_real(until(|| {
-        !lock(&world.handle.session.state).samples.is_empty()
-    }))
-    .await;
-    world.handle.played();
+    started(&world).await;
     {
         let mut net = lock(&world.net);
         net.down = true;
@@ -203,12 +191,7 @@ async fn a_fresh_link_is_asked_for_through_the_outage_and_carries_the_film_on() 
 async fn closing_the_session_ends_a_wait_and_the_pending_read() {
     let mut world = world(0).await;
     let end = world.fixture.0.bytes.len() as u64 - 1;
-    drive(world.handle.session.prepare()).await.unwrap();
-    drive_real(until(|| {
-        !lock(&world.handle.session.state).samples.is_empty()
-    }))
-    .await;
-    world.handle.played();
+    started(&world).await;
     lock(&world.net).down = true;
     let reading = read(&world.handle, 0, end);
     tokio::pin!(reading);
@@ -247,22 +230,13 @@ impl MediaFetch for Hollow {
 
 #[tokio::test(start_paused = true)]
 async fn a_session_that_never_played_still_fails_so_another_source_can_be_tried() {
-    let dir = tempfile::tempdir().unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
-    let mut options = ProxyOptions::default();
-    options.cache.directory = dir.path().to_owned();
-    options.cache.reserve_free_bytes = 0;
     let fetch = Hollow {
         fixture: Fixture::new(),
         calls: calls.clone(),
     };
-    let mut proxy = MediaProxy::with_fetch(options, Arc::new(fetch), None)
-        .await
-        .unwrap();
-    let events = Arc::new(Mutex::new(Vec::new()));
-    let recorder = events.clone();
-    proxy.set_event_sink(Some(Arc::new(move |event| lock(&recorder).push(event))));
-    let handle = proxy.create_session(Fixture::source()).await.unwrap();
+    let (_dir, mut proxy, handle) = set_up(fetch, ProxyOptions::default(), None).await;
+    let events = record(&proxy);
     assert_eq!(
         drive(read(&handle, 0, CHUNK_BYTES - 1)).await,
         Err(MediaError::Status(503))
@@ -431,10 +405,6 @@ struct Trouble {
     events: Arc<Mutex<Vec<MediaProxyEvent>>>,
 }
 async fn behind(odd: Odd, from: u64, to: u64) -> Trouble {
-    let dir = tempfile::tempdir().unwrap();
-    let mut options = ProxyOptions::default();
-    options.cache.directory = dir.path().to_owned();
-    options.cache.reserve_free_bytes = 0;
     let portal = Arc::new(Portal {
         fixture: Fixture::new(),
         odd: Mutex::new(Some(odd)),
@@ -442,13 +412,8 @@ async fn behind(odd: Odd, from: u64, to: u64) -> Trouble {
         to,
         asked: Mutex::default(),
     });
-    let mut proxy = MediaProxy::with_fetch(options, Arc::new(Behind(portal.clone())), None)
-        .await
-        .unwrap();
-    let events = Arc::new(Mutex::new(Vec::new()));
-    let recorder = events.clone();
-    proxy.set_event_sink(Some(Arc::new(move |event| lock(&recorder).push(event))));
-    let handle = proxy.create_session(Fixture::source()).await.unwrap();
+    let (dir, proxy, handle) = set_up(Behind(portal.clone()), ProxyOptions::default(), None).await;
+    let events = record(&proxy);
     handle.session.prepare().await.unwrap();
     Trouble {
         _dir: dir,
@@ -631,16 +596,11 @@ async fn a_slow_start_gets_more_patience_with_each_stall_until_a_chunk_completes
         (400, [400, 750, 1_500, 1_500]),
         (40_000, [40_000; 4]),
     ] {
-        let dir = tempfile::tempdir().unwrap();
-        let mut options = ProxyOptions {
+        let options = ProxyOptions {
             stall_timeout: Duration::from_millis(base),
             ..Default::default()
         };
-        options.cache.directory = dir.path().to_owned();
-        let mut proxy = MediaProxy::with_fetch(options, Arc::new(fixture.clone()), None)
-            .await
-            .unwrap();
-        let handle = proxy.create_session(Fixture::source()).await.unwrap();
+        let (_dir, mut proxy, handle) = set_up(fixture.clone(), options, None).await;
         let steps = [0, 1, 2, 9].map(|stalls| handle.session.patience(stalls).as_millis() as u64);
         assert_eq!(steps, expected);
         drive(proxy.close()).await;

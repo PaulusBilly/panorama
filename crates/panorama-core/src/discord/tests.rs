@@ -221,20 +221,6 @@ fn maps_watching_artwork_and_seek_timing_without_advancing_paused_or_buffering_a
     for id in [json!(-1), json!(0), json!(1.5), json!("525")] {
         assert!(parse_discord_playback(&with(input(), "directorTmdbId", id)).is_err());
     }
-    for state in [
-        PlaybackState::Playing,
-        PlaybackState::Paused,
-        PlaybackState::Buffering,
-    ] {
-        let activity = discord_activity(
-            &DiscordPlayback {
-                state,
-                ..base.clone()
-            },
-            1_000_000.0,
-        );
-        assert_eq!(activity["state"], "dir. Christopher Nolan");
-    }
     assert!(parse_discord_playback(&with(input(), "director", json!(42))).is_err());
     let activity = discord_activity(&base, 1_000_000.0);
     assert_eq!(activity["type"], 3);
@@ -262,6 +248,7 @@ fn maps_watching_artwork_and_seek_timing_without_advancing_paused_or_buffering_a
             1_000_000.0,
         );
         assert!(activity.get("timestamps").is_none());
+        assert_eq!(activity["state"], "dir. Christopher Nolan");
     }
     let bare = DiscordPlayback {
         artwork: None,

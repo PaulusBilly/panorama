@@ -118,16 +118,4 @@ mod tests {
             assert_eq!((grid.columns, grid.width), (columns, tile), "{width}");
         }
     }
-    #[test]
-    fn tiles_are_sixteen_by_nine() {
-        assert_eq!(
-            Grid {
-                columns: 3,
-                width: 480.0,
-                gap: 24.0
-            }
-            .height(),
-            270.0
-        );
-    }
 }

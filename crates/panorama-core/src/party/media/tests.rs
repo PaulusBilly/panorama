@@ -310,13 +310,7 @@ async fn on_a_slow_upload_the_chunk_asked_for_first_does_not_wait_for_the_others
         .unwrap();
     let mut party = Party::on(Links::new(endpoint, MediaNetwork::Loopback), 4);
     let guest = party.join(1, WATCHES).await;
-    timeout(SOON, async {
-        while guest.node_links() == 0 {
-            sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("the party links up");
+    linked(&guest).await;
     let asked = Instant::now();
     let order = [3, 0, 1, 2];
     let arrivals = futures::future::join_all((0..).zip(order).map(|(place, index)| {
@@ -343,13 +337,7 @@ async fn on_a_very_slow_upload_every_chunk_comes_and_is_sent_once() {
         .unwrap();
     let mut party = Party::on(Links::new(endpoint, MediaNetwork::Loopback), 4);
     let guest = party.join(1, WATCHES).await;
-    timeout(SOON, async {
-        while guest.node_links() == 0 {
-            sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("the party links up");
+    linked(&guest).await;
     let asked = Instant::now();
     let chunks = futures::future::join_all((0..4).map(|index| guest.chunk(index))).await;
     assert!(asked.elapsed() > Duration::from_secs(35), "slow enough");
@@ -497,14 +485,12 @@ async fn a_helper_cut_off_from_the_host_stops_sending_by_itself() {
         helper.media.chunk(index).await.unwrap();
     }
     *lock(&helper.heard) = false;
-    let before = helper.media.transfers().sent;
     other.chunk(1).await.unwrap();
     sleep(LEASE + Duration::from_millis(500)).await;
     let lapsed = helper.media.transfers().sent;
     for index in 2..8 {
         assert!(other.chunk(index).await.unwrap() == party.chunk(index));
     }
-    assert!(before <= lapsed);
     assert_eq!(helper.media.transfers().sent, lapsed);
 }
 

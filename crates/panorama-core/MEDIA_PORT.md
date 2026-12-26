@@ -37,7 +37,7 @@ browser HLS configuration.
 | `media-proxy`: serves exact byte ranges assembled from parallel upstream requests | `proxy::serves_exact_byte_ranges_assembled_from_parallel_upstream_requests` |
 | `media-proxy`: abandons silently stalled upstream requests and still delivers every byte | `proxy::abandons_silently_stalled_upstream_requests_and_still_delivers_every_byte` |
 | `media-proxy`: recovers a throttled probe within the same playback request | `proxy::recovers_a_throttled_probe_within_the_same_playback_request` |
-| `media-proxy`: refreshes an expired redirect target once instead of per range | `proxy::refreshes_an_expired_redirect_target_once_instead_of_per_range` |
+| `media-proxy`: refreshes an expired redirect target once instead of per range | `proxy::identity::an_expired_link_is_replaced_by_one_with_the_same_size_and_opening_bytes` |
 | `media-proxy`: uses one connection when the player has plenty buffered and several when it is short | `proxy::uses_one_connection_when_the_player_has_plenty_buffered_and_several_when_it_is_short` |
 | `media-proxy`: streams the first bytes before a range completes and resumes a dropped range | `proxy::streams_the_first_bytes_before_a_range_completes_and_resumes_a_dropped_range` |
 | `media-proxy`: warms the opening and tail and reuses both when playback opens the same source | `proxy::warms_the_opening_and_tail_and_reuses_both_when_playback_opens_the_same_source` |

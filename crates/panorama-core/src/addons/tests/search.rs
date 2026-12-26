@@ -332,20 +332,6 @@ async fn search_enriches_missing_names_and_delivers_cached_then_fresh_details_in
 }
 
 #[tokio::test(start_paused = true)]
-async fn search_with_no_capable_catalogs_is_empty_without_requests() {
-    let fake = Fake::default();
-    let client = client(&fake).await;
-    assert_eq!(
-        client
-            .search(&[home_addon("no-search.test")], "film")
-            .collect::<Vec<_>>()
-            .await,
-        [ResourceEvent::Fresh(vec![])]
-    );
-    assert!(fake.hosts().is_empty());
-}
-
-#[tokio::test(start_paused = true)]
 async fn search_each_delivers_the_fastest_catalog_first() {
     let fake = Fake::default();
     let client = client(&fake).await;

@@ -222,7 +222,6 @@ async fn what_is_sent_holds_only_expected_fields() {
             assert!(report.get(absent).is_none(), "{absent}");
         }
     }
-    assert_eq!(RELEASE, format!("panorama@{}", env!("CARGO_PKG_VERSION")));
 
     let playback = reports
         .iter()

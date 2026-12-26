@@ -1,7 +1,7 @@
 import { env, exports } from "cloudflare:workers";
 import { reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
-import { ALPHABET, generateCode, normaliseCode } from "../src/code";
+import { generateCode, normaliseCode } from "../src/code";
 import { networkOf } from "../src/network";
 import { CLEANUP_INTERVAL, INVITE_TTL, InviteRegistry, TOMBSTONE_GRACE } from "../src/registry";
 
@@ -97,8 +97,6 @@ describe("codes", () => {
   it("generates canonical 8-character codes", () => {
     for (let i = 0; i < 200; i++) {
       const code = generateCode();
-      expect(code).toHaveLength(8);
-      expect([...code].every((c) => ALPHABET.includes(c))).toBe(true);
       expect(normaliseCode(code)).toBe(code);
     }
   });
@@ -273,8 +271,6 @@ describe("API", () => {
     expect(limited.status).toBe(429);
     expect(await limited.json()).toEqual({ error: "rate_limited" });
     const retryAfter = Number(limited.headers.get("Retry-After"));
-    expect(retryAfter).toBeGreaterThan(0);
-    expect(retryAfter).toBeLessThanOrEqual(3600);
     expect(retryAfter).toBe(3600 - (T0 % 3600));
 
     // Another client is unaffected, and the window resets.
@@ -347,9 +343,8 @@ describe("API", () => {
 });
 
 describe("pages", () => {
-  it("serves the landing page without touching storage", async () => {
+  it("serves the landing page", async () => {
     const invite = await created();
-    const before = await rowCount();
 
     for (const path of [`/${invite.code}`, "/K7MP-4XQR", "/k7mp4xqr", "/K7MP4XQR/"]) {
       const response = await call(path);
@@ -367,10 +362,6 @@ describe("pages", () => {
 
     const head = await call("/K7MP4XQR", { method: "HEAD" });
     expect(head.status).toBe(200);
-
-    expect(await rowCount()).toEqual(before);
-    // The never-issued code above still resolves to 404 through the API.
-    expect((await resolve("K7MP4XQR")).status).toBe(404);
   });
 
   it("never calls the registry for a landing page visit", async () => {

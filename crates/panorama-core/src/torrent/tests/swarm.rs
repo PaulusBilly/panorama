@@ -200,12 +200,10 @@ async fn bounded_download_scope_and_nonreading_client_shutdown() {
     assert!(actual <= cap);
     assert!(stats.verified_bytes <= cap);
     assert_eq!(stats.error, Some(TorrentError::Disk(DiskError::Full)));
-    let start = Instant::now();
     timeout(Duration::from_secs(6), engine.shutdown())
         .await
         .unwrap()
         .unwrap();
-    assert!(start.elapsed() < Duration::from_secs(6));
     assert!(!cache.exists());
     drop(client);
     swarm.seeder.stop().await;

@@ -125,15 +125,11 @@ mod tests {
             opensubtitles_hash(size as u64, &file[..HASH_CHUNK], &file[size - HASH_CHUNK..]);
         assert_eq!(read.size, Some(size as u64));
         assert_eq!(read.hash, expected);
-        // A hash the addon gave is kept, and nothing is read.
+        // A hash the addon gave is kept, and the file is not read.
         let given = VideoFile {
             hash: Some("0123456789abcdef".into()),
             ..VideoFile::default()
         };
-        assert_eq!(read_given(given.clone()).await, given);
-    }
-
-    async fn read_given(hints: VideoFile) -> VideoFile {
-        read("http://127.0.0.1:9/never", hints).await
+        assert_eq!(super::read(&url, given.clone()).await, given);
     }
 }

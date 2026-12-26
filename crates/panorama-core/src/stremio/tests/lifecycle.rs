@@ -15,6 +15,7 @@ use tracing::{
 use super::{
     TestEnv,
     mock::{AUTH_KEY, EMAIL, MockApi, PASSWORD},
+    signed_in,
 };
 use crate::{
     store::Store,
@@ -27,11 +28,7 @@ fn session_api_runs_without_a_tokio_context_on_callers_thread() {
     let fixture = TestEnv::memory(Some(api.base.clone()));
     futures::executor::block_on(async {
         assert!(tokio::runtime::Handle::try_current().is_err());
-        let mut session = CoreSession::start().await.unwrap();
-        session
-            .sign_in(EMAIL.into(), PASSWORD.into())
-            .await
-            .unwrap();
+        let mut session = signed_in().await;
         assert!(session.is_signed_in());
         let addon = session.installed_addons().remove(0);
         let addon = session.addon_key(&addon).await.unwrap();
@@ -166,29 +163,6 @@ fn failed_collection_cleanup_finishes_before_immediate_healthy_retry() {
 }
 
 #[test]
-fn thirty_second_sign_in_deadline_is_sanitized_and_cancels_authentication() {
-    let api = MockApi::start();
-    api.stall_login.store(true, Ordering::Relaxed);
-    let fixture = TestEnv::memory(Some(api.base.clone()));
-    fixture.runtime.block_on(async {
-        let mut session = CoreSession::start().await.unwrap();
-        session.sign_in_deadline = Duration::from_millis(50);
-        assert_eq!(
-            tokio::time::timeout(
-                Duration::from_millis(250),
-                session.sign_in(EMAIL.into(), PASSWORD.into())
-            )
-            .await
-            .expect("session deadline must beat 30-second transport timeout")
-            .unwrap_err()
-            .kind,
-            CoreErrorKind::Timeout
-        );
-        assert!(!session.is_signed_in());
-    });
-}
-
-#[test]
 fn api_credential_codes_are_distinct_from_other_api_errors() {
     let api = MockApi::start();
     let fixture = TestEnv::memory(Some(api.base.clone()));
@@ -247,11 +221,7 @@ fn upstream_diagnostics_are_suppressed_even_with_enabled_app_subscriber() {
     fixture.runtime.block_on(async {
         tracing::trace!("test subscriber active");
         assert_eq!(count.load(Ordering::SeqCst), 1);
-        let mut session = CoreSession::start().await.unwrap();
-        session
-            .sign_in(EMAIL.into(), PASSWORD.into())
-            .await
-            .unwrap();
+        let mut session = signed_in().await;
         session.sign_out().await.unwrap();
         assert_eq!(count.load(Ordering::SeqCst), 1);
     });

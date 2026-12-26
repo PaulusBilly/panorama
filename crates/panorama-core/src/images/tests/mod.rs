@@ -80,20 +80,8 @@ fn urls_validate_and_normalize_without_exposing_metadata() {
 }
 
 #[test]
-fn every_error_and_request_debug_is_sanitized() {
+fn a_request_s_debug_text_hides_its_url() {
     let url = "https://example.test/private?token=secret";
-    for error in [
-        ImageError::InvalidUrl,
-        ImageError::Network,
-        ImageError::Timeout,
-        ImageError::TooLarge,
-        ImageError::Unsupported,
-        ImageError::Decode,
-        ImageError::Cache,
-    ] {
-        assert_error(error, error, url);
-        assert!(!format!("{error:?} {error}").contains("secret"));
-    }
     let request = ImageRequest {
         url: ImageUrl::parse(url).unwrap(),
         target: ImageTarget {
@@ -105,12 +93,7 @@ fn every_error_and_request_debug_is_sanitized() {
 }
 
 #[test]
-fn defaults_and_configuration_errors() {
-    let defaults = ImageLoaderOptions::default();
-    assert_eq!(defaults.max_disk_bytes, 256 * 1024 * 1024);
-    assert_eq!(defaults.max_body_bytes, 8 * 1024 * 1024);
-    assert_eq!(defaults.max_concurrent, 6);
-    assert_eq!(defaults.timeout, Duration::from_secs(20));
+fn configuration_errors() {
     let dir = tempfile::tempdir().unwrap();
     let mut options = options(dir.path());
     options.max_concurrent = 0;

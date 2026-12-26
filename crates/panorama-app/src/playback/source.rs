@@ -332,12 +332,7 @@ mod tests {
                 3,
             ),
         ] {
-            let source = StreamSource {
-                stream: serde_json::from_value(value).unwrap(),
-                name: None,
-                title: None,
-                description: None,
-            };
+            let source = stream(value);
             let result = resolve(&source);
             assert_eq!(
                 match &result {

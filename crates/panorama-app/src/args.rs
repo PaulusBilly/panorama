@@ -397,6 +397,7 @@ mod tests {
         "--route",
         "--size",
         "--reduced-motion",
+        "--worst-case",
         "--fixtures",
         "--live",
         "--awards-expand-first",

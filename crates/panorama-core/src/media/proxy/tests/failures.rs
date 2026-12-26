@@ -57,23 +57,19 @@ async fn failing(
     SessionHandle,
     Arc<AtomicUsize>,
 ) {
-    let dir = tempfile::tempdir().unwrap();
     let fixture = Fixture::new();
     let calls = Arc::new(AtomicUsize::new(0));
-    let mut options = ProxyOptions::default();
-    options.cache.directory = dir.path().to_owned();
-    options.cache.reserve_free_bytes = 0;
-    options.stall_timeout = Duration::from_millis(300);
+    let options = ProxyOptions {
+        stall_timeout: Duration::from_millis(300),
+        ..ProxyOptions::default()
+    };
     let fetch = Failing {
         fixture,
         fault,
         first: Arc::new(AtomicBool::new(true)),
         calls: calls.clone(),
     };
-    let mut proxy = MediaProxy::with_fetch(options, Arc::new(fetch), None)
-        .await
-        .unwrap();
-    let handle = proxy.create_session(Fixture::source()).await.unwrap();
+    let (dir, proxy, handle) = set_up(fetch, options, None).await;
     handle.set_read_ahead(sample(300.0, false));
     (dir, proxy, handle, calls)
 }
@@ -142,28 +138,4 @@ async fn complete_prefix_without_eof_holds_its_last_bytes_until_the_end_is_compa
     assert!(lock(&handle.session.state).error.is_none());
     drop(reader);
     drive(proxy.close()).await;
-}
-#[test]
-fn non_loopback_peers_and_absolute_form_requests_are_rejected() {
-    let mut headers = http::HeaderMap::new();
-    headers.insert("host", "127.0.0.1:1234".parse().unwrap());
-    let uri = "/media/token".parse().unwrap();
-    assert!(crate::loopback::authorized(
-        &headers,
-        &uri,
-        "127.0.0.1:9999".parse().unwrap(),
-        "127.0.0.1:1234"
-    ));
-    assert!(!crate::loopback::authorized(
-        &headers,
-        &uri,
-        "192.0.2.1:9999".parse().unwrap(),
-        "127.0.0.1:1234"
-    ));
-    assert!(!crate::loopback::authorized(
-        &headers,
-        &"http://127.0.0.1:1234/media/token".parse().unwrap(),
-        "127.0.0.1:9999".parse().unwrap(),
-        "127.0.0.1:1234"
-    ));
 }

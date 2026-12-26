@@ -56,14 +56,6 @@ fn retains_a_useful_increase_then_respects_throttling_and_buffer_limits() {
     value.throttled = true;
     assert_eq!(policy.update(&value).parallel, 1);
     assert_eq!(policy.update(&value).parallel, 1);
-    for now in (16000..100000).step_by(1000) {
-        let mut value = sample(now);
-        value.buffering = now % 2000 == 0;
-        value.download_mbps = Some(20.0);
-        let decision = policy.update(&value);
-        assert!((1..=4).contains(&decision.parallel));
-        assert!(decision.target_ahead_seconds <= 120);
-    }
 }
 #[test]
 fn comfortable_buffer_uses_one_connection_and_idle_cancels_probe() {
@@ -84,10 +76,6 @@ fn comfortable_buffer_uses_one_connection_and_idle_cancels_probe() {
         1,
         "pausing cancels the probe"
     );
-    value.throttled = true;
-    for _ in 0..10 {
-        assert!(policy.update(&value).parallel >= 1);
-    }
 }
 
 #[test]

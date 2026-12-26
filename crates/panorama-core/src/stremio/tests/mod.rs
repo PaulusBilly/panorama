@@ -19,7 +19,10 @@ use url::Url;
 
 use crate::{
     store::Store,
-    stremio::env::{EnvConfig, PanoramaEnv, State, TEST_MUTEX},
+    stremio::{
+        CoreSession,
+        env::{EnvConfig, PanoramaEnv, State, TEST_MUTEX},
+    },
 };
 
 struct TestEnv {
@@ -86,6 +89,15 @@ impl TestEnv {
         );
         self.state = PanoramaEnv::state().unwrap();
     }
+}
+
+async fn signed_in() -> CoreSession {
+    let mut session = CoreSession::start().await.unwrap();
+    session
+        .sign_in(mock::EMAIL.into(), mock::PASSWORD.into())
+        .await
+        .unwrap();
+    session
 }
 
 impl Drop for TestEnv {

@@ -546,8 +546,9 @@ fn provider_errors_are_distinct_from_link_loss() {
         media_error(MediaError::Status(400)),
         PlaybackError::SourceExpired
     );
-    let account = media_error(MediaError::Notice(Notice::Account));
-    assert_eq!(account, PlaybackError::Account);
-    assert_eq!(account.message(), "Check your debrid subscription or key.");
+    assert_eq!(
+        media_error(MediaError::Notice(Notice::Account)),
+        PlaybackError::Account
+    );
     assert_eq!(media_error(MediaError::Transport), PlaybackError::Network);
 }

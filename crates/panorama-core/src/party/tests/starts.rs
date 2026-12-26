@@ -55,8 +55,6 @@ struct Player {
     position: f64,
     paused: bool,
     moves_at: i64,
-    /// Its source runs dry until then.
-    stalled_until: i64,
     speed: f64,
     /// The moment its picture last began to move.
     first_frame: Option<i64>,
@@ -69,7 +67,6 @@ impl Player {
             position: 0.0,
             paused: true,
             moves_at: 0,
-            stalled_until: 0,
             speed: 1.0,
             first_frame: None,
             told: None,
@@ -84,10 +81,8 @@ impl Player {
         self.paused = paused;
     }
 
-    fn state(&self, now: i64) -> MemberState {
-        if now < self.stalled_until {
-            MemberState::Buffering
-        } else if self.paused {
+    fn state(&self) -> MemberState {
+        if self.paused {
             MemberState::Paused
         } else {
             MemberState::Playing
@@ -95,14 +90,14 @@ impl Player {
     }
 
     fn step(&mut self, now: i64) {
-        if !self.paused && now >= self.moves_at.max(self.stalled_until) {
+        if !self.paused && now >= self.moves_at {
             self.first_frame.get_or_insert(now);
             self.position += self.speed / 1_000.0;
         }
     }
 
     fn says(&mut self, now: i64) -> Option<(MemberState, f64)> {
-        let state = self.state(now);
+        let state = self.state();
         let due = self
             .told
             .is_none_or(|(told, at)| told != state || (!self.paused && now - at >= TICK));
@@ -121,8 +116,6 @@ struct Friend {
     down: Route<Down>,
     clock: i64,
     corrections: usize,
-    /// Seconds of the film skipped to catch up.
-    missed: f64,
 }
 
 struct Party {
@@ -180,7 +173,6 @@ impl Party {
                 down: Route::new(base, jitter),
                 clock: random.below(5_000_000),
                 corrections: 0,
-                missed: 0.0,
             })
             .collect::<Vec<_>>();
         let mut party = Self {
@@ -244,7 +236,6 @@ impl Party {
                 MemberOutput::Send(up) => friend.up.send(now, up, &mut self.random),
                 MemberOutput::SetPaused(paused) => friend.player.set_paused(now, paused),
                 MemberOutput::Seek(to) => {
-                    friend.missed += (to - friend.player.position).max(0.0);
                     friend.player.position = to;
                     friend.player.told = None;
                     friend.corrections += 1;
@@ -361,26 +352,6 @@ fn measure_in(mut party: Party) -> (Start, usize) {
 const NEARBY: &[(i64, i64)] = &[(5, 5); 4];
 const COUNTRY: &[(i64, i64)] = &[(20, 15), (35, 20), (45, 30), (60, 40)];
 const WORLD: &[(i64, i64)] = &[(30, 20), (90, 40), (140, 60), (180, 120)];
-const RELAYED: &[(i64, i64)] = &[(120, 100), (200, 150), (260, 200), (320, 250)];
-
-#[test]
-#[ignore = "prints a comparison for a person to read"]
-fn compare_leads() {
-    for (name, lags) in [
-        ("nearby", NEARBY),
-        ("country", COUNTRY),
-        ("world", WORLD),
-        ("relayed", RELAYED),
-    ] {
-        for lead in [0, 100, 200, 400] {
-            let (mean, corrections) = measure(lags, lead);
-            println!(
-                "{name:8} lead {lead:3}  spread {:5.0}  wait {:4.0}  apart {:5.0}  corrections {corrections}",
-                mean.spread, mean.wait, mean.apart
-            );
-        }
-    }
-}
 
 #[test]
 fn a_stamped_start_brings_every_picture_closer_and_needs_no_correcting() {
@@ -450,46 +421,5 @@ fn a_lead_fitted_to_the_party_is_as_close_and_nobody_near_waits_for_it() {
             let (fixed, _) = measure(lags, 200);
             assert!(fitted.wait < fixed.wait, "{name}: {fitted:?}");
         }
-    }
-}
-
-/// Ten minutes with four friends whose sources each run dry for eight seconds about every
-/// three minutes: how long everyone stood still, and how much film the friends skipped.
-fn weather_stalls(settings: HostSettings) -> (f64, f64) {
-    let mut party = Party::new(COUNTRY, 200, 0x9e37_79b9);
-    party.host(HostInput::Settings(settings));
-    party
-        .friends
-        .iter_mut()
-        .for_each(|friend| friend.missed = 0.0);
-    let mut paused_ms = 0;
-    for step in 0..6_000 {
-        for index in 0..party.friends.len() {
-            if party.random.below(1_800) == 0 && step < 5_600 {
-                party.friends[index].player.stalled_until = party.now + 8_000;
-            }
-        }
-        party.run(100);
-        paused_ms += 100 * i64::from(party.host_player.paused);
-    }
-    let missed = party.friends.iter().map(|friend| friend.missed).sum();
-    (paused_ms as f64 / 1_000.0, missed)
-}
-
-#[test]
-#[ignore = "prints a comparison for a person to read"]
-fn compare_waits() {
-    let set = |wait_for_everyone, play_through_one| HostSettings {
-        wait_for_everyone,
-        play_through_one,
-        ..HostSettings::default()
-    };
-    for (name, settings) in [
-        ("wait for everyone", set(true, false)),
-        ("play through one", set(true, true)),
-        ("never wait", set(false, false)),
-    ] {
-        let (paused, missed) = weather_stalls(settings);
-        println!("{name:18} everyone paused {paused:4.0} s  friends skipped {missed:4.0} s in all");
     }
 }

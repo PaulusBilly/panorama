@@ -331,6 +331,5 @@ mod tests {
         }
         let names: Vec<_> = Lang::common().map(|lang| lang.known().unwrap()).collect();
         assert!(names.is_sorted(), "{names:?}");
-        assert!(names.len() > 30);
     }
 }

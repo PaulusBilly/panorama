@@ -5,6 +5,7 @@ use stremio_core::{constants::*, runtime::Env, types::profile::Profile};
 use super::{
     TestEnv,
     mock::{EMAIL, MockApi, PASSWORD},
+    signed_in,
 };
 use crate::stremio::{CoreSession, env::PanoramaEnv};
 
@@ -97,11 +98,7 @@ fn timed_out_authenticated_login_returns_on_deadline_and_retry_waits_for_cleanup
     let api = MockApi::start();
     let fixture = TestEnv::memory(Some(api.base.clone()));
     fixture.runtime.block_on(async {
-        let mut session = CoreSession::start().await.unwrap();
-        session
-            .sign_in(EMAIL.into(), PASSWORD.into())
-            .await
-            .unwrap();
+        let mut session = signed_in().await;
         api.stall_login.store(true, Ordering::Relaxed);
         api.stall_logout.store(true, Ordering::Relaxed);
         session.sign_in_deadline = Duration::from_millis(50);
@@ -159,11 +156,7 @@ fn dropping_timed_out_session_keeps_restart_behind_background_logout() {
     let api = MockApi::start();
     let fixture = TestEnv::memory(Some(api.base.clone()));
     fixture.runtime.block_on(async {
-        let mut session = CoreSession::start().await.unwrap();
-        session
-            .sign_in(EMAIL.into(), PASSWORD.into())
-            .await
-            .unwrap();
+        let mut session = signed_in().await;
         api.stall_login.store(true, Ordering::Relaxed);
         api.stall_logout.store(true, Ordering::Relaxed);
         session.sign_in_deadline = Duration::from_millis(50);

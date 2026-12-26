@@ -506,16 +506,17 @@ fn speech(lines: u64) -> Vec<(u64, u64)> {
         .collect()
 }
 
+fn stamp(at: u64) -> String {
+    let (seconds, millis) = (at / 1000, at % 1000);
+    let (hours, minutes) = (seconds / 3600, seconds / 60 % 60);
+    format!("{hours:02}:{minutes:02}:{:02},{millis:03}", seconds % 60)
+}
+
 #[test]
 fn a_late_subtitle_is_repaired_by_the_films_own() {
     let spoken = speech(600);
     let cues: Vec<_> = spoken.iter().map(|(at, _)| (2, *at, None)).collect();
     let tracks = index(&Mkv::new(&cues).write()).unwrap();
-    let stamp = |at: u64| {
-        let (seconds, millis) = (at / 1000, at % 1000);
-        let (hours, minutes) = (seconds / 3600, seconds / 60 % 60);
-        format!("{hours:02}:{minutes:02}:{:02},{millis:03}", seconds % 60)
-    };
     let written = |late: u64| {
         let lines = spoken.iter().enumerate().map(|(at, (start, end))| {
             let (start, end) = (stamp(start + late), stamp(end + late));
@@ -576,15 +577,6 @@ fn files_from_a_real_muxer_give_the_times_put_in() {
     let folder = tempfile::tempdir().unwrap();
     let spoken = speech(400);
     let last = spoken.last().unwrap().1 / 1000 + 5;
-    let stamp = |at: u64| {
-        let (seconds, millis) = (at / 1000, at % 1000);
-        format!(
-            "{:02}:{:02}:{:02},{millis:03}",
-            seconds / 3600,
-            seconds / 60 % 60,
-            seconds % 60
-        )
-    };
     let lines = spoken.iter().enumerate().map(|(at, (start, end))| {
         format!(
             "{}\n{} --> {}\nLine {at}\n\n",

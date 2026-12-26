@@ -805,7 +805,7 @@ impl AppState {
 mod tests {
     use super::*;
     #[test]
-    fn account_failures_never_expose_core_diagnostics() {
+    fn each_account_failure_says_what_to_do() {
         for (kind, copy) in [
             (
                 CoreErrorKind::WrongCredentials,

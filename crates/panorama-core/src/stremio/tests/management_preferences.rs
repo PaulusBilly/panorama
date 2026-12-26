@@ -5,7 +5,8 @@ use stremio_core::{constants::PROFILE_STORAGE_KEY, runtime::Env, types::profile:
 use super::{
     TestEnv,
     manage::{body, server},
-    mock::{EMAIL, MockApi, PASSWORD},
+    mock::MockApi,
+    signed_in,
 };
 use crate::{
     addons::{AddonClient, CoreAddonTransport, manage::InstallError},
@@ -18,11 +19,7 @@ fn removed_meta_source_falls_back_to_automatic() {
     let api = MockApi::start();
     let fixture = TestEnv::memory(Some(api.base.clone()));
     fixture.runtime.block_on(async {
-        let mut session = CoreSession::start().await.unwrap();
-        session
-            .sign_in(EMAIL.into(), PASSWORD.into())
-            .await
-            .unwrap();
+        let mut session = signed_in().await;
         let key = session
             .addon_key(&session.installed_addons()[0])
             .await
@@ -47,11 +44,7 @@ fn removed_home_catalog_falls_back_to_first() {
     let api = MockApi::start();
     let fixture = TestEnv::memory(Some(api.base.clone()));
     fixture.runtime.block_on(async {
-        let mut session = CoreSession::start().await.unwrap();
-        session
-            .sign_in(EMAIL.into(), PASSWORD.into())
-            .await
-            .unwrap();
+        let mut session = signed_in().await;
         let client = AddonClient::new(fixture.state.store.clone(), CoreAddonTransport)
             .await
             .unwrap();
@@ -99,11 +92,7 @@ fn removal_push_failure_still_clears_cache_and_preferences() {
     let api = MockApi::start();
     let fixture = TestEnv::memory(Some(api.base.clone()));
     fixture.runtime.block_on(async {
-        let mut session = CoreSession::start().await.unwrap();
-        session
-            .sign_in(EMAIL.into(), PASSWORD.into())
-            .await
-            .unwrap();
+        let mut session = signed_in().await;
         let selected = session.home_catalog().await.unwrap().unwrap();
         session
             .set_meta_source(Some(selected.addon.clone()))
@@ -121,6 +110,11 @@ fn removal_push_failure_still_clears_cache_and_preferences() {
             InstallError::ApiPush
         );
         assert_eq!(session.installed_addons().len(), 1);
+        // Read from the store: the getters below repair a stale choice themselves.
+        for name in ["metaAddon", "homeCatalog"] {
+            let saved = fixture.state.store.get(&Key::pref(name).unwrap()).unwrap();
+            assert!(saved.is_none(), "{name}");
+        }
         assert_eq!(session.meta_source().await.unwrap(), None);
         assert_eq!(
             session.home_catalog().await.unwrap().unwrap().name,
@@ -135,11 +129,7 @@ fn stale_preferences_fall_back_after_external_collection_change() {
     let api = MockApi::start();
     let fixture = TestEnv::memory(Some(api.base.clone()));
     fixture.runtime.block_on(async {
-        let mut session = CoreSession::start().await.unwrap();
-        session
-            .sign_in(EMAIL.into(), PASSWORD.into())
-            .await
-            .unwrap();
+        let mut session = signed_in().await;
         let selected = session.home_catalog().await.unwrap().unwrap();
         session
             .set_meta_source(Some(selected.addon.clone()))
@@ -169,11 +159,7 @@ fn preference_selection_rejects_missing_catalogs_and_unsupported_meta() {
     let mut fixture = TestEnv::memory(Some(api.base.clone()));
     let (server, url) = server(&mut fixture);
     fixture.runtime.block_on(async {
-        let mut session = CoreSession::start().await.unwrap();
-        session
-            .sign_in(EMAIL.into(), PASSWORD.into())
-            .await
-            .unwrap();
+        let mut session = signed_in().await;
         let mut value = body("stream-only");
         value["resources"] = serde_json::json!(["stream", {"name":"meta", "types":["tv"]}]);
         *server.body.lock().unwrap() = serde_json::to_vec(&value).unwrap();
@@ -203,11 +189,7 @@ fn protected_reorder_allowed_official_unprotected_remove_allowed() {
     let api = MockApi::start();
     let fixture = TestEnv::memory(Some(api.base.clone()));
     fixture.runtime.block_on(async {
-        let mut session = CoreSession::start().await.unwrap();
-        session
-            .sign_in(EMAIL.into(), PASSWORD.into())
-            .await
-            .unwrap();
+        let session = signed_in().await;
         let mut profile = session.profile().as_core().clone();
         profile.addons[0].flags.protected = true;
         profile.addons[1].flags.official = true;
