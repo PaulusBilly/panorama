@@ -176,8 +176,9 @@ meson('mpv', ['-Dauto_features=disabled', '-Ddefault_library=shared', '-Dprefer_
               # lists those tracks but skips every packet, so they never show.
               '-Dzlib=enabled',
               # uchardet names a subtitle file's encoding and iconv converts it; macOS keeps iconv in
-              # its own libiconv, hence `-liconv` in the link arguments above.
-              '-Duchardet=enabled', '-Diconv=enabled',
+              # its own libiconv, hence `-liconv` in the link arguments above. On a clean build Meson looks
+              # for it with the C compiler, whose link arguments replace LDFLAGS.
+              '-Duchardet=enabled', '-Diconv=enabled', f"-Dc_link_args=['-L{prefix}/lib', '-liconv']",
               '-Dcocoa=enabled', '-Dswift-build=disabled'])
 licenses = prefix / 'licenses'
 licenses.mkdir(exist_ok=True)

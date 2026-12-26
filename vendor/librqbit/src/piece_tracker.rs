@@ -188,7 +188,8 @@ impl PieceTracker {
             .collect();
 
         for piece in queued {
-            if (req.peer_has_piece)(piece) {
+            // Panorama: selecting its file again queues a piece whose hash is being checked.
+            if (req.peer_has_piece)(piece) && !self.checking.contains(&piece) {
                 return self.reserve_piece(piece, req.peer);
             }
         }
@@ -1161,6 +1162,32 @@ mod tests {
         tracker.reserve_piece(piece, owner);
         tracker.inflight.get_mut(&piece).unwrap().claims = ChunkClaims::new(chunks);
         piece
+    }
+
+    // Panorama: added.
+    #[test]
+    fn test_a_piece_being_checked_is_not_handed_out_when_its_file_is_selected_again() {
+        let mut tracker = PieceTracker::new(make_test_chunk_tracker(1));
+        let piece = piece_of(&mut tracker, 1, peer(1));
+        tracker.take_inflight(piece).unwrap();
+        let files = make_test_file_infos(1);
+        for selected in [HashSet::new(), HashSet::from([0])] {
+            tracker.update_only_files(&files, &selected).unwrap();
+        }
+        let ask = |tracker: &mut PieceTracker| {
+            tracker.acquire_piece(AcquireRequest {
+                peer: peer(2),
+                peer_avg_time: None,
+                priority_pieces: std::iter::empty(),
+                file_priorities: &make_default_file_priorities(&files),
+                file_infos: &files,
+                peer_has_piece: |_| true,
+                can_steal: |_| true,
+            })
+        };
+        assert!(matches!(ask(&mut tracker), AcquireResult::NoneAvailable));
+        tracker.mark_piece_hash_failed(piece);
+        assert!(matches!(ask(&mut tracker), AcquireResult::Reserved(p) if p == piece));
     }
 
     // Panorama: added.

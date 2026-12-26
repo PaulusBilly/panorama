@@ -1,6 +1,7 @@
-import { exports } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_IDS, MDBLIST_API, ratingsRequest } from "../src/mdblist";
+import { RATE_LIMITS } from "../src/registry";
 
 const BASE = "https://panorama.pbilly.dev/v1/ratings/";
 const KEY = "test-mdblist-key";
@@ -217,5 +218,32 @@ describe("GET /v1/ratings/...", () => {
     expect(statuses[0]).toBe(200);
     expect(statuses.at(-1)).toBe(429);
     expect((await call(path, { ip: "203.0.113.91" })).status).toBe(200);
+  });
+
+  it("stops one network from spending everyone's allowance on titles nobody has", async () => {
+    const asked = mdblist(() => Response.json([]));
+    const ip = "203.0.113.92";
+    const kept = `movie?ids=tt${freshId()}`;
+    expect((await call(kept, { ip })).status).toBe(200);
+    await landed();
+
+    // The app's requests are counted by the client's hashed network, as `clientKey` does.
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`panorama-invites:${ip}`));
+    const client = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("").slice(0, 16);
+    const registry = env.INVITES.get(env.INVITES.idFromName("global"));
+    const { limit } = RATE_LIMITS.ratings;
+    expect(await registry.spendRatings(client, limit - 2)).toBeNull();
+
+    // One request is left, and a mixed lookup needs two.
+    const mixed = await call(`movie?ids=tt${freshId()},tmdb:${freshId()}`, { ip });
+    expect(mixed.status).toBe(429);
+    expect(Number(mixed.headers.get("Retry-After"))).toBeLessThanOrEqual(600);
+    expect((await call(`movie?ids=tt${freshId()}`, { ip })).status).toBe(200);
+    expect((await call(`movie?ids=tt${freshId()}`, { ip })).status).toBe(429);
+    expect(asked).toHaveLength(2);
+
+    // Titles already kept still answer, and nobody else is held back.
+    expect((await call(kept, { ip })).status).toBe(200);
+    expect((await call(`movie?ids=tt${freshId()}`, { ip: "203.0.113.93" })).status).toBe(200);
   });
 });
