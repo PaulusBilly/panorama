@@ -46,7 +46,6 @@ pub mod stats;
 use std::{
     borrow::Cow,
     collections::HashSet,
-    hash::{DefaultHasher, Hasher},
     net::{IpAddr, SocketAddr},
     num::NonZeroU32,
     sync::{
@@ -88,7 +87,7 @@ use crate::{
     Error,
     chunk_claims::Arrived,
     chunk_tracker::{ChunkMarkingResult, ChunkTracker, HaveNeededSelected},
-    file_ops::FileOps,
+    file_ops::{FileOps, hash_written},
     limits::Limits,
     peer_connection::{
         PeerConnection, PeerConnectionHandler, PeerConnectionOptions, WriterRequest,
@@ -1985,13 +1984,11 @@ impl PeerHandler {
             // Otherwise it might get into some weird state.
             let arrived = Arrived {
                 from: addr,
-                hash: {
-                    let mut hasher = DefaultHasher::new();
-                    let (start, rest) = piece.data();
-                    hasher.write(start);
-                    hasher.write(rest);
-                    hasher.finish()
-                },
+                hash: hash_written(
+                    &state.metadata.file_infos,
+                    state.lengths.chunk_absolute_offset(chunk_info),
+                    piece.data(),
+                ),
             };
 
             // Panorama: each chunk is accepted once, from any peer it was asked of. So the last

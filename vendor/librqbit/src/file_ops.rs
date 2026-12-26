@@ -1,4 +1,5 @@
 use std::{
+    hash::{DefaultHasher, Hasher},
     marker::PhantomData,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
@@ -46,6 +47,36 @@ pub fn update_hash_from_file<Sha1: ISha1>(
         hash.update(&buf[..chunk]);
     }
     Ok(())
+}
+
+/// Panorama: added. A hash of the part of a chunk that `write_chunk` writes. What a peer sent for
+/// a padding file is left out, as the hash of the piece takes zeros in its place.
+pub(crate) fn hash_written(
+    file_infos: &FileInfos,
+    mut absolute_offset: u64,
+    (start, rest): (&[u8], &[u8]),
+) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    let mut data = DoubleBufHelper::new(start, rest);
+    for file_info in file_infos {
+        if absolute_offset > file_info.len {
+            absolute_offset -= file_info.len;
+            continue;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        let len = std::cmp::min(data.len() as u64, file_info.len - absolute_offset) as usize;
+        if !file_info.attrs.padding {
+            for slice in data.as_ioslices(len) {
+                hasher.write(&slice);
+            }
+        }
+        data.advance(len);
+        if data.is_empty() {
+            break;
+        }
+        absolute_offset = 0;
+    }
+    hasher.finish()
 }
 
 pub(crate) struct FileOps<'a> {
@@ -359,5 +390,34 @@ impl<'a> FileOps<'a> {
         }
 
         Ok(())
+    }
+}
+
+// Panorama: added.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use librqbit_core::torrent_metainfo::FileDetailsAttrs;
+
+    #[test]
+    fn test_hash_written_leaves_out_padding_only() {
+        let file = |offset_in_torrent, len, padding| FileInfo {
+            relative_filename: "test.dat".into(),
+            offset_in_torrent,
+            piece_range: 0..1,
+            attrs: FileDetailsAttrs {
+                padding,
+                ..Default::default()
+            },
+            len,
+        };
+        let files = vec![file(0, 6, false), file(6, 4, true), file(10, 6, false)];
+        // A chunk from the third byte on: 4 bytes of a film, the padding, 4 bytes of the next.
+        let hash = |chunk: &[u8; 12], split| hash_written(&files, 2, chunk.split_at(split));
+        let sent = hash(b"film\0\0\0\0next", 12);
+        assert_eq!(hash(b"filmjunknext", 12), sent);
+        assert_eq!(hash(b"filmjunknext", 5), sent);
+        assert_ne!(hash(b"fi1m\0\0\0\0next", 12), sent);
+        assert_ne!(hash(b"film\0\0\0\0nex7", 12), sent);
     }
 }
