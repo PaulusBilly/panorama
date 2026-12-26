@@ -62,6 +62,8 @@ These let several peers send one piece:
   accepted once, from any peer it was asked of, and `PeerFlowControl` keeps the requests of a peer
   to what it delivers in about half a second. A peer that chokes us, or is not needed any more,
   gives up what it was asked for; upstream kept waiting for it.
+- `src/file_ops.rs`: `hash_written` is what chunks are compared by, without the bytes of padding
+  files, which nothing checks.
 - `src/torrent_state/live/peer/mod.rs`: one request can be cancelled, and requests know when they
   were sent.
 - `src/torrent_state/streaming.rs`: `awaited_pieces`, and reaching another piece wakes idle peers.
@@ -76,7 +78,7 @@ two tells which peers sent wrong chunks. Those are disconnected, and then get wh
 
 `cargo test` can't run the crate's own tests from here: copy it elsewhere, add an empty
 `[workspace]` and an empty `resources/ubuntu-21.04-desktop-amd64.iso.torrent`, and run
-`cargo test --lib tracker`.
+`cargo test --lib -- tracker file_ops`.
 
 The workspace `[patch.crates-io]` section applies only to 9.1.0: when librqbit is updated, copy the
 crate again or drop the patch, and run `torrent::tests::seek` and `torrent::tests::crowd`, which cover
