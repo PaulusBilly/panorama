@@ -1,8 +1,3 @@
 # Link the C runtime statically so Windows binaries start on PCs without the Visual C++ Redistributable.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
-
-# Test binaries can accumulate gigabytes of incremental state across feature sets.
-# Keep incremental compilation for interactive development.
-[profile.test]
-incremental = false
