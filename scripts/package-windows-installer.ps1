@@ -5,9 +5,10 @@
 # Published, the installer is renamed Panorama-<version>-Windows-Setup.exe.
 # Needs vpk at the same version as the velopack crate:
 #   dotnet tool install -g vpk --version 1.3.39-g8d2844f
-# With -Publish it first pulls the previous release from GitHub (so a delta can be made) and
-# afterwards uploads the new one as a published release, using $env:GITHUB_TOKEN.
-param([switch]$Publish)
+# With -Delta it first pulls the previous release from GitHub, so a delta can be made.
+# With -Publish it builds nothing: it uploads what an earlier run left in target/velopack/ as a
+# published release. Both use $env:GITHUB_TOKEN; only -Publish needs it to write releases.
+param([switch]$Delta, [switch]$Publish)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -21,30 +22,34 @@ if (-not (Get-Command vpk -ErrorAction SilentlyContinue)) {
     throw 'vpk is not installed. Run: dotnet tool install -g vpk --version 1.3.39-g8d2844f'
 }
 
-& (Join-Path $PSScriptRoot 'package-windows.ps1')
-if ($LASTEXITCODE) { throw "package-windows.ps1 failed ($LASTEXITCODE)" }
-& (Join-Path $PSScriptRoot 'verify-windows-package.ps1')
-if ($LASTEXITCODE) { throw "verify-windows-package.ps1 failed ($LASTEXITCODE)" }
+if (($Delta -or $Publish) -and -not $env:GITHUB_TOKEN) { throw 'GITHUB_TOKEN is not set' }
 
 $version = (Select-String -Path (Join-Path $repo 'crates/panorama-app/Cargo.toml') -Pattern '^\s*version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
-# vpk refuses to pack a version at or below one already in the folder, so start clean.
-Remove-Item -Recurse -Force $out -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Force $out | Out-Null
+if (-not $Publish) {
+    & (Join-Path $PSScriptRoot 'package-windows.ps1')
+    if ($LASTEXITCODE) { throw "package-windows.ps1 failed ($LASTEXITCODE)" }
+    & (Join-Path $PSScriptRoot 'verify-windows-package.ps1')
+    if ($LASTEXITCODE) { throw "verify-windows-package.ps1 failed ($LASTEXITCODE)" }
 
-if ($Publish) {
-    if (-not $env:GITHUB_TOKEN) { throw 'GITHUB_TOKEN is not set' }
-    vpk download github --repoUrl $repoUrl --token $env:GITHUB_TOKEN --outputDir $out
-    if ($LASTEXITCODE) { throw "vpk download failed ($LASTEXITCODE)" }
+    # vpk refuses to pack a version at or below one already in the folder, so start clean.
+    Remove-Item -Recurse -Force $out -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force $out | Out-Null
+
+    if ($Delta) {
+        vpk download github --repoUrl $repoUrl --token $env:GITHUB_TOKEN --outputDir $out
+        if ($LASTEXITCODE) { throw "vpk download failed ($LASTEXITCODE)" }
+    }
+
+    # The pack id names the install folder, %LocalAppData%\<packId>, which uninstall deletes whole.
+    # It must not be "Panorama": that folder holds panorama.db, the user's sign-in and history.
+    vpk pack --packId PanoramaApp --packVersion $version --packTitle Panorama --packAuthors Panorama `
+        --packDir $stage --mainExe panorama.exe --icon $icon --runtime win-x64 --outputDir $out `
+        --noPortable
+    if ($LASTEXITCODE) { throw "vpk pack failed ($LASTEXITCODE)" }
 }
 
-# The pack id names the install folder, %LocalAppData%\<packId>, which uninstall deletes whole.
-# It must not be "Panorama": that folder holds panorama.db, the user's sign-in and history.
-vpk pack --packId PanoramaApp --packVersion $version --packTitle Panorama --packAuthors Panorama `
-    --packDir $stage --mainExe panorama.exe --icon $icon --runtime win-x64 --outputDir $out `
-    --noPortable
-if ($LASTEXITCODE) { throw "vpk pack failed ($LASTEXITCODE)" }
-
 if ($Publish) {
+    if (-not (Test-Path (Join-Path $out 'releases.win.json'))) { throw "nothing to publish in $out" }
     vpk upload github --repoUrl $repoUrl --token $env:GITHUB_TOKEN --outputDir $out `
         --publish --releaseName "Panorama $version" --tag "v$version" --merge
     if ($LASTEXITCODE) { throw "vpk upload failed ($LASTEXITCODE)" }

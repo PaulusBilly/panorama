@@ -417,7 +417,6 @@ impl Render for Page {
                     view,
                     window,
                 )
-                .aria_selected(self.tab == tab)
                 .on_click(cx.listener(move |page, _, _, cx| page.select(tab, cx))),
             );
         }
@@ -1147,8 +1146,6 @@ mod tests {
         let detail = performance_text(Choice::Automatic, Some(&view));
         assert!(detail.contains("Balanced"));
         assert!(detail.contains("64 MiB"));
-        current.choose(Choice::High, true);
-        assert!(!performance_text(Choice::High, Some(&current.view())).contains("64 MiB"));
     }
 
     #[test]

@@ -3,8 +3,9 @@
 use super::Listed;
 use crate::{
     playback::{
+        facts::Reading,
         label_text::{is_pictograph, plain},
-        selection::{SourceRef, ranked, ready, recommended, show_chosen_copy},
+        selection::{SourceRef, playable, ready, show_chosen_copy},
         source_prefs::{Order, SourcePrefs, manifest_id, size_gb},
         torrent_ui,
         traits::Traits,
@@ -56,14 +57,15 @@ impl Row {
 
 /// The rows to show, best first, and how many the user's filters leave out.
 pub(super) fn rows(listed: &Listed, show_hidden: bool) -> (Vec<Row>, usize) {
-    let mut shown = recommended(&listed.groups, &listed.taste);
+    let reading = Reading::of(&listed.groups);
+    let mut shown = reading.recommended(&listed.taste);
     if listed.taste.sources.dedupe
         && let Some(chosen) = listed.selected
-        && ranked(&listed.groups).contains(&chosen)
+        && reading.plays(chosen)
     {
         show_chosen_copy(&listed.groups, &mut shown, chosen);
     }
-    let hidden = ranked(&listed.groups).len() - shown.len();
+    let hidden = reading.playable() - shown.len();
     if show_hidden && hidden > 0 {
         let mut all = listed.taste.clone();
         all.sources = SourcePrefs {
@@ -73,7 +75,8 @@ pub(super) fn rows(listed: &Listed, show_hidden: bool) -> (Vec<Row>, usize) {
             ..Default::default()
         };
         // Hidden sources follow the ones Play may pick.
-        let rest: Vec<_> = recommended(&listed.groups, &all)
+        let rest: Vec<_> = reading
+            .recommended(&all)
             .into_iter()
             .filter(|at| !shown.contains(at))
             .collect();
@@ -452,12 +455,12 @@ impl Addon {
 }
 
 pub(super) fn addons(groups: &[StreamGroup]) -> Vec<Addon> {
-    let mut playable: Vec<usize> = ranked(groups).iter().map(|at| at.group).collect();
-    playable.sort_unstable();
-    playable.dedup();
     let mut addons: Vec<Addon> = vec![];
-    for index in playable {
-        let group = &groups[index];
+    for (index, group) in groups
+        .iter()
+        .enumerate()
+        .filter(|(_, group)| playable(group))
+    {
         // The link the last play used is one source, with nothing to put in order.
         if group.name == crate::playback::selection::SAVED_GROUP {
             continue;

@@ -325,8 +325,6 @@ async fn the_key_never_appears_in_debug_output() {
         format!("{key:?}"),
         format!("{client:?}"),
         format!("{found:?}"),
-        format!("{:?}", hint(None, None)),
-        format!("{:?} {}", TorBoxError::BadKey, TorBoxError::BadKey),
     ];
     assert!(shown.iter().all(|text| !text.contains(KEY)), "{shown:?}");
     assert_eq!(shown[0], "ApiKey(..)");

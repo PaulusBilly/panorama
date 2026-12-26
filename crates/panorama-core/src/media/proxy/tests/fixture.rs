@@ -1,6 +1,6 @@
 //! Injectable deterministic upstream for `tests/unit/media-proxy.test.ts` ports.
 use super::*;
-use crate::media::fetch::{FetchRequest, FetchResponse, MediaFetch};
+use crate::media::fetch::{FetchRequest, FetchResponse, MediaFetch, MediaResolver};
 use futures::{StreamExt, future::BoxFuture};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -271,7 +271,7 @@ impl MediaFetch for Fixture {
 }
 
 pub async fn setup(fixture: &Fixture) -> (tempfile::TempDir, MediaProxy, SessionHandle) {
-    set_up(fixture, ProxyOptions::default()).await
+    set_up(fixture.clone(), ProxyOptions::default(), None).await
 }
 /// [`setup`], as a party's file is played.
 pub async fn setup_from_peers(fixture: &Fixture) -> (tempfile::TempDir, MediaProxy, SessionHandle) {
@@ -281,20 +281,32 @@ pub async fn setup_from_peers(fixture: &Fixture) -> (tempfile::TempDir, MediaPro
         ..ProxyOptions::default()
     };
     options.cache.max_disk_bytes = 0;
-    set_up(fixture, options).await
+    set_up(fixture.clone(), options, None).await
 }
-async fn set_up(
-    fixture: &Fixture,
+/// A session on `fetch`, its cache in a folder of its own.
+pub async fn set_up(
+    fetch: impl MediaFetch + 'static,
     mut options: ProxyOptions,
+    resolver: Option<Arc<dyn MediaResolver>>,
 ) -> (tempfile::TempDir, MediaProxy, SessionHandle) {
     let dir = tempfile::tempdir().unwrap();
     options.cache.directory = dir.path().to_owned();
     options.cache.reserve_free_bytes = 0;
-    let mut proxy = MediaProxy::with_fetch(options, Arc::new(fixture.clone()), None)
+    let mut proxy = MediaProxy::with_fetch(options, Arc::new(fetch), None)
         .await
         .unwrap();
-    let handle = proxy.create_session(Fixture::source()).await.unwrap();
+    let handle = proxy
+        .create_session_with_resolver(Fixture::source(), resolver)
+        .await
+        .unwrap();
     (dir, proxy, handle)
+}
+/// Everything `proxy` reports from here on.
+pub fn record(proxy: &MediaProxy) -> Arc<Mutex<Vec<MediaProxyEvent>>> {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let recorder = events.clone();
+    proxy.set_event_sink(Some(Arc::new(move |event| lock(&recorder).push(event))));
+    events
 }
 pub async fn read(handle: &SessionHandle, start: u64, end: u64) -> Result<Bytes, MediaError> {
     handle.session.prepare().await?;
@@ -317,6 +329,7 @@ pub async fn drive<T>(future: impl std::future::Future<Output = T>) -> T {
 /// doesn't wait for those, so time passes in small steps with many polls between them.
 pub async fn drive_real<T>(future: impl std::future::Future<Output = T>) -> T {
     tokio::pin!(future);
+    let started = std::time::Instant::now();
     let mut ticks = 0;
     loop {
         tokio::select! { biased; result = &mut future => return result, _ = tokio::task::yield_now() => {} }
@@ -324,7 +337,10 @@ pub async fn drive_real<T>(future: impl std::future::Future<Output = T>) -> T {
         if ticks % 1000 == 0 {
             tokio::time::advance(Duration::from_millis(50)).await;
         }
-        assert!(ticks < 5_000_000, "operation failed to make progress");
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "operation failed to make progress"
+        );
     }
 }
 
@@ -347,14 +363,16 @@ pub async fn finish<T>(
         tokio::time::advance(Duration::from_millis(20)).await;
     }
 }
+/// Waits in real time: the disk and other threads don't follow the paused clock.
 pub async fn until(condition: impl Fn() -> bool) {
-    for _ in 0..100_000 {
-        if condition() {
-            return;
-        }
+    let started = std::time::Instant::now();
+    while !condition() {
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "condition never became true"
+        );
         tokio::task::yield_now().await;
     }
-    panic!("condition never became true");
 }
 pub fn sample(ahead: f64, buffering: bool) -> BufferingSample {
     BufferingSample {

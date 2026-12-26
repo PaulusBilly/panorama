@@ -129,10 +129,6 @@ struct Refresh {
 }
 impl Refresh {
     async fn new(from_start: bool, paths: &[&'static str]) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let mut options = ProxyOptions::default();
-        options.cache.directory = dir.path().to_owned();
-        options.cache.reserve_free_bytes = 0;
         let links = Arc::new(Links {
             fixture: Fixture::new(),
             expired: AtomicBool::new(true),
@@ -140,19 +136,18 @@ impl Refresh {
             asked: Mutex::default(),
             cut: AtomicBool::new(false),
         });
-        let mut proxy = MediaProxy::with_fetch(options, Arc::new(Shelf(links.clone())), None)
-            .await
-            .unwrap();
         let paths = Arc::new(Mutex::new(paths.to_vec()));
         let hits = Arc::new(AtomicUsize::new(0));
         let resolver = Several {
             paths: paths.clone(),
             hits: hits.clone(),
         };
-        let handle = proxy
-            .create_session_with_resolver(Fixture::source(), Some(Arc::new(resolver)))
-            .await
-            .unwrap();
+        let (dir, proxy, handle) = set_up(
+            Shelf(links.clone()),
+            ProxyOptions::default(),
+            Some(Arc::new(resolver)),
+        )
+        .await;
         Self {
             _dir: dir,
             proxy,

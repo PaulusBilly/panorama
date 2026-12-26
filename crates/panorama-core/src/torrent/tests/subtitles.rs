@@ -47,7 +47,6 @@ async fn the_films_own_subtitles_are_read_beside_what_plays_when_it_can_spare_th
     assert_eq!(entry.readers.load(Ordering::Acquire), 0);
     drop(entry);
     engine.shutdown().await.unwrap();
-    swarm.seeder.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -61,5 +60,4 @@ async fn a_film_without_an_index_leaves_the_stream_playing() {
     assert_eq!(stream.stats().error, None);
     assert_eq!(get(&stream.url, None, None).await.2, data);
     engine.shutdown().await.unwrap();
-    swarm.seeder.stop().await;
 }

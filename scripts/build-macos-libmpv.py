@@ -8,7 +8,8 @@ import subprocess
 import sys
 import tarfile
 
-from libmpv_cache import forget, reuse_build, reuse_source, signature
+from libmpv_cache import (forget, needs_patch, patched, reuse_build, reuse_source, signature,
+                          use_target)
 
 root = pathlib.Path(__file__).resolve().parents[1]
 manifest_path = root / 'libmpv/macos.json'
@@ -73,6 +74,7 @@ for item in manifest['sources']:
         (destination / '.sha256').write_text(item['sha256'])
     paths[item['name']] = destination
 
+use_target(builds, manifest['deploymentTarget'])
 jobs = min(os.cpu_count() or 2, 6)
 
 def meson(name, options):
@@ -121,13 +123,15 @@ meson('libass', ['-Dfontconfig=disabled', '-Dcoretext=enabled', '-Dtest=disabled
 meson('dav1d', ['-Denable_tools=false', '-Denable_tests=false'])
 shutil.copytree(paths['fast-float'] / 'include', paths['libplacebo'] / '3rdparty/fast_float/include', dirs_exist_ok=True)
 placebo_patch = root / 'libmpv/patches/libplacebo-prefix.patch'
-if not (paths['libplacebo'] / '.panorama-patch').exists():
+placebo_applied = paths['libplacebo'] / '.panorama-patch'
+if needs_patch(placebo_applied, placebo_patch):
     run(['patch', '-p1', '-i', placebo_patch], paths['libplacebo'])
-    (paths['libplacebo'] / '.panorama-patch').touch()
+    patched(placebo_applied, placebo_patch)
 host_import_patch = root / 'libmpv/patches/libplacebo-moltenvk-host-import.patch'
-if not (paths['libplacebo'] / '.panorama-host-import-patch').exists():
+host_import_applied = paths['libplacebo'] / '.panorama-host-import-patch'
+if needs_patch(host_import_applied, host_import_patch):
     run(['patch', '-p1', '-i', host_import_patch], paths['libplacebo'])
-    (paths['libplacebo'] / '.panorama-host-import-patch').touch()
+    patched(host_import_applied, host_import_patch)
     forget(builds, 'libplacebo')
 meson('libplacebo', ['-Dauto_features=disabled', '-Dvulkan=enabled', '-Dvk-proc-addr=enabled',
                     f"-Dvulkan-registry={paths['vulkan-headers']}/registry/vk.xml",
@@ -172,8 +176,9 @@ meson('mpv', ['-Dauto_features=disabled', '-Ddefault_library=shared', '-Dprefer_
               # lists those tracks but skips every packet, so they never show.
               '-Dzlib=enabled',
               # uchardet names a subtitle file's encoding and iconv converts it; macOS keeps iconv in
-              # its own libiconv, hence `-liconv` in the link arguments above.
-              '-Duchardet=enabled', '-Diconv=enabled',
+              # its own libiconv, hence `-liconv` in the link arguments above. On a clean build Meson looks
+              # for it with the C compiler, whose link arguments replace LDFLAGS.
+              '-Duchardet=enabled', '-Diconv=enabled', f"-Dc_link_args=['-L{prefix}/lib', '-liconv']",
               '-Dcocoa=enabled', '-Dswift-build=disabled'])
 licenses = prefix / 'licenses'
 licenses.mkdir(exist_ok=True)

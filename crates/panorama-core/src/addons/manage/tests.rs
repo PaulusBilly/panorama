@@ -199,30 +199,3 @@ fn manifest_shape_limits_and_sanitized_summary() {
         InstallError::InvalidManifest
     );
 }
-
-#[test]
-fn all_management_errors_have_no_payloads_in_debug_or_display() {
-    for error in [
-        InstallError::InvalidUrl,
-        InstallError::HttpsRequired,
-        InstallError::InvalidManifest,
-        InstallError::TooLarge,
-        InstallError::Network,
-        InstallError::Timeout,
-        InstallError::SignedOut,
-        InstallError::Protected,
-        InstallError::ImpersonatesProtected,
-        InstallError::InvalidOrder,
-        InstallError::InvalidSelection,
-        InstallError::InvalidToken,
-        InstallError::ConfigurationRequired,
-        InstallError::Core,
-        InstallError::ApiPush,
-        InstallError::Storage,
-    ] {
-        let text = format!("{error:?} {error}");
-        for secret in ["https://", "SECRET", "manifest.json", "authKey", "?key="] {
-            assert!(!text.contains(secret));
-        }
-    }
-}

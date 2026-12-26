@@ -40,15 +40,6 @@ fn knock(host: &mut HostSession, now: i64, conn: ConnId, with: &str) -> Vec<Host
     )
 }
 
-fn sent_to(out: &[HostOutput], to: ConnId) -> Vec<Down> {
-    out.iter()
-        .filter_map(|output| match output {
-            HostOutput::Send { conn, msg } if *conn == to => Some(msg.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
 fn knocks(out: &[HostOutput]) -> Option<Vec<String>> {
     out.iter().rev().find_map(|output| match output {
         HostOutput::Knocks(knocks) => Some(knocks.iter().map(|k| k.name.clone()).collect()),

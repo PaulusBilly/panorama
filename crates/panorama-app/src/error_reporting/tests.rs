@@ -222,7 +222,6 @@ async fn what_is_sent_holds_only_expected_fields() {
             assert!(report.get(absent).is_none(), "{absent}");
         }
     }
-    assert_eq!(RELEASE, format!("panorama@{}", env!("CARGO_PKG_VERSION")));
 
     let playback = reports
         .iter()
@@ -262,6 +261,41 @@ async fn what_is_sent_holds_only_expected_fields() {
 
 fn event_system() -> &'static str {
     if cfg!(windows) { "Windows" } else { "macOS" }
+}
+
+#[test]
+fn turning_it_off_stays_unsaved_until_a_save_succeeds() {
+    let reporting = Reporting(Arc::new(Inner {
+        available: true,
+        ..Default::default()
+    }));
+    let off = Consent::default();
+    reporting.change(ERRORS, |_| Ok(())).unwrap();
+    for _ in 0..3 {
+        reporting.change(off, |_| Err(())).unwrap_err();
+        assert!(reporting.unsaved(), "the saved choice still allows reports");
+        assert_eq!(reporting.consent(), off);
+    }
+    reporting.change(off, |_| Ok(())).unwrap();
+    assert!(!reporting.unsaved());
+}
+
+#[test]
+fn performance_samples_stay_off_when_turning_them_off_is_tried_again() {
+    let reporting = Reporting(Arc::new(Inner {
+        available: true,
+        ..Default::default()
+    }));
+    reporting.change(ERRORS, |_| Ok(())).unwrap();
+    let both = reporting.performance_toggled();
+    assert!(both.errors && both.performance);
+    reporting.change(both, |_| Ok(())).unwrap();
+    for _ in 0..2 {
+        assert_eq!(reporting.performance_toggled(), ERRORS);
+        reporting.change(ERRORS, |_| Err(())).unwrap_err();
+    }
+    reporting.change(ERRORS, |_| Ok(())).unwrap();
+    assert_eq!(reporting.performance_toggled(), both);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

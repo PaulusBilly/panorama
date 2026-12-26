@@ -18,18 +18,12 @@ async fn opened() -> (Fixture, tempfile::TempDir, MediaProxy, SessionHandle) {
 }
 
 async fn opened_with(
-    mut options: ProxyOptions,
+    options: ProxyOptions,
 ) -> (Fixture, tempfile::TempDir, MediaProxy, SessionHandle) {
     let mut film = Film::new(&[(2, 1_000, Some(400)), (2, 9_000, Some(400))]);
     film.picture = 40 * 1_048_576;
     let fixture = Fixture::of(film.write());
-    let dir = tempfile::tempdir().unwrap();
-    options.cache.directory = dir.path().to_owned();
-    options.cache.reserve_free_bytes = 0;
-    let mut proxy = MediaProxy::with_fetch(options, Arc::new(fixture.clone()), None)
-        .await
-        .unwrap();
-    let handle = proxy.create_session(Fixture::source()).await.unwrap();
+    let (dir, proxy, handle) = set_up(fixture.clone(), options, None).await;
     (fixture, dir, proxy, handle)
 }
 

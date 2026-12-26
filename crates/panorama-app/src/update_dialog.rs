@@ -198,6 +198,14 @@ impl UpdateDialog {
         }
     }
 
+    /// Closes the dialog and offers an invite opened while it was up.
+    fn later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close(window, cx);
+        let _ = self
+            .shell
+            .update(cx, |shell, cx| shell.offer_pending_invite(window, cx));
+    }
+
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let back = self.back.take();
         let _ = self.shell.update(cx, |shell, cx| {
@@ -235,10 +243,17 @@ impl UpdateDialog {
     }
 
     fn cycle(&self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let failed = matches!(self.state.read(cx).updates.install, Install::Failed);
+        let state = self.state.read(cx);
+        let words = wording(
+            &Shows::of(state),
+            &state.updates.install,
+            cfg!(target_os = "macos"),
+        );
+        // Only the buttons that show: focus on another would leave the dialog, and Escape with it.
+        // One at work shows no focus and does nothing.
         let mut stops = vec![&self.dismiss];
-        stops.extend(failed.then_some(&self.browser));
-        stops.push(&self.action);
+        stops.extend(words.browser.map(|_| &self.browser));
+        stops.extend(words.action.filter(|_| !words.busy).map(|_| &self.action));
         let at = stops.iter().position(|stop| stop.is_focused(window));
         let next = match (at, forward) {
             (Some(at), true) => (at + 1) % stops.len(),
@@ -270,6 +285,12 @@ impl Render for UpdateDialog {
         let shows = Shows::of(state);
         let install = state.updates.install.clone();
         let words = wording(&shows, &install, cfg!(target_os = "macos"));
+        // A button that goes, such as Try again while it checks, takes the focus along.
+        if (words.action.is_none() && self.action.is_focused(window))
+            || (words.browser.is_none() && self.browser.is_focused(window))
+        {
+            self.dismiss.focus(window, cx);
+        }
         let viewport = window.viewport_size();
         let width = (f32::from(viewport.width) - 40.0).min(WIDTH);
         let tall = f32::from(viewport.height) - crate::titlebar::SAFE_TOP - MARGIN * 2.0;
@@ -321,7 +342,7 @@ impl Render for UpdateDialog {
                             .compact()
                             .focus(&self.dismiss, keyboard)
                             .on_click(
-                                cx.listener(|dialog, _, window, cx| dialog.close(window, cx)),
+                                cx.listener(|dialog, _, window, cx| dialog.later(window, cx)),
                             ),
                     )
                     .when_some(words.browser, |row, browser| {
@@ -394,7 +415,7 @@ impl Render for UpdateDialog {
             .on_action(cx.listener(|dialog, _: &PreviousControl, window, cx| {
                 dialog.cycle(false, window, cx)
             }))
-            .on_action(cx.listener(|dialog, _: &CloseLobby, window, cx| dialog.close(window, cx)))
+            .on_action(cx.listener(|dialog, _: &CloseLobby, window, cx| dialog.later(window, cx)))
             .child(
                 div()
                     .absolute()

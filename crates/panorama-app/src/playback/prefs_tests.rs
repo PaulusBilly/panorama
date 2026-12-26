@@ -167,23 +167,3 @@ fn a_toggle_is_refused_while_busy_or_unavailable() {
     assert!(failed.begin_toggle());
     assert_eq!(failed.error, None);
 }
-
-#[test]
-fn the_helper_copy_follows_availability() {
-    let available = DiscordView::from_settings(DiscordSettings {
-        enabled: false,
-        available: true,
-    });
-    let unavailable = DiscordView::from_settings(DiscordSettings {
-        enabled: false,
-        available: false,
-    });
-    assert_eq!(
-        available.helper(),
-        "Shows the film title, artwork, and playback timing while Discord is open."
-    );
-    assert_eq!(
-        unavailable.helper(),
-        "Discord sharing is unavailable in this build."
-    );
-}

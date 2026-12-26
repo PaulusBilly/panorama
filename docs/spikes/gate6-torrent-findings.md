@@ -42,7 +42,7 @@ The three gate6 tests cover 16 in-memory requests: full 200, exact/open-ended/su
 Command: `./target/release/gate6-torrent.exe`; stdout and stderr combined, exit **0**.
 
 ```text
-download directory: C:\Users\billi\AppData\Local\Temp\panorama-gate6-15452 (keep=false)
+download directory: C:\Users\USER\AppData\Local\Temp\panorama-gate6-15452 (keep=false)
 session started: DHT on; random TCP listener; UPnP off; persistence off; LSD off
 metadata source: magnet:?xt=urn:btih:dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c&dn=Big+Buck+Bunny&tr=udp%3A%2F%2Fexplodie.org%3A6969&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337&tr=udp%3A%2F%2Ftracker.openbittorrent.com%3A80&ws=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2F
 metadata: PASS 1.639 s from start; seen peers=227
@@ -75,7 +75,7 @@ gate 6: PASS
 Command: `./target/release/gate6-torrent.exe --magnet 'magnet:?xt=urn:btih:0000000000000000000000000000000000000001'`; stdout and stderr combined, exit **2**.
 
 ```text
-download directory: C:\Users\billi\AppData\Local\Temp\panorama-gate6-7704 (keep=false)
+download directory: C:\Users\USER\AppData\Local\Temp\panorama-gate6-7704 (keep=false)
 session started: DHT on; random TCP listener; UPnP off; persistence off; LSD off
 metadata source: magnet:?xt=urn:btih:0000000000000000000000000000000000000001
 metadata attempt timed out after 62.713 s from start
@@ -101,7 +101,7 @@ Reported downloaded bytes are `live.snapshot.fetched_bytes`, torrent payload rec
 
 ## Exact source evidence
 
-Registry root on this machine: `C:/Users/billi/scoop/persist/rustup/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/`. All references below are installed 9.0.1 sources, not upstream HEAD.
+Registry root on this machine: `C:/Users/USER/scoop/persist/rustup/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/`. All references below are installed 9.0.1 sources, not upstream HEAD.
 
 | Source relative to registry root | API / behavior |
 | --- | --- |

@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use futures::StreamExt;
 use serde_json::json;
 use stremio_core::types::resource::Stream;
 use url::Url;
@@ -9,10 +10,10 @@ use super::{
     mock::{EMAIL, MockApi, PASSWORD},
     tls::TlsMock,
 };
-use crate::addons::{Episode, Kind};
+use crate::addons::{AddonClient, CoreAddonTransport, Episode, Kind, StreamState, StreamsEvent};
 use crate::stremio::{
-    CoreErrorKind, CoreSession, EpisodePointer, FilmMeta, PlaybackSample, PlaybackTarget,
-    ResumePoint, Standing,
+    CoreErrorKind, CoreSession, Descriptor, EpisodePointer, FilmMeta, PlaybackSample,
+    PlaybackTarget, ResumePoint, Standing,
 };
 
 const FILM: &str = "tt0816692";
@@ -64,7 +65,7 @@ async fn signed_in(api: &MockApi) -> CoreSession {
 
 /// Polls until `condition` holds; the bound is a hang guard, not a pacing sleep.
 async fn until(mut condition: impl FnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         while !condition() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -629,6 +630,111 @@ fn an_episode_played_to_its_end_is_watched_however_much_was_skipped() {
         assert_eq!(
             (pointer.video_id.as_str(), pointer.standing),
             ("tt0386676:1:2", Standing::Next)
+        );
+    });
+}
+
+/// The core's player looks up the next episode's sources as soon as it knows the show, and
+/// Panorama never reads them: a whole search at the addon for each episode played.
+#[test]
+fn playing_through_a_show_searches_for_sources_only_when_panorama_asks() {
+    let api = MockApi::start();
+    let mut fixture = TestEnv::memory(Some(api.base.clone()));
+    let meta = fixture.runtime.block_on(TlsMock::start());
+    let sources = fixture.runtime.block_on(TlsMock::start());
+    fixture.trust_tls(&[&meta, &sources]);
+    let id = |number: u32| format!("{SHOW}:1:{number}");
+    let videos: Vec<_> = (1..=3)
+        .map(|number| json!({"id": id(number), "title": "t", "season": 1, "episode": number}))
+        .collect();
+    *meta.body.lock().unwrap() = serde_json::to_vec(&json!({"meta": {
+        "id": SHOW, "type": "series", "name": "The Office", "videos": videos
+    }}))
+    .unwrap();
+    // The same binge group as the stream played, so the core would take it as the next one.
+    let stream = json!({
+        "url": "https://video.example.test/a.mp4", "behaviorHints": {"bingeGroup": "group"}
+    });
+    *sources.body.lock().unwrap() = serde_json::to_vec(&json!({"streams": [stream]})).unwrap();
+    let manifest = sources.base.join("manifest.json").unwrap();
+    let addon = Descriptor::from_core(
+        serde_json::from_value(json!({"transportUrl": manifest, "manifest": {
+            "id": "sources", "name": "Sources", "version": "1.0.0",
+            "types": ["series"], "resources": ["stream"]
+        }}))
+        .unwrap(),
+    );
+    let episodes = [1, 2, 3].map(|number| episode(&id(number), number));
+    let searches = || {
+        let requests = sources.requests.lock().unwrap();
+        let lines = requests.iter().filter_map(|request| request.lines().next());
+        lines.map(str::to_owned).collect::<Vec<_>>()
+    };
+    fixture.runtime.block_on(async {
+        let session = signed_in(&api).await;
+        // What the core saved after each episode while its own search was still answered.
+        for (number, overall, bits) in [
+            (1, 0, "tt0386676:1:1:1:eJxjBAAAAgAC"),
+            (2, 200_000, "tt0386676:1:2:2:eJxjBgAABAAE"),
+        ] {
+            let play = PlaybackTarget {
+                film: show(),
+                video_id: id(number),
+                stream: serde_json::from_value(stream.clone()).unwrap(),
+                meta_base: meta.base.join("manifest.json").unwrap(),
+                stream_base: manifest.clone(),
+            };
+            session.begin_playback(play, 0.0).unwrap();
+            // The core's own lookup is over, whether it was answered or refused.
+            until(|| {
+                let model = session.running().unwrap().runtime.model().unwrap();
+                let next = model.player.next_streams.as_ref();
+                next.and_then(|next| next.content.as_ref())
+                    .is_some_and(|content| !content.is_loading())
+            })
+            .await;
+            {
+                let model = session.running().unwrap().runtime.model().unwrap();
+                let next = model.player.next_video.as_ref().unwrap();
+                assert_eq!(next.id, id(number + 1));
+            }
+            session.report_progress(SHOW, sample(1.0, false));
+            session.report_seek(SHOW, sample(7100.0, false));
+            session.finish(SHOW);
+            session.stop_playback(SHOW);
+            until(|| {
+                let pointer = session.episode_pointer(SHOW);
+                pointer.is_some_and(|pointer| pointer.video_id == id(number + 1))
+            })
+            .await;
+            let model = session.running().unwrap().runtime.model().unwrap();
+            let state = &model.ctx.inner.library.items[SHOW].state;
+            let mut saved = serde_json::to_value(state).unwrap();
+            saved.as_object_mut().unwrap().remove("lastWatched");
+            assert_eq!(
+                saved,
+                json!({
+                    "video_id": id(number + 1), "timeOffset": 1, "duration": 7_200_000,
+                    "timeWatched": 0, "overallTimeWatched": overall, "timesWatched": 0,
+                    "flaggedWatched": 0, "watched": bits, "noNotif": false,
+                })
+            );
+        }
+        assert_eq!(watched(&session, &episodes), ["1:1", "1:2"]);
+        assert_eq!(session.continue_watching()[0].standing, Standing::Next);
+        assert_eq!(searches(), Vec::<String>::new(), "nobody reads these");
+
+        let store = fixture.state.store.clone();
+        let client = AddonClient::new(store, CoreAddonTransport).await.unwrap();
+        let found = client.streams(&[addon], Kind::Series, &id(3));
+        let found = found.collect::<Vec<_>>().await;
+        let Some(StreamsEvent::Groups(groups)) = found.last() else {
+            panic!("expected sources: {found:?}");
+        };
+        assert!(matches!(&groups[0].state, StreamState::Ready(sources) if sources.len() == 1));
+        assert_eq!(
+            searches(),
+            ["GET /stream/series/tt0386676%3A1%3A3.json HTTP/1.1"]
         );
     });
 }

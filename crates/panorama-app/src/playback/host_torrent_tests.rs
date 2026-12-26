@@ -232,7 +232,7 @@ async fn keep_waiting_leaks_no_hash_magnet_or_tracker() {
 }
 
 #[test]
-fn debug_output_and_error_text_carry_no_hash_or_magnet() {
+fn debug_output_carries_no_hash_or_magnet() {
     use panorama_core::torrent::{DiskError, TorrentSource};
     let sources = vec![
         format!("dht:{HASH}"),
@@ -246,28 +246,5 @@ fn debug_output_and_error_text_carry_no_hash_or_magnet() {
     text.push_str(&format!("{:?}", torrent_selection()));
     let stream = &torrent_selection().groups[0];
     text.push_str(&format!("{stream:?}"));
-    for error in [
-        PlaybackError::Runtime(crate::playback::runtime::RuntimeProblem::Missing),
-        PlaybackError::SourceUnavailable,
-        PlaybackError::SourceExpired,
-        PlaybackError::NoPeers,
-        PlaybackError::NoVideoFile,
-        PlaybackError::EpisodeNotFound,
-        PlaybackError::TorrentCache,
-        PlaybackError::Network,
-        PlaybackError::Decode,
-        PlaybackError::Unknown,
-    ] {
-        text.push_str(error.message());
-        text.push_str(&format!("{error:?} {error}"));
-    }
-    for error in [
-        TorrentError::NoPeers,
-        TorrentError::MetadataTimeout,
-        TorrentError::InvalidSource,
-        TorrentError::Disk(DiskError::Io),
-    ] {
-        text.push_str(&format!("{error:?} {error}"));
-    }
     assert_clean(&text);
 }

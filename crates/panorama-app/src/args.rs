@@ -397,6 +397,7 @@ mod tests {
         "--route",
         "--size",
         "--reduced-motion",
+        "--worst-case",
         "--fixtures",
         "--live",
         "--awards-expand-first",
@@ -475,6 +476,7 @@ mod tests {
         prop_oneof![
             Just(crate::party::handoff::SAMPLE_INVITE.to_owned()),
             Just("panorama://join/K7MP4XQR".to_owned()),
+            Just("panorama://join/K7MP4XQR ".to_owned()),
             "panorama://(party|join)/[a-z0-9?=.&/ -]{0,20}",
         ]
     }
@@ -520,7 +522,7 @@ mod tests {
                         || (argv.len() == 2 && argv[0] == "--open-url");
                     prop_assert!(alone, "accepted {argv:?}");
                     let opened = &argv[argv.len() - 1];
-                    prop_assert!(args.party_join.as_ref().is_none_or(|join| join == opened));
+                    prop_assert!(args.party_join.as_ref().is_none_or(|join| join == opened.trim()));
                     prop_assert!(!args.fixtures && args.data_dir.is_none() && !args.party_host);
                     prop_assert_eq!(args.route, Route::Home);
                 }

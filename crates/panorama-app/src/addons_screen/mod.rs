@@ -150,6 +150,20 @@ impl Addons {
                 }
             });
         let account = cx.observe(&state, |this, state, cx| {
+            // Opened while Panorama couldn't start, and it has since.
+            if this.backend.is_none()
+                && let Some(services) = state.read(cx).services.clone()
+            {
+                this.backend = Some(Backend::new(
+                    services.session.clone(),
+                    services.runtime.clone(),
+                ));
+                let saved = |key: &key_view::SavedKey, value: Option<String>| {
+                    key_view::SavedKey::new(key.input.clone(), value.as_deref())
+                };
+                this.tmdb = saved(&this.tmdb, services.tmdb_key());
+                this.mdblist = saved(&this.mdblist, services.mdblist_key());
+            }
             let now = signed_in(state.read(cx));
             if now != this.signed_in {
                 this.signed_in = now;
@@ -318,10 +332,11 @@ impl Render for Addons {
             self.handle(Slot::Remove(key), cx).focus(window, cx);
         }
         // A `stremio://` link someone opened: shown and previewed, never installed unasked.
-        if self.state.read(cx).account.addon_link.is_some() {
-            self.pending_input = self
-                .state
-                .update(cx, |state, _| state.account.addon_link.take());
+        if let Some(link) = self
+            .state
+            .update(cx, |state, _| state.account.take_addon_link())
+        {
+            self.pending_input = Some(link);
             self.preview_pending = true;
         }
         if let Some(value) = self.pending_input.take() {

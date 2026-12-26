@@ -1,17 +1,19 @@
 use super::{
     CancellationToken, DiskError, TorrentError, TorrentSource, TorrentStream,
-    cache::{BLOCK, Cache, Factory},
+    cache::{BLOCK, Budget, Cache, Factory},
+    directory::OwnedDir,
     lock,
     runtime::{Host, Shared, State},
     stream::{Entry, Playback},
 };
+use futures::FutureExt;
 use librqbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, ListenerOptions, Session,
     SessionOptions, storage::StorageFactoryExt,
 };
 use std::{
     num::NonZeroU32,
-    sync::{Arc, atomic::Ordering},
+    sync::{Arc, Mutex, atomic::Ordering},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncSeekExt},
@@ -187,20 +189,28 @@ pub(super) async fn open(
             .collect();
         let index = super::files::choose(&files, &source)?;
         let size = files[index].1;
-        let cache = {
+        // Made where the directory is, so an opener that goes away meanwhile still lets it go.
+        let mut unclaimed = {
             let mut state = timeout_at(metadata_deadline, shared.state.lock())
                 .await
                 .map_err(|_| TorrentError::MetadataTimeout)?;
             make_room(shared, &mut state, size).await?;
+            // Its directory has the same name.
+            if let Some(job) = state.retiring.remove(&source.hash) {
+                let _ = job.await;
+            }
             let budget = shared.budget.clone();
             let directory = shared.directory.clone();
-            let hash = source.hash.clone();
+            let session = session.clone();
+            let hash = list.info_hash;
+            let name = source.hash.clone();
             tokio::task::spawn_blocking(move || {
-                Ok::<_, TorrentError>(Cache::in_directory(directory.child(&hash)?, budget))
+                Unclaimed::new(session, hash, &directory, &name, budget)
             })
             .await
             .map_err(|_| TorrentError::Engine)??
         };
+        let cache = unclaimed.cache.clone().ok_or(TorrentError::Engine)?;
         let torrent = timeout_at(
             metadata_deadline,
             session.add_torrent(
@@ -227,6 +237,7 @@ pub(super) async fn open(
             .await
             .torrents
             .insert(source.hash.clone(), entry.clone());
+        unclaimed.cache = None;
         timeout_at(metadata_deadline, entry.torrent.wait_until_initialized())
             .await
             .map_err(|_| TorrentError::MetadataTimeout)?
@@ -238,8 +249,11 @@ pub(super) async fn open(
         .map_err(|_| TorrentError::NoPeers)??;
     let mut first = [0; 1];
     let result = timeout_at(payload_deadline, reader.inner.read_exact(&mut first)).await;
-    if result.as_ref().is_ok_and(|read| read.is_ok()) && lock(&entry.anchor).is_none() {
-        let mut anchor: std::pin::Pin<Box<dyn super::stream::MediaRead>> = Box::pin(
+    let anchored = lock(&entry.anchor).as_ref().map(|anchor| anchor.index);
+    if result.as_ref().is_ok_and(|read| read.is_ok()) && anchored != Some(index) {
+        // It gives its stream permit back before the next one is asked for.
+        lock(&entry.anchor).take();
+        let mut stream: std::pin::Pin<Box<dyn super::stream::MediaRead>> = Box::pin(
             entry
                 .torrent
                 .clone()
@@ -248,10 +262,13 @@ pub(super) async fn open(
                 .map_err(|_| TorrentError::Engine)?,
         );
         // At byte 0 it only repeated what the player asks for anyway.
-        let _ = anchor
+        let _ = stream
             .seek(std::io::SeekFrom::Start(tail_start(size)))
             .await;
-        lock(&entry.anchor).get_or_insert(anchor);
+        *lock(&entry.anchor) = Some(super::stream::Anchor {
+            index,
+            _stream: stream,
+        });
     }
     drop(reader);
     entry.monitor(shared.options.no_peers_timeout).await;
@@ -285,7 +302,7 @@ pub(super) async fn open(
 const KEEP_PAUSED: usize = 2;
 
 /// Deletes closed torrents beyond the latest [`KEEP_PAUSED`], then as many more, oldest first,
-/// as it takes to fit `size`.
+/// as it takes to fit `size`. It waits for blocks to be deleted only when it needs their room.
 async fn make_room(shared: &Shared, state: &mut State, size: u64) -> Result<(), TorrentError> {
     let required = size
         .clamp(BLOCK, 32 * 1024 * 1024)
@@ -305,22 +322,75 @@ async fn make_room(shared: &Shared, state: &mut State, size: u64) -> Result<(), 
         .collect();
     inactive.sort_by_key(|(_, last)| *last);
     let surplus = inactive.len().saturating_sub(KEEP_PAUSED);
-    for (oldest, (hash, _)) in inactive.into_iter().enumerate() {
-        if oldest >= surplus {
-            match check_room(shared, required).await {
-                Ok(()) => break,
-                Err(TorrentError::Disk(DiskError::Full)) => {}
-                Err(error) => return Err(error),
-            }
+    let mut oldest = inactive.into_iter().map(|(hash, _)| hash);
+    for hash in oldest.by_ref().take(surplus) {
+        forget(state, hash).await?;
+    }
+    loop {
+        match check_room(shared, required).await {
+            Err(TorrentError::Disk(DiskError::Full)) => {}
+            result => return result,
         }
-        if let Some(entry) = state.torrents.remove(&hash) {
-            session_delete(&entry).await?;
-            tokio::task::spawn_blocking(move || entry.cache.retire())
-                .await
-                .map_err(|_| TorrentError::Engine)??;
+        if !state.retired().await {
+            let hash = oldest.next().ok_or(TorrentError::Disk(DiskError::Full))?;
+            forget(state, hash).await?;
         }
     }
-    check_room(shared, required).await
+}
+
+/// A torrent on its way into the engine. Given up before it is listed, by a failure or by its
+/// opener going away, it leaves with its directory: one left behind would keep the same torrent
+/// from opening again.
+struct Unclaimed {
+    session: Arc<Session>,
+    hash: librqbit::dht::Id20,
+    /// `None` once the torrent is listed.
+    cache: Option<Arc<Cache>>,
+}
+
+impl Unclaimed {
+    /// Makes the directory `name` the torrent is kept in. Blocking.
+    fn new(
+        session: Arc<Session>,
+        hash: librqbit::dht::Id20,
+        directory: &OwnedDir,
+        name: &str,
+        budget: Arc<Mutex<Budget>>,
+    ) -> Result<Self, TorrentError> {
+        let cache = Cache::in_directory(directory.child(name)?, budget);
+        Ok(Self {
+            session,
+            hash,
+            cache: Some(cache),
+        })
+    }
+}
+
+impl Drop for Unclaimed {
+    fn drop(&mut self) {
+        let Some(cache) = self.cache.take() else {
+            return;
+        };
+        // It waits for nothing in a session that saves nothing, and has yet to download anything.
+        let _ = self
+            .session
+            .delete(librqbit::api::TorrentIdOrHash::Hash(self.hash), false)
+            .now_or_never();
+        let _ = cache.retire();
+    }
+}
+
+/// Takes a closed torrent out of the engine and begins to delete its blocks.
+async fn forget(state: &mut State, hash: String) -> Result<(), TorrentError> {
+    if let Some(entry) = state.torrents.remove(&hash) {
+        session_delete(&entry).await?;
+        let job = tokio::task::spawn_blocking(move || {
+            // What it fails to delete goes with the session's directory.
+            let _ = entry.cache.retire();
+        });
+        state.retiring.insert(hash, job);
+    }
+    Ok(())
 }
 
 async fn check_room(shared: &Shared, required: u64) -> Result<(), TorrentError> {
@@ -360,4 +430,41 @@ fn token() -> Result<String, TorrentError> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).map_err(|_| TorrentError::Engine)?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::fixture::Swarm;
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_torrent_given_up_while_it_opens_can_be_opened_again() {
+        let swarm = Swarm::new().await;
+        swarm.video("film.mp4", 64 * 1024).await;
+        let listed = || {
+            swarm.seeder.with_torrents(|torrents| {
+                torrents
+                    .map(|(_, torrent)| torrent.info_hash())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let hash = listed()[0];
+        let directory = Arc::new(OwnedDir::create(&swarm.dir.path().join("cache")).unwrap());
+        let name = hash.as_string();
+        let budget = Budget::new(swarm.dir.path(), BLOCK).unwrap();
+        let session = swarm.seeder.clone();
+        let opening = tokio::task::spawn_blocking({
+            let (directory, name) = (directory.clone(), name.clone());
+            move || Unclaimed::new(session, hash, &directory, &name, budget).unwrap()
+        });
+        // Its opener goes away while the directory is made.
+        drop(opening);
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !listed().is_empty() || directory.child(&name).is_err() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("its directory is let go");
+    }
 }

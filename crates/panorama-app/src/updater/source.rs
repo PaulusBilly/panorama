@@ -277,8 +277,10 @@ mod tests {
     #[test]
     fn a_shipped_source_refuses_plain_http() {
         let runtime = runtime();
-        let source = Packages::new("http://127.0.0.1:9/x", runtime.handle().clone()).unwrap();
+        let (base, asked) = serve(vec![("200 OK", b"{\"Assets\":[]}".to_vec())]);
+        let source = Packages::new(&base, runtime.handle().clone()).unwrap();
         assert!(source.feed("win").is_err());
+        assert!(asked.try_recv().is_err(), "nothing was asked for");
     }
 
     #[cfg(windows)]

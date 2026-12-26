@@ -21,6 +21,15 @@ fn secret() -> transport::PartySecret {
     transport::PartySecret::from_hex(SECRET).unwrap()
 }
 
+fn sent_to(out: &[HostOutput], to: ConnId) -> Vec<Down> {
+    out.iter()
+        .filter_map(|output| match output {
+            HostOutput::Send { conn, msg } if *conn == to => Some(msg.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The endpoint behind `conn`: another one for each.
 fn remote(conn: ConnId) -> String {
     format!("endpoint-{}", conn.0)

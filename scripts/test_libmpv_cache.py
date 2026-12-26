@@ -4,7 +4,8 @@ import pathlib
 import tempfile
 import unittest
 
-from libmpv_cache import NEEDS, dependents, forget, reuse_build, reuse_source, signature
+from libmpv_cache import (NEEDS, dependents, forget, needs_patch, patched, reuse_build,
+                          reuse_source, signature, use_target)
 
 MANIFEST = pathlib.Path(__file__).resolve().parents[1] / 'libmpv/macos.json'
 
@@ -46,6 +47,35 @@ class Cache(unittest.TestCase):
         self.install('dav1d', json.dumps(['-Denable_tools=false']))
         self.assertFalse(
             reuse_build(self.builds, 'dav1d', signature('sha', ['-Denable_tools=false'])))
+
+    def test_a_patch_is_applied_once_and_a_changed_one_ends_the_build(self):
+        marker, patch = self.builds / '.applied', self.builds / 'fix.patch'
+        patch.write_text('one')
+        self.assertTrue(needs_patch(marker, patch))
+        patched(marker, patch)
+        self.assertFalse(needs_patch(marker, patch))
+        patch.write_text('two')
+        with self.assertRaises(SystemExit):
+            needs_patch(marker, patch)
+
+    def test_an_empty_marker_takes_the_patch_it_is_first_seen_with(self):
+        marker, patch = self.builds / '.applied', self.builds / 'fix.patch'
+        patch.write_text('one')
+        marker.touch()
+        self.assertFalse(needs_patch(marker, patch))
+        patch.write_text('two')
+        with self.assertRaises(SystemExit):
+            needs_patch(marker, patch)
+
+    def test_a_new_deployment_target_builds_everything_again(self):
+        self.install('ffmpeg', 'built')
+        use_target(self.builds, '12.0')
+        self.assertEqual(self.installed(), {'ffmpeg'}, 'built before the target was noted')
+        use_target(self.builds, '13.0')
+        self.assertEqual(self.installed(), set())
+        self.install('ffmpeg', 'built')
+        use_target(self.builds, '13.0')
+        self.assertEqual(self.installed(), {'ffmpeg'})
 
     def test_forgetting_reaches_mpv_through_what_lies_between(self):
         for name in ('dav1d', 'ffmpeg', 'libass', 'mpv'):

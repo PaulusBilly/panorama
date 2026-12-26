@@ -706,12 +706,14 @@ impl Services {
     }
 
     /// A series' episodes from TMDB, for [`panorama_core::tmdb::enrich`]. A cached answer that
-    /// has every season comes back at once and is refreshed behind it, so a newly aired episode shows on the next
+    /// has every season comes back at once and, unless [`panorama_core::tmdb::settled`] against
+    /// what the addon listed, is refreshed behind it, so a newly aired episode shows on the next
     /// visit; a series TMDB does not know, or an id it cannot look up, gives `None`.
     pub fn tmdb_episodes(
         self: &Arc<Self>,
         id: String,
         seasons: Vec<u32>,
+        addon: Vec<panorama_core::addons::Episode>,
     ) -> Job<Option<Vec<panorama_core::tmdb::TmdbEpisode>>> {
         let services = self.clone();
         Job(self.runtime.spawn(async move {
@@ -722,8 +724,11 @@ impl Services {
             let cached = store
                 .as_ref()
                 .zip(key.as_ref())
-                .and_then(|(store, key)| store.get(key).ok().flatten())
-                .and_then(|bytes| serde_json::from_slice::<Option<Vec<_>>>(&bytes).ok());
+                .and_then(|(store, key)| store.get_entry(key).ok().flatten())
+                .and_then(|entry| {
+                    let saved = serde_json::from_slice::<Option<Vec<_>>>(&entry.value).ok()?;
+                    Some((saved, now_ms() - entry.updated_at))
+                });
             let fetch = async move {
                 let episodes = tmdb.episodes(&access, &id, &seasons).await.ok()?;
                 if let (Some(store), Some(key), Ok(bytes)) =
@@ -734,12 +739,16 @@ impl Services {
                 episodes
             };
             match cached {
-                Some(cached) if covers(cached.as_deref(), &asked) => {
-                    services.runtime.spawn(fetch);
+                Some((cached, age)) if panorama_core::tmdb::covers(cached.as_deref(), &asked) => {
+                    let today = panorama_core::addons::today();
+                    let saved = cached.as_deref();
+                    if !panorama_core::tmdb::settled(saved, age, &asked, &addon, &today) {
+                        services.runtime.spawn(fetch);
+                    }
                     cached
                 }
                 // A season new since then is worth the wait, unless TMDB can't be asked.
-                Some(cached) => fetch.await.or(cached),
+                Some((cached, _)) => fetch.await.or(cached),
                 None => fetch.await,
             }
         }))
@@ -778,9 +787,11 @@ impl Services {
     }
 
     /// Include empty scores for confirmed misses. Omitted titles need another attempt.
+    /// `candidates` are only asked about in the spare room of a request `titles` need.
     pub fn ratings(
         self: &Arc<Self>,
         titles: Vec<crate::ratings::RatingKey>,
+        candidates: Vec<crate::ratings::RatingKey>,
     ) -> Job<Option<crate::ratings::Answers>> {
         let services = self.clone();
         Job(self.runtime.spawn(async move {
@@ -789,8 +800,8 @@ impl Services {
             let oldest = now_ms() - RATING_FRESH.as_millis() as i64;
             let mut found = std::collections::HashMap::new();
             let mut missing = std::collections::HashMap::<Kind, Vec<String>>::new();
-            for (kind, id) in titles {
-                let kept = panorama_core::store::Key::ratings(kind.stremio(), &id)
+            let local = |kind: Kind, id: &str| {
+                panorama_core::store::Key::ratings(kind.stremio(), id)
                     .ok()
                     .zip(store)
                     .and_then(|(key, store)| store.get_entry(&key).ok().flatten())
@@ -801,15 +812,28 @@ impl Services {
                         )
                         .ok()
                         .map(|scores| (scores.unwrap_or_default(), entry.updated_at))
-                    });
-                match kept {
+                    })
+            };
+            for (kind, id) in titles {
+                match local(kind, &id) {
                     Some(kept) => {
                         found.insert((kind, id), kept);
                     }
                     None => missing.entry(kind).or_default().push(id),
                 }
             }
-            for (kind, ids) in missing {
+            let mut spare = vec![];
+            for (kind, id) in candidates {
+                match local(kind, &id) {
+                    Some(kept) => {
+                        found.insert((kind, id), kept);
+                    }
+                    None => spare.push((kind, id)),
+                }
+            }
+            for (kind, mut ids) in missing {
+                let filled = crate::ratings::fill(kind, &ids, &spare);
+                ids.extend(filled);
                 let Ok(answer) = client.scores(&access, kind, &ids).await else {
                     break;
                 };
@@ -1046,14 +1070,6 @@ pub struct LibraryFlags {
     pub pointer: Option<EpisodePointer>,
 }
 
-/// Whether TMDB's cached episodes include each season `asked` for. A series it does not know
-/// has none to wait for.
-fn covers(cached: Option<&[panorama_core::tmdb::TmdbEpisode]>, asked: &[u32]) -> bool {
-    cached.is_none_or(|cached| {
-        (asked.iter()).all(|season| cached.iter().any(|episode| episode.season == *season))
-    })
-}
-
 /// `film` first, without its episodes, then the rest minus any earlier copy, capped.
 fn push_recent(
     mut recent: Vec<panorama_core::addons::FilmDetails>,
@@ -1071,23 +1087,6 @@ fn push_recent(
 #[cfg(test)]
 mod recent_tests {
     use super::*;
-
-    #[test]
-    fn a_season_tmdb_was_never_asked_about_waits_for_an_answer() {
-        let episode = |season| panorama_core::tmdb::TmdbEpisode {
-            season,
-            number: 1,
-            title: None,
-            overview: None,
-            still: None,
-            air_date: None,
-            runtime: None,
-        };
-        let cached = [episode(1), episode(2)];
-        assert!(covers(Some(&cached), &[1, 2]));
-        assert!(!covers(Some(&cached), &[1, 2, 3]));
-        assert!(covers(None, &[1]), "TMDB does not know the show");
-    }
 
     #[test]
     fn a_reopened_film_moves_to_the_front_and_the_list_stays_capped() {

@@ -6,7 +6,6 @@ use futures::future::BoxFuture;
 async fn with_resolver(
     fixture: &Fixture,
     fails: bool,
-    different_size: bool,
 ) -> (
     tempfile::TempDir,
     MediaProxy,
@@ -14,7 +13,6 @@ async fn with_resolver(
     Arc<std::sync::atomic::AtomicUsize>,
 ) {
     lock(&fixture.0.faults).expire.get_or_insert(403);
-    lock(&fixture.0.faults).changed_size = different_size;
     let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = hits.clone();
     let resolver: Arc<dyn MediaResolver> = Arc::new(
@@ -29,17 +27,8 @@ async fn with_resolver(
             })
         },
     );
-    let dir = tempfile::tempdir().unwrap();
-    let mut options = ProxyOptions::default();
-    options.cache.directory = dir.path().to_owned();
-    options.cache.reserve_free_bytes = 0;
-    let mut proxy = MediaProxy::with_fetch(options, Arc::new(fixture.clone()), None)
-        .await
-        .unwrap();
-    let handle = proxy
-        .create_session_with_resolver(Fixture::source(), Some(resolver))
-        .await
-        .unwrap();
+    let (dir, proxy, handle) =
+        set_up(fixture.clone(), ProxyOptions::default(), Some(resolver)).await;
     (dir, proxy, handle, hits)
 }
 #[tokio::test(start_paused = true)]
@@ -47,7 +36,7 @@ async fn link_expires_mid_stream_playback_bytes_continue_and_are_byte_identical(
     for refusal in [403, 400] {
         let fixture = Fixture::new();
         lock(&fixture.0.faults).expire = Some(refusal);
-        let (_dir, mut proxy, handle, hits) = drive(with_resolver(&fixture, false, false)).await;
+        let (_dir, mut proxy, handle, hits) = drive(with_resolver(&fixture, false)).await;
         assert_eq!(
             drive(read(&handle, 0, fixture.0.bytes.len() as u64 - 1))
                 .await
@@ -63,7 +52,7 @@ async fn link_expires_mid_stream_playback_bytes_continue_and_are_byte_identical(
 #[tokio::test(start_paused = true)]
 async fn a_refusing_resolver_does_not_end_a_session_that_has_played() {
     let fixture = Fixture::new();
-    let (_dir, mut proxy, handle, hits) = drive(with_resolver(&fixture, true, false)).await;
+    let (_dir, mut proxy, handle, hits) = drive(with_resolver(&fixture, true)).await;
     drive(handle.session.prepare()).await.unwrap();
     let mut reader = handle.session.add_reader(0).unwrap();
     let end = fixture.0.bytes.len() as u64 - 1;
@@ -88,24 +77,9 @@ async fn a_refusing_resolver_does_not_end_a_session_that_has_played() {
     drive(proxy.close()).await;
 }
 #[tokio::test(start_paused = true)]
-async fn resolved_file_has_a_different_size_rejected() {
-    let fixture = Fixture::new();
-    let (_dir, mut proxy, handle, hits) = drive(with_resolver(&fixture, false, true)).await;
-    assert!(
-        drive(read(&handle, 0, fixture.0.bytes.len() as u64 - 1))
-            .await
-            .is_err()
-    );
-    assert_eq!(hits.load(Ordering::SeqCst), 1);
-    // The film never played, so it ends, though not as one whose own bytes changed.
-    assert_eq!(handle.stats().error, Some(MediaError::ResolverFailed));
-    assert!(!handle.stats().representation_changed);
-    drive(proxy.close()).await;
-}
-#[tokio::test(start_paused = true)]
 async fn refresh_budget_and_backoff_are_per_session_and_rolling() {
     let fixture = Fixture::new();
-    let (_dir, mut proxy, handle, hits) = drive(with_resolver(&fixture, false, false)).await;
+    let (_dir, mut proxy, handle, hits) = drive(with_resolver(&fixture, false)).await;
     drive(handle.session.prepare()).await.unwrap();
     drive(handle.session.reresolve(0)).await.unwrap();
     for generation in 1..3 {

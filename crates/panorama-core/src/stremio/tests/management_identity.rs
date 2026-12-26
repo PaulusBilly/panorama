@@ -1,7 +1,8 @@
 use super::{
     TestEnv,
     manage::{body, server},
-    mock::{EMAIL, MockApi, PASSWORD},
+    mock::MockApi,
+    signed_in,
 };
 use crate::{
     store::Key,
@@ -13,11 +14,7 @@ async fn configured_session(
     api: &MockApi,
     urls: &[(&str, &str)],
 ) -> CoreSession {
-    let mut session = CoreSession::start().await.unwrap();
-    session
-        .sign_in(EMAIL.into(), PASSWORD.into())
-        .await
-        .unwrap();
+    let session = signed_in().await;
     let mut profile = session.profile().as_core().clone();
     profile.addons = urls
         .iter()
@@ -32,6 +29,10 @@ async fn configured_session(
     drop(fixture.state.session_gate.lock().await);
     api.seed_account(&profile).await;
     CoreSession::start().await.unwrap()
+}
+
+fn stored(fixture: &TestEnv, key: &Key) -> Vec<u8> {
+    fixture.state.store.get(key).unwrap().unwrap()
 }
 
 fn assert_addons(actual: &[Descriptor], expected: &[stremio_core::types::addon::Descriptor]) {
@@ -139,25 +140,13 @@ fn third_transport_with_shared_id_adds_installation_and_keeps_existing_caches_af
         additional.transport_url = url.as_str().parse().unwrap();
         expected.push(additional);
         assert_addons(&session.install(preview.token).await.unwrap(), &expected);
-        assert_eq!(
-            fixture.state.store.get(&kept_first).unwrap().unwrap(),
-            b"first"
-        );
-        assert_eq!(
-            fixture.state.store.get(&kept_second).unwrap().unwrap(),
-            b"second"
-        );
+        assert_eq!(stored(&fixture, &kept_first), b"first");
+        assert_eq!(stored(&fixture, &kept_second), b"second");
         drop(session);
         let session = CoreSession::start().await.unwrap();
         assert_addons(&session.installed_addons(), &expected);
-        assert_eq!(
-            fixture.state.store.get(&kept_first).unwrap().unwrap(),
-            b"first"
-        );
-        assert_eq!(
-            fixture.state.store.get(&kept_second).unwrap().unwrap(),
-            b"second"
-        );
+        assert_eq!(stored(&fixture, &kept_first), b"first");
+        assert_eq!(stored(&fixture, &kept_second), b"second");
     });
 }
 
@@ -207,25 +196,13 @@ fn protected_transport_collision_is_rejected_and_reorder_keeps_descriptors_cache
                 .unwrap(),
             &expected,
         );
-        assert_eq!(
-            fixture.state.store.get(&kept_first).unwrap().unwrap(),
-            b"first"
-        );
-        assert_eq!(
-            fixture.state.store.get(&kept_second).unwrap().unwrap(),
-            b"second"
-        );
+        assert_eq!(stored(&fixture, &kept_first), b"first");
+        assert_eq!(stored(&fixture, &kept_second), b"second");
         drop(session);
         let session = CoreSession::start().await.unwrap();
         assert_addons(&session.installed_addons(), &expected);
-        assert_eq!(
-            fixture.state.store.get(&kept_first).unwrap().unwrap(),
-            b"first"
-        );
-        assert_eq!(
-            fixture.state.store.get(&kept_second).unwrap().unwrap(),
-            b"second"
-        );
+        assert_eq!(stored(&fixture, &kept_first), b"first");
+        assert_eq!(stored(&fixture, &kept_second), b"second");
     });
 }
 

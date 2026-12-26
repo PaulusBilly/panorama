@@ -190,11 +190,6 @@ mod tests {
     }
 
     #[test]
-    fn the_sentinel_has_a_key_char_so_gpui_hides_the_pointer() {
-        assert!(sentinel().key_char.is_some());
-    }
-
-    #[test]
     fn the_hide_depends_on_gpuis_default_mode() {
         assert!(mode_allows_hide(CursorHideMode::default()));
         assert!(mode_allows_hide(CursorHideMode::OnTyping));
@@ -217,14 +212,6 @@ mod tests {
         let mut hider = Hider::default();
         assert!(!hider.update(false, false));
         assert!(hider.update(false, true));
-    }
-
-    #[test]
-    fn a_pinned_chrome_never_fires() {
-        let mut hider = Hider::default();
-        for _ in 0..10 {
-            assert!(!hider.update(true, true));
-        }
     }
 
     #[test]

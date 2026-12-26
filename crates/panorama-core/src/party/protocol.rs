@@ -7,7 +7,7 @@ use super::{
     code::RoomCode,
     health::SourceHealth,
     media::{MediaDown, MediaUp, SharedInfo},
-    release::{MAX_FILE_NAME, PartyRelease},
+    release::{MAX_BINGE_GROUP, MAX_FILE_NAME, MAX_LABEL, PartyRelease},
     share::{self, SharedLink},
     sound::SoundPrint,
     transport::PartySecret,
@@ -18,8 +18,6 @@ use crate::addons::{Kind, valid_id};
 pub(super) const MAX_POSITION: f64 = 86_400.0;
 pub(super) const MAX_NAME: usize = 32;
 const MAX_TITLE: usize = 200;
-const MAX_LABEL: usize = 5000;
-const MAX_BINGE_GROUP: usize = 200;
 const MAX_LANGUAGE: usize = 16;
 const MAX_CODEC: usize = 32;
 /// Milliseconds on a monotonic clock that started with the app: far more than any run lasts,

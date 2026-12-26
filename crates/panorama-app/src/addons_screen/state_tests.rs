@@ -162,12 +162,3 @@ fn automatic_is_persisted_when_the_saved_source_is_stale() {
     assert_eq!(meta.choose(None), None, "now both shown and saved");
     assert!(meta.choose(Some(key("one"))).is_some());
 }
-
-#[test]
-fn only_the_newest_request_is_current() {
-    let mut latest = Latest::default();
-    let first = latest.next();
-    assert!(latest.is_current(first));
-    let second = latest.next();
-    assert!(!latest.is_current(first) && latest.is_current(second));
-}

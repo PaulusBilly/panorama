@@ -80,6 +80,8 @@ stremio-watched-bitfield = { path = "vendor/stremio-watched-bitfield" }
 # player's controls. Cargo ignores this patch once the version differs. See vendor/README.md.
 [patch.crates-io]
 gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
+# Upstream's idle torrent peers sleep through a seek. See vendor/README.md.
+librqbit = { path = "vendor/librqbit" }
 
 # Line tables keep file:line in panics and backtraces without full debug info, which made each
 # stale copy of the app library ~280 MB and let target/debug grow past 35 GB.

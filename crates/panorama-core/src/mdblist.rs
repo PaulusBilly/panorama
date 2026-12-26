@@ -12,7 +12,7 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 /// Titles MDBList answers for in one request.
 const BATCH: usize = 200;
 /// Titles the invite service answers for in one request.
-const SHARED_BATCH: usize = 20;
+pub const SHARED_BATCH: usize = 20;
 
 /// MDBList fails in the same three ways TMDB does.
 pub type MdbListError = crate::tmdb::TmdbError;
@@ -197,10 +197,16 @@ impl Provider {
     }
 }
 
-fn known_id(id: &str) -> bool {
+/// Whose id `id` is, if MDBList can look it up. Each provider costs a request of its own.
+pub fn provider(id: &str) -> Option<&'static str> {
     [Provider::Imdb, Provider::Tmdb]
         .into_iter()
-        .any(|provider| provider.id(id).is_some())
+        .find(|provider| provider.id(id).is_some())
+        .map(Provider::name)
+}
+
+fn known_id(id: &str) -> bool {
+    provider(id).is_some()
 }
 
 /// The invite service answers with scores by the id asked.

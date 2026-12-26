@@ -13,8 +13,11 @@ use futures::Future;
 use http::Request;
 use serde::{Deserialize, Serialize};
 use stremio_core::{
+    addon_transport::{AddonHTTPTransport, AddonTransport, UnsupportedTransport},
+    constants::STREAM_RESOURCE_NAME,
     models::{ctx::Ctx, streaming_server::StreamingServer},
     runtime::{ConditionalSend, Env, EnvError, EnvFuture, EnvFutureExt, TryEnvFuture},
+    types::addon::{Manifest, ResourcePath, ResourceResponse},
 };
 use tokio::{
     runtime::Handle,
@@ -81,6 +84,15 @@ impl PanoramaEnv {
         STATE
             .set(RwLock::new(State::new(config)?))
             .map_err(|_| CoreErrorKind::AlreadyInstalled.into())
+    }
+
+    /// The core's own transport, for the requests Panorama makes itself. The core's models go
+    /// through [`Env::addon_transport`] instead.
+    pub(crate) fn direct_transport(transport_url: &Url) -> Box<dyn AddonTransport> {
+        match transport_url.scheme() {
+            "http" | "https" => Box::new(AddonHTTPTransport::<Self>::new(transport_url.clone())),
+            _ => Box::new(UnsupportedTransport::new(transport_url.clone())),
+        }
     }
 
     pub(super) fn state() -> Result<Arc<State>, EnvError> {
@@ -236,7 +248,30 @@ impl State {
     }
 }
 
+/// What the core's models reach addons through: everything but streams. Its player asks for the
+/// next episode's as soon as it knows the show, a full search at the addon that nothing in
+/// Panorama reads. Refusing it leaves the player as if the addon had none.
+struct ModelTransport(Box<dyn AddonTransport>);
+
+impl AddonTransport for ModelTransport {
+    fn resource(&self, path: &ResourcePath) -> TryEnvFuture<ResourceResponse> {
+        if path.resource == STREAM_RESOURCE_NAME {
+            let refused = EnvError::AddonTransport("streams are looked up by Panorama".into());
+            return futures::future::err(refused).boxed_env();
+        }
+        self.0.resource(path)
+    }
+
+    fn manifest(&self) -> TryEnvFuture<Manifest> {
+        self.0.manifest()
+    }
+}
+
 impl Env for PanoramaEnv {
+    fn addon_transport(transport_url: &Url) -> Box<dyn AddonTransport> {
+        Box::new(ModelTransport(Self::direct_transport(transport_url)))
+    }
+
     fn migrate_storage_schema() -> TryEnvFuture<()> {
         super::migration::migrate()
     }

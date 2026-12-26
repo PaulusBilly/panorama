@@ -133,7 +133,6 @@ async fn tracker_session_discovery(dht: bool) {
     engine.shutdown().await.unwrap();
     worker.abort();
     let _ = worker.await;
-    swarm.seeder.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -181,7 +180,6 @@ async fn stalled_metadata_does_not_block_a_cached_torrent() {
     pending.abort();
     let _ = pending.await;
     engine.shutdown().await.unwrap();
-    swarm.seeder.stop().await;
     assert!(opened.is_ok(), "cached open waited for unrelated metadata");
     opened.unwrap().unwrap();
 }
@@ -220,7 +218,6 @@ async fn inactive_no_peers_entry_can_be_reopened() {
         data[data.len() - 100..]
     );
     engine.shutdown().await.unwrap();
-    swarm.seeder.stop().await;
 }
 
 #[test]

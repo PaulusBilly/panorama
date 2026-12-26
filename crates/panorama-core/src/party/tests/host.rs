@@ -88,11 +88,20 @@ fn report_with(
 }
 
 fn local(host: &mut HostSession, now: i64, state: MemberState) -> Vec<HostOutput> {
+    local_in(host, now, state, 0.0)
+}
+
+fn local_in(
+    host: &mut HostSession,
+    now: i64,
+    state: MemberState,
+    position: f64,
+) -> Vec<HostOutput> {
     host.handle(
         now,
         HostInput::LocalReport {
             state,
-            position: 0.0,
+            position,
             duration: Some(LENGTH),
         },
     )
@@ -110,15 +119,6 @@ fn request(host: &mut HostSession, now: i64, conn: ConnId, action: Action) -> Ve
 
 fn tick(host: &mut HostSession, now: i64) -> Vec<HostOutput> {
     host.handle(now, HostInput::Tick)
-}
-
-fn sent_to(out: &[HostOutput], to: ConnId) -> Vec<Down> {
-    out.iter()
-        .filter_map(|output| match output {
-            HostOutput::Send { conn, msg } if *conn == to => Some(msg.clone()),
-            _ => None,
-        })
-        .collect()
 }
 
 /// The `state` messages sent to `to`, as `(revision, playback, anyone_controls)`.
@@ -670,7 +670,7 @@ fn last_request_wins() {
     let out = host.handle(1_100, HostInput::Local(Action::Seek { to: 30.0 }));
     let (_, playback, _) = states(&out, SAM)[0];
     assert_eq!(playback.anchor_position, 30.0);
-    local_paused_at(&mut host, 1_200, 30.0);
+    local_in(&mut host, 1_200, MemberState::Paused, 30.0);
     let out = report_at(&mut host, 1_300, SAM, MemberState::Paused, 30.0);
     assert_eq!(playing(&out, SAM), Some(true));
 }
@@ -686,7 +686,7 @@ fn a_seek_holds_everyone_at_the_new_spot_until_they_are_ready_there() {
     report(&mut host, 10_050, SAM, MemberState::Playing);
     local(&mut host, 10_100, MemberState::Buffering);
     assert_ne!(playing(&tick(&mut host, 13_000), SAM), Some(true));
-    local_paused_at(&mut host, 13_500, 500.0);
+    local_in(&mut host, 13_500, MemberState::Paused, 500.0);
     assert_ne!(playing(&tick(&mut host, 13_600), SAM), Some(true));
     let out = report_at(&mut host, 14_000, SAM, MemberState::Paused, 500.0);
     let (_, playback, _) = states(&out, SAM)[0];
@@ -700,7 +700,7 @@ fn a_friend_who_stepped_away_holds_nothing_up() {
     let mut host = party();
     report(&mut host, 9_000, SAM, MemberState::Away);
     host.handle(10_000, HostInput::Local(Action::Seek { to: 500.0 }));
-    let out = local_paused_at(&mut host, 10_500, 500.0);
+    let out = local_in(&mut host, 10_500, MemberState::Paused, 500.0);
     let out = [out, tick(&mut host, 10_600)].concat();
     assert_eq!(playing(&out, SAM), Some(true));
     let sam = roster(&out).unwrap().into_iter().find(|m| m.name == "Sam");
@@ -744,22 +744,11 @@ fn end_says_host_left_and_drops_everyone() {
     assert!(tick(&mut host, 2_000).is_empty());
 }
 
-fn local_at(host: &mut HostSession, now: i64, position: f64) -> Vec<HostOutput> {
-    host.handle(
-        now,
-        HostInput::LocalReport {
-            state: MemberState::Playing,
-            position,
-            duration: Some(LENGTH),
-        },
-    )
-}
-
 #[test]
 fn a_host_behind_its_own_timeline_moves_the_timeline_to_it() {
     let mut host = party();
     // Playing from 100 s at t=0, so 110 s is expected at t=10_000; the host's player is at 109.
-    let out = local_at(&mut host, 10_000, 109.0);
+    let out = local_in(&mut host, 10_000, MemberState::Playing, 109.0);
     let (_, playback, _) = states(&out, SAM)[0];
     assert!(playback.playing);
     assert_eq!(playback.anchor_position, 109.0);
@@ -769,7 +758,7 @@ fn a_host_behind_its_own_timeline_moves_the_timeline_to_it() {
 #[test]
 fn a_small_host_lag_leaves_the_timeline_alone() {
     let mut host = party();
-    let out = local_at(&mut host, 10_000, 109.8);
+    let out = local_in(&mut host, 10_000, MemberState::Playing, 109.8);
     assert!(
         states(&out, SAM)
             .iter()
@@ -782,7 +771,7 @@ fn a_report_from_before_a_seek_does_not_undo_it() {
     let mut host = party();
     host.handle(10_000, HostInput::Local(Action::Seek { to: 500.0 }));
     // The player has not caught up with the seek yet.
-    let out = local_at(&mut host, 10_500, 110.4);
+    let out = local_in(&mut host, 10_500, MemberState::Playing, 110.4);
     assert!(
         states(&out, SAM)
             .iter()
@@ -806,7 +795,7 @@ fn every_state_decodes(out: &[HostOutput]) {
 #[test]
 fn the_timeline_stops_at_the_end_of_the_media() {
     let mut host = party();
-    local_at(&mut host, 1_000, 101.0);
+    local_in(&mut host, 1_000, MemberState::Playing, 101.0);
     let out = host.handle(20_000_000, HostInput::Local(Action::Pause));
     assert_eq!(states(&out, SAM)[0].1.anchor_position, LENGTH);
 }
@@ -1291,17 +1280,6 @@ fn report_at(
     )
 }
 
-fn local_paused_at(host: &mut HostSession, now: i64, position: f64) -> Vec<HostOutput> {
-    host.handle(
-        now,
-        HostInput::LocalReport {
-            state: MemberState::Paused,
-            position,
-            duration: Some(LENGTH),
-        },
-    )
-}
-
 #[test]
 fn a_friend_still_buffering_when_the_start_times_out_holds_no_more() {
     let mut host = party();
@@ -1317,22 +1295,11 @@ fn a_friend_still_buffering_when_the_start_times_out_holds_no_more() {
     assert_eq!(playing(&tick(&mut host, 33_000), SAM), Some(false));
 }
 
-fn local_buffering_at(host: &mut HostSession, now: i64, position: f64) -> Vec<HostOutput> {
-    host.handle(
-        now,
-        HostInput::LocalReport {
-            state: MemberState::Buffering,
-            position,
-            duration: Some(LENGTH),
-        },
-    )
-}
-
 #[test]
 fn a_late_friend_still_stops_holding_the_start_after_20s() {
     let mut host = party();
     host.handle(10_000, HostInput::Local(Action::Seek { to: 500.0 }));
-    local_paused_at(&mut host, 10_500, 500.0);
+    local_in(&mut host, 10_500, MemberState::Paused, 500.0);
     report_at(&mut host, 10_600, SAM, MemberState::Buffering, 500.0);
     assert_ne!(playing(&tick(&mut host, 30_000), SAM), Some(true));
     assert_eq!(playing(&tick(&mut host, 30_001), SAM), Some(true));
@@ -1342,7 +1309,7 @@ fn a_late_friend_still_stops_holding_the_start_after_20s() {
 fn a_tiny_seek_while_waiting_does_not_strand_a_host_already_there() {
     let mut host = party();
     host.handle(10_000, HostInput::Local(Action::Seek { to: 500.0 }));
-    local_paused_at(&mut host, 10_500, 500.0);
+    local_in(&mut host, 10_500, MemberState::Paused, 500.0);
     report_at(&mut host, 10_600, SAM, MemberState::Buffering, 500.0);
     // Close enough that the host's own player does not move, so it reports nothing new.
     host.handle(11_000, HostInput::Local(Action::Seek { to: 500.3 }));
@@ -1356,9 +1323,9 @@ fn a_host_player_that_reopens_unpaused_is_paused_again_while_the_party_waits() {
     host.handle(2_000, HostInput::Start);
     // Start reopened the host's player, so it never took the pause and played on alone.
     local(&mut host, 2_000, MemberState::Loading);
-    local_buffering_at(&mut host, 4_500, 42.0);
+    local_in(&mut host, 4_500, MemberState::Buffering, 42.0);
     report_at(&mut host, 5_000, SAM, MemberState::Paused, 42.0);
-    let out = local_at(&mut host, 6_400, 42.04);
+    let out = local_in(&mut host, 6_400, MemberState::Playing, 42.04);
     let told = out.iter().find_map(|o| match o {
         HostOutput::Apply(playback) => Some(*playback),
         _ => None,
@@ -1368,9 +1335,9 @@ fn a_host_player_that_reopens_unpaused_is_paused_again_while_the_party_waits() {
         "{told:?}"
     );
     // Still playing a moment later only means it has not heard yet: tell it once.
-    let out = local_at(&mut host, 6_650, 42.29);
+    let out = local_in(&mut host, 6_650, MemberState::Playing, 42.29);
     assert!(!out.iter().any(|o| matches!(o, HostOutput::Apply(_))));
-    let out = local_paused_at(&mut host, 6_900, 42.0);
+    let out = local_in(&mut host, 6_900, MemberState::Paused, 42.0);
     assert_eq!(playing(&out, SAM), Some(true));
 }
 
@@ -1525,7 +1492,7 @@ fn rejoining_earns_no_fresh_waits() {
         }
         join_from(&mut host, now, conn, "Sam", remote(SAM));
         let here = host.position(now + 100);
-        local_at(&mut host, now + 100, here);
+        local_in(&mut host, now + 100, MemberState::Playing, here);
         let here = in_step(&mut host, now + 200, conn, 10);
         report_at(&mut host, now + 11_000, conn, MemberState::Buffering, here);
         held += waits(&tick(&mut host, now + 13_000));
@@ -1534,26 +1501,10 @@ fn rejoining_earns_no_fresh_waits() {
     assert_eq!(held, 3);
 }
 
-fn local_in(
-    host: &mut HostSession,
-    now: i64,
-    state: MemberState,
-    position: f64,
-) -> Vec<HostOutput> {
-    host.handle(
-        now,
-        HostInput::LocalReport {
-            state,
-            position,
-            duration: Some(LENGTH),
-        },
-    )
-}
-
 #[test]
 fn a_host_whose_source_fails_or_reloads_holds_the_party_instead_of_pulling_it_back() {
     let mut host = party();
-    local_at(&mut host, 10_000, 10.0);
+    local_in(&mut host, 10_000, MemberState::Playing, 10.0);
     local_in(&mut host, 10_100, MemberState::Failed, 10.0);
     assert_eq!(playing(&tick(&mut host, 11_700), SAM), Some(false));
     let held = host.position(11_700);
@@ -1892,7 +1843,7 @@ fn a_friend_played_on_without_holds_the_party_again_once_back_in_step() {
     host.handle(2_600, HostInput::PlayOn);
     for now in (13_000..=24_000).step_by(1_000) {
         let at = host.position(now);
-        local_at(&mut host, now, at);
+        local_in(&mut host, now, MemberState::Playing, at);
         report_at(&mut host, now, SAM, MemberState::Playing, at);
     }
     report(&mut host, 24_500, SAM, MemberState::Buffering);

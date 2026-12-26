@@ -67,16 +67,24 @@ impl AddonClient {
 
     /// Delivers a cached page, then tries the selected catalog, remaining movie catalogs,
     /// and Cinemeta. Other kinds are tried only when selected. Removed selections use the
-    /// first current movie catalog.
+    /// first current movie catalog. With nothing cached, an addon that is silent does not hold
+    /// up the next: see [`Self::first_good`]. A catalog the user picked keeps its whole deadline.
     pub fn catalog(&self, addons: &[Descriptor], remembered: Option<CatalogRef>) -> CatalogStream {
         let client = self.for_request();
         let mut plan = self.catalog_plan(addons);
+        // The first movie catalog is what Home shows unasked, and what an unset preference reads
+        // as, so only another one is known to be the user's choice.
+        let unasked = plan
+            .iter()
+            .position(|(_, catalog)| catalog.kind == Kind::Movie);
+        let mut picked = false;
         let selected = remembered.and_then(|remembered| {
             let index = plan.iter().position(|(_, catalog)| {
                 catalog.addon == remembered.addon
                     && catalog.catalog_id == remembered.catalog_id
                     && catalog.kind == remembered.kind
             })?;
+            picked = Some(index) != unasked;
             Some(plan.remove(index))
         });
         plan.retain(|(_, catalog)| catalog.kind == Kind::Movie);
@@ -84,11 +92,15 @@ impl AddonClient {
             plan.insert(0, selected);
         }
         let fallback = self.cinemeta_catalog();
-        if !plan.iter().any(|(_, catalog)| catalog == &fallback.1) {
+        // Installed, it goes by the name its manifest gives the same catalog.
+        if !plan.iter().any(|(_, catalog)| {
+            catalog.addon == fallback.1.addon && catalog.catalog_id == fallback.1.catalog_id
+        }) {
             plan.push(fallback);
         }
         delivery(&self.runtime, move |mut sender| {
             async move {
+                let mut shown = false;
                 for (_, catalog) in &plan {
                     let Ok(key) = catalog_key(catalog) else {
                         continue;
@@ -102,49 +114,56 @@ impl AddonClient {
                             if sender.send(ResourceEvent::CacheHit(page)).await.is_err() {
                                 return;
                             }
+                            shown = true;
                             break;
                         }
                         _ => {}
                     }
                 }
-                let mut failure = FailureKind::InvalidResponse;
-                for (addon, catalog) in plan {
-                    let path = ResourcePath::without_extra(
-                        "catalog",
-                        catalog.kind.stremio(),
-                        &catalog.catalog_id,
-                    );
-                    let result = client
-                        .request(&addon, path, RESOURCE_SECONDS)
-                        .await
-                        .and_then(|response| page(response, &addon, catalog.clone(), 0))
-                        .and_then(|page| {
-                            if page.items.is_empty() {
-                                Err(FailureKind::InvalidResponse)
-                            } else {
-                                Ok(page)
-                            }
-                        });
-                    match result {
-                        Ok(page) => {
-                            let result = match catalog_key(&catalog) {
-                                Ok(key) => client.write(key, &page).await,
-                                Err(_) => Err(FailureKind::Storage),
-                            };
-                            let _ = sender.send(ResourceEvent::Fresh(page)).await;
-                            if let Err(kind) = result {
-                                let _ = sender.send(ResourceEvent::Failed(kind)).await;
-                            }
-                            return;
+                let (plan, catalogs): (Vec<_>, Vec<_>) = plan
+                    .into_iter()
+                    .map(|(addon, catalog)| {
+                        let path = ResourcePath::without_extra(
+                            "catalog",
+                            catalog.kind.stremio(),
+                            &catalog.catalog_id,
+                        );
+                        ((addon, path), catalog)
+                    })
+                    .unzip();
+                let patient = if shown {
+                    plan.len()
+                } else {
+                    usize::from(picked)
+                };
+                let found = client
+                    .first_good(&plan, patient, |place, response| {
+                        page(response, &plan[place].0, catalogs[place].clone(), 0).and_then(
+                            |page| {
+                                if page.items.is_empty() {
+                                    Err(FailureKind::InvalidResponse)
+                                } else {
+                                    Ok(page)
+                                }
+                            },
+                        )
+                    })
+                    .await;
+                match found {
+                    Ok((_, page)) => {
+                        let saved = match catalog_key(&page.catalog) {
+                            Ok(key) => client.write(key, &page).await,
+                            Err(_) => Err(FailureKind::Storage),
+                        };
+                        let _ = sender.send(ResourceEvent::Fresh(page)).await;
+                        if let Err(kind) = saved {
+                            let _ = sender.send(ResourceEvent::Failed(kind)).await;
                         }
-                        Err(FailureKind::Offline) => {
-                            failure = FailureKind::Offline;
-                        }
-                        Err(kind) if failure != FailureKind::Offline => failure = kind,
-                        Err(_) => {}
+                    }
+                    Err(kind) => {
+                        let _ = sender.send(ResourceEvent::Failed(kind)).await;
                     }
                 }
-                let _ = sender.send(ResourceEvent::Failed(failure)).await;
             }
             .boxed()
         })

@@ -52,9 +52,14 @@ pub fn plain(text: &str, cap: usize) -> String {
     let mut out = display_text(&out, cap.saturating_mul(8).max(512));
     for _ in 0..4 {
         let words = out.split_whitespace().collect::<Vec<_>>().join(" ");
-        let next = ["[]", "[ ]", "()", "( )", "〈〉", "〈 〉"]
-            .iter()
-            .fold(words, |text, empty| text.replace(empty, " "));
+        let next =
+            [('[', ']'), ('(', ')'), ('〈', '〉')]
+                .iter()
+                .fold(words, |text, (open, close)| {
+                    text.replace(&format!("{open} "), &open.to_string())
+                        .replace(&format!(" {close}"), &close.to_string())
+                        .replace(&format!("{open}{close}"), " ")
+                });
         if next == out {
             break;
         }
@@ -71,7 +76,7 @@ mod tests {
     fn decoration_goes_and_words_stay() {
         for (label, expected) in [
             ("[❌] AIOStreams", "AIOStreams"),
-            ("[TB⚡] Torrentio 2160p", "[TB ] Torrentio 2160p"),
+            ("[TB⚡] Torrentio 2160p", "[TB] Torrentio 2160p"),
             ("🎬 Aftersun (2022)\n🌱 12", "Aftersun (2022) 12"),
             ("🇬🇧 / 🇮🇹", "GB / IT"),
             ("18.4 ᴹᵇᵖˢ ⁽ᵖ²ᵖ⁾", "18.4"),

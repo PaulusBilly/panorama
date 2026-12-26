@@ -45,7 +45,8 @@ if ($LASTEXITCODE -ne 0) { throw 'git rev-parse failed' }
 Push-Location $repo
 try { cargo build -p panorama-app --release --locked; if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" } }
 finally { Pop-Location }
-$exe = Need (Join-Path $repo 'target/release/panorama.exe') 'built panorama.exe'
+$target = [IO.Path]::GetFullPath(($env:CARGO_TARGET_DIR ? $env:CARGO_TARGET_DIR : 'target'), $repo)
+$exe = Need (Join-Path $target 'release/panorama.exe') 'built panorama.exe'
 if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe)) -match '(?i)vcruntime140') {
     throw 'panorama.exe imports VCRUNTIME140.dll; build with the static CRT from .cargo/config.toml'
 }

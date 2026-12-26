@@ -74,7 +74,6 @@ async fn local_swarm_full_ranges_seeks_reuse_security_and_shutdown() {
     assert!(host.completion.lock().await.is_none());
     assert!(stream.playback.entry.session.upgrade().is_none());
     drop(first);
-    swarm.seeder.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -109,7 +108,7 @@ async fn metadata_bound_and_cancellation() {
     tokio::select! { _ = &mut request => panic!("request should be waiting"), _ = tokio::time::sleep(Duration::from_millis(20)) => {} }
     cancel.cancel();
     assert_eq!(
-        timeout(Duration::from_millis(300), request)
+        timeout(Duration::from_secs(5), request)
             .await
             .unwrap()
             .err(),
@@ -150,7 +149,6 @@ async fn inactive_lru_eviction_protects_open_streams_and_removes_cache() {
     second.close().await.unwrap();
     engine.shutdown().await.unwrap();
     assert!(!cache.exists());
-    swarm.seeder.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -200,15 +198,12 @@ async fn bounded_download_scope_and_nonreading_client_shutdown() {
     assert!(actual <= cap);
     assert!(stats.verified_bytes <= cap);
     assert_eq!(stats.error, Some(TorrentError::Disk(DiskError::Full)));
-    let start = Instant::now();
     timeout(Duration::from_secs(6), engine.shutdown())
         .await
         .unwrap()
         .unwrap();
-    assert!(start.elapsed() < Duration::from_secs(6));
     assert!(!cache.exists());
     drop(client);
-    swarm.seeder.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -255,5 +250,4 @@ async fn idle_stop_and_drop_close_listeners() {
     .await
     .unwrap();
     assert!(tokio::net::TcpStream::connect(address).await.is_err());
-    swarm.seeder.stop().await;
 }

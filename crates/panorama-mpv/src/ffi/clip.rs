@@ -214,6 +214,10 @@ impl Render {
     }
 }
 
+fn is_web(url: &str) -> bool {
+    (url.starts_with("https://") || url.starts_with("http://")) && !url.contains('\0')
+}
+
 /// Starts `url` muted and looping, drawn at `width`×`height` (clamped to the maximum), at `from`
 /// seconds, or from its start when `None`. A `paused` clip draws its first frame and
 /// waits for [`Clip::resume`]. Only `http(s)` URLs are accepted. Returns at once; frames arrive
@@ -226,7 +230,7 @@ pub(crate) fn start(
     from: Option<f64>,
     paused: bool,
 ) -> Result<Clip, MpvError> {
-    if !(url.starts_with("https://") || url.starts_with("http://")) || url.contains('\0') {
+    if !is_web(url) {
         return Err(MpvError::InvalidArgument);
     }
     if from.is_some_and(|from| !from.is_finite() || from < 0.0) {
@@ -610,14 +614,9 @@ mod tests {
 
     #[test]
     fn only_web_urls_start() {
-        let Ok(library) = crate::Mpv::load_library(None) else {
-            return;
-        };
+        assert!(is_web("https://a/b.mp4") && is_web("http://127.0.0.1:1/b"));
         for url in ["file:///etc/passwd", "/tmp/x.mp4", "https://a\0b"] {
-            assert_eq!(
-                library.clip(url, 480, 270, None, false).err(),
-                Some(MpvError::InvalidArgument)
-            );
+            assert!(!is_web(url), "{url}");
         }
     }
 }

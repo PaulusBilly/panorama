@@ -16,7 +16,7 @@ commit=$(git -C "$repo" rev-parse --short HEAD)
 app="$repo/target/package/Panorama.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$repo/target/release/panorama" "$app/Contents/MacOS/panorama"
+(cd "$repo" && cp "${CARGO_TARGET_DIR:-target}/release/panorama" "$app/Contents/MacOS/panorama")
 cp "$icon" "$app/Contents/Resources/panorama.icns"
 
 licenses="$app/Contents/Resources/licenses"

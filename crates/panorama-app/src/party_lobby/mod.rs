@@ -611,6 +611,7 @@ impl PartyLobby {
         if self.finished(cx) {
             order.push(self.leave.clone());
             if self.is_host()
+                || self.behind(cx)
                 || self
                     .state
                     .read(cx)

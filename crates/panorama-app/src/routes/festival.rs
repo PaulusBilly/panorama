@@ -9,9 +9,10 @@ use crate::{
     args::Args,
     button::{Button, Icon},
     film_card,
-    film_grid::{FilmGrid, GridHost, reveal},
+    film_grid::{DWELL, FilmGrid, GridHost, reveal},
     home_layout::{Grid, ViewSettings},
     image_cache::ImageCache,
+    prefetch::INTENT,
     router::Route,
     theme::{
         Typography,
@@ -21,7 +22,7 @@ use crate::{
     ui::empty_state::EmptyState,
     zoom::CardArt,
 };
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt, channel::oneshot, future::Shared};
 use gpui::{
     Context, Entity, FocusHandle, ObjectFit, ScrollHandle, StyledImage, Subscription, Task,
     WeakEntity, Window, div, img, point, prelude::*, px, relative,
@@ -48,6 +49,8 @@ struct Lookup {
     index: usize,
     /// Open (`false`) or play (`true`) once found; `None` for a lookup started on hover.
     then: Option<Then>,
+    /// Dropped by a click, which ends a hover's pauses.
+    _unclicked: Option<oneshot::Sender<()>>,
     _task: Task<()>,
 }
 
@@ -297,6 +300,7 @@ impl Festival {
                 card,
                 window: window.window_handle(),
             });
+            lookup._unclicked = None;
         }
         cx.notify();
     }
@@ -311,27 +315,23 @@ impl Festival {
             return;
         };
         let installed = state.account.installed.clone();
+        let (unclicked, click) = oneshot::channel();
+        let click = click.shared();
+        // Both count from now, when the pointer arrived.
+        let timers = cx.background_executor();
+        let rest = pause(timers.timer(INTENT), click.clone());
+        let dwell = pause(timers.timer(DWELL), click);
         let task = cx.spawn(async move |entity, cx| {
-            // An English title like "The Cry" is too common for an old film to make the first
-            // page of results, so the original title ("Křik") is asked too.
-            let queries = titles(&film);
-            let mut found = None;
-            for query in &queries {
-                // The first addon to have it wins; the rest are not waited for.
-                let (job, receiver) = services.search_each(installed.clone(), query.clone());
-                found = first_match(&film, job, receiver).await;
-                if found.is_some() {
-                    break;
-                }
-            }
-            for query in &queries {
-                if found.is_some() {
-                    break;
-                }
-                // Some catalogs leave out the year; the full search fills it in before matching.
-                let (job, receiver) = services.search(installed.clone(), query.clone());
-                found = first_match(&film, job, receiver).await;
-            }
+            let wanted = &film;
+            let found = find(wanted, rest, dwell, |query, full| {
+                let (job, receiver) = if full {
+                    services.search(installed.clone(), query)
+                } else {
+                    services.search_each(installed.clone(), query)
+                };
+                first_match(wanted, job, receiver)
+            })
+            .await;
             let then = entity.update(cx, |festival, cx| {
                 // A miss isn't kept: the next click asks again, with whatever addons are installed then.
                 if let Some(found) = &found {
@@ -352,11 +352,12 @@ impl Festival {
         self.lookup = Some(Lookup {
             index,
             then: None,
+            _unclicked: Some(unclicked),
             _task: task,
         });
     }
 
-    /// The pointer rests on a card: look its film up now, so opening it is immediate.
+    /// The pointer is on a card: look its film up if it stays, so opening it is immediate.
     fn prefetch(&mut self, index: usize, cx: &mut Context<Self>) {
         let busy = self
             .lookup
@@ -449,8 +450,39 @@ impl Festival {
     }
 }
 
-/// An addon result that is the same film: the title folded equal and the year within one.
-/// Anything less goes to Search, where the user picks, rather than opening a namesake.
+/// Over once `time` has passed, or a click has dropped the other end of `click`.
+async fn pause(time: impl Future<Output = ()>, click: Shared<oneshot::Receiver<()>>) {
+    futures::future::select(std::pin::pin!(time), click).await;
+}
+
+/// The addons' result for `film`: each title's quick search after `rest`, then each title's
+/// full one after `dwell`. `search` takes the title and whether to search in full.
+async fn find<Answer: Future<Output = Option<FilmDetails>>>(
+    film: &FestivalFilm,
+    rest: impl Future<Output = ()>,
+    dwell: impl Future<Output = ()>,
+    search: impl Fn(String, bool) -> Answer,
+) -> Option<FilmDetails> {
+    rest.await;
+    // An English title like "The Cry" is too common for an old film to make the first
+    // page of results, so the original title ("Křik") is asked too.
+    let queries = titles(film);
+    for query in &queries {
+        // The first addon to have it wins; the rest are not waited for.
+        if let Some(found) = search(query.clone(), false).await {
+            return Some(found);
+        }
+    }
+    dwell.await;
+    for query in &queries {
+        // Some catalogs leave out the year; the full search fills it in before matching.
+        if let Some(found) = search(query.clone(), true).await {
+            return Some(found);
+        }
+    }
+    None
+}
+
 /// The first search result that is `film`, reading `receiver` until one is or it ends.
 async fn first_match(
     film: &FestivalFilm,
@@ -481,6 +513,8 @@ fn titles(film: &FestivalFilm) -> Vec<String> {
     titles
 }
 
+/// An addon result that is the same film: the title folded equal and the year within one.
+/// Anything less goes to Search, where the user picks, rather than opening a namesake.
 fn same_film(film: &FestivalFilm, results: Vec<FilmDetails>) -> Option<FilmDetails> {
     let wanted: Vec<String> = titles(film).iter().map(|title| fold(title)).collect();
     let want = film.year?;
@@ -867,6 +901,8 @@ impl Render for Festival {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::future::LocalBoxFuture;
+    use std::{cell::RefCell, rc::Rc};
 
     fn film(title: &str, year: Option<i32>) -> FestivalFilm {
         FestivalFilm {
@@ -924,6 +960,101 @@ mod tests {
         let mut accent = film("Amelie", Some(2001));
         accent.original_title = Some("Amélie".into());
         assert_eq!(titles(&accent), ["Amelie"]);
+    }
+
+    type Signal = Shared<oneshot::Receiver<()>>;
+
+    /// A hover's lookup with its timers and the addons run by hand. Every search finds
+    /// nothing, once `answer` is dropped.
+    struct Hover {
+        unclicked: Option<oneshot::Sender<()>>,
+        rested: Option<oneshot::Sender<()>>,
+        dwelt: Option<oneshot::Sender<()>>,
+        answer: Option<oneshot::Sender<()>>,
+        /// Each search started, `true` for a full one.
+        searches: Rc<RefCell<Vec<bool>>>,
+        lookup: LocalBoxFuture<'static, Option<FilmDetails>>,
+    }
+
+    impl Hover {
+        fn new() -> Self {
+            let (unclicked, click) = oneshot::channel();
+            let (rested, rest) = oneshot::channel::<()>();
+            let (dwelt, dwell) = oneshot::channel::<()>();
+            let (answer, answered) = oneshot::channel::<()>();
+            let (click, answered): (Signal, Signal) = (click.shared(), answered.shared());
+            let searches = Rc::new(RefCell::new(Vec::new()));
+            let started = searches.clone();
+            let lookup = async move {
+                let rest = pause(rest.map(drop), click.clone());
+                let dwell = pause(dwell.map(drop), click);
+                find(&film("Close", Some(2022)), rest, dwell, |_, full| {
+                    started.borrow_mut().push(full);
+                    answered.clone().map(|_| None)
+                })
+                .await
+            };
+            Self {
+                unclicked: Some(unclicked),
+                rested: Some(rested),
+                dwelt: Some(dwelt),
+                answer: Some(answer),
+                searches,
+                lookup: lookup.boxed_local(),
+            }
+        }
+
+        /// Run until it waits again; then the searches started so far.
+        fn run(&mut self) -> Vec<bool> {
+            let _ = (&mut self.lookup).now_or_never();
+            self.searches.borrow().clone()
+        }
+    }
+
+    #[test]
+    fn sweeping_over_cards_searches_nothing() {
+        let mut searches = Vec::new();
+        let mut current = None;
+        for _ in 0..5 {
+            // Replacing the lookup drops the last card's before its pause is over.
+            let hover = current.insert(Hover::new());
+            assert!(hover.run().is_empty());
+            searches.push(hover.searches.clone());
+        }
+        drop(current);
+        assert!(searches.iter().all(|started| started.borrow().is_empty()));
+    }
+
+    #[test]
+    fn a_click_during_the_pause_searches_at_once() {
+        let mut hover = Hover::new();
+        assert!(hover.run().is_empty());
+        hover.unclicked.take();
+        assert_eq!(hover.run(), [false]);
+        // Nor does the full search wait for the card to lift.
+        hover.answer.take();
+        assert_eq!(hover.run(), [false, true]);
+    }
+
+    #[test]
+    fn a_click_during_a_search_joins_it() {
+        let mut hover = Hover::new();
+        hover.rested.take();
+        assert_eq!(hover.run(), [false]);
+        hover.unclicked.take();
+        assert_eq!(hover.run(), [false], "not started again");
+        hover.answer.take();
+        assert_eq!(hover.run(), [false, true]);
+    }
+
+    #[test]
+    fn the_full_search_waits_for_the_pointer_to_stay() {
+        let mut hover = Hover::new();
+        hover.rested.take();
+        hover.answer.take();
+        assert_eq!(hover.run(), [false]);
+        hover.dwelt.take();
+        assert_eq!(hover.run(), [false, true]);
     }
 
     #[test]

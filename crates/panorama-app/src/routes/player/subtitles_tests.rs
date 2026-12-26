@@ -145,8 +145,6 @@ fn repeated_labels_get_a_number() {
             "Addon \u{b7} 3"
         ]
     );
-    assert_eq!(number_repeats(vec![]), Vec::<String>::new());
-    assert_eq!(source_label(0, None), "Embedded 1");
 }
 
 #[test]
@@ -738,20 +736,6 @@ fn a_correction_replaces_the_viewers_delay_and_undo_gives_it_back() {
 }
 
 #[test]
-fn checks_undos_and_track_switches_in_any_order_lose_nothing() {
-    let user = UserDelay::new(1.5);
-    let steps = [None, Some(Timing::Checking), CORRECTED, Some(Timing::Right)];
-    for first in steps {
-        for second in steps {
-            for timing in [first, second, first] {
-                let expected = if timing == CORRECTED { 0.0 } else { 1.5 };
-                assert_eq!(effective_delay(user, timing), expected);
-            }
-        }
-    }
-}
-
-#[test]
 fn a_delay_set_on_a_corrected_track_is_the_viewers_latest_word() {
     let mut user = UserDelay::new(-2.0);
     user.set(0.5, CORRECTED);
@@ -784,4 +768,81 @@ fn another_source_keeps_the_delay_and_drops_what_was_set_on_a_correction() {
     user.forget_corrections();
     assert_eq!(effective_delay(user, None), 0.5);
     assert_eq!(effective_delay(user, CORRECTED), 0.0);
+}
+
+/// The track mpv lists for an addon's file.
+fn loaded(id: i64, file: &SubtitleSource) -> Track {
+    Track {
+        external: true,
+        source: Some(panorama_mpv::subtitle_source(file.url.as_str())),
+        ..track(id, Some(&file.lang), &file.addon, "subrip", false)
+    }
+}
+
+#[test]
+fn a_slow_addons_files_are_listed_but_do_not_replace_what_was_picked() {
+    let mut prefs = prefers(Some(Lang::EN), Some(Lang::ID));
+    prefs.source = Some(Source::Addon("Slow".into()));
+    let remembered = prefs.source.clone();
+    let restore = |state: &mut State, tracks: &[Track]| {
+        state.restore(Lang::EN, Some(Lang::ID), remembered.as_ref(), tracks)
+    };
+    // What the fast addon has: the language itself, or only the fallback.
+    for picked in ["eng", "ind"] {
+        let mut state = State::default();
+        state.offer(vec![file(picked, "Fast", 0)]);
+        let fast = load(&mut state, &prefs, None);
+        let mut tracks = vec![loaded(1, &fast[0])];
+        assert_eq!(restore(&mut state, &tracks), Some(1));
+        select(&mut tracks, Some(1));
+
+        // Both lookups name the same files; one is the fast addon's again.
+        let late = vec![file("eng", "Slow", 5), file(picked, "Fast", 0)];
+        state.offer(late.clone());
+        state.offer_first(late);
+        let slow = load(&mut state, &prefs, None);
+        assert_eq!(slow, [file("eng", "Slow", 5)], "each file once");
+        tracks.push(loaded(2, &slow[0]));
+        assert_eq!(restore(&mut state, &tracks), None, "{picked} stays on");
+
+        // It is there to be picked by hand, and another source starts afresh with it.
+        state.choose(Choice::Lang(Lang::EN), &tracks);
+        assert!(state.view(&tracks).tracks.iter().any(|row| row.id == 2));
+        state.reset();
+        select(&mut tracks, None);
+        assert_eq!(restore(&mut state, &tracks), Some(2));
+    }
+}
+
+#[test]
+fn a_slow_addons_file_shows_when_nothing_else_could() {
+    let prefs = prefers(Some(Lang::EN), None);
+    let mut state = State::default();
+    state.offer(vec![file("fra", "Fast", 0)]);
+    assert!(load(&mut state, &prefs, None).is_empty());
+    state.offer(vec![file("eng", "Slow", 1)]);
+    let slow = load(&mut state, &prefs, None);
+    let tracks = [loaded(1, &slow[0])];
+    assert_eq!(state.restore(Lang::EN, None, None, &tracks), Some(1));
+}
+
+#[test]
+fn a_language_picked_while_waiting_plays_the_first_file_and_keeps_it() {
+    let mut prefs = prefers(Some(Lang::EN), None);
+    prefs.source = Some(Source::Addon("Slow".into()));
+    let mut state = State::default();
+    state.offer(vec![file("fra", "Fast", 0)]);
+    state.choose(Choice::Lang(lang("fr")), &[]);
+    let fast = load(&mut state, &prefs, None);
+    let mut tracks = vec![loaded(1, &fast[0])];
+    assert_eq!(state.arrived(&tracks), Some(1));
+    select(&mut tracks, Some(1));
+    state.offer(vec![file("fra", "Slow", 1), file("eng", "Slow", 2)]);
+    for slow in load(&mut state, &prefs, None) {
+        tracks.push(loaded(tracks.len() as i64 + 1, &slow));
+    }
+    assert_eq!(tracks.len(), 3);
+    assert_eq!(state.arrived(&tracks), None);
+    let source = prefs.source.as_ref();
+    assert_eq!(state.restore(Lang::EN, None, source, &tracks), None);
 }

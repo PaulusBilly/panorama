@@ -444,7 +444,7 @@ async fn subtitles_come_from_every_offering_addon_and_failures_add_nothing() {
         "tt1",
         Reply::error(FailureKind::Network),
     );
-    let found = client.subtitles(&addons, Kind::Movie, "tt1").await;
+    let found = client.subtitles(&addons, Kind::Movie, "tt1").concat().await;
     assert_eq!(
         found
             .iter()
@@ -458,6 +458,7 @@ async fn subtitles_come_from_every_offering_addon_and_failures_add_nothing() {
     assert!(
         client
             .subtitles(&addons, Kind::Movie, "bad/id")
+            .concat()
             .await
             .is_empty()
     );
@@ -638,6 +639,7 @@ async fn matched_subtitles_tell_the_addon_the_files_hash_size_and_name() {
     };
     let found = client
         .subtitles_for(&addons, Kind::Movie, "tt1", &file)
+        .concat()
         .await;
     assert_eq!(found.len(), 1);
     let calls = fake.calls.lock().unwrap().clone();
@@ -659,6 +661,7 @@ async fn matched_subtitles_tell_the_addon_the_files_hash_size_and_name() {
     fake.calls.lock().unwrap().clear();
     let empty = client
         .subtitles_for(&addons, Kind::Movie, "tt1", &VideoFile::default())
+        .concat()
         .await;
     assert!(empty.is_empty() && fake.calls.lock().unwrap().is_empty());
     let odd = VideoFile {
@@ -866,4 +869,98 @@ mod metadata_base_properties {
             prop_assert_eq!(found, (asked == cached).then_some(installed));
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn subtitle_files_do_not_wait_for_a_slow_addon_and_its_own_still_follow() {
+    let subs = |host: &str| addon(host, host, json!([]), json!(["subtitles"]), Value::Null);
+    let addons = [subs("a.test"), subs("b.test"), subs("c.test")];
+    let file = VideoFile {
+        size: Some(12_909_756),
+        ..Default::default()
+    };
+    const HUNG: Option<u64> = Some(100);
+    type Batches = &'static [(u64, &'static [&'static str])];
+    // When each addon answers (`None` fails at once), what comes when, and when all is known.
+    let cases: [([Option<u64>; 3], Batches, u64); 11] = [
+        ([Some(1); 3], &[(1, &["a", "b", "c"])], 1),
+        ([Some(3), Some(2), Some(1)], &[(3, &["a", "b", "c"])], 3),
+        ([Some(1), Some(1), HUNG], &[(3, &["a", "b"])], 10),
+        ([HUNG, Some(2), Some(1)], &[(3, &["b", "c"])], 10),
+        ([HUNG, Some(1), HUNG], &[(3, &["b"])], 10),
+        ([Some(1), Some(3), None], &[(3, &["a", "b"])], 3),
+        ([Some(5), Some(1), HUNG], &[(3, &["b"]), (5, &["a"])], 10),
+        (
+            [Some(6), Some(1), Some(5)],
+            &[(3, &["b"]), (5, &["c"]), (6, &["a"])],
+            6,
+        ),
+        ([Some(1), None, None], &[(1, &["a"])], 1),
+        ([HUNG; 3], &[], 10),
+        ([None; 3], &[], 0),
+    ];
+    for (answers, expected, ends) in cases {
+        let fake = Fake::default();
+        for (name, after) in ["a", "b", "c"].iter().zip(answers) {
+            let url = format!("https://subs.test/{name}.srt");
+            let reply = match after {
+                Some(after) => {
+                    Reply::json(json!({"subtitles":[{"id":"1","lang":"eng","url":url}]}))
+                        .delayed(after)
+                }
+                None => Reply::error(FailureKind::Network),
+            };
+            fake.set(&format!("{name}.test"), "subtitles", "tt1", reply);
+        }
+        let client = client(&fake).await;
+        for matched in [false, true] {
+            fake.calls.lock().unwrap().clear();
+            let start = tokio::time::Instant::now();
+            let mut found = if matched {
+                client.subtitles_for(&addons, Kind::Movie, "tt1", &file)
+            } else {
+                client.subtitles(&addons, Kind::Movie, "tt1")
+            };
+            let mut batches = vec![];
+            while let Some(files) = found.next().await {
+                let names: Vec<_> = files
+                    .iter()
+                    .map(|sub| sub.addon.trim_end_matches(".test").to_owned())
+                    .collect();
+                batches.push((start.elapsed().as_secs(), names));
+            }
+            let expected: Vec<_> = expected
+                .iter()
+                .map(|(at, names)| (*at, names.iter().map(|name| name.to_string()).collect()))
+                .collect();
+            assert_eq!(batches, expected, "{answers:?}");
+            assert_eq!(start.elapsed().as_secs(), ends, "{answers:?}");
+            assert_eq!(fake.hosts().len(), 3, "each addon is asked once");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn subtitle_files_nobody_took_yet_hold_up_no_addon() {
+    let fake = Fake::default();
+    let subs = |host: &str| addon(host, host, json!([]), json!(["subtitles"]), Value::Null);
+    let hosts = ["a.test", "b.test", "c.test", "d.test"];
+    for (host, after) in hosts.iter().zip([0, 4, 5, 9]) {
+        let url = format!("https://{host}/1.srt");
+        let reply = Reply::json(json!({"subtitles":[{"id":"1","lang":"eng","url":url}]}));
+        fake.set(host, "subtitles", "tt1", reply.delayed(after));
+    }
+    let client = client(&fake).await;
+    let found = client.subtitles(&hosts.map(subs), Kind::Movie, "tt1");
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let start = tokio::time::Instant::now();
+    assert_eq!(found.count().await, 4);
+    assert!(start.elapsed().is_zero());
+    // One nobody wants any more stops asking.
+    let dropped = client.subtitles(&hosts.map(subs), Kind::Movie, "tt1");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(fake.active.load(Ordering::SeqCst), 3);
+    drop(dropped);
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert_eq!(fake.active.load(Ordering::SeqCst), 0);
 }

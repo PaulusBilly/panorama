@@ -63,8 +63,6 @@ pub(super) struct GuestSeat {
     pub no_wait: Option<(String, String)>,
     /// The show, episode and release that last opened here, for the episode after it.
     pub last_release: Option<(String, String, String)>,
-    /// Times this person agreed to a file, to tell the last one's wait from an earlier one's.
-    pub takes: u64,
     /// They pass shared files on to other friends. Off until they say so.
     pub passes_on: bool,
     /// Dropped with the seat, so leaving also stops rejoining.
@@ -291,6 +289,12 @@ impl Taking {
             stage: TakeStage::Offered,
             stopped: false,
         }
+    }
+
+    /// Whether setting up for `info`, agreed to for the `take`th time, still matters. It does after
+    /// it took too long, but not once this person tried again.
+    pub fn awaits(&self, info: SharedInfo, take: u64) -> bool {
+        self.info == info && !matches!(self.stage, TakeStage::Starting(at) if at != take)
     }
 
     /// `source_failed` is whether the player gave up on the file.

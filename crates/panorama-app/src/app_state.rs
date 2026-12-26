@@ -38,6 +38,32 @@ pub fn account_error(kind: CoreErrorKind) -> &'static str {
     }
 }
 
+/// The same addons in any order, each as often. Whole descriptors are compared, as a changed
+/// manifest can change what an addon offers.
+fn same_addons(a: &[Descriptor], b: &[Descriptor]) -> bool {
+    let count = |list: &[Descriptor], addon: &Descriptor| {
+        list.iter().filter(|other| *other == addon).count()
+    };
+    a.len() == b.len() && a.iter().all(|addon| count(a, addon) == count(b, addon))
+}
+
+/// Whether what the last check heard still stands: results are kept by addon, so only who is
+/// signed in and which addons they have matter, not their order.
+fn keeps_health(was: &Account, now: &Account, before: &[Descriptor], after: &[Descriptor]) -> bool {
+    was == now && same_addons(before, after)
+}
+
+impl AccountState {
+    /// The addon link waiting to be previewed, left in place until there is an account to add it
+    /// to: a link can open Panorama before the session has said who is signed in.
+    pub fn take_addon_link(&mut self) -> Option<String> {
+        match self.status {
+            Account::SignedIn(_) => self.addon_link.take(),
+            _ => None,
+        }
+    }
+}
+
 /// Who is signed in, and what their addons are and how those servers answer. Changes when the
 /// session reports a profile or addon change, and when a background check hears back.
 #[derive(Default)]
@@ -48,7 +74,7 @@ pub struct AccountState {
     /// Installed addons in account order. Replaced only when they differ, so screens can tell a
     /// change by the pointer alone.
     pub installed: Arc<[Descriptor]>,
-    /// An addon link opened from outside, for the Addons screen to preview when it opens.
+    /// An addon link opened from outside, for the Addons screen to preview once signed in.
     pub addon_link: Option<String>,
     /// Whether each addon's server answered, from the last background check.
     pub addon_health: std::collections::HashMap<panorama_core::addons::AddonKey, Health>,
@@ -238,7 +264,8 @@ impl AppState {
             while let Some((key, health)) = answered.next().await {
                 let current = state.update(cx, |state, cx| {
                     // The addons changed while this ran; their own check is on its way.
-                    if !Arc::ptr_eq(&state.account.installed, &addons) {
+                    // A reorder alone starts no new check, so these answers still count.
+                    if !same_addons(&state.account.installed, &addons) {
                         return false;
                     }
                     state.account.addon_health.insert(key, health);
@@ -459,6 +486,13 @@ impl AppState {
                     .update(cx, |state, cx| {
                         let new_addons = *state.account.installed != *addons;
                         let changed = new_addons || state.account.status != account;
+                        // Read before the new status and list are assigned.
+                        let keep_health = keeps_health(
+                            &state.account.status,
+                            &account,
+                            &state.account.installed,
+                            &addons,
+                        );
                         if !matches!(
                             state.account.status,
                             Account::Authenticating | Account::Error(_)
@@ -480,7 +514,9 @@ impl AppState {
                             )
                         {
                             state.load(false, cx);
-                            state.refresh_health(cx);
+                            if !keep_health {
+                                state.refresh_health(cx);
+                            }
                         }
                         cx.notify();
                     })
@@ -759,9 +795,22 @@ impl AppState {
         cx.notify();
     }
 
-    /// Restart failed services on Tokio, preserving the installed Env on retry.
+    /// Restart failed services on Tokio, preserving the installed Env on retry, or finish signing
+    /// out.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         if self.reload.is_some() {
+            return;
+        }
+        // Live services mean signing out failed. The session they hold can try that again, and
+        // another couldn't start before every screen let this one go.
+        if self.services.is_some() {
+            self.runtime_error = None;
+            if matches!(self.account.status, Account::SignedOut) {
+                self.sign_out(cx);
+            } else {
+                self.load(false, cx);
+            }
+            cx.notify();
             return;
         }
         self.account.events = None;
@@ -782,11 +831,13 @@ impl AppState {
                         Ok(services) => {
                             state.services = Some(services.clone());
                             state.runtime_error = None;
+                            state.sources.prefs = services.settings().sources;
                             state
                                 .continue_watching
                                 .update(cx, |watching, cx| watching.restart(Some(services), cx));
                             state.subscribe(cx);
                             state.load(false, cx);
+                            state.check_runtime(cx);
                             state.watch_device(cx);
                         }
                         Err(StartupError::Locked) => {
@@ -804,8 +855,102 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn addon(id: &str, version: &str) -> Descriptor {
+        Descriptor::from_core(
+            serde_json::from_value(serde_json::json!({
+                "transportUrl": format!("https://{id}.example.test/manifest.json"),
+                "manifest": {
+                    "id": id, "name": id, "version": version, "types": ["movie"],
+                    "resources": ["stream"],
+                },
+            }))
+            .expect("fixture descriptor"),
+        )
+    }
+
     #[test]
-    fn account_failures_never_expose_core_diagnostics() {
+    fn reordered_addons_are_the_same() {
+        let (a, b, c) = (
+            addon("a", "1.0.0"),
+            addon("b", "1.0.0"),
+            addon("c", "1.0.0"),
+        );
+        assert!(same_addons(&[], &[]));
+        assert!(same_addons(
+            &[a.clone(), b.clone(), c.clone()],
+            &[c.clone(), a.clone(), b.clone()]
+        ));
+        assert!(same_addons(
+            &[a.clone(), a.clone(), b.clone()],
+            &[a.clone(), b, a]
+        ));
+    }
+
+    #[test]
+    fn other_addons_are_not_the_same() {
+        let (a, b, c) = (
+            addon("a", "1.0.0"),
+            addon("b", "1.0.0"),
+            addon("c", "1.0.0"),
+        );
+        let both = [a.clone(), b.clone()];
+        for other in [
+            vec![a.clone(), b.clone(), c.clone()],
+            vec![a.clone()],
+            vec![a.clone(), c],
+            // The same id and address with a changed manifest.
+            vec![a.clone(), addon("b", "1.0.1")],
+            vec![a.clone(), a.clone()],
+            vec![],
+        ] {
+            assert!(!same_addons(&both, &other));
+            assert!(!same_addons(&other, &both));
+        }
+        // Every addon is in both lists, but not as often.
+        assert!(!same_addons(
+            &[a.clone(), a.clone(), b.clone()],
+            &[a, b.clone(), b]
+        ));
+    }
+
+    #[test]
+    fn health_is_kept_only_for_the_same_account_and_addons() {
+        let (a, b) = (addon("a", "1.0.0"), addon("b", "1.0.0"));
+        let (one, two) = (
+            Account::SignedIn("one@example.test".into()),
+            Account::SignedIn("two@example.test".into()),
+        );
+        let list = [a.clone(), b.clone()];
+        let reordered = [b, a.clone()];
+        assert!(keeps_health(&one, &one, &list, &reordered));
+        assert!(!keeps_health(&one, &two, &list, &reordered));
+        assert!(!keeps_health(&Account::SignedOut, &one, &list, &list));
+        assert!(!keeps_health(&one, &one, &list, &[a]));
+    }
+
+    #[test]
+    fn an_opened_addon_link_waits_for_an_account() {
+        let link = "stremio://addon.example.test/manifest.json";
+        let mut account = AccountState {
+            addon_link: Some(link.into()),
+            ..Default::default()
+        };
+        for status in [
+            Account::SignedOut,
+            Account::Authenticating,
+            Account::Error("Try again".into()),
+        ] {
+            account.status = status;
+            assert_eq!(account.take_addon_link(), None);
+        }
+        account.status = Account::SignedIn("sam@example.test".into());
+        assert_eq!(account.take_addon_link().as_deref(), Some(link));
+        assert_eq!(account.take_addon_link(), None);
+    }
+
+    #[test]
+    fn each_account_failure_says_what_to_do() {
         for (kind, copy) in [
             (
                 CoreErrorKind::WrongCredentials,

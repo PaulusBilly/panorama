@@ -443,10 +443,4 @@ mod tests {
             Some(Outcome::Failed(PlaybackError::Decode))
         );
     }
-
-    #[test]
-    fn the_clip_has_no_other_source_to_move_to() {
-        assert!(selection().groups.is_empty());
-        assert!(selection().selected().is_none());
-    }
 }

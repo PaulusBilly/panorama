@@ -11,7 +11,8 @@ use stremio_core::{constants::PROFILE_STORAGE_KEY, runtime::Env, types::profile:
 
 use super::{
     TestEnv,
-    mock::{EMAIL, MockApi, PASSWORD, addon},
+    mock::{MockApi, addon},
+    signed_in,
     tls::TlsMock,
 };
 use crate::{
@@ -58,11 +59,7 @@ fn preview_install_binds_manifest_and_pushes_without_refetch() {
     let mut fixture = TestEnv::memory(Some(api.base.clone()));
     let (server, url) = server(&mut fixture);
     fixture.runtime.block_on(async {
-        let mut session = CoreSession::start().await.unwrap();
-        session
-            .sign_in(EMAIL.into(), PASSWORD.into())
-            .await
-            .unwrap();
+        let mut session = signed_in().await;
         let preview = session.preview(url).await.unwrap();
         assert!(!preview.already_installed);
         assert!(preview.replaces.is_none());
@@ -99,11 +96,7 @@ fn detached_preview_fetch_runs_without_the_session_and_installs() {
     let mut fixture = TestEnv::memory(Some(api.base.clone()));
     let (_server, url) = server(&mut fixture);
     fixture.runtime.block_on(async {
-        let mut session = CoreSession::start().await.unwrap();
-        session
-            .sign_in(EMAIL.into(), PASSWORD.into())
-            .await
-            .unwrap();
+        let mut session = signed_in().await;
         let fetch = session.begin_preview(url).await.unwrap();
         // The session is free while the download runs.
         let fetched = fetch.run().await.unwrap();
@@ -120,11 +113,7 @@ fn preview_limits_declared_streamed_json_shape_and_redirects() {
     let mut fixture = TestEnv::memory(Some(api.base.clone()));
     let (server, url) = server(&mut fixture);
     fixture.runtime.block_on(async {
-        let mut session = CoreSession::start().await.unwrap();
-        session
-            .sign_in(EMAIL.into(), PASSWORD.into())
-            .await
-            .unwrap();
+        let mut session = signed_in().await;
         let mut boundary = serde_json::to_vec(&body("boundary")).unwrap();
         boundary.resize(256 * 1024, b' ');
         *server.body.lock().unwrap() = boundary;
@@ -246,11 +235,7 @@ fn confirmation_expires_is_single_use_and_rejects_forgery() {
     };
     let (_server, url) = server(&mut fixture);
     fixture.runtime.block_on(async {
-        let mut session = CoreSession::start().await.unwrap();
-        session
-            .sign_in(EMAIL.into(), PASSWORD.into())
-            .await
-            .unwrap();
+        let mut session = signed_in().await;
         assert_eq!(
             session.install(PreviewToken([0; 32])).await.unwrap_err(),
             InstallError::InvalidToken
@@ -299,11 +284,7 @@ fn same_id_replaces_in_position_and_protected_official_impersonation_is_rejected
     let mut fixture = TestEnv::memory(Some(api.base.clone()));
     let (server, url) = server(&mut fixture);
     fixture.runtime.block_on(async {
-        let mut session = CoreSession::start().await.unwrap();
-        session
-            .sign_in(EMAIL.into(), PASSWORD.into())
-            .await
-            .unwrap();
+        let mut session = signed_in().await;
         let old = session.installed_addons()[0].clone();
         let old_key = session.addon_key(&old).await.unwrap();
         *server.body.lock().unwrap() = serde_json::to_vec(&body("second")).unwrap();
@@ -357,11 +338,7 @@ fn push_failure_is_sanitized_and_core_keeps_local_install() {
     let mut fixture = TestEnv::memory(Some(api.base.clone()));
     let (_server, url) = server(&mut fixture);
     fixture.runtime.block_on(async {
-        let mut session = CoreSession::start().await.unwrap();
-        session
-            .sign_in(EMAIL.into(), PASSWORD.into())
-            .await
-            .unwrap();
+        let mut session = signed_in().await;
         let preview = session.preview(url.clone()).await.unwrap();
         api.reject_push.store(true, Ordering::Relaxed);
         let error = session.install(preview.token).await.unwrap_err();
@@ -388,11 +365,7 @@ fn reorder_checks_permutation_and_persists_across_session_restart() {
     let api = MockApi::start();
     let fixture = TestEnv::memory(Some(api.base.clone()));
     fixture.runtime.block_on(async {
-        let mut session = CoreSession::start().await.unwrap();
-        session
-            .sign_in(EMAIL.into(), PASSWORD.into())
-            .await
-            .unwrap();
+        let mut session = signed_in().await;
         let addons = session.installed_addons();
         let first = session.addon_key(&addons[0]).await.unwrap();
         let second = session.addon_key(&addons[1]).await.unwrap();
@@ -428,11 +401,7 @@ fn configuration_required_is_not_installed_and_same_url_upgrade_preserves_flags(
     let mut fixture = TestEnv::memory(Some(api.base.clone()));
     let (server, url) = server(&mut fixture);
     fixture.runtime.block_on(async {
-        let mut session = CoreSession::start().await.unwrap();
-        session
-            .sign_in(EMAIL.into(), PASSWORD.into())
-            .await
-            .unwrap();
+        let mut session = signed_in().await;
         let mut manifest = body("new-addon");
         manifest["behaviorHints"]["configurationRequired"] = json!(true);
         *server.body.lock().unwrap() = serde_json::to_vec(&manifest).unwrap();
@@ -480,12 +449,7 @@ fn configuration_required_is_not_installed_and_same_url_upgrade_preserves_flags(
 
 /// Signs in, then restarts with the start-up pull held back by the mock.
 async fn restart_with_stalled_pull(fixture: &TestEnv, api: &MockApi) -> CoreSession {
-    let mut session = CoreSession::start().await.unwrap();
-    session
-        .sign_in(EMAIL.into(), PASSWORD.into())
-        .await
-        .unwrap();
-    drop(session);
+    drop(signed_in().await);
     drop(fixture.state.session_gate.lock().await);
     api.stall_pull.store(true, Ordering::Relaxed);
     CoreSession::start().await.unwrap()
@@ -621,11 +585,7 @@ fn a_change_keeps_what_another_device_did_during_the_session() {
     let api = MockApi::start();
     let fixture = TestEnv::memory(Some(api.base.clone()));
     fixture.runtime.block_on(async {
-        let mut session = CoreSession::start().await.unwrap();
-        session
-            .sign_in(EMAIL.into(), PASSWORD.into())
-            .await
-            .unwrap();
+        let mut session = signed_in().await;
         let shown = keys(&mut session).await;
 
         // Another device swaps the two addons: the order asked for here is no longer a move

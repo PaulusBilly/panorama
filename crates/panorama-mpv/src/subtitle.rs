@@ -88,11 +88,6 @@ mod tests {
                 && matches!(v, PropertyValue::String(s) if s == "Aspekta 400"))
         );
         assert!(
-            values
-                .iter()
-                .any(|(n, v)| n == "sub-shadow-offset" && matches!(v, PropertyValue::Double(10.0)))
-        );
-        assert!(
             SubtitleStyle {
                 delay: f64::NAN,
                 ..Default::default()

@@ -1,7 +1,9 @@
 //! A film's English and foreign titles from TMDB. Addons send one localized name and rarely the
 //! original, so the film page asks TMDB for both: through the invite service, which adds
 //! Panorama's key, or straight to TMDB with a key the user saved.
+mod finds;
 mod person;
+use finds::{Finds, Found, Listed};
 pub use person::{PersonCredit, PersonProfile};
 
 use crate::{
@@ -13,7 +15,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{fmt, time::Duration};
+use std::{fmt, sync::Arc, time::Duration};
 
 const API: &str = "https://api.themoviedb.org/3";
 /// The invite service's TMDB lookups, which carry Panorama's key on its side.
@@ -89,19 +91,25 @@ pub enum TmdbError {
 #[derive(Clone)]
 pub struct TmdbClient {
     client: MetadataClient,
+    /// Shared by every clone, whatever its class.
+    finds: Arc<Finds>,
 }
 
 impl TmdbClient {
     pub fn new() -> Result<Self, TmdbError> {
         let client =
             MetadataClient::new(TIMEOUT, |builder| builder).map_err(|_| TmdbError::Network)?;
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            finds: Arc::default(),
+        })
     }
 
     /// The same client, whose requests wait their turn as `class`.
     pub fn at(&self, class: Class) -> Self {
         Self {
             client: self.client.at(class),
+            finds: self.finds.clone(),
         }
     }
 
@@ -126,31 +134,28 @@ impl TmdbClient {
         if let Some(id) = film_id.strip_prefix("tmdb:") {
             return id.parse().map(Some).map_err(|_| TmdbError::Invalid);
         }
-        Ok(self.find(access, kind, film_id).await?["id"].as_u64())
+        Ok(self.find(access, kind, film_id).await?.id)
     }
 
-    /// What TMDB lists under an IMDb id; null when it knows none of that kind.
-    async fn find(&self, access: &TmdbAccess, kind: Kind, imdb: &str) -> Result<Value, TmdbError> {
+    /// What TMDB lists under an IMDb id; empty when it knows none of that kind.
+    async fn find(&self, access: &TmdbAccess, kind: Kind, imdb: &str) -> Result<Listed, TmdbError> {
         if !is_imdb(imdb) {
             return Err(TmdbError::Invalid);
         }
-        let mut found = self
-            .get(
-                access,
-                &format!("/find/{imdb}"),
-                &[("external_source", "imdb_id")],
-            )
-            .await?;
-        let results = if kind == Kind::Movie {
-            "movie_results"
-        } else {
-            "tv_results"
+        let fetch = async {
+            let path = format!("/find/{imdb}");
+            let query = [("external_source", "imdb_id")];
+            let answer = self.send(access, &path, &query).await?;
+            Ok(Found::from(&answer))
         };
-        Ok(found
-            .get_mut(results)
-            .and_then(|results| results.get_mut(0))
-            .map(Value::take)
-            .unwrap_or_default())
+        let found = (self.finds)
+            .find(&self.client.class, access, imdb, fetch)
+            .await?;
+        Ok(if kind == Kind::Movie {
+            found.movie
+        } else {
+            found.show
+        })
     }
 
     /// A title's artwork; `None` when TMDB has neither a backdrop nor a poster for it.
@@ -160,15 +165,18 @@ impl TmdbClient {
         kind: Kind,
         film_id: &str,
     ) -> Result<Option<Artwork>, TmdbError> {
-        let listed = match film_id.strip_prefix("tmdb:") {
-            Some(id) => {
-                let id: u64 = id.parse().map_err(|_| TmdbError::Invalid)?;
-                let path = if kind == Kind::Movie { "movie" } else { "tv" };
-                self.get(access, &format!("/{path}/{id}"), &[("language", "en-US")])
-                    .await?
-            }
-            None => self.find(access, kind, film_id).await?,
+        let Some(id) = film_id.strip_prefix("tmdb:") else {
+            return Ok(self.find(access, kind, film_id).await?.artwork);
         };
+        // TMDB numbers films and shows apart, and an addon's own kinds don't say which this is.
+        if matches!(kind, Kind::Library | Kind::Other) {
+            return Ok(None);
+        }
+        let id: u64 = id.parse().map_err(|_| TmdbError::Invalid)?;
+        let path = if kind == Kind::Movie { "movie" } else { "tv" };
+        let listed = self
+            .get(access, &format!("/{path}/{id}"), &[("language", "en-US")])
+            .await?;
         Ok(artwork_from(&listed))
     }
 
@@ -265,8 +273,18 @@ impl TmdbClient {
         path: &str,
         query: &[(&str, &str)],
     ) -> Result<Value, TmdbError> {
-        let request = self.request(access, path, query);
         let _permit = self.client.class.admit().await;
+        self.send(access, path, query).await
+    }
+
+    /// [`Self::get`] for a caller whose turn on the network it already is.
+    async fn send(
+        &self,
+        access: &TmdbAccess,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<Value, TmdbError> {
+        let request = self.request(access, path, query);
         let response = request.send().await.map_err(|_| TmdbError::Network)?;
         match response.status().as_u16() {
             401 => return Err(TmdbError::Rejected),
@@ -358,6 +376,49 @@ pub fn enrich(episodes: &mut [Episode], tmdb: &[TmdbEpisode], today: &str) {
         }
         episode.runtime = found.runtime.or(episode.runtime);
     }
+}
+
+/// Whether the saved episodes include each season `asked` for. A series TMDB does not know has
+/// none to wait for.
+pub fn covers(saved: Option<&[TmdbEpisode]>, asked: &[u32]) -> bool {
+    saved.is_none_or(|saved| {
+        (asked.iter()).all(|season| saved.iter().any(|episode| episode.season == *season))
+    })
+}
+
+/// Whether saved episodes are recent and complete enough not to be asked for again: under a day
+/// old, with each season `asked` for, and a still and a real title for every episode the addon
+/// dates up to `today`. An addon that leaves a date out never settles, as TMDB's date may be the
+/// one that says the episode is out; neither does an empty `addon` list.
+pub fn settled(
+    saved: Option<&[TmdbEpisode]>,
+    age_ms: i64,
+    asked: &[u32],
+    addon: &[Episode],
+    today: &str,
+) -> bool {
+    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+    let Some(episodes) = saved else {
+        return false;
+    };
+    let complete = |wanted: &Episode| {
+        wanted.released.as_deref().is_some_and(|date| {
+            date > today
+                || episodes.iter().any(|found| {
+                    (found.season, found.number) == (wanted.season, wanted.number)
+                        && found.still.is_some()
+                        && (found.title.as_deref())
+                            .is_some_and(|title| !stand_in(title, wanted.number))
+                })
+        })
+    };
+    (0..DAY_MS).contains(&age_ms)
+        && covers(saved, asked)
+        && !addon.is_empty()
+        && addon
+            .iter()
+            .filter(|episode| episode.numbered)
+            .all(complete)
 }
 
 /// Whether `title` only repeats the episode's number.
@@ -497,7 +558,213 @@ fn transliteration(details: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        guarded::fixture::{Origin, body},
+        net::{Network, Priority},
+    };
     use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const FILM: &str = "tt0111161";
+    const SHOW: &str = "tt0903747";
+
+    /// TMDB behind the invite service, and a client that asks it.
+    async fn answering(
+        answer: impl Fn(&str) -> String + Send + Sync + 'static,
+    ) -> (Origin, TmdbClient) {
+        let origin = Origin::start(move |line| {
+            let path = line.split(' ').nth(1).unwrap();
+            answer(path.strip_prefix(SHARED).unwrap())
+        })
+        .await;
+        let http = reqwest::Client::builder()
+            .https_only(true)
+            .no_proxy()
+            .resolve(SHORT_HOST, origin.address)
+            .add_root_certificate(origin.certificate.clone())
+            .build()
+            .unwrap();
+        let mut client = TmdbClient::new().unwrap();
+        client.client.http = http;
+        (origin, client)
+    }
+
+    fn status(code: u16) -> String {
+        format!("HTTP/1.1 {code} No\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+    }
+
+    /// Knows one film and one show.
+    fn tmdb(path: &str) -> String {
+        let answer = match path.split('?').next().unwrap() {
+            "/find/tt0111161" => json!({
+                "movie_results": [{ "id": 278, "backdrop_path": "/film.jpg" }], "tv_results": [],
+            }),
+            "/find/tt0903747" => json!({
+                "movie_results": [], "tv_results": [{ "id": 1396, "poster_path": "/show.jpg" }],
+            }),
+            "/movie/278" => json!({ "title": "The Shawshank Redemption" }),
+            "/tv/1396" => json!({ "name": "Breaking Bad", "season/1": { "episodes": [
+                { "season_number": 1, "episode_number": 1, "name": "Pilot" },
+            ]}}),
+            _ => return status(404),
+        };
+        body(&answer.to_string())
+    }
+
+    /// The lookups `origin` was sent, sorted.
+    fn sent(origin: &Origin) -> Vec<String> {
+        let asked = origin.asked.lock().unwrap();
+        let mut paths: Vec<String> = asked
+            .iter()
+            .map(|head| {
+                let path = head.split([' ', '?']).nth(1).unwrap();
+                path.strip_prefix(SHARED).unwrap().to_owned()
+            })
+            .collect();
+        paths.sort_unstable();
+        paths
+    }
+
+    #[tokio::test]
+    async fn a_films_artwork_and_titles_find_it_once() {
+        let (origin, client) = answering(tmdb).await;
+        let access = TmdbAccess::Shared;
+        let art = client.artwork(&access, Kind::Movie, FILM).await.unwrap();
+        let backdrop = art.unwrap().backdrop.unwrap();
+        assert_eq!(
+            backdrop.as_str(),
+            "https://image.tmdb.org/t/p/original/film.jpg"
+        );
+        // Another priority's client is still the same client.
+        let guessing = client.at(Network::default().class(Priority::Speculative));
+        let titles = guessing.titles(&access, Kind::Movie, FILM).await.unwrap();
+        assert_eq!(titles.unwrap().english, "The Shawshank Redemption");
+        // The same id asked about as a show is answered from the film's lookup.
+        let show = client.titles(&access, Kind::Series, FILM).await;
+        assert_eq!(show, Ok(None));
+        assert_eq!(sent(&origin), ["/find/tt0111161", "/movie/278"]);
+    }
+
+    #[tokio::test]
+    async fn a_shows_page_finds_it_once() {
+        let (origin, client) = answering(tmdb).await;
+        let access = TmdbAccess::Shared;
+        let (art, titles, episodes) = tokio::join!(
+            client.artwork(&access, Kind::Series, SHOW),
+            client.titles(&access, Kind::Series, SHOW),
+            client.episodes(&access, SHOW, &[1]),
+        );
+        assert!(art.unwrap().unwrap().poster.is_some());
+        assert_eq!(titles.unwrap().unwrap().english, "Breaking Bad");
+        assert_eq!(episodes.unwrap().unwrap().len(), 1);
+        assert_eq!(sent(&origin), ["/find/tt0903747", "/tv/1396", "/tv/1396"]);
+    }
+
+    #[tokio::test]
+    async fn a_title_tmdb_does_not_know_is_asked_about_once() {
+        let (origin, client) = answering(tmdb).await;
+        let access = TmdbAccess::Shared;
+        let art = client.artwork(&access, Kind::Movie, "tt404").await;
+        assert_eq!(art, Ok(None));
+        let titles = client.titles(&access, Kind::Movie, "tt404").await;
+        assert_eq!(titles, Ok(None));
+        assert_eq!(sent(&origin), ["/find/tt404"]);
+    }
+
+    #[tokio::test]
+    async fn a_tmdb_number_of_an_unknown_kind_is_not_taken_for_a_show() {
+        let (origin, client) = answering(tmdb).await;
+        for kind in [Kind::Other, Kind::Library] {
+            let art = client.artwork(&TmdbAccess::Shared, kind, "tmdb:1396").await;
+            assert_eq!(art, Ok(None));
+        }
+        assert!(sent(&origin).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_lookup_is_asked_again() {
+        let asked = AtomicUsize::new(0);
+        let (origin, client) = answering(move |path| match asked.fetch_add(1, Ordering::SeqCst) {
+            0 => status(503),
+            1 => status(401),
+            2 => body("not json"),
+            _ => tmdb(path),
+        })
+        .await;
+        let access = TmdbAccess::Shared;
+        for failure in [TmdbError::Network, TmdbError::Rejected, TmdbError::Invalid] {
+            let art = client.artwork(&access, Kind::Movie, FILM).await;
+            assert_eq!(art, Err(failure));
+        }
+        let art = client.artwork(&access, Kind::Movie, FILM).await;
+        assert!(art.unwrap().is_some());
+        assert_eq!(sent(&origin).len(), 4);
+    }
+
+    #[test]
+    fn a_season_tmdb_was_never_asked_about_is_not_covered() {
+        let episode = |season| TmdbEpisode {
+            season,
+            number: 1,
+            ..Default::default()
+        };
+        let saved = [episode(1), episode(2)];
+        assert!(covers(Some(&saved), &[1, 2]));
+        assert!(!covers(Some(&saved), &[1, 2, 3]));
+        assert!(covers(None, &[1]), "TMDB does not know the show");
+    }
+
+    #[test]
+    fn saved_episodes_are_asked_for_again_unless_recent_and_complete() {
+        const HOUR: i64 = 60 * 60 * 1000;
+        let today = "2026-03-10";
+        let found = |number: u32| TmdbEpisode {
+            season: 1,
+            number,
+            title: Some(format!("Title {number}")),
+            still: Some("https://image.tmdb.org/t/p/original/a.jpg".into()),
+            ..Default::default()
+        };
+        let listed = |number: u32, released: Option<&str>| Episode {
+            id: format!("tt1:1:{number}"),
+            season: 1,
+            number,
+            numbered: true,
+            title: format!("Episode {number}"),
+            overview: None,
+            thumbnail: None,
+            released: released.map(str::to_owned),
+            runtime: None,
+            streams: None,
+        };
+        let saved = [found(1), found(2)];
+        let addon = [listed(1, Some("2026-03-01")), listed(2, Some(today))];
+        let ask = |saved: &[TmdbEpisode], age, addon: &[Episode]| {
+            settled(Some(saved), age, &[1], addon, today)
+        };
+
+        assert!(ask(&saved, HOUR, &addon));
+        assert!(!ask(&saved, 24 * HOUR, &addon), "a day old");
+        assert!(!settled(None, HOUR, &[1], &addon, today), "unknown show");
+        assert!(
+            !settled(Some(&saved), HOUR, &[1, 2], &addon, today),
+            "a missing season"
+        );
+        assert!(!ask(&saved, HOUR, &[]), "nothing from the addon");
+        assert!(!ask(&saved[..1], HOUR, &addon), "TMDB lacks an aired one");
+
+        let mut bare = saved.clone();
+        bare[1].still = None;
+        assert!(!ask(&bare, HOUR, &addon), "a missing still");
+        let mut unnamed = saved.clone();
+        unnamed[1].title = Some("Episode 2".into());
+        assert!(!ask(&unnamed, HOUR, &addon), "a stand-in title");
+
+        let undated = [listed(1, Some("2026-03-01")), listed(2, None)];
+        assert!(!ask(&saved, HOUR, &undated), "an undated addon episode");
+        let upcoming = [listed(1, Some("2026-03-01")), listed(3, Some("2026-03-17"))];
+        assert!(ask(&saved, HOUR, &upcoming), "not out yet");
+    }
 
     #[test]
     fn shared_lookups_go_to_the_invite_service_without_a_key() {

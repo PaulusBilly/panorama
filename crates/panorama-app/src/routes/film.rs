@@ -54,9 +54,9 @@ pub struct Film {
     sources_error: bool,
     /// Opened by Home's Watch together: host as soon as a source is chosen.
     host_on_open: bool,
-    /// The addons' subtitle files; `None` while they are looked up. Play waits for them so
-    /// they are in the player before the first frame.
-    subtitles: Option<Vec<panorama_core::addons::SubtitleSource>>,
+    /// The addons' subtitle files found so far.
+    subtitles: Vec<panorama_core::addons::SubtitleSource>,
+    /// The lookup of those still to come. Play does not wait for it.
     subtitle_lookup: Option<crate::playback::selection::SubtitleLookup>,
     saved: bool,
     saving: bool,
@@ -88,8 +88,8 @@ pub struct Film {
     /// TMDB's stills and synopses, laid over `episodes` whenever either arrives.
     tmdb_episodes: Option<Arc<Vec<panorama_core::tmdb::TmdbEpisode>>>,
     tmdb_task: Option<Task<()>>,
-    /// The seasons `tmdb_task` asked for, so seasons the addon adds later are asked for too.
-    tmdb_seasons: Vec<u32>,
+    /// The episodes listed when `tmdb_task` asked, so ones the addon adds later are asked for too.
+    tmdb_listed: Vec<(u32, u32)>,
     /// The tab picked by hand; until then the strip follows `target`.
     tab: Option<usize>,
     tab_focus: Vec<FocusHandle>,
@@ -133,6 +133,8 @@ pub struct Film {
     images: Entity<ImageCache>,
     details_task: Option<Task<()>>,
     sources_seen: Option<Arc<Vec<panorama_core::addons::StreamGroup>>>,
+    /// `groups`, with what their labels say.
+    reading: crate::playback::facts::Reading,
     /// What `selected` was picked by, the user's preferences with it.
     taste: crate::performance::Taste,
     /// How many of `groups`' sources Panorama can play, whatever the preferences hide.
@@ -254,7 +256,7 @@ impl Film {
             meta_base: None,
             sources_loading: true,
             host_on_open,
-            subtitles: None,
+            subtitles: vec![],
             subtitle_lookup: None,
             sources_error: false,
             saved: false,
@@ -278,6 +280,7 @@ impl Film {
             start_over: cx.focus_handle(),
             taste: Default::default(),
             playable: 0,
+            reading: Default::default(),
             sources_button: cx.focus_handle(),
             retry_details: cx.focus_handle(),
             launched: Instant::now(),
@@ -300,7 +303,7 @@ impl Film {
             original_task: None,
             tmdb_episodes: None,
             tmdb_task: None,
-            tmdb_seasons: vec![],
+            tmdb_listed: vec![],
             _state: observer,
             _shell: shell_observer,
             _images: image_observer,

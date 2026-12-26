@@ -63,6 +63,9 @@ pub(super) const BURST: f64 = 60.0;
 const MAX_PEERS: usize = MAX_MEMBERS * 2;
 /// How long someone turned away at the door waits before knocking again.
 const KNOCK_COOLDOWN: Duration = Duration::from_secs(120);
+/// The least a room code is kept before another is asked for, however late this computer's clock
+/// says it is. The service lets one go after 12 hours.
+const CODE_SHOWN: Duration = Duration::from_secs(60 * 60);
 /// How long ending the party waits for the invite service to forget the room code.
 const REVOKE_WAIT: Duration = Duration::from_secs(3);
 
@@ -159,9 +162,10 @@ pub(super) enum Input {
         member_id: u32,
         allowed: bool,
     },
-    /// Member: this person agreed to stream the host's file.
+    /// Member: this person agreed to stream the host's file, for the `take`th time.
     Take {
         info: SharedInfo,
+        take: u64,
         uploads: Uploads,
     },
     /// Member: back in the party with a file already being streamed.
@@ -191,8 +195,9 @@ pub(super) enum Event {
     Pass(InviteLink),
     /// Host: the file asked for is ready to play and announce, or why it isn't.
     Shared(u64, Result<SharedInfo, ShareError>),
-    /// Member: the shared file is ready to open, or this machine couldn't connect for it.
-    Taken(SharedInfo, Result<Arc<Receiving>, MediaSetupError>),
+    /// Member: the shared file, agreed to for the so-manieth time, is ready to open, or this
+    /// machine couldn't connect for it.
+    Taken(SharedInfo, u64, Result<Arc<Receiving>, MediaSetupError>),
     /// Member: whether the shared file can be reached, or streamed at all, changed.
     Streaming,
 }
@@ -710,6 +715,10 @@ impl Host {
                 }
                 _ = tick.tick() => {
                     host.measure_paths();
+                    if host.codes.lapsed() {
+                        trace(|| "host code lapsed".into());
+                        host.replace_code();
+                    }
                     host.handle(HostInput::Tick);
                     host.refresh_rows();
                     host.report();
@@ -829,9 +838,7 @@ impl Host {
             }
             Input::NewCode => {
                 trace(|| "host new code".into());
-                self.codes.retire();
-                self.handle(HostInput::Code(None));
-                self.new_code();
+                self.replace_code();
             }
             Input::Release { .. }
             | Input::Offset(_)
@@ -973,6 +980,12 @@ impl Host {
         self.codes.create();
     }
 
+    fn replace_code(&mut self) {
+        self.codes.retire();
+        self.handle(HostInput::Code(None));
+        self.new_code();
+    }
+
     /// The service's answer. One for a code already retired is revoked at once.
     fn issued(&mut self, epoch: u64, issued: Result<Issued, ServiceError>) {
         if epoch != self.codes.epoch() {
@@ -986,7 +999,7 @@ impl Host {
                 trace(|| "host code ready".into());
                 self.view.code = Some(ShortCode::Ready(issued.code));
                 self.handle(HostInput::Code(Some(issued.code)));
-                self.codes.held = Some(issued);
+                self.codes.held = Some((issued, Instant::now()));
             }
             Err(error) => {
                 trace(|| format!("host code failed {error:?}"));
@@ -1112,7 +1125,8 @@ struct Codes {
     /// Shared with requests on their way, so one that answers after the party ended, or
     /// after a newer code, revokes what it got by itself.
     epoch: Arc<AtomicU64>,
-    held: Option<Issued>,
+    /// The code in use, and since when.
+    held: Option<(Issued, Instant)>,
     issued: UnboundedSender<(u64, Result<Issued, ServiceError>)>,
 }
 
@@ -1155,10 +1169,20 @@ impl Codes {
         });
     }
 
+    /// Whether the service has let the code held now go, so a party open for long needs another.
+    fn lapsed(&self) -> bool {
+        (self.held.as_ref()).is_some_and(|(issued, since)| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |now| now.as_secs());
+            lapsed(issued.expires_at, now, since.elapsed())
+        })
+    }
+
     /// Forgets the code held now, here and at the service, and any still on its way.
     fn retire(&mut self) -> Option<JoinHandle<()>> {
         self.epoch.fetch_add(1, Ordering::SeqCst);
-        let held = self.held.take()?;
+        let (held, _) = self.held.take()?;
         self.revoke(held)
     }
 
@@ -1169,6 +1193,15 @@ impl Codes {
         }))
     }
 }
+
+/// Whether a code that ends at `expires_at`, in Unix seconds, is over. This computer's clock may
+/// be wrong, so one just issued never is.
+fn lapsed(expires_at: u64, now: u64, held: Duration) -> bool {
+    now >= expires_at && held >= CODE_SHOWN
+}
+
+/// A file agreed to, and for which time.
+type Asked = (SharedInfo, u64);
 
 /// Why a member never reached the host.
 enum Unreached {
@@ -1308,7 +1341,7 @@ async fn run_member(
             () = wake(member.origin, member.session.wake_at(member.now())) => {
                 member.handle(MemberInput::Tick);
             }
-            Some((info, taken)) = files.recv() => member.taken(info, taken),
+            Some((asked, taken)) = files.recv() => member.taken(asked, taken),
             msg = up_next(member.receiving.clone()) => member.send(&Up::Media { msg }),
             _ = tick.tick() => {
                 member.handle(MemberInput::Tick);
@@ -1351,10 +1384,10 @@ struct Member {
     /// The host's file, once this person agreed to stream it.
     receiving: Option<Arc<Receiving>>,
     /// The file agreed to before the host let this person in. Set up once they are.
-    agreed: Option<(SharedInfo, Uploads)>,
+    agreed: Option<(Asked, Uploads)>,
     /// The file agreed to and still being set up.
-    wanted: Option<SharedInfo>,
-    taken: UnboundedSender<(SharedInfo, Result<Receiving, MediaSetupError>)>,
+    wanted: Option<Asked>,
+    taken: UnboundedSender<(Asked, Result<Receiving, MediaSetupError>)>,
     /// Whether the file could be reached, was refused, and had no way here from the start, when
     /// the interface last heard.
     reach: Option<(bool, bool, bool)>,
@@ -1400,37 +1433,39 @@ impl Member {
         self.renewed(None);
     }
 
-    fn take(&mut self, info: SharedInfo, uploads: Uploads) {
+    fn take(&mut self, asked: Asked, uploads: Uploads) {
         let Some(me) = self.view.me else {
-            self.agreed = Some((info, uploads));
+            self.agreed = Some((asked, uploads));
             return;
         };
         self.receiving = None;
-        self.wanted = Some(info);
+        self.wanted = Some(asked);
         let taken = self.taken.clone();
         tokio::spawn(async move {
-            let _ = taken.send((info, Receiving::start(info, me, uploads).await));
+            let _ = taken.send((asked, Receiving::start(asked.0, me, uploads).await));
         });
     }
 
-    /// The file agreed to is set up. One the host moved on from meanwhile is let go.
-    fn taken(&mut self, info: SharedInfo, taken: Result<Receiving, MediaSetupError>) {
-        if self.wanted.take_if(|wanted| *wanted == info).is_none() {
+    /// The file agreed to is set up. One the host moved on from meanwhile, or an earlier try at
+    /// the same one, is let go.
+    fn taken(&mut self, asked: Asked, taken: Result<Receiving, MediaSetupError>) {
+        if self.wanted.take_if(|wanted| *wanted == asked).is_none() {
             return;
         }
         trace(|| format!("member takes the file ok={}", taken.is_ok()));
         let taken = taken.map(Arc::new);
         self.receiving = taken.as_ref().ok().cloned();
         self.reach = None;
-        self.events.send(Event::Taken(info, taken));
+        self.events.send(Event::Taken(asked.0, asked.1, taken));
     }
 
     /// Keeps the file only while the host plays it.
     fn keep_file(&mut self, playing: Option<SharedInfo>) {
         self.receiving
             .take_if(|receiving| Some(receiving.info) != playing);
-        self.wanted.take_if(|wanted| Some(*wanted) != playing);
-        self.agreed.take_if(|(agreed, _)| Some(*agreed) != playing);
+        self.wanted.take_if(|(wanted, _)| Some(*wanted) != playing);
+        self.agreed
+            .take_if(|((agreed, _), _)| Some(*agreed) != playing);
     }
 
     /// Tells the interface when the file became reachable, unreachable or refused.
@@ -1533,7 +1568,11 @@ impl Member {
             }
             Input::Renew { film, answer } => self.renew(film, answer),
             Input::Sync(sync) => self.view.sync = sync,
-            Input::Take { info, uploads } => self.take(info, uploads),
+            Input::Take {
+                info,
+                take,
+                uploads,
+            } => self.take((info, take), uploads),
             Input::Resume(receiving) => self.receiving = Some(receiving),
             Input::Media { .. }
             | Input::Share { .. }
@@ -1579,8 +1618,8 @@ impl Member {
                     if let Some(receiving) = &self.receiving {
                         receiving.retry(member_id);
                     }
-                    if let Some((info, uploads)) = self.agreed.take() {
-                        self.take(info, uploads);
+                    if let Some((asked, uploads)) = self.agreed.take() {
+                        self.take(asked, uploads);
                     }
                 }
                 MemberOutput::Load(media) => {
@@ -1734,6 +1773,13 @@ mod tests {
             revision,
             offer: None,
         })
+    }
+
+    #[test]
+    fn a_room_code_is_replaced_once_it_ends_but_never_right_away() {
+        assert!(!lapsed(1_000, 999, CODE_SHOWN));
+        assert!(lapsed(1_000, 1_000, CODE_SHOWN));
+        assert!(!lapsed(1_000, 9_999, Duration::ZERO), "a clock far ahead");
     }
 
     /// A friend whose party connection has yet to be let in.
@@ -1911,13 +1957,14 @@ mod tests {
         let (mut member, _events, _open) = joining();
         member.input(Input::Take {
             info: info(1),
+            take: 1,
             uploads: UPLOADS,
         });
         assert_eq!(member.wanted, None, "nobody to tell yet");
         member.handle(MemberInput::Down(Down::Welcome { member_id: 4 }));
-        assert_eq!(member.wanted, Some(info(1)));
+        assert_eq!(member.wanted, Some((info(1), 1)));
         member.handle(plays(info(1), 1));
-        assert_eq!(member.wanted, Some(info(1)));
+        assert_eq!(member.wanted, Some((info(1), 1)));
     }
 
     #[tokio::test]
@@ -1925,11 +1972,33 @@ mod tests {
         let (mut member, mut events, _open) = joining();
         member.input(Input::Take {
             info: info(1),
+            take: 1,
             uploads: UPLOADS,
         });
         member.handle(MemberInput::Down(Down::Welcome { member_id: 4 }));
         member.handle(plays(info(2), 1));
         assert_eq!((member.agreed, member.wanted), (None, None));
         assert!(matches!(events.next().await, Some(Event::Load(_))));
+    }
+
+    #[tokio::test]
+    async fn an_earlier_try_that_fails_late_leaves_the_next_one_waiting() {
+        let (mut member, mut events, _open) = joining();
+        member.handle(MemberInput::Down(Down::Welcome { member_id: 4 }));
+        for take in [1, 2] {
+            member.input(Input::Take {
+                info: info(1),
+                take,
+                uploads: UPLOADS,
+            });
+        }
+        member.taken((info(1), 1), Err(MediaSetupError));
+        assert_eq!(member.wanted, Some((info(1), 2)));
+        member.taken((info(1), 2), Err(MediaSetupError));
+        assert_eq!(member.wanted, None);
+        assert!(matches!(
+            events.next().await,
+            Some(Event::Taken(_, 2, Err(_)))
+        ));
     }
 }

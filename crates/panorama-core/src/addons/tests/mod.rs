@@ -16,6 +16,7 @@ use super::*;
 mod cache;
 mod catalog;
 mod details;
+mod fallback;
 mod genres;
 mod manifests;
 mod next_after;

@@ -115,14 +115,7 @@ async fn faulty(
         began: Mutex::new(None),
         requests: Mutex::default(),
     });
-    let dir = tempfile::tempdir().unwrap();
-    let mut options = ProxyOptions::default();
-    options.cache.directory = dir.path().to_owned();
-    options.cache.reserve_free_bytes = 0;
-    let mut proxy = MediaProxy::with_fetch(options, Arc::new(Faulty(origin.clone())), None)
-        .await
-        .unwrap();
-    let handle = proxy.create_session(Fixture::source()).await.unwrap();
+    let (dir, proxy, handle) = set_up(Faulty(origin.clone()), ProxyOptions::default(), None).await;
     (dir, proxy, handle, origin)
 }
 

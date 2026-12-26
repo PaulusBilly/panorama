@@ -2,7 +2,7 @@ use std::{cell::RefCell, time::Duration};
 
 use futures::{FutureExt, future::BoxFuture};
 use stremio_core::{
-    runtime::{Env, EnvError},
+    runtime::EnvError,
     types::addon::{ResourceRequest, ResourceResponse},
 };
 use tracing::{
@@ -100,7 +100,7 @@ impl AddonTransport for CoreAddonTransport {
             return futures::future::ready(Err(FailureKind::InvalidInput)).boxed();
         }
         let future = with_default(NoSubscriber::default(), || {
-            PanoramaEnv::addon_transport(&request.base).resource(&request.path)
+            PanoramaEnv::direct_transport(&request.base).resource(&request.path)
         });
         async move {
             CREDITS

@@ -314,9 +314,11 @@ mod tests {
             Icon::Settings,
             Icon::Person,
             Icon::Retry,
+            Icon::StartOver,
             Icon::Close,
             Icon::Users,
             Icon::Copy,
+            Icon::List,
         ] {
             assert!(
                 crate::assets::Assets.load(icon.path()).unwrap().is_some(),

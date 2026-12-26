@@ -26,16 +26,3 @@ pub const X4L: Rems = rems(4.0);
 pub const fn px(step: Rems) -> f32 {
     step.0 * 16.0
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_scale_only_grows() {
-        let steps = [XXS, XS, SM, MD, LG, XL, XXL, X3L, X4L];
-        assert!(steps.windows(2).all(|pair| pair[0].0 < pair[1].0));
-        // 1rem is the gpui-component theme's 16px font size (theme/component.rs).
-        assert_eq!(LG.0 * 16.0, 16.0);
-    }
-}

@@ -461,8 +461,6 @@ mod tests {
         assert_eq!(PartyEntry::for_session(false, false), PartyEntry::SignIn);
         assert_eq!(PartyEntry::for_session(true, false), PartyEntry::Join);
         assert_eq!(PartyEntry::for_session(true, true), PartyEntry::Open);
-        assert_eq!(PartyEntry::Join.label(), "Join watch party");
-        assert_eq!(PartyEntry::Open.label(), "Watch party");
     }
 
     #[test]

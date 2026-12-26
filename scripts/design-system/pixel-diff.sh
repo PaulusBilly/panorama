@@ -4,7 +4,7 @@
 # Prints one line per case that changed and exits 1 if any did, so a refactor that must be
 # pixel-identical can assert it. Writes <after>/<size>/diff/<case>.png for each change.
 set -euo pipefail
-dir="$(git rev-parse --path-format=absolute --git-common-dir)/../.cache/panorama/captures"
+dir="${CAPTURE_DIR:-$(git rev-parse --path-format=absolute --git-common-dir)/../.cache/panorama/captures}"
 a="$dir/$1/${3:-1440x900}"; b="$dir/$2/${3:-1440x900}"
 changed=0
 mkdir -p "$b/diff"

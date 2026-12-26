@@ -58,7 +58,6 @@ impl Recovery {
                 tries,
                 ..self
             }),
-            Trouble::Stuck if self.renderer.is_some() => None,
             Trouble::Decoder | Trouble::Stuck if setup.hardware && !self.software => Some(Self {
                 software: true,
                 hung: trouble == Trouble::Stuck,
@@ -66,14 +65,14 @@ impl Recovery {
                 ..self
             }),
             // Software decoding didn't help, so the hardware decoder wasn't at fault.
-            Trouble::Stuck => Some(Self {
+            Trouble::Stuck if self.renderer.is_none() => Some(Self {
                 renderer: swapped,
                 software: false,
                 hung: false,
                 tries,
                 ..self
             }),
-            Trouble::Renderer | Trouble::Decoder | Trouble::DeviceLost => None,
+            Trouble::Renderer | Trouble::Decoder | Trouble::Stuck | Trouble::DeviceLost => None,
         }
     }
 
@@ -298,6 +297,26 @@ mod tests {
             }
         );
         assert_eq!(last.after(Trouble::Renderer, setup), None);
+    }
+
+    #[test]
+    fn a_decoder_that_hangs_under_the_other_renderer_still_gives_way_to_software() {
+        let swapped = Recovery::default().after(Trouble::Renderer, NEXT).unwrap();
+        let setup = swapped.apply(NEXT);
+        let software = swapped.after(Trouble::Stuck, setup).unwrap();
+        assert_eq!(
+            software.apply(setup),
+            Setup {
+                hardware: false,
+                ..setup
+            }
+        );
+        // Without a hardware decoder to blame, the renderer isn't swapped back.
+        let setup = Setup {
+            hardware: false,
+            ..setup
+        };
+        assert_eq!(swapped.after(Trouble::Stuck, setup), None);
     }
 
     #[test]

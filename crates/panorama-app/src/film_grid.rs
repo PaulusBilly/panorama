@@ -19,9 +19,10 @@ use gpui::{
     App, Bounds, Context, Div, Entity, FocusHandle, PathBuilder, Pixels, Point, ScrollHandle,
     Window, div, linear_color_stop, linear_gradient, point, prelude::*, px, relative, size,
 };
-use panorama_core::addons::FilmDetails;
+use panorama_core::{addons::FilmDetails, mdblist::SHARED_BATCH};
 use std::{
     cell::Cell,
+    collections::HashMap,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -31,7 +32,7 @@ gpui::actions!(panorama_card, [NextCard, PreviousCard]);
 
 const SKELETONS: usize = 9;
 /// How long the pointer rests on a card before its preview opens.
-const DWELL: Duration = Duration::from_millis(500);
+pub(crate) const DWELL: Duration = Duration::from_millis(500);
 /// How long the pointer rests on a card before its trailer is looked up, ahead of the lift.
 const WARM: Duration = Duration::from_millis(150);
 /// The preview's artwork grows by this fraction of the tile.
@@ -205,6 +206,44 @@ impl FilmGrid {
         self.films = films;
         self.notes = Arc::from([]);
     }
+    /// The cards lifted or settling back.
+    fn lifted(&self) -> impl Iterator<Item = usize> {
+        let open = match self.preview {
+            Preview::Open { index, .. } if !self.pinned => Some(index),
+            _ => None,
+        };
+        open.into_iter().chain(self.fading.map(|(index, _)| index))
+    }
+    /// Whether a card is lifted, or settling back, whose place `films` gives to another film.
+    pub fn lifted_moves(&self, films: &[FilmDetails]) -> bool {
+        let id = |films: &[FilmDetails], index: usize| films.get(index).map(|f| f.id.clone());
+        self.lifted()
+            .any(|index| id(&self.films, index) != id(films, index))
+    }
+    /// Replace the films with a list that may put new ones between them: keyboard focus stays
+    /// with its film, and a pointer resting on a card that now shows another starts over.
+    pub fn grow(&mut self, films: Arc<[FilmDetails]>, cx: &mut App) {
+        let old = self.films.iter().map(|film| film.id.as_str());
+        self.cards = follow(
+            old.zip(std::mem::take(&mut self.cards)),
+            films.iter().map(|film| film.id.as_str()),
+            || cx.focus_handle(),
+        );
+        if let Preview::Dwelling { index, since } = &mut self.preview
+            && self.films.get(*index).map(|film| &film.id) != films.get(*index).map(|film| &film.id)
+        {
+            *since = Instant::now();
+        }
+        self.films = films;
+        self.notes = Arc::from([]);
+    }
+    /// The card to keep in place when films land around it: a lifted one, or else the one that
+    /// has keyboard focus.
+    pub fn held(&self, window: &Window) -> Option<usize> {
+        self.lifted()
+            .next()
+            .or_else(|| self.cards.iter().position(|card| card.is_focused(window)))
+    }
     /// Replace the films with a note over each title.
     pub fn set_films_with_notes(
         &mut self,
@@ -331,10 +370,6 @@ impl FilmGrid {
                 .card_gap();
             for index in row * grid.columns..((row + 1) * grid.columns).min(count) {
                 let film = films.get(index);
-                if visible && let Some(film) = film {
-                    crate::series_directors::want(film, services, cx);
-                    crate::ratings::want(film, services, cx);
-                }
                 let (image, poster, unavailable) = film.map_or((None, false, false), |film| {
                     artwork(
                         images,
@@ -346,6 +381,12 @@ impl FilmGrid {
                         cx,
                     )
                 });
+                if visible && let Some(film) = film {
+                    crate::series_directors::want(film, services, cx);
+                    let after = &films[index + 1..];
+                    let after = &after[..after.len().min(SHARED_BATCH - 1)];
+                    crate::ratings::want(film, after, services, cx);
+                }
                 tiles = tiles.child(film_card::render(
                     CardProps {
                         films: &films,
@@ -831,6 +872,30 @@ fn stub(top: f32, line: f32, theme: Theme, lift: f32) -> impl IntoElement {
     .bottom_0()
 }
 
+/// What each of `new` had in `old`, by id, or a `fresh` one.
+fn follow<'a, T>(
+    old: impl Iterator<Item = (&'a str, T)>,
+    new: impl Iterator<Item = &'a str>,
+    fresh: impl Fn() -> T,
+) -> Vec<T> {
+    let mut old = old.collect::<HashMap<_, _>>();
+    new.map(|id| old.remove(id).unwrap_or_else(&fresh))
+        .collect()
+}
+
+/// How many rows the film at `anchor` moves down when `new` replaces `old`, which is how far to
+/// scroll for it to stay where it is on screen.
+pub fn rows_moved(
+    old: &[FilmDetails],
+    new: &[FilmDetails],
+    anchor: usize,
+    columns: usize,
+) -> Option<isize> {
+    let id = &old.get(anchor)?.id;
+    let now = new.iter().position(|film| film.id == *id)?;
+    Some((now / columns) as isize - (anchor / columns) as isize)
+}
+
 /// Pick a film's backdrop, TMDB's before its addon's, falling back to its poster, and request
 /// it when `visible`.
 /// Returns the image, whether it is the poster, and whether no artwork exists.
@@ -976,5 +1041,32 @@ mod tests {
         assert_eq!(open.hover(2, true, ms(700)).open(), Some(2));
         assert_eq!(open.leave(3).open(), Some(2));
         assert_eq!(open.leave(2).open(), None);
+    }
+
+    #[test]
+    fn a_card_keeps_its_focus_when_films_land_before_it() {
+        let old = [("a", 1), ("b", 2), ("c", 3)];
+        let kept = follow(old.into_iter(), ["x", "a", "y", "c"].into_iter(), || 0);
+        assert_eq!(kept, [0, 1, 0, 3]);
+    }
+
+    #[test]
+    fn the_page_scrolls_by_the_rows_added_above() {
+        let films = |ids: &[&str]| {
+            let film = crate::fixtures::films().remove(0);
+            ids.iter()
+                .map(|id| FilmDetails {
+                    id: (*id).into(),
+                    ..film.clone()
+                })
+                .collect::<Vec<_>>()
+        };
+        let old = films(&["a", "b", "c", "d"]);
+        let new = films(&["v", "w", "x", "a", "y", "b", "c", "d"]);
+        assert_eq!(rows_moved(&old, &new, 0, 2), Some(1), "row 0 to row 1");
+        assert_eq!(rows_moved(&old, &new, 3, 2), Some(2), "row 1 to row 3");
+        assert_eq!(rows_moved(&old, &old, 3, 2), Some(0));
+        assert_eq!(rows_moved(&old, &films(&["b"]), 0, 2), None, "gone");
+        assert_eq!(rows_moved(&[], &new, 0, 2), None);
     }
 }

@@ -149,6 +149,9 @@
   var status = document.getElementById("status");
   var deepLink = "panorama://party/" + fragment;
 
+  // Another invite pasted into this tab changes only the fragment, which loads nothing by itself.
+  window.addEventListener("hashchange", function () { location.reload(); });
+
   if (!valid) {
     title.textContent = "This invite is incomplete";
     lead.textContent = "Part of the link went missing. Ask your host to send the invite again, and open the whole link.";

@@ -8,7 +8,8 @@ use futures::{
     future::{BoxFuture, Shared},
 };
 use image::DynamicImage;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit};
+use url::Origin;
 
 use crate::{
     guarded::{GuardedClient, GuardedError},
@@ -20,10 +21,23 @@ use super::{
     valid_url,
 };
 
+/// How many hosts can have all their downloads under way at once.
+const HOSTS: usize = 3;
+/// Originals in memory at once, from reading one off the disk until it is resized: enough to
+/// keep every decoder busy. Nothing waits for the network while it holds one of these places,
+/// so any number of loads can wait for a silent host without holding up what is on disk.
+const ORIGINALS: usize = 6;
+
 /// One load, and how much its callers want it.
 struct Flight {
-    image: Shared<BoxFuture<'static, Result<Arc<DynamicImage>, ImageError>>>,
+    image: Shared<BoxFuture<'static, Result<Arc<Original>, ImageError>>>,
     class: Class,
+}
+
+/// A decoded picture at its full size, and its place among the [`ORIGINALS`].
+struct Original {
+    image: DynamicImage,
+    _room: OwnedSemaphorePermit,
 }
 
 /// Shareable loader. Concurrent requests for a URL share acquisition and decoding.
@@ -40,7 +54,8 @@ pub struct ImageLoader {
 struct Inner {
     cache: Arc<Cache>,
     client: GuardedClient,
-    downloads: Semaphore,
+    downloads: Downloads,
+    originals: Arc<Semaphore>,
     /// Decoding and resizing at once: enough to fill a screen quickly, while leaving
     /// processors for drawing it.
     decodes: Arc<Semaphore>,
@@ -49,6 +64,44 @@ struct Inner {
     before_read: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
     tidying: Mutex<Option<std::thread::JoinHandle<Result<(), ImageError>>>>,
+}
+
+/// Places to download from, some for each host.
+struct Downloads {
+    each: usize,
+    all: Semaphore,
+    hosts: Mutex<HashMap<Origin, Weak<Semaphore>>>,
+}
+
+impl Downloads {
+    fn new(each: usize) -> Self {
+        Self {
+            each,
+            all: Semaphore::new(each.saturating_mul(HOSTS).min(Semaphore::MAX_PERMITS)),
+            hosts: Mutex::default(),
+        }
+    }
+
+    /// Waits for one of the host's places before one of all, so those waiting for a busy host
+    /// keep nothing from the rest.
+    async fn place(
+        &self,
+        host: Origin,
+    ) -> Result<(OwnedSemaphorePermit, SemaphorePermit<'_>), ImageError> {
+        let places = {
+            let mut hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
+            hosts.retain(|_, places| places.strong_count() != 0);
+            hosts.get(&host).and_then(Weak::upgrade).unwrap_or_else(|| {
+                let places = Arc::new(Semaphore::new(self.each));
+                hosts.insert(host, Arc::downgrade(&places));
+                places
+            })
+        };
+        let own = places.acquire_owned().await;
+        let own = own.map_err(|_| ImageError::Network)?;
+        let any = self.all.acquire().await.map_err(|_| ImageError::Network)?;
+        Ok((own, any))
+    }
 }
 
 impl ImageLoader {
@@ -84,7 +137,8 @@ impl ImageLoader {
             inner: Arc::new(Inner {
                 cache,
                 client,
-                downloads: Semaphore::new(options.max_concurrent),
+                downloads: Downloads::new(options.max_concurrent),
+                originals: Arc::new(Semaphore::new(ORIGINALS)),
                 decodes: Arc::new(Semaphore::new(decoders())),
                 options,
                 #[cfg(test)]
@@ -123,6 +177,16 @@ impl ImageLoader {
     /// Loads from disk first, otherwise downloads, verifies, and caches originals.
     /// Decoding and aspect-preserving downscaling always run on blocking workers.
     pub async fn load(&self, request: ImageRequest) -> Result<DecodedImage, ImageError> {
+        self.load_as(request, Priority::Visible).await
+    }
+
+    /// Like [`Self::load`]. [`Priority::Selected`], for what the user just opened, downloads at
+    /// once instead of after the pictures already waiting.
+    pub async fn load_as(
+        &self,
+        request: ImageRequest,
+        priority: Priority,
+    ) -> Result<DecodedImage, ImageError> {
         if request.target.max_width == 0 || request.target.max_height == 0 {
             return Err(ImageError::Decode);
         }
@@ -130,10 +194,10 @@ impl ImageLoader {
             url: request.url.sized(request.target.max_width),
             ..request
         };
-        let flight = self.flight(request.url, Priority::Visible);
+        let flight = self.flight(request.url, priority);
         let image = flight.image.clone().await?;
         self.inner
-            .decoding(move || decode::resize(&image, request.target))
+            .decoding(move || decode::resize(&image.image, request.target))
             .await
     }
 
@@ -216,59 +280,85 @@ impl Inner {
         .map_err(|_| ImageError::Decode)?
     }
 
+    /// Waits for room to hold one more original.
+    async fn room(&self) -> Result<OwnedSemaphorePermit, ImageError> {
+        let originals = Arc::clone(&self.originals);
+        originals
+            .acquire_owned()
+            .await
+            .map_err(|_| ImageError::Decode)
+    }
+
     async fn acquire(
         &self,
         url: ImageUrl,
         local_generation: u64,
         class: Class,
-    ) -> Result<Arc<DynamicImage>, ImageError> {
+    ) -> Result<Arc<Original>, ImageError> {
         let key = Cache::key(&url);
         let cache = Arc::clone(&self.cache);
         let read_key = key.clone();
         #[cfg(test)]
         let before_read = self.before_read.clone();
+        // Kept by the work itself, which goes on when its caller has gone.
+        let room = self.room().await?;
         let (cached, generation) = tokio::task::spawn_blocking(move || {
             #[cfg(test)]
             if let Some(hook) = before_read {
                 hook();
             }
-            cache.read(&read_key)
+            // A cache that can't be read costs a download, not the picture.
+            let (bytes, generation) = match cache.read(&read_key) {
+                Ok((bytes, generation)) => (bytes, Some(generation)),
+                Err(_) => (None, None),
+            };
+            (bytes.map(|bytes| (bytes, room)), generation)
         })
         .await
-        .map_err(|_| ImageError::Cache)??;
-        if let Some(bytes) = cached {
+        .map_err(|_| ImageError::Cache)?;
+        if let Some((bytes, room)) = cached {
             let cache = Arc::clone(&self.cache);
             let read_key = key.clone();
             let image = self
                 .decoding(move || match decode::decode(&bytes) {
-                    Ok(image) => Ok(Some(Arc::new(image))),
-                    Err(_) => cache.discard(&read_key, &bytes).map(|()| None),
+                    Ok(image) => Ok(Some(Arc::new(Original { image, _room: room }))),
+                    Err(_) => {
+                        let _ = cache.discard(&read_key, &bytes);
+                        Ok(None)
+                    }
                 })
                 .await?;
             if let Some(image) = image {
                 return Ok(image);
             }
         }
-        let bytes = {
-            let _turn = class.admit().await;
-            let _permit = self
-                .downloads
-                .acquire()
-                .await
-                .map_err(|_| ImageError::Network)?;
-            tokio::time::timeout(self.options.timeout, self.fetch(url))
-                .await
-                .map_err(|_| ImageError::Timeout)??
+        let turn = class.admit().await;
+        let place = tokio::select! {
+            biased;
+            () = class.selected() => None,
+            place = self.downloads.place(url.0.origin()) => Some(place?),
         };
+        let bytes = tokio::time::timeout(self.options.timeout, self.fetch(url))
+            .await
+            .map_err(|_| ImageError::Timeout)??;
+        drop(turn);
+        // The place goes last, so no more downloads finish than there is room for.
+        let room = self.room().await?;
+        drop(place);
         let cache = Arc::clone(&self.cache);
         let (image, bytes) = self
-            .decoding(move || Ok((Arc::new(decode::decode(&bytes)?), bytes)))
+            .decoding(move || {
+                let image = decode::decode(&bytes)?;
+                Ok((Arc::new(Original { image, _room: room }), bytes))
+            })
             .await?;
-        tokio::task::spawn_blocking(move || {
-            cache.insert(&key, &bytes, generation, local_generation)
-        })
-        .await
-        .map_err(|_| ImageError::Cache)??;
+        // On a full disk it is downloaded again next time, and shown all the same.
+        if let Some(generation) = generation {
+            let _ = tokio::task::spawn_blocking(move || {
+                cache.insert(&key, &bytes, generation, local_generation)
+            })
+            .await;
+        }
         Ok(image)
     }
 

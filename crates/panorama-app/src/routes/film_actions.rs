@@ -78,12 +78,6 @@ impl Film {
     }
     /// What Play would play now: the selected source of the film or the target episode.
     pub(super) fn selection(&self) -> Option<crate::playback::selection::PlaybackSelection> {
-        // Play does not wait for the subtitle files: a lookup still running follows the player.
-        let late_subtitles = if self.subtitles.is_none() {
-            self.subtitle_lookup.clone()
-        } else {
-            None
-        };
         let mut film = self.metadata.clone()?;
         film.episodes = (*self.episodes).clone();
         Some(crate::playback::selection::PlaybackSelection {
@@ -97,8 +91,9 @@ impl Film {
                     crate::playback::selection::StartMode::Resume(point.offset_secs)
                 }),
             meta_base: self.meta_base.clone(),
-            subtitles: self.subtitles.clone().unwrap_or_default(),
-            late_subtitles,
+            subtitles: self.subtitles.clone(),
+            // Play does not wait for the subtitle files: a lookup still running follows the player.
+            late_subtitles: self.subtitle_lookup.clone(),
         })
     }
     /// Host a watch party and open its lobby; the film plays once the host starts it there.
