@@ -318,10 +318,11 @@ impl Render for Addons {
             self.handle(Slot::Remove(key), cx).focus(window, cx);
         }
         // A `stremio://` link someone opened: shown and previewed, never installed unasked.
-        if self.state.read(cx).account.addon_link.is_some() {
-            self.pending_input = self
-                .state
-                .update(cx, |state, _| state.account.addon_link.take());
+        if let Some(link) = self
+            .state
+            .update(cx, |state, _| state.account.take_addon_link())
+        {
+            self.pending_input = Some(link);
             self.preview_pending = true;
         }
         if let Some(value) = self.pending_input.take() {

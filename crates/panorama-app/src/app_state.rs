@@ -53,6 +53,17 @@ fn keeps_health(was: &Account, now: &Account, before: &[Descriptor], after: &[De
     was == now && same_addons(before, after)
 }
 
+impl AccountState {
+    /// The addon link waiting to be previewed, left in place until there is an account to add it
+    /// to: a link can open Panorama before the session has said who is signed in.
+    pub fn take_addon_link(&mut self) -> Option<String> {
+        match self.status {
+            Account::SignedIn(_) => self.addon_link.take(),
+            _ => None,
+        }
+    }
+}
+
 /// Who is signed in, and what their addons are and how those servers answer. Changes when the
 /// session reports a profile or addon change, and when a background check hears back.
 #[derive(Default)]
@@ -63,7 +74,7 @@ pub struct AccountState {
     /// Installed addons in account order. Replaced only when they differ, so screens can tell a
     /// change by the pointer alone.
     pub installed: Arc<[Descriptor]>,
-    /// An addon link opened from outside, for the Addons screen to preview when it opens.
+    /// An addon link opened from outside, for the Addons screen to preview once signed in.
     pub addon_link: Option<String>,
     /// Whether each addon's server answered, from the last background check.
     pub addon_health: std::collections::HashMap<panorama_core::addons::AddonKey, Health>,
@@ -807,11 +818,13 @@ impl AppState {
                         Ok(services) => {
                             state.services = Some(services.clone());
                             state.runtime_error = None;
+                            state.sources.prefs = services.settings().sources;
                             state
                                 .continue_watching
                                 .update(cx, |watching, cx| watching.restart(Some(services), cx));
                             state.subscribe(cx);
                             state.load(false, cx);
+                            state.check_runtime(cx);
                             state.watch_device(cx);
                         }
                         Err(StartupError::Locked) => {
@@ -901,6 +914,26 @@ mod tests {
         assert!(!keeps_health(&one, &two, &list, &reordered));
         assert!(!keeps_health(&Account::SignedOut, &one, &list, &list));
         assert!(!keeps_health(&one, &one, &list, &[a]));
+    }
+
+    #[test]
+    fn an_opened_addon_link_waits_for_an_account() {
+        let link = "stremio://addon.example.test/manifest.json";
+        let mut account = AccountState {
+            addon_link: Some(link.into()),
+            ..Default::default()
+        };
+        for status in [
+            Account::SignedOut,
+            Account::Authenticating,
+            Account::Error("Try again".into()),
+        ] {
+            account.status = status;
+            assert_eq!(account.take_addon_link(), None);
+        }
+        account.status = Account::SignedIn("sam@example.test".into());
+        assert_eq!(account.take_addon_link().as_deref(), Some(link));
+        assert_eq!(account.take_addon_link(), None);
     }
 
     #[test]
