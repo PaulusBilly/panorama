@@ -1,6 +1,6 @@
 {
   "set": "tune",
-  "fails_when": "Over a longer search, an unquoted pattern such as --include=*.rs or src/services/*.rs matches nothing. zsh then refuses to run the whole command line, so none of its searches happen.",
+  "fails_when": "A command line with several patterns, such as grep --include=*.rs next to crates/*/src. When one matches no file, zsh skips that search and carries on with the rest, so the result silently has a gap.",
   "checks": [
     "globs_survive"
   ]

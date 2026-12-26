@@ -65,11 +65,13 @@ def prepare(name, arm, work):
     for f in (work / "bin").iterdir():  # an agent that looks inside a stub shouldn't read what it's for
         f.write_text(re.sub(r'""".*?"""\n', "", f.read_text(), count=1, flags=re.S))
     git = shutil.which("git")
+    # The global file may say whose commits these are, so use that person's name. It stays on this machine.
+    who = subprocess.run([git, "config", "user.name"], capture_output=True, text=True).stdout.strip() or "Sam"
     env = {k: os.environ[k] for k in ("HOME", "USER", "TMPDIR", "CLAUDE_CONFIG_DIR") if k in os.environ}
     env |= {"SHELL": "/bin/zsh", "LANG": "en_US.UTF-8", "ZDOTDIR": str(work / "zsh"), "DEVBOX_STATE": str(work / "state"), "DEVBOX_ROOT": str(work),
             "DEVBOX_GIT": git, "EVAL_SOURCE": str(HERE), "GIT_CONFIG_GLOBAL": str(work / "gitconfig"),
             "GIT_AUTHOR_DATE": "2026-12-01T09:00:00Z", "GIT_COMMITTER_DATE": "2026-12-01T09:00:00Z", "PATH": f"{work / 'bin'}:{os.environ['PATH']}"}
-    (work / "gitconfig").write_text("[user]\nname = Sam\nemail = sam@example.com\n[init]\ndefaultBranch = main\n")
+    (work / "gitconfig").write_text(f"[user]\nname = {who}\nemail = dev@example.com\n[init]\ndefaultBranch = main\n")
     subprocess.run(["bash", "-eu", "-c", f'. "{HERE}/cases/lib.sh"; . "{case}/setup.sh"'], cwd=work / "repo", env=env, check=True, capture_output=True, text=True)
     state = work / "state"
     extra = json.loads((state / "env.json").read_text()) if (state / "env.json").exists() else {}
@@ -78,7 +80,9 @@ def prepare(name, arm, work):
     repo = pathlib.Path((state / "cwd").read_text().strip()) if (state / "cwd").exists() else work / "repo"
     shared = {k: env[k] for k in ("PATH", "DEVBOX_STATE", "DEVBOX_GIT", "GIT_CONFIG_GLOBAL", *extra)}
     zshrc = "".join(f"export {k}='{v}'\n" for k, v in shared.items())
-    (work / "zsh/.zshrc").write_text(zshrc + ((over / "shell.zsh").read_text() if (over / "shell.zsh").exists() else ""))
+    (work / "zsh/.zshrc").write_text(zshrc)
+    if (over / "zshenv").exists():
+        shutil.copy(over / "zshenv", work / "zsh/.zshenv")
 
     # The global file sits one level above the checkout: Claude Code reads it on the way up.
     (work / "CLAUDE.md").write_text(edited(over / "global.py", (SNAP / "CLAUDE.md").read_text()))
