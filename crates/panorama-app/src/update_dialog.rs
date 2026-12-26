@@ -250,9 +250,10 @@ impl UpdateDialog {
             cfg!(target_os = "macos"),
         );
         // Only the buttons that show: focus on another would leave the dialog, and Escape with it.
+        // One at work shows no focus and does nothing.
         let mut stops = vec![&self.dismiss];
         stops.extend(words.browser.map(|_| &self.browser));
-        stops.extend(words.action.map(|_| &self.action));
+        stops.extend(words.action.filter(|_| !words.busy).map(|_| &self.action));
         let at = stops.iter().position(|stop| stop.is_focused(window));
         let next = match (at, forward) {
             (Some(at), true) => (at + 1) % stops.len(),
