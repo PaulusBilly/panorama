@@ -183,6 +183,14 @@ impl Reporting {
     /// Follows and saves a new choice. Less takes effect before it is saved, more only after.
     /// Blocking.
     pub(crate) fn set(&self, store: Option<&Store>, next: Consent) -> Result<(), ()> {
+        self.change(next, |next| store.map_or(Ok(()), |store| next.save(store)))
+    }
+
+    fn change(
+        &self,
+        next: Consent,
+        save: impl FnOnce(Consent) -> Result<(), ()>,
+    ) -> Result<(), ()> {
         let _changing = self
             .0
             .changing
@@ -195,11 +203,13 @@ impl Reporting {
             performance: before.performance && next.performance,
         };
         self.apply(kept);
-        if let Some(store) = store {
-            let saved = next.save(store);
-            self.live().unsaved = saved.is_err() && kept != before;
-            saved?;
+        let saved = save(next);
+        {
+            // Still unsaved when another try fails, though that one had nothing left to turn off.
+            let mut live = self.live();
+            live.unsaved = saved.is_err() && (kept != before || live.unsaved);
         }
+        saved?;
         self.apply(next);
         Ok(())
     }
