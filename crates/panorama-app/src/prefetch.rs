@@ -9,7 +9,7 @@ use panorama_core::{
 use std::{collections::HashSet, time::Duration};
 
 /// Long enough that sweeping across a row asks the addons for nothing.
-const INTENT: Duration = Duration::from_millis(120);
+pub(crate) const INTENT: Duration = Duration::from_millis(120);
 
 /// Which films are warm this session, and the one being warmed. Moving to another card drops
 /// the task, cancelling its requests, so at most one film is ever being fetched.
