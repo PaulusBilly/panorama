@@ -253,13 +253,15 @@ fn secret_round_trips_through_hex() {
 
 #[test]
 fn secret_debug_is_redacted() {
-    let secret = PartySecret::from_hex(&"ab".repeat(16)).unwrap();
+    let hex = "ab".repeat(16);
+    let secret = PartySecret::from_hex(&hex).unwrap();
     assert_eq!(format!("{secret:?}"), "PartySecret(..)");
     let invite = Invite {
         addr: EndpointAddr::new(SecretKey::generate().public()),
         secret,
     };
-    assert!(!format!("{invite:?}").contains("abab"));
+    let printed = format!("{invite:?}");
+    assert!(printed.contains("PartySecret(..)") && !printed.contains(&hex));
 }
 
 #[tokio::test]

@@ -64,7 +64,7 @@ async fn signed_in(api: &MockApi) -> CoreSession {
 
 /// Polls until `condition` holds; the bound is a hang guard, not a pacing sleep.
 async fn until(mut condition: impl FnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         while !condition() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }

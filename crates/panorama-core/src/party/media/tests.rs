@@ -312,18 +312,26 @@ async fn on_a_slow_upload_the_chunk_asked_for_first_does_not_wait_for_the_others
     let guest = party.join(1, WATCHES).await;
     linked(&guest).await;
     let asked = Instant::now();
-    let order = [3, 0, 1, 2];
-    let arrivals = futures::future::join_all((0..).zip(order).map(|(place, index)| {
+    let chunk = |index, after| {
         let guest = guest.clone();
         async move {
-            sleep(Duration::from_millis(50) * place).await;
+            sleep(after).await;
             guest.chunk(index).await.unwrap();
             asked.elapsed()
         }
-    }))
-    .await;
-    assert!(arrivals.is_sorted(), "{arrivals:?}");
-    assert!(arrivals[0] < arrivals[3] / 2, "{arrivals:?}");
+    };
+    let others = [0, 1, 2].map(|index| chunk(index, Duration::from_millis(100 + 50 * index)));
+    let (first, others) = tokio::join!(chunk(3, Duration::ZERO), futures::future::join_all(others));
+    assert!(
+        others.iter().all(|other| first < *other),
+        "{first:?} {others:?}"
+    );
+    // The upload takes 1.5 s to send the others. Sharing it, all four would arrive together.
+    let last = *others.iter().max().unwrap();
+    assert!(
+        last - first > Duration::from_secs(1),
+        "{first:?} {others:?}"
+    );
 }
 
 /// Three megabits a second, four chunks at once: the last one comes after 22 seconds, and with

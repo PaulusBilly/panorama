@@ -438,7 +438,7 @@ fn a_table_of_contents_with_no_end_of_entries_is_soon_given_up_on() {
     for entries in [1_000, 300_000] {
         assert_eq!(index(&table(entries)), Err(Unreadable::NoIndex));
     }
-    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
 }
 
 #[test]

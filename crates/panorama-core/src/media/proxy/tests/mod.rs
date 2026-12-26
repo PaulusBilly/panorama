@@ -51,7 +51,7 @@ async fn serves_exact_byte_ranges_assembled_from_parallel_upstream_requests() {
         format!("bytes 4194000-6300000/{}", fixture.0.bytes.len())
     );
     assert_eq!(
-        drive(middle.bytes()).await.unwrap(),
+        drive_real(middle.bytes()).await.unwrap(),
         fixture.0.bytes.slice(4_194_000..6_300_001)
     );
     assert!(

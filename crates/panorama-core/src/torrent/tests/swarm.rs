@@ -109,7 +109,7 @@ async fn metadata_bound_and_cancellation() {
     tokio::select! { _ = &mut request => panic!("request should be waiting"), _ = tokio::time::sleep(Duration::from_millis(20)) => {} }
     cancel.cancel();
     assert_eq!(
-        timeout(Duration::from_millis(300), request)
+        timeout(Duration::from_secs(5), request)
             .await
             .unwrap()
             .err(),

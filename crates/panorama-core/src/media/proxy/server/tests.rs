@@ -6,13 +6,14 @@ use std::{
 use tokio::sync::watch;
 
 async fn until(mut condition: impl FnMut() -> bool) {
-    for _ in 0..100_000 {
-        if condition() {
-            return;
-        }
+    let started = std::time::Instant::now();
+    while !condition() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(30),
+            "accept loop did not make progress"
+        );
         tokio::task::yield_now().await;
     }
-    panic!("accept loop did not make progress");
 }
 
 #[tokio::test(start_paused = true)]

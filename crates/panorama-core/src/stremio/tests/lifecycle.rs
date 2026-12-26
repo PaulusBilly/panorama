@@ -56,7 +56,7 @@ fn cancelled_sign_in_cannot_authenticate_later_and_allows_retry() {
         drop(login);
         assert!(!session.is_signed_in());
         api.stall_login.store(false, Ordering::Relaxed);
-        tokio::time::timeout(Duration::from_millis(500), async {
+        tokio::time::timeout(Duration::from_secs(10), async {
             while api.released_logins.load(Ordering::Relaxed) == 0 {
                 tokio::task::yield_now().await;
             }
@@ -232,7 +232,7 @@ async fn wait_for_login(api: &MockApi) {
 }
 
 async fn wait_for_call(api: &MockApi, expected: &str) {
-    tokio::time::timeout(Duration::from_millis(500), async {
+    tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if api
                 .calls

@@ -329,6 +329,7 @@ pub async fn drive<T>(future: impl std::future::Future<Output = T>) -> T {
 /// doesn't wait for those, so time passes in small steps with many polls between them.
 pub async fn drive_real<T>(future: impl std::future::Future<Output = T>) -> T {
     tokio::pin!(future);
+    let started = std::time::Instant::now();
     let mut ticks = 0;
     loop {
         tokio::select! { biased; result = &mut future => return result, _ = tokio::task::yield_now() => {} }
@@ -336,7 +337,10 @@ pub async fn drive_real<T>(future: impl std::future::Future<Output = T>) -> T {
         if ticks % 1000 == 0 {
             tokio::time::advance(Duration::from_millis(50)).await;
         }
-        assert!(ticks < 5_000_000, "operation failed to make progress");
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "operation failed to make progress"
+        );
     }
 }
 
@@ -359,14 +363,16 @@ pub async fn finish<T>(
         tokio::time::advance(Duration::from_millis(20)).await;
     }
 }
+/// Waits in real time: the disk and other threads don't follow the paused clock.
 pub async fn until(condition: impl Fn() -> bool) {
-    for _ in 0..100_000 {
-        if condition() {
-            return;
-        }
+    let started = std::time::Instant::now();
+    while !condition() {
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "condition never became true"
+        );
         tokio::task::yield_now().await;
     }
-    panic!("condition never became true");
 }
 pub fn sample(ahead: f64, buffering: bool) -> BufferingSample {
     BufferingSample {

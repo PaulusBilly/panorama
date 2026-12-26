@@ -849,7 +849,10 @@ https://rr1---sn-a.googlevideo.com/videoplayback/sq/3/x.ts
                 path in prop::sample::select(vec!["/meta", "/strem.io", "/?to=https://strem.io"]),
             ) {
                 let written = if shout { host.to_uppercase() } else { host.clone() };
-                let url = Url::parse(&format!("{scheme}://{user}{written}{port}{path}")).unwrap();
+                let url = Url::parse(&format!("{scheme}://{user}{written}{port}{path}"));
+                // A made-up host can start with `xn--`, which not every name may.
+                prop_assume!(url.is_ok());
+                let url = url.unwrap();
                 let ours = host.split('.').rev().take(2).eq(["io", "strem"]);
                 // A scheme's own port is no port at all.
                 let default_port = port.is_empty() || (scheme, port) == ("https", ":443");
