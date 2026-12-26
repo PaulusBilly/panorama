@@ -1,8 +1,29 @@
 //! A person's portrait: black and white, so photos shot every which way read as one set, with
 //! their initials in its place when there is no photo.
-use crate::theme::{Theme, typography::TypeStyle};
+use crate::{
+    grid_page::{columns, span},
+    theme::{Column, Theme, typography::TypeStyle},
+};
 use gpui::{Div, ObjectFit, RenderImage, StyledImage, div, img, prelude::*, px};
 use std::sync::Arc;
+
+/// Narrowest portrait in Cast & Crew. Wide screens add cards rather than growing them, so they
+/// stay near this size everywhere.
+const CARD_MIN: f32 = 190.0;
+/// Most portraits across, enough for a 4K window.
+const CARDS_MAX: usize = 12;
+/// Portrait height over width.
+const RATIO: f32 = 1.16;
+
+/// A portrait's size in Cast & Crew, whole ones filling `col`, and on that person's own page.
+pub fn card(col: Column) -> (f32, f32) {
+    let width = span(
+        col.width,
+        columns(col.width, CARD_MIN, col.gap, CARDS_MAX),
+        col.gap,
+    );
+    (width, (width * RATIO).round())
+}
 
 /// What a portrait has to show.
 pub enum Photo {

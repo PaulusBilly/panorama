@@ -11,20 +11,13 @@ use crate::{
         Theme, Typography, focus_ring,
         typography::{BODY, CAPTION, HEADING, SUBHEADING, TITLE, TypeStyle},
     },
-    ui::portrait::{Photo, portrait},
+    ui::portrait::{self, Photo, portrait},
 };
 use gpui::{Div, ObjectFit, Stateful, StyledImage, div, img, prelude::*, px, svg};
 use panorama_core::credits::{Award, AwardResult, Event, Person};
 
 /// Between the hero and the first section.
 const SECTION_GAP: gpui::Rems = space::X4L;
-/// Narrowest portrait card. Wide screens add cards rather than growing them, so they stay near
-/// this size everywhere.
-const CARD_MIN: f32 = 190.0;
-/// Most portraits across, enough for a 4K window.
-const CARDS_MAX: usize = 12;
-/// Portrait height over width.
-const PHOTO_RATIO: f32 = 1.16;
 const TILE_GAP: f32 = 40.0;
 const TILE_MIN: f32 = 240.0;
 /// Festival marks sit in a row this tall above the name, as on MUBI.
@@ -214,7 +207,7 @@ impl Film {
         let mut sources = vec![];
         sections = sections.children(episodes);
         if !people.is_empty() {
-            sections = sections.child(self.people_section(&people, col.width, view, window, cx));
+            sections = sections.child(self.people_section(&people, view, window, cx));
             sources.push("Cast and crew from TMDB");
         }
         if !self.awards.is_empty() {
@@ -234,21 +227,20 @@ impl Film {
     fn people_section(
         &mut self,
         all: &[Person],
-        width: f32,
         view: ViewSettings,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = view.theme;
         let gap = view.column().gap;
-        let count = columns(width, CARD_MIN, gap, CARDS_MAX);
-        let card = span(width, count, gap);
+        let size = portrait::card(view.column());
+        let card = size.0;
         self.people_rail.settle(card + gap, view.reduced);
         let cards: Vec<gpui::AnyElement> = all
             .iter()
             .enumerate()
             .map(|(index, person)| {
-                self.person_card(index, person, card, view, window, cx)
+                self.person_card(index, person, size, view, window, cx)
                     .flex_shrink_0()
                     .into_any_element()
             })
@@ -273,7 +265,7 @@ impl Film {
                 cards,
                 gap,
                 true,
-                Some((card * PHOTO_RATIO).round()),
+                Some(size.1),
                 &self.people_rail,
                 view,
                 |film| &mut film.people_rail,
@@ -285,13 +277,12 @@ impl Film {
         &mut self,
         index: usize,
         person: &Person,
-        width: f32,
+        (width, height): (f32, f32),
         view: ViewSettings,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let theme = view.theme;
-        let height = (width * PHOTO_RATIO).round();
         let image = person
             .photo
             .as_ref()

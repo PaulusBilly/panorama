@@ -15,7 +15,12 @@ use crate::{
         Place, Theme, Typography, focus_ring, space,
         typography::{BODY, display},
     },
-    ui::{browse_title, empty_state::EmptyState, portrait::portrait, section_header, text_link},
+    ui::{
+        browse_title,
+        empty_state::EmptyState,
+        portrait::{self, portrait},
+        section_header, text_link,
+    },
     zoom::CardArt,
 };
 use gpui::{
@@ -27,9 +32,6 @@ use panorama_core::{
     credits::fold_name,
 };
 
-/// The portrait's side at its narrowest and widest, and its share of the column between them.
-const PORTRAIT: (f32, f32) = (198.0, 270.0);
-const PORTRAIT_SHARE: f32 = 0.208;
 /// The window width past which the name stops growing, at 36: quieter than a film's title.
 const NAME_GROWS_TO: f32 = 1125.0;
 const BACK: f32 = crate::button::Size::Regular.height();
@@ -204,9 +206,7 @@ impl Person {
     fn header(&self, view: ViewSettings, window: &Window, cx: &mut Context<Self>) -> Div {
         let theme = view.theme;
         let col = view.column();
-        let side = (col.width * PORTRAIT_SHARE)
-            .clamp(PORTRAIT.0, PORTRAIT.1)
-            .round();
+        let size = portrait::card(col);
         let services = self.state.read(cx).services.clone();
         let (profile, sent, pending) = {
             let of = self.of.read(cx);
@@ -215,7 +215,7 @@ impl Person {
         let photo = super::explore::directors::photo(
             &self.name,
             sent.as_ref(),
-            side,
+            size.0,
             &self.images,
             services.as_ref(),
             view,
@@ -253,7 +253,7 @@ impl Person {
             .flex()
             .items_start()
             .gap(space::XL)
-            .child(portrait(name, photo, (side, side), title))
+            .child(portrait(name, photo, size, title))
             .child(
                 div()
                     .flex_1()
