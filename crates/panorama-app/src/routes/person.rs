@@ -14,7 +14,7 @@ use crate::{
     routes::explore::directors::titles,
     theme::{
         Place, Theme, Typography, focus_ring, space,
-        typography::{PROSE, display},
+        typography::{BODY, display},
     },
     ui::{browse_title, empty_state::EmptyState, portrait::portrait, section_header, text_link},
     zoom::CardArt,
@@ -39,7 +39,7 @@ const BIOGRAPHY_WIDTH: f32 = 620.0;
 /// Lines of the biography before "Read more".
 const BIOGRAPHY_LINES: usize = 4;
 /// A biography shorter than this fits in them.
-const BIOGRAPHY_FITS: usize = 300;
+const BIOGRAPHY_FITS: usize = 340;
 
 pub struct Person {
     shell: WeakEntity<AppShell>,
@@ -318,10 +318,10 @@ impl Person {
                     .id("person-biography")
                     .spoken(text.clone())
                     .w_full()
-                    .prose()
+                    .body()
                     .text_color(theme.ink)
-                    .when(long && !self.expanded, |prose| {
-                        prose.line_clamp(BIOGRAPHY_LINES).text_ellipsis()
+                    .when(long && !self.expanded, |text| {
+                        text.line_clamp(BIOGRAPHY_LINES).text_ellipsis()
                     })
                     .child(text),
             )
@@ -359,7 +359,7 @@ impl Person {
 
 /// Bars where the biography will be, while TMDB is asked.
 fn coming(theme: Theme) -> Div {
-    let line = PROSE.size * PROSE.line_height;
+    let line = BODY.size * BODY.line_height;
     div()
         .mt(space::LG)
         .w_full()

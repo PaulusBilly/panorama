@@ -23,10 +23,11 @@ pub fn initials(name: &str) -> String {
         .collect()
 }
 
-/// `size` wide and high; `style` sets the initials.
+/// `size` wide and high, with a film card's hairline around it; `style` sets the initials.
 pub fn portrait(name: &str, photo: Photo, size: (f32, f32), style: TypeStyle) -> Div {
     let theme = Theme::default();
     let frame = div()
+        .relative()
         .flex_none()
         .w(px(size.0))
         .h(px(size.1))
@@ -35,7 +36,7 @@ pub fn portrait(name: &str, photo: Photo, size: (f32, f32), style: TypeStyle) ->
         .flex()
         .items_center()
         .justify_center();
-    match photo {
+    let frame = match photo {
         Photo::Ready(image) => frame.child(
             img(image)
                 .size_full()
@@ -49,7 +50,14 @@ pub fn portrait(name: &str, photo: Photo, size: (f32, f32), style: TypeStyle) ->
                 .text_color(theme.ink_muted)
                 .child(initials(name)),
         ),
-    }
+    };
+    frame.child(
+        div()
+            .absolute()
+            .inset_0()
+            .border_1()
+            .border_color(theme.image_outline),
+    )
 }
 
 #[cfg(test)]
