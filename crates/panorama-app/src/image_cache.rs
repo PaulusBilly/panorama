@@ -78,7 +78,7 @@ fn fade_down(decoded: DecodedImage, width: u32, height: u32) -> Result<DecodedIm
     }
     let rgba = image::RgbaImage::from_raw(cw, ch, extended).ok_or(ImageError::Decode)?;
     let seam = still as f32 / ch as f32;
-    // Three blurs of a small copy, mixed per row into one soft image there, then sampled back
+    // Blurs of a small copy, mixed per row into one soft image there, then sampled back
     // up only where rows fade and blended over the sharp ones: no step to see, and the top
     // rows are never touched.
     let small = shrink(&rgba, FADE_SHRINK);
@@ -87,8 +87,8 @@ fn fade_down(decoded: DecodedImage, width: u32, height: u32) -> Result<DecodedIm
         .iter()
         .map(|share| image::imageops::fast_blur(&small, share * sh as f32))
         .collect();
-    // How far down the blur stack a row sits: 0 sharp, 1 the first blur, 3 the last.
-    let depth = |y: f32| fade_at(y, seam) * levels.len() as f32;
+    // How far down the blur stack a row sits: 0 sharp, 1 the first blur, then on to the last.
+    let depth = |y: f32| fade_at(y, seam, FADE_BLUR) * levels.len() as f32;
     let mut soft = vec![0u8; (sw * sh * 4) as usize];
     for (y, row) in soft.chunks_exact_mut(sw as usize * 4).enumerate() {
         let t = depth((y as f32 + 0.5) / sh as f32).max(1.0) - 1.0;
@@ -130,7 +130,8 @@ fn fade_down(decoded: DecodedImage, width: u32, height: u32) -> Result<DecodedIm
         if keep >= 256 {
             continue;
         }
-        let dim = 256 - (fade_at(y as f32 / ch as f32, seam) * FADE_DIM * 256.0) as u32;
+        let dim =
+            256 - (fade_at(y as f32 / ch as f32, seam, FADE_DARKEN) * FADE_DIM * 256.0) as u32;
         let v = scale(y as u32, sh);
         let top = v as usize;
         let down = ((v - top as f32) * 256.0) as u32;
@@ -157,7 +158,7 @@ fn fade_down(decoded: DecodedImage, width: u32, height: u32) -> Result<DecodedIm
 }
 
 /// The blurs run on a copy this many times smaller; blur hides the lost detail.
-const FADE_SHRINK: u32 = 8;
+const FADE_SHRINK: u32 = 4;
 
 /// Average each `factor` by `factor` block into one pixel.
 fn shrink(rgba: &image::RgbaImage, factor: u32) -> image::RgbaImage {
@@ -191,13 +192,18 @@ fn shrink(rgba: &image::RgbaImage, factor: u32) -> image::RgbaImage {
 /// How much darker the reflection is than the still, so words hold on a white one.
 const FADE_DIM: f32 = 0.55;
 /// Blur radii as shares of the height, from the first softening to the bottom edge.
-const FADE_SIGMAS: [f32; 3] = [0.008, 0.025, 0.06];
+const FADE_SIGMAS: [f32; 4] = [0.004, 0.012, 0.03, 0.06];
 
-/// How far toward the strongest blur a row sits, `y` running 0 at the top to 1 at the bottom:
-/// none until just above `seam`, where the reflection starts, all of it soon after, eased at
-/// both ends.
-fn fade_at(y: f32, seam: f32) -> f32 {
-    let t = ((y - seam + 0.14) / 0.28).clamp(0.0, 1.0);
+/// Where the blur starts above the seam and is whole below it, as shares of the height. It
+/// starts well up the still, so no line shows between sharp and soft.
+const FADE_BLUR: (f32, f32) = (0.24, 0.16);
+/// The same for the darkening, which starts later to keep the still bright.
+const FADE_DARKEN: (f32, f32) = (0.18, 0.18);
+
+/// How far into a fade a row sits, `y` running 0 at the top to 1 at the bottom: 0 until
+/// `above` the `seam` where the reflection starts, 1 from `below` it, eased at both ends.
+fn fade_at(y: f32, seam: f32, (above, below): (f32, f32)) -> f32 {
+    let t = ((y - seam + above) / (above + below)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
@@ -756,7 +762,7 @@ impl ImageCache {
                 // A fading copy spans its width; a still taller than 16:9 is cropped after.
                 let max_height = match look {
                     Look::Fading => key.width,
-                    Look::Sharp => key.height,
+                    Look::Sharp | Look::Trimmed => key.height,
                 };
                 let request = ImageRequest {
                     url: url.sized_for(key.width),
@@ -900,9 +906,12 @@ mod tests {
             let row = &faded.rgba[(y * faded.width * 4) as usize..][..8];
             row[0].abs_diff(row[4])
         };
-        assert_eq!((contrast(0), contrast(130)), (255, 255));
+        assert_eq!((contrast(0), contrast(90)), (255, 255));
         assert!(contrast(300) < 40, "{}", contrast(300));
-        assert_eq!((fade_at(0.4, 0.6), fade_at(0.8, 0.6)), (0.0, 1.0));
+        assert_eq!(
+            (fade_at(0.3, 0.6, FADE_BLUR), fade_at(0.8, 0.6, FADE_BLUR)),
+            (0.0, 1.0)
+        );
 
         // Bands across it: the reflection starts on the still's last colour and runs back up.
         let rgba = (0..height)
