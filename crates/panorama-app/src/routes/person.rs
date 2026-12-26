@@ -482,11 +482,15 @@ impl Render for Person {
             // design-system: a section's space under the back button
             .pt(px(BACK_TOP + BACK + space::px(space::XL)))
             .child(self.header(view, window, cx))
-            .child(section_header::section(
-                browse_title("Films & Series"),
-                (!self.grid.is_empty()).then(|| titles(self.grid.len()).into()),
-            ))
-            .child(div().h(space::LG))
+            .child(
+                section_header::section(
+                    browse_title("Films & Series"),
+                    (!self.grid.is_empty()).then(|| titles(self.grid.len()).into()),
+                )
+                // Clear of the portrait, which stands taller than the words beside it.
+                .mt(space::X4L),
+            )
+            .child(div().h(space::XL))
             .child(self.top.marker(&self.scroll));
         let has_films = !self.grid.is_empty();
         if loading || has_films {
