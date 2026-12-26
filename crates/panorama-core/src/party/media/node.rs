@@ -690,6 +690,10 @@ impl Node {
                         }
                         Err(miss) => self.missed(id, miss),
                     }
+                    // Nothing is asked for twice any more, so another chunk may be.
+                    if running.len() < 2 {
+                        permit = None;
+                    }
                     if !running.is_empty() {
                         continue;
                     }
