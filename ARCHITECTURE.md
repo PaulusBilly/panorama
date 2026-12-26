@@ -847,14 +847,14 @@ resume capture was refreshed after that transition.
 
 | Capture | Path |
 | --- | --- |
-| Preparing | [player-preparing.png](C:/Users/billi/AppData/Local/Temp/panorama-pr33a/player-preparing.png) |
-| Buffering | [player-buffering.png](C:/Users/billi/AppData/Local/Temp/panorama-pr33a/player-buffering.png) |
-| Error | [player-error.png](C:/Users/billi/AppData/Local/Temp/panorama-pr33a/player-error.png) |
-| Ended | [player-ended.png](C:/Users/billi/AppData/Local/Temp/panorama-pr33a/player-ended.png) |
-| Film resume | [film-resume.png](C:/Users/billi/AppData/Local/Temp/panorama-pr33a/film-resume.png) |
-| Real file | [player-video.png](C:/Users/billi/AppData/Local/Temp/panorama-pr33a/player-video.png) |
-| Real file EOF | [player-ended-real.png](C:/Users/billi/AppData/Local/Temp/panorama-pr33a/player-ended-real.png) |
-| Live resize | [player-video-resized.png](C:/Users/billi/AppData/Local/Temp/panorama-pr33a/player-video-resized.png) |
+| Preparing | [player-preparing.png](C:/Users/USER/AppData/Local/Temp/panorama-pr33a/player-preparing.png) |
+| Buffering | [player-buffering.png](C:/Users/USER/AppData/Local/Temp/panorama-pr33a/player-buffering.png) |
+| Error | [player-error.png](C:/Users/USER/AppData/Local/Temp/panorama-pr33a/player-error.png) |
+| Ended | [player-ended.png](C:/Users/USER/AppData/Local/Temp/panorama-pr33a/player-ended.png) |
+| Film resume | [film-resume.png](C:/Users/USER/AppData/Local/Temp/panorama-pr33a/film-resume.png) |
+| Real file | [player-video.png](C:/Users/USER/AppData/Local/Temp/panorama-pr33a/player-video.png) |
+| Real file EOF | [player-ended-real.png](C:/Users/USER/AppData/Local/Temp/panorama-pr33a/player-ended-real.png) |
+| Live resize | [player-video-resized.png](C:/Users/USER/AppData/Local/Temp/panorama-pr33a/player-video-resized.png) |
 
 | Real path | Result | hwdec-current | Playback close | Whole-window exit |
 | --- | --- | --- | --- | --- |
