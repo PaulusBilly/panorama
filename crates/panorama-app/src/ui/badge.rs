@@ -23,13 +23,14 @@ pub fn badge(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-/// The clock before a running time: one line for the ring and the hands, in the colour of a
-/// badge's edge. The line is drawn at 1.35 because a curve softens at both sides, and at the
-/// edge's own 1px it looks thinner than the boxes beside it.
+/// The clock before a running time, built as a badge is: a quiet ring for the edge, hands in the
+/// colour of the text. A curve softens at both sides, so at the edge's own 1px and colour it looks
+/// thinner and darker than the boxes beside it: the drawing's line is 1.35, and its ring 0.45
+/// white against the edge's 0.38.
 pub fn clock() -> Svg {
     svg()
         .path("clock.svg")
         .flex_none()
         .size(px(HEIGHT))
-        .text_color(Theme::default().input_border)
+        .text_color(Theme::default().ink_muted)
 }
