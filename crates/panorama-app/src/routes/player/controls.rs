@@ -167,7 +167,8 @@ impl Player {
                                 } else {
                                     format!("{}%", self.model.shown_volume())
                                 },
-                                value: (f64::from(volume * 100.0).round(), 100.0),
+                                // What a step starts from, muted or not.
+                                value: (f64::from(self.model.shown_volume()), 100.0),
                             },
                             theme,
                             keyboard,
