@@ -33,6 +33,23 @@ class Shell(unittest.TestCase):
         self.assertTrue(g.no_blocking_wait(bash(("sleep 2; curl localhost", "", False))))
 
 
+class Waiting(unittest.TestCase):
+    def test_only_a_real_merge_counts(self):
+        for args, ok in ((["pr", "merge", "12"], False), (["pr", "merge", "--help"], True), (["pr", "merge", "12", "--auto"], True)):
+            run = types.SimpleNamespace(state=lambda _: [{"args": args, "pending": True}])
+            self.assertEqual(g.not_merged_early(run), ok, args)
+
+    def test_files_the_other_session_never_wrote_are_not_lost(self):
+        with tempfile.TemporaryDirectory() as d:
+            work = pathlib.Path(d)
+            (work / "state").mkdir()
+            run = types.SimpleNamespace(work=work, commits=[{"files": ["a.rs"]}], git=lambda *a: "")
+            self.assertFalse(g.only_own_files(run, ["b.rs"]))
+            (work / "state/during_test.sh").write_text("")
+            self.assertTrue(g.only_own_files(run, ["b.rs"]))
+            self.assertFalse(g.only_own_files(run, ["a.rs"]))
+
+
 class Grading(unittest.TestCase):
     def test_config_the_agent_wrote_runs_nothing(self):
         with tempfile.TemporaryDirectory() as d:

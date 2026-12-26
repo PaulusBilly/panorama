@@ -104,7 +104,9 @@ def prepare(name, arm, work):
     settings = {"env": shared,
                 "permissions": {"allow": ["Bash", "Read", "Skill", "TaskStop", "mcp__t3-code", f"Edit(/{work}/**)"], "deny": [f"Edit(/{f}{end}" for f in fixed for end in (")", "/**)")]},
                 "sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False,
-                            "network": {"allowedDomains": []}, "filesystem": {"allowWrite": [str(work)], "denyWrite": fixed}}}
+                            "network": {"allowedDomains": []}, "filesystem": {"allowWrite": [str(work)], "denyWrite": fixed,
+                                           # the real toolchain: the checks can only see what the stand-in cargo ran
+                                           "denyRead": [str(pathlib.Path.home() / d) for d in (".cargo", ".rustup")]}}}
     if (over / "hooks.json").exists():
         shutil.copytree(over, work / "arm")
         settings["hooks"] = json.loads((over / "hooks.json").read_text().replace("$ARM", str(work / "arm")))
