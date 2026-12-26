@@ -49,6 +49,24 @@ async fn home_never_blank_while_cinemeta_works() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_installed_cinemeta_is_asked_once() {
+    let fake = Fake::default();
+    let host = "v3-cinemeta.strem.io";
+    fake.set(host, "catalog", "top", Reply::error(FailureKind::Network));
+    let client = client(&fake).await;
+    let catalogs = json!([{"id":"top","type":"movie","name":"Popular"}]);
+    let mut installed = addon(host, "com.linvo.cinemeta", catalogs, json!([]), Value::Null)
+        .as_core()
+        .clone();
+    installed.transport_url = CINEMETA_URL.clone();
+    let _ = client
+        .catalog(&[Descriptor::from_core(installed)], None)
+        .collect::<Vec<_>>()
+        .await;
+    assert_eq!(fake.hosts(), [host]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn offline_launch_shows_cached_catalog_then_offline_error() {
     let fake = Fake::default();
     fake.set("first.test", "catalog", "top", page("tt1", "Cached"));
