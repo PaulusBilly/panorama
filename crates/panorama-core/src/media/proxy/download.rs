@@ -240,6 +240,14 @@ impl Session {
             if error == MediaError::Timeout {
                 stalls += 1;
             }
+            let refusals = {
+                let mut state = lock(&self.state);
+                // Out of reach is an outage, not the link's fault.
+                if matches!(error, MediaError::Transport | MediaError::Timeout) {
+                    state.refusals.clear();
+                }
+                state.refusals.seen()
+            };
             let refresh = needs_refresh(&error);
             if matches!(error, MediaError::Representation(_)) && !refresh && !self.outlasts(&error)
             {
@@ -247,9 +255,7 @@ impl Session {
             }
             if refresh && let Err(failure) = self.reresolve(generation).await {
                 if error.link_refused() {
-                    lock(&self.state)
-                        .refused_since
-                        .get_or_insert_with(Instant::now);
+                    lock(&self.state).refusals.add(refusals);
                 }
                 if !self.outlasts(&failure) {
                     return Err(failure);
@@ -394,6 +400,7 @@ impl Session {
         let mut refused = None;
         for candidate in &candidates {
             tried.links += 1;
+            tried.status = None;
             let share = share(deadline, tried.links == candidates.len());
             let error = match tokio::time::timeout(share, self.adopt(candidate, tried)).await {
                 Ok(Ok(())) => return Ok(()),
@@ -438,6 +445,10 @@ impl Session {
         }
         state.fingerprint = Some(opening);
         state.validator = validator;
+        // The addon may hand out the address that is being refused.
+        if state.source.as_str() != response.final_source.as_str() {
+            state.refusals.clear();
+        }
         state.source = response.final_source;
         state.generation += 1;
         Ok(())

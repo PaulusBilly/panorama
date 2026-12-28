@@ -17,6 +17,8 @@ struct Links {
     fixture: Fixture,
     expired: AtomicBool,
     from_start: bool,
+    /// Nothing can be reached.
+    down: AtomicBool,
     asked: Mutex<Vec<String>>,
     cut: AtomicBool,
 }
@@ -35,6 +37,9 @@ impl MediaFetch for Shelf {
                 .path()
                 .to_owned();
             lock(&links.asked).push(path.clone());
+            if links.down.load(Ordering::SeqCst) {
+                return Err(MediaError::Transport);
+            }
             let opening = crate::media::range::header(&request.headers, "range")
                 .is_some_and(|range| range.starts_with("bytes=0-"));
             match path.as_str() {
@@ -133,6 +138,7 @@ impl Refresh {
             fixture: Fixture::new(),
             expired: AtomicBool::new(true),
             from_start,
+            down: AtomicBool::new(false),
             asked: Mutex::default(),
             cut: AtomicBool::new(false),
         });
@@ -285,6 +291,90 @@ async fn a_link_refused_again_after_a_refresh_is_dead_until_bytes_arrive() {
         let (bytes, _) = finish(&mut rest, Duration::from_secs(80)).await;
         assert_eq!(bytes, world.film()[CHUNK_BYTES as usize..]);
         assert!(!world.handle.stats().link_dead);
+        drive(world.proxy.close()).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_outage_after_a_refusal_does_not_make_the_link_dead() {
+    let mut world = drive(Refresh::new(true, &["/resolve?secret=do-not-log"])).await;
+    world.links.expired.store(false, Ordering::SeqCst);
+    let end = world.film().len() as u64 - 1;
+    let mut reader = drive(world.play()).await;
+    world.links.expired.store(true, Ordering::SeqCst);
+    let session = world.handle.session.clone();
+    session.set_read_ahead(sample(4.0, false));
+    let rest = async { while reader.read(end).await.unwrap().is_some() {} };
+    tokio::pin!(rest);
+    let mut dead_within = async |seconds: u64| {
+        for _ in 0..seconds {
+            for _ in 0..100 {
+                assert!(futures::poll!(&mut rest).is_pending());
+                tokio::task::yield_now().await;
+            }
+            if world.handle.stats().link_dead {
+                return true;
+            }
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        false
+    };
+    assert!(!dead_within(2).await);
+    assert!(lock(&session.state).refusals.since().is_some());
+    world.links.down.store(true, Ordering::SeqCst);
+    assert!(!dead_within(120).await, "the host was not even reached");
+    world.links.down.store(false, Ordering::SeqCst);
+    assert!(dead_within(60).await, "it still refuses the link");
+    drive(world.proxy.close()).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_another_link_clears_the_refusals_of_this_one() {
+    for (path, dead) in [("/resolve?secret=do-not-log", true), ("/good", false)] {
+        let mut world = drive(Refresh::new(false, &[path])).await;
+        let _reader = drive(world.play()).await;
+        let session = world.handle.session.clone();
+        session.set_read_ahead(sample(4.0, false));
+        {
+            let mut state = lock(&session.state);
+            let seen = state.refusals.seen();
+            state.refusals.add(seen);
+        }
+        tokio::time::advance(Duration::from_secs(6)).await;
+        session.received(0);
+        assert!(world.handle.stats().link_dead, "an empty part is no byte");
+        drive(session.renew()).await.unwrap();
+        assert_eq!(world.handle.stats().link_dead, dead, "{path}");
+        drive(world.proxy.close()).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refusal_from_before_bytes_arrived_no_longer_counts() {
+    let mut world = drive(Refresh::new(false, &["/good"])).await;
+    let session = world.handle.session.clone();
+    let seen = lock(&session.state).refusals.seen();
+    session.received(1);
+    lock(&session.state).refusals.add(seen);
+    assert_eq!(lock(&session.state).refusals.since(), None);
+    drive(world.proxy.close()).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refresh_reports_the_status_of_the_last_link_only() {
+    for (paths, expected) in [
+        (["/refused", "/notice"], None),
+        (["/notice", "/refused"], Some(403)),
+    ] {
+        let mut world = drive(Refresh::new(false, &paths)).await;
+        drive(world.play()).await;
+        let events = record(&world.proxy);
+        drive(world.handle.session.renew()).await.unwrap_err();
+        let status = lock(&events).iter().find_map(|event| match event {
+            MediaProxyEvent::Refreshed { status, .. } => Some(*status),
+            _ => None,
+        });
+        assert_eq!(status, Some(expected), "{paths:?}");
         drive(world.proxy.close()).await;
     }
 }

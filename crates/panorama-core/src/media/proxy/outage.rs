@@ -33,6 +33,33 @@ pub(super) fn share(deadline: Instant, last: bool) -> Duration {
 /// Failed tries in a row before the player is told the connection is being re-established.
 const RECONNECT_AFTER: u32 = 2;
 
+/// Whether the host refuses the link the session has, a fresh one included.
+#[derive(Default)]
+pub(super) struct Refusals {
+    since: Option<Instant>,
+    cleared: u64,
+}
+impl Refusals {
+    /// Since when, with no byte, other link or outage in between.
+    pub(super) fn since(&self) -> Option<Instant> {
+        self.since
+    }
+    /// Identifies this moment, for [`Self::add`] to tell whether a refusal seen now still counts.
+    pub(super) fn seen(&self) -> u64 {
+        self.cleared
+    }
+    /// Counts a refusal from the moment `seen`, unless something cleared them since.
+    pub(super) fn add(&mut self, seen: u64) {
+        if self.cleared == seen {
+            self.since.get_or_insert_with(Instant::now);
+        }
+    }
+    pub(super) fn clear(&mut self) {
+        self.since = None;
+        self.cleared += 1;
+    }
+}
+
 /// A transfer the player waits on that keeps failing, counted in `State::troubled` until it
 /// delivers, ends or is dropped.
 pub(super) struct Troubled<'a> {
@@ -96,11 +123,15 @@ impl Drop for Troubled<'_> {
 impl Session {
     /// Accounts for `bytes` just read from upstream.
     pub(super) fn received(&self, bytes: usize) {
+        // A body may end with an empty part, which says nothing.
+        if bytes == 0 {
+            return;
+        }
         let mut state = lock(&self.state);
         let now = Instant::now();
         state.forget_old_samples(now);
         state.samples.push_back((now, bytes));
-        state.refused_since = None;
+        state.refusals.clear();
     }
 
     /// Whether `error` only pauses this session rather than ending it. Once the film has

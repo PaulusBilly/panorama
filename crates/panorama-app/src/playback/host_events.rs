@@ -393,9 +393,19 @@ impl Runner {
         self.record.failed(error);
         self.fallbacks += 1;
         selection.source = source;
+        self.start_instead(selection).await;
+    }
+
+    /// Start `selection` in place of the source playing, paused if the viewer had paused.
+    async fn start_instead(&mut self, selection: PlaybackSelection) {
+        let paused = self.pause_wanted;
         self.forget_interruption();
         self.start(selection, self.window.clone(), true).await;
         self.emit(HostEvent::FallingBack);
+        if paused {
+            self.pause_wanted = true;
+            self.emit(HostEvent::Mpv(PlayerEvent::Pause(true)));
+        }
     }
 
     /// Carry the film on from the next ranked source, where it is, because this one's link died.
@@ -414,14 +424,7 @@ impl Runner {
         selection.source = source;
         selection.start = StartMode::Resume(self.position);
         self.fallbacks = 0;
-        let paused = self.pause_wanted;
-        self.forget_interruption();
-        self.start(selection, self.window.clone(), true).await;
-        self.emit(HostEvent::FallingBack);
-        if paused {
-            self.pause_wanted = true;
-            self.emit(HostEvent::Mpv(PlayerEvent::Pause(true)));
-        }
+        self.start_instead(selection).await;
     }
 
     /// Open the same source where it was with another renderer or decoder, or the same ones after

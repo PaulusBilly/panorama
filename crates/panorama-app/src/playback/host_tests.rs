@@ -1107,6 +1107,42 @@ async fn a_dead_link_carries_the_film_on_from_the_next_source_where_it_was() {
 }
 
 #[tokio::test]
+async fn a_pause_holds_when_the_source_after_a_dead_link_fails_too() {
+    let (mut runner, backend, _) = setup();
+    lock(&backend.scripts).extend([
+        dead_at_42(),
+        // mpv says at once that it isn't waiting for data, which is no sign of a picture.
+        Script {
+            events: vec![
+                PlayerEvent::PausedForCache(false),
+                PlayerEvent::Error(panorama_mpv::MpvError::Loading),
+            ],
+            ..Default::default()
+        },
+        Script::default(),
+    ]);
+    let mut selection = selection();
+    if let panorama_core::addons::StreamState::Ready(streams) =
+        &mut Arc::make_mut(&mut selection.groups)[0].state
+    {
+        streams.push(streams[0].clone());
+    }
+    runner.control(Command::Headless(Box::new(selection))).await;
+    resolve(&mut runner).await;
+    runner.control(Command::SetPaused(true)).await;
+    runner.poll_stats();
+    runner.move_on().await;
+    resolve(&mut runner).await;
+    assert_eq!(runner.fallback_due, Some(PlaybackError::SourceUnavailable));
+    runner.fall_back().await;
+    resolve(&mut runner).await;
+    assert_eq!(runner.tried.len(), 3);
+    assert_eq!(runner.model.status, Status::Ready);
+    assert!(runner.model.paused && runner.pause_wanted);
+    assert!(lock(&backend.log).contains(&"load@42".to_string()));
+}
+
+#[tokio::test]
 async fn a_dead_link_stays_with_its_source_in_a_party_or_with_nowhere_to_go() {
     let (mut runner, backend, _) = setup();
     lock(&backend.scripts).push_back(dead_at_42());

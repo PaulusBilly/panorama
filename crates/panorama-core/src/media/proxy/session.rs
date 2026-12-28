@@ -1,7 +1,7 @@
 //! Session state and probing.
 
 use super::{CHUNK_BYTES, FIRST, MediaProxyStats, PRIORITY, ProxyOptions, side};
-use super::{EventSink, MediaProxyEvent};
+use super::{EventSink, MediaProxyEvent, outage::Refusals};
 use crate::media::policy::MAX_PARALLEL;
 use crate::media::{
     MediaError,
@@ -115,8 +115,7 @@ pub(super) struct State {
     /// Transfers a reader waits on that keep failing, and since when the first has.
     pub troubled: usize,
     pub troubled_since: Option<Instant>,
-    /// Since when the host has refused the link, a fresh one included, with no byte in between.
-    pub refused_since: Option<Instant>,
+    pub refusals: Refusals,
     pub idle_generation: u64,
     pub idle_armed: bool,
     pub schedule_armed: bool,
@@ -314,7 +313,7 @@ impl Session {
                 refreshing: false,
                 troubled: 0,
                 troubled_since: None,
-                refused_since: None,
+                refusals: Refusals::default(),
                 idle_generation: 0,
                 idle_armed: false,
                 schedule_armed: false,
@@ -416,7 +415,8 @@ impl Session {
             link_dead: state.played
                 && state.short
                 && state
-                    .refused_since
+                    .refusals
+                    .since()
                     .is_some_and(|since| since.elapsed() >= DEAD_AFTER),
         }
     }

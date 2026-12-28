@@ -526,7 +526,10 @@ impl PlaybackModel {
                         self.rebuffers = self.rebuffers.saturating_add(1);
                     }
                     self.status = Status::Buffering;
-                } else if self.has_reached_playable {
+                } else if self.has_reached_playable
+                    // mpv says so as it opens a source, before anything of it has arrived.
+                    && !matches!(self.status, Status::Preparing(_))
+                {
                     self.status = Status::Ready;
                 }
             }
