@@ -91,7 +91,7 @@ impl Session {
     /// the size the addon states, else the first with ranges, else the first without.
     async fn probe(self: &Arc<Self>) -> Result<Mode, MediaError> {
         let refused = match self.probe_source(&self.original, true).await {
-            Err(error) if error.link_refused() && self.resolver.is_some() => error,
+            Err(error) if error.link_refused() && self.resolver().is_some() => error,
             result => return result.map(|answer| self.take(answer)),
         };
         lock(&self.state).resolves.push_back(Instant::now());
@@ -175,7 +175,8 @@ impl Session {
                 .request(source.clone(), 0, CHUNK_BYTES - 1, Duration::from_secs(90))
                 .await?;
             if matches!(response.status, 429 | 503) {
-                if throttle_session {
+                // A busy host is left alone until someone presses Play.
+                if throttle_session && !self.preloading() {
                     self.throttle(header(&response.headers, "retry-after"));
                     if attempt == 6 {
                         return Err(MediaError::Status(response.status));
@@ -201,14 +202,17 @@ impl Session {
         }
         Err(MediaError::Transport)
     }
-    pub async fn warm(self: &Arc<Self>) -> MediaWarmResult {
+    /// Loads the first chunk and the last, which holds the index of most films, and unless the
+    /// film resumes further in, the two after the first.
+    pub async fn warm(self: &Arc<Self>, resuming: bool) -> MediaWarmResult {
         match self.prepare().await {
             Ok(Mode::Ranged) => {
                 let last = lock(&self.state).size.unwrap_or(1).div_ceil(CHUNK_BYTES) - 1;
-                for index in 1..3.min(last + 1) {
+                let opening = if resuming { 1 } else { 3 };
+                for index in 1..opening.min(last + 1) {
                     self.chunk(index, None);
                 }
-                if last >= 3 {
+                if last >= opening {
                     let session = self.clone();
                     self.spawn(async move {
                         loop {

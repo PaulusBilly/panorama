@@ -111,7 +111,7 @@ impl Film {
             .update(cx, |shell, cx| shell.watch_together(selection, window, cx));
     }
     /// The resume point of what Play plays.
-    fn resume_here(&self) -> Option<panorama_core::stremio::ResumePoint> {
+    pub(super) fn resume_here(&self) -> Option<panorama_core::stremio::ResumePoint> {
         self.resume_of(self.target.as_deref()?)
     }
     pub(super) fn actions(&mut self, view: ViewSettings, cx: &mut Context<Self>) -> Div {

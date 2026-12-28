@@ -171,7 +171,7 @@ async fn dropping_proxy_cancels_listener_connections_and_pending_transfers() {
 async fn warm_up_expires_and_reservations_do_not_survive_close() {
     let fixture = Fixture::new();
     let (dir, mut proxy, _) = drive(setup(&fixture)).await;
-    assert!(drive(proxy.warm(Fixture::source())).await.unwrap().ready);
+    assert!(drive(warm(&mut proxy)).await.ready);
     tokio::time::advance(Duration::from_secs(600)).await;
     drive_real(async {
         if let Some(warm) = &proxy.warmed {

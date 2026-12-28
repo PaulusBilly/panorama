@@ -350,7 +350,7 @@ impl MediaProxy {
             self.observer.clone(),
         )
     }
-    /// Replaces prior playback, adopting a matching unexpired warm-up.
+    /// Replaces prior playback, taking over a matching warm-up that hasn't expired or failed.
     pub async fn create_session(
         &mut self,
         source: MediaSource,
@@ -358,8 +358,8 @@ impl MediaProxy {
         self.create_session_with_resolver(source, None).await
     }
 
-    /// Bind link refresh to this selection only. A prewarmed session may
-    /// belong to a different installation, even for the same initial URL.
+    /// Binds link refresh to this selection only: a warm-up has none of its own, and takes
+    /// `resolver` over with the player.
     pub async fn create_session_with_resolver(
         &mut self,
         source: MediaSource,
@@ -376,19 +376,20 @@ impl MediaProxy {
         for session in previous {
             session.close().await;
         }
-        let adopted = resolver.is_none()
-            && self.warmed.as_ref().is_some_and(|warm| {
-                warm.source == source && tokio::time::Instant::now() < warm.expires
-            });
+        let adopted = self.warmed.as_ref().is_some_and(|warm| {
+            warm.source == source
+                && tokio::time::Instant::now() < warm.expires
+                && !warm.session.stopped()
+                && lock(&warm.session.state).error.is_none()
+        });
         let session = if adopted {
             if let Some(timer) = self.warm_timer.take() {
                 timer.abort();
                 let _ = timer.await;
             }
-            self.warmed
-                .take()
-                .map(|warm| warm.session)
-                .ok_or(MediaError::Closed)?
+            let warm = self.warmed.take().ok_or(MediaError::Closed)?;
+            warm.session.claim(resolver);
+            warm.session
         } else {
             self.discard_warm().await;
             self.session(source, resolver)?
@@ -402,43 +403,50 @@ impl MediaProxy {
             token,
         })
     }
-    /// Warms the first three chunks and the tail; keeps at most one source for ten minutes.
-    pub async fn warm(&mut self, source: MediaSource) -> Result<MediaWarmResult, MediaError> {
+    /// Opens `source` ahead of Play: its opening and its index, over one connection. Keeps at
+    /// most one source, for ten minutes. The future returned does the work without borrowing
+    /// the proxy, so [`Self::create_session`] can take the session over while it runs.
+    pub async fn warm(
+        &mut self,
+        source: MediaSource,
+        resuming: bool,
+    ) -> Result<impl Future<Output = MediaWarmResult> + Send + use<>, MediaError> {
         if *self.shared.stop.borrow() {
             return Err(MediaError::Closed);
         }
-        if !self
+        let held = self
             .warmed
             .as_ref()
-            .is_some_and(|warm| warm.source == source && tokio::time::Instant::now() < warm.expires)
-        {
-            self.discard_warm().await;
-            let session = self.session(source.clone(), None)?;
-            let expires = tokio::time::Instant::now() + Duration::from_secs(600);
-            let weak = Arc::downgrade(&session);
-            self.warm_timer = Some(tokio::spawn(async move {
-                tokio::time::sleep_until(expires).await;
-                if let Some(session) = weak.upgrade() {
-                    session.close().await;
-                }
-            }));
-            self.warmed = Some(Warmed {
-                source,
-                session,
-                expires,
-            });
-        }
-        match &self.warmed {
-            Some(warm) => {
-                let result = warm.session.warm().await;
-                warm.session.emit(MediaProxyEvent::Warm {
-                    ready: result.ready,
-                    error: result.error.clone(),
+            .filter(|warm| warm.source == source && tokio::time::Instant::now() < warm.expires);
+        let session = match held {
+            Some(warm) => warm.session.clone(),
+            None => {
+                self.discard_warm().await;
+                let session = self.session(source.clone(), None)?.preload();
+                let expires = tokio::time::Instant::now() + Duration::from_secs(600);
+                let weak = Arc::downgrade(&session);
+                self.warm_timer = Some(tokio::spawn(async move {
+                    tokio::time::sleep_until(expires).await;
+                    if let Some(session) = weak.upgrade() {
+                        session.close().await;
+                    }
+                }));
+                self.warmed = Some(Warmed {
+                    source,
+                    session: session.clone(),
+                    expires,
                 });
-                Ok(result)
+                session
             }
-            None => Err(MediaError::Closed),
-        }
+        };
+        Ok(async move {
+            let result = session.warm(resuming).await;
+            session.emit(MediaProxyEvent::Warm {
+                ready: result.ready,
+                error: result.error.clone(),
+            });
+            result
+        })
     }
     async fn discard_warm(&mut self) {
         if let Some(timer) = self.warm_timer.take() {

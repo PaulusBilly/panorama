@@ -214,7 +214,8 @@ impl State {
 pub(super) struct Session {
     pub original: MediaSource,
     pub fetch: Arc<dyn MediaFetch>,
-    pub resolver: Option<Arc<dyn MediaResolver>>,
+    /// A preloaded session gets the player's once it is taken over.
+    resolver: Mutex<Option<Arc<dyn MediaResolver>>>,
     pub cache: MediaCache,
     pub id: String,
     pub state: Mutex<State>,
@@ -230,6 +231,9 @@ pub(super) struct Session {
     /// Playback needs the whole connection, as of the last player sample.
     pub strained: watch::Sender<bool>,
     pub observer: Arc<Mutex<Option<EventSink>>>,
+    /// What a preloaded session has to report, until a player takes it over: before that it is
+    /// no play's, and another film may be playing. `None` for one a player opened.
+    unclaimed: Mutex<Option<Vec<MediaProxyEvent>>>,
     pub created_at: Instant,
     pub unix_epoch_ms: u64,
 }
@@ -266,7 +270,7 @@ impl Session {
         Ok(Arc::new(Self {
             original: source.clone(),
             fetch,
-            resolver,
+            resolver: Mutex::new(resolver),
             cache,
             id: format!("{}:", token()?),
             state: Mutex::new(State {
@@ -330,6 +334,7 @@ impl Session {
             from_peers: options.from_peers,
             strained: watch::channel(false).0,
             observer,
+            unclaimed: Mutex::new(None),
             created_at: now,
             unix_epoch_ms: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -340,7 +345,33 @@ impl Session {
     pub fn key(&self, index: u64) -> String {
         format!("{}{index}", self.id)
     }
+    /// Marks a session opened ahead of any player.
+    pub fn preload(self: Arc<Self>) -> Arc<Self> {
+        *lock(&self.unclaimed) = Some(Vec::new());
+        self
+    }
+    /// Whether no player has asked for this session yet.
+    pub fn preloading(&self) -> bool {
+        lock(&self.unclaimed).is_some()
+    }
+    /// Hands a preloaded session to a player, whose `resolver` finds its fresh links.
+    pub fn claim(&self, resolver: Option<Arc<dyn MediaResolver>>) {
+        if resolver.is_some() {
+            *lock(&self.resolver) = resolver;
+        }
+        let events = lock(&self.unclaimed).take();
+        for event in events.into_iter().flatten() {
+            self.emit(event);
+        }
+    }
+    pub fn resolver(&self) -> Option<Arc<dyn MediaResolver>> {
+        lock(&self.resolver).clone()
+    }
     pub fn emit(&self, event: MediaProxyEvent) {
+        if let Some(events) = lock(&self.unclaimed).as_mut() {
+            events.push(event);
+            return;
+        }
         let observer = lock(&self.observer).clone();
         if let Some(observer) = observer {
             observer(event);

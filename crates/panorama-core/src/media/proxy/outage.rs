@@ -244,7 +244,7 @@ impl Session {
     /// Links to the same media, the likeliest first: the resolver's, or the original again when
     /// there is none.
     pub(super) async fn candidates(&self) -> Result<Vec<MediaSource>, MediaError> {
-        let Some(resolver) = &self.resolver else {
+        let Some(resolver) = self.resolver() else {
             return Ok(vec![self.original.clone()]);
         };
         let mut found = resolver

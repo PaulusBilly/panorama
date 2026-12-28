@@ -132,6 +132,8 @@ pub struct Film {
     images: Entity<ImageCache>,
     details_task: Option<Task<()>>,
     sources_seen: Option<Arc<Vec<panorama_core::addons::StreamGroup>>>,
+    /// The link Play would open, and the wait until it is opened ahead.
+    preload: Option<(panorama_core::media::fetch::MediaSource, Task<()>)>,
     /// `groups`, with what their labels say.
     reading: crate::playback::facts::Reading,
     /// What `selected` was picked by, the user's preferences with it.
@@ -208,6 +210,7 @@ impl Film {
                 film.installed = state.account.installed.clone();
             }
             film.sync_sources(state);
+            film.arm_preload(cx);
             if changed {
                 film.load_sources(false, cx);
                 film.subscribe_library(cx);
@@ -294,6 +297,7 @@ impl Film {
             images,
             details_task: None,
             sources_seen: None,
+            preload: None,
             subtitles_task: None,
             library_task: None,
             save_task: None,

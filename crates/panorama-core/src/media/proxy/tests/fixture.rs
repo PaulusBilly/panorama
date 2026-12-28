@@ -301,6 +301,10 @@ pub async fn set_up(
         .unwrap();
     (dir, proxy, handle)
 }
+/// Preloads the fixture's film from its start.
+pub async fn warm(proxy: &mut MediaProxy) -> MediaWarmResult {
+    proxy.warm(Fixture::source(), false).await.unwrap().await
+}
 /// Everything `proxy` reports from here on.
 pub fn record(proxy: &MediaProxy) -> Arc<Mutex<Vec<MediaProxyEvent>>> {
     let events = Arc::new(Mutex::new(Vec::new()));

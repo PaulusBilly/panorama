@@ -61,7 +61,8 @@ impl Diagnostics {
                 "refresh={} links={links} same_link={same} status={status:?} ms={ms}",
                 if renewed { "renewed" } else { "failed" }
             ),
-            MediaProxyEvent::Warm { .. } => return,
+            // Said once a play takes it over; the probe's line before it was no wait then.
+            MediaProxyEvent::Warm { ready, .. } => format!("preloaded ready={ready}"),
         };
         let _ = self.0.try_send(line);
     }

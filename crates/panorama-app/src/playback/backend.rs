@@ -14,11 +14,11 @@ use futures::future::BoxFuture;
 use panorama_core::{
     media::{
         MediaError, Notice,
-        fetch::HttpMediaFetch,
+        fetch::{HttpMediaFetch, MediaSource},
         policy::BufferingSample,
-        proxy::{MediaProxy, SessionHandle},
+        proxy::{MediaProxy, ProxyOptions, SessionHandle},
     },
-    net::{Need, Play},
+    net::{Need, Play, Priority},
     torrent::{CancellationToken, TorrentEngine, TorrentError, TorrentStats, TorrentStream},
 };
 use panorama_mpv::{
@@ -48,6 +48,16 @@ pub trait Backend: Send + Sync + 'static {
         cancel: CancellationToken,
     ) -> BoxFuture<'static, Result<Box<dyn Playback>, PlaybackError>> {
         self.resolve(selection, cancel)
+    }
+    /// Opens `source` ahead of a likely play, which takes it over. Does nothing once `cancel`
+    /// is cancelled, unless it has begun by then.
+    fn preload(
+        self: Arc<Self>,
+        _source: MediaSource,
+        _resuming: bool,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
     }
     fn shutdown(&self) -> BoxFuture<'_, ()>;
     /// What automatic source changes go by.
@@ -173,6 +183,19 @@ impl NativeBackend {
             .cloned()
     }
 
+    async fn diagnostics(
+        &self,
+        services: &crate::services::Services,
+    ) -> Option<super::diagnostics::Diagnostics> {
+        self.stats
+            .get_or_init(|| async {
+                services.addons.as_ref()?;
+                super::diagnostics::Diagnostics::start(services.data_dir.clone())
+            })
+            .await
+            .clone()
+    }
+
     /// Reports the path an HTTP source took to the player.
     fn proxied(&self, stats: Option<&super::diagnostics::Diagnostics>, record: &Recorder) {
         record.transport(Reported::Proxy);
@@ -207,27 +230,11 @@ impl NativeBackend {
             // Opening needs the network most, before the player can report.
             let network = self.file.is_none().then(|| services.network.play());
             let library = self.library().await?;
-            let (settings, cache_dir) = tokio::task::spawn_blocking({
-                let services = services.clone();
-                move || {
-                    let settings = services.settings();
-                    let dir = settings.available_cache_dir(&services.data_dir);
-                    (settings, dir)
-                }
-            })
-            .await
-            .map_err(|_| PlaybackError::Unknown)?;
+            let (settings, cache_dir) = settings(&services).await?;
             if cancel.is_cancelled() {
                 return Err(PlaybackError::SourceUnavailable);
             }
-            let stats = self
-                .stats
-                .get_or_init(|| async {
-                    services.addons.as_ref()?;
-                    super::diagnostics::Diagnostics::start(services.data_dir.clone())
-                })
-                .await
-                .clone();
+            let stats = self.diagnostics(&services).await;
             let (url, transport) = if let Some(file) = &self.file {
                 let path = file.clone();
                 let path = tokio::task::spawn_blocking(move || path.canonicalize())
@@ -252,30 +259,15 @@ impl NativeBackend {
                         {
                             old.close().await;
                         }
-                        if slot.is_none() {
-                            *slot = Some(
-                                MediaProxy::start(options, None)
-                                    .await
-                                    .map_err(media_error)?,
-                            );
-                            if let Some(proxy) = slot.as_ref() {
-                                let (log, reports) = (stats.clone(), services.reports.clone());
-                                proxy.set_event_sink(Some(Arc::new(move |event| {
-                                    reports.current().proxy(&event);
-                                    if let Some(log) = &log {
-                                        log.proxy(event);
-                                    }
-                                })));
-                            }
-                        }
+                        let proxy = started(&mut slot, options, &services, stats.clone())
+                            .await
+                            .map_err(media_error)?;
                         if cancel.is_cancelled() {
                             return Err(PlaybackError::SourceUnavailable);
                         }
                         let size = (selection.selected())
                             .and_then(|source| source.stream.behavior_hints.video_size);
-                        let session = slot
-                            .as_mut()
-                            .ok_or(PlaybackError::Network)?
+                        let session = proxy
                             .create_session_with_resolver(
                                 source,
                                 source::refresh(&services, &selection),
@@ -439,6 +431,41 @@ impl NativeBackend {
     }
 }
 
+/// The user's settings, and where the cache goes by them.
+async fn settings(
+    services: &Arc<crate::services::Services>,
+) -> Result<(crate::settings_prefs::Settings, PathBuf), PlaybackError> {
+    let services = services.clone();
+    tokio::task::spawn_blocking(move || {
+        let settings = services.settings();
+        let dir = settings.available_cache_dir(&services.data_dir);
+        (settings, dir)
+    })
+    .await
+    .map_err(|_| PlaybackError::Unknown)
+}
+
+/// The proxy in `slot`, started with `options` if there is none.
+async fn started<'a>(
+    slot: &'a mut Option<MediaProxy>,
+    options: ProxyOptions,
+    services: &crate::services::Services,
+    log: Option<super::diagnostics::Diagnostics>,
+) -> Result<&'a mut MediaProxy, MediaError> {
+    if slot.is_none() {
+        let proxy = MediaProxy::start(options, None).await?;
+        let reports = services.reports.clone();
+        proxy.set_event_sink(Some(Arc::new(move |event| {
+            reports.current().proxy(&event);
+            if let Some(log) = &log {
+                log.proxy(event);
+            }
+        })));
+        *slot = Some(proxy);
+    }
+    slot.as_mut().ok_or(MediaError::Closed)
+}
+
 impl Backend for NativeBackend {
     fn resolve(
         self: Arc<Self>,
@@ -460,6 +487,47 @@ impl Backend for NativeBackend {
     ) -> BoxFuture<'static, Result<Box<dyn Playback>, PlaybackError>> {
         // Another program plays this, and reports nothing back.
         self.resolve_with(selection, cancel, Recorder::default())
+    }
+
+    fn preload(
+        self: Arc<Self>,
+        source: MediaSource,
+        resuming: bool,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'static, ()> {
+        Box::pin(async move {
+            let Some(services) = self.services.upgrade().filter(|_| self.file.is_none()) else {
+                return;
+            };
+            // A guess: it waits while the film playing starts or runs low.
+            let guess = services.network.class(Priority::Speculative);
+            let _permit = tokio::select! {
+                () = cancel.cancelled() => return,
+                permit = guess.admit() => permit,
+            };
+            let Ok((settings, cache_dir)) = settings(&services).await else {
+                return;
+            };
+            let options = settings.proxy_options(&cache_dir);
+            let stats = self.diagnostics(&services).await;
+            let warming = {
+                let mut slot = self.proxy.lock().await;
+                // The film playing keeps the proxy it opened with, whatever changed since.
+                let outdated =
+                    (slot.as_ref()).is_some_and(|proxy| !proxy.matches_options(&options));
+                if cancel.is_cancelled() || outdated {
+                    return;
+                }
+                let Ok(proxy) = started(&mut slot, options, &services, stats).await else {
+                    return;
+                };
+                proxy.warm(source, resuming).await
+            };
+            // Play takes the session over while this runs, so the proxy is free by now.
+            if let Ok(warming) = warming {
+                warming.await;
+            }
+        })
     }
 
     fn taste(&self) -> crate::performance::Taste {

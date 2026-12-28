@@ -331,6 +331,33 @@ impl Film {
             self.sources_loading = false;
         }
     }
+    /// Opens what Play would play once the page has stayed on it for a while.
+    pub(super) fn arm_preload(&mut self, cx: &mut Context<Self>) {
+        use crate::playback::preload;
+        let link = (self.selected).and_then(|at| preload::link(&self.groups, at));
+        if link.as_ref() == self.preload.as_ref().map(|(link, _)| link) {
+            return;
+        }
+        self.preload = link.map(|link| {
+            let source = link.clone();
+            let task = cx.spawn(async move |film, cx| {
+                cx.background_executor().timer(preload::DWELL).await;
+                let _ = film.update(cx, |film, cx| film.preload(source, cx));
+            });
+            (link, task)
+        });
+    }
+    fn preload(&self, source: panorama_core::media::fetch::MediaSource, cx: &mut Context<Self>) {
+        let shown =
+            (self.shell.upgrade()).is_some_and(|shell| shell.read(cx).is_current(self.entry));
+        if !shown || !matches!(self.account, Account::SignedIn(_)) || self.args.play_file.is_some()
+        {
+            return;
+        }
+        let resuming = (self.resume_here()).is_some_and(|point| point.offset_secs > 0.0);
+        self.state
+            .update(cx, |state, _| state.preload(source, resuming));
+    }
     /// Ask the addons for subtitle files alongside the sources. Fixture runs have none.
     fn look_up_subtitles(
         &mut self,

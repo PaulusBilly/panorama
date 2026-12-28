@@ -8,6 +8,8 @@ use super::{
     subtitle_timing::{Change, Timing, Why},
 };
 use futures::future::BoxFuture;
+#[cfg(test)]
+use panorama_core::media::fetch::MediaSource;
 use panorama_core::torrent::{CancellationToken, TorrentState, TorrentStats};
 use panorama_mpv::{CacheState, PlayerEvent, RawWindow, Track, TrackKind};
 use std::{
@@ -145,6 +147,9 @@ pub struct FakeBackend {
     /// What the open player tells of new events, for a test that feeds it some.
     #[cfg(test)]
     pub wake: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
+    /// What was asked to be opened ahead, and what calls it off.
+    #[cfg(test)]
+    pub preloads: Mutex<Vec<(MediaSource, CancellationToken)>>,
 }
 
 impl FakeBackend {
@@ -161,6 +166,8 @@ impl FakeBackend {
             asked: Arc::default(),
             #[cfg(test)]
             wake: Arc::default(),
+            #[cfg(test)]
+            preloads: Mutex::default(),
         }
     }
 }
@@ -172,6 +179,16 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Backend for FakeBackend {
+    #[cfg(test)]
+    fn preload(
+        self: Arc<Self>,
+        source: MediaSource,
+        _resuming: bool,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'static, ()> {
+        lock(&self.preloads).push((source, cancel));
+        Box::pin(async {})
+    }
     fn resolve(
         self: Arc<Self>,
         _selection: PlaybackSelection,

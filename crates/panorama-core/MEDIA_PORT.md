@@ -202,9 +202,9 @@ transitive package. No unsafe code or native TLS was added to panorama-core.
 
 1. Start `MediaProxy::start(options, Some(resolver)).await` once per player host.
 2. Optionally call `set_event_sink` for sanitized transport diagnostics and
-   `warm(MediaSource::new(url)?).await` before playback.
+   `warm(MediaSource::new(url)?, resuming).await?.await` before playback.
 3. Call `create_session_with_resolver` to bind a fresh link lookup to one
-   release and installation, or `create_session` to reuse a matching warm-up.
+   release and installation, or `create_session` without one. Both take over a matching warm-up.
    Pass `SessionHandle.url` to MPV. Both replace prior playback.
 4. Feed `SessionHandle::set_read_ahead(BufferingSample)` with monotonic `now_ms`,
    buffered seconds, source Mbps, paused/buffering flags and playback speed.
