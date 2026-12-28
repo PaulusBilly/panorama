@@ -94,6 +94,13 @@ pub trait Playback: Send {
     fn reconnecting(&self) -> bool {
         false
     }
+    /// The host refuses this source's link for good and what is loaded runs out, so only
+    /// another source carries the film on.
+    fn link_dead(&self) -> bool {
+        false
+    }
+    /// Another source takes over because this one's link is dead, for the log.
+    fn moving_on(&self) {}
     /// It plays a file on this computer, whose end is always its own: no stream can break off.
     fn is_local(&self) -> bool {
         false

@@ -100,6 +100,7 @@ impl Session {
         let now = Instant::now();
         state.forget_old_samples(now);
         state.samples.push_back((now, bytes));
+        state.refused_since = None;
     }
 
     /// Whether `error` only pauses this session rather than ending it. Once the film has

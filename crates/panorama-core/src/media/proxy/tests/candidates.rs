@@ -230,6 +230,65 @@ async fn a_refresh_that_finds_only_other_files_keeps_the_film_open_until_one_mat
     drive(world.proxy.close()).await;
 }
 
+/// The addon hands out the very address that stopped working, whether its opening still answers
+/// or not. The source is called dead only once little of the film is left to play.
+#[tokio::test(start_paused = true)]
+async fn a_link_refused_again_after_a_refresh_is_dead_until_bytes_arrive() {
+    for from_start in [false, true] {
+        let mut world = drive(Refresh::new(from_start, &["/resolve?secret=do-not-log"])).await;
+        world.links.expired.store(false, Ordering::SeqCst);
+        let events = record(&world.proxy);
+        let end = world.film().len() as u64 - 1;
+        let mut reader = drive(world.play()).await;
+        world.links.expired.store(true, Ordering::SeqCst);
+        let session = world.handle.session.clone();
+        let rest = async {
+            let mut bytes = Vec::new();
+            while let Some(part) = reader.read(end).await.unwrap() {
+                bytes.extend_from_slice(&part);
+            }
+            bytes
+        };
+        tokio::pin!(rest);
+        let mut wait = async |seconds: u64| {
+            for _ in 0..seconds {
+                for _ in 0..100 {
+                    assert!(futures::poll!(&mut rest).is_pending());
+                    tokio::task::yield_now().await;
+                }
+                tokio::time::advance(Duration::from_secs(1)).await;
+            }
+        };
+        session.set_read_ahead(sample(60.0, false));
+        wait(60).await;
+        assert!(!world.handle.stats().link_dead, "a minute is still loaded");
+        session.set_read_ahead(sample(4.0, false));
+        assert!(world.handle.stats().link_dead, "from_start={from_start}");
+        assert_eq!(world.handle.stats().error, None);
+        let refreshed = lock(&events)
+            .iter()
+            .find(|event| matches!(event, MediaProxyEvent::Refreshed { .. }))
+            .cloned();
+        let Some(MediaProxyEvent::Refreshed {
+            renewed,
+            links: 1,
+            same: true,
+            status,
+            ..
+        }) = refreshed
+        else {
+            panic!("{refreshed:?}");
+        };
+        assert_eq!(renewed, !from_start);
+        assert_eq!(status, from_start.then_some(403));
+        world.links.expired.store(false, Ordering::SeqCst);
+        let (bytes, _) = finish(&mut rest, Duration::from_secs(80)).await;
+        assert_eq!(bytes, world.film()[CHUNK_BYTES as usize..]);
+        assert!(!world.handle.stats().link_dead);
+        drive(world.proxy.close()).await;
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_whole_refresh_ends_within_thirty_seconds() {
     for (paths, expected) in [

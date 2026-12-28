@@ -48,6 +48,20 @@ pub enum MediaProxyEvent {
         /// How long it took, in milliseconds.
         ms: u64,
     },
+    /// The source was looked up again because its link stopped working.
+    Refreshed {
+        /// Whether one of the links found answered with the film, so transfers go on from it.
+        renewed: bool,
+        /// Links tried, the one playback opened with included.
+        links: usize,
+        /// Whether one led back to the address that had stopped working: addons hand out the
+        /// same address for an hour or so.
+        same: bool,
+        /// What the last link turned down answered, when it did.
+        status: Option<u16>,
+        /// How long it took, in milliseconds.
+        ms: u64,
+    },
     /// Warm-up completed probing.
     Warm {
         /// True when source is ready.

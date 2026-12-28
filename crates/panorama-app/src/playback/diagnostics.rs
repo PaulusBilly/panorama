@@ -51,6 +51,16 @@ impl Diagnostics {
             } => format!("retry={attempt} status={status:?} stalled={stalled} parallel={parallel}"),
             MediaProxyEvent::Reconnecting => "reconnecting".to_owned(),
             MediaProxyEvent::Reconnected { ms } => format!("reconnected ms={ms}"),
+            MediaProxyEvent::Refreshed {
+                renewed,
+                links,
+                same,
+                status,
+                ms,
+            } => format!(
+                "refresh={} links={links} same_link={same} status={status:?} ms={ms}",
+                if renewed { "renewed" } else { "failed" }
+            ),
             MediaProxyEvent::Warm { .. } => return,
         };
         let _ = self.0.try_send(line);
@@ -92,6 +102,13 @@ impl Diagnostics {
         let _ = self.0.try_send(format!("buffer_limit_mib={}", bytes >> 20));
     }
 
+    /// The player gives up on this source because its link is dead.
+    pub(super) fn moving_on(&self) {
+        let _ = self
+            .0
+            .try_send("link dead, trying the next source".to_owned());
+    }
+
     pub(super) fn hardware(&self, accelerated: bool) {
         let _ = self.0.try_send(format!("hardware_decode={accelerated}"));
     }
@@ -122,5 +139,16 @@ mod tests {
             error: Some(panorama_core::media::MediaError::Representation("private")),
         });
         assert_eq!(rx.try_recv().unwrap(), "probe=Failed status=None ms=20");
+        stats.proxy(MediaProxyEvent::Refreshed {
+            renewed: false,
+            links: 2,
+            same: true,
+            status: Some(400),
+            ms: 2500,
+        });
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            "refresh=failed links=2 same_link=true status=Some(400) ms=2500"
+        );
     }
 }

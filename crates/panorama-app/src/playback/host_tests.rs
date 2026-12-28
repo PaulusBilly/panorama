@@ -1069,6 +1069,63 @@ async fn try_another_source_moves_on_from_where_playback_is() {
     assert_eq!(runner.model.status, Status::Ready);
 }
 
+/// A film at 42 seconds whose link the host has refused for good.
+fn dead_at_42() -> Script {
+    Script {
+        events: vec![
+            PlayerEvent::Duration(Some(600.0)),
+            PlayerEvent::TimePos(Some(41.0)),
+            PlayerEvent::TimePos(Some(42.0)),
+            PlayerEvent::PlaybackRestart,
+        ],
+        link_dead: Arc::new(true.into()),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn a_dead_link_carries_the_film_on_from_the_next_source_where_it_was() {
+    let (mut runner, backend, _) = setup();
+    lock(&backend.scripts).extend([dead_at_42(), Script::default()]);
+    runner
+        .control(Command::Headless(Box::new(selection())))
+        .await;
+    resolve(&mut runner).await;
+    let first = runner.model.source;
+    runner.control(Command::SetPaused(true)).await;
+    runner.poll_stats();
+    assert!(runner.link_dead);
+    runner.move_on().await;
+    assert!(runner.model.falling_back);
+    resolve(&mut runner).await;
+    assert_ne!(runner.model.source, first);
+    assert!(lock(&backend.log).contains(&"load@42".to_string()));
+    assert_eq!(runner.model.status, Status::Ready);
+    assert!(runner.model.paused, "the viewer's pause holds");
+    runner.poll_stats();
+    assert!(!runner.link_dead);
+}
+
+#[tokio::test]
+async fn a_dead_link_stays_with_its_source_in_a_party_or_with_nowhere_to_go() {
+    let (mut runner, backend, _) = setup();
+    lock(&backend.scripts).push_back(dead_at_42());
+    runner
+        .control(Command::Headless(Box::new(selection())))
+        .await;
+    resolve(&mut runner).await;
+    runner.control(Command::InParty(true)).await;
+    runner.poll_stats();
+    assert!(!runner.link_dead, "everyone in a party watches one file");
+    runner.control(Command::InParty(false)).await;
+    while let Some(source) = runner.next_source() {
+        runner.tried.push(source);
+    }
+    runner.poll_stats();
+    assert!(!runner.link_dead);
+    assert_eq!(runner.model.status, Status::Ready);
+}
+
 /// Lets the runner work until it has nothing left to do at this moment.
 async fn quiet() {
     for _ in 0..32 {

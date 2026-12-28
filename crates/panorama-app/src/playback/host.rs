@@ -211,6 +211,8 @@ struct Runner {
     device_lost: bool,
     /// The stream ended long before the film does; acted on by `reopen`.
     ended_early: bool,
+    /// The source's link is dead mid-film and another source is left; acted on by `move_on`.
+    link_dead: bool,
     /// When this play was reopened after such an end.
     reopened: Vec<Instant>,
     /// It was opened again after such an end, and nothing of it has shown yet.
@@ -279,6 +281,7 @@ impl Runner {
             gpu_losses: Vec::new(),
             device_lost: false,
             ended_early: false,
+            link_dead: false,
             reopened: Vec::new(),
             reopening: false,
             last_reopen_position: None,
@@ -319,6 +322,7 @@ impl Runner {
         self.trouble = None;
         self.device_lost = false;
         self.ended_early = false;
+        self.link_dead = false;
         self.reopening = false;
         self.smoothness = Smoothness::default();
         self.frame_rate = None;
@@ -657,6 +661,9 @@ impl Runner {
             }
             if self.ended_early {
                 self.reopen().await;
+            }
+            if self.link_dead {
+                self.move_on().await;
             }
             if self.fallback_due.is_some() {
                 self.fall_back().await;
