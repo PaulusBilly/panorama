@@ -28,12 +28,13 @@
 //! host as slow to answer as a debrid link:
 //!
 //! ```sh
-//! ... -- --media film.mkv --answer 2800 --rtt 80 --mbps 120 --preload 0,1000,5000 --trials 5
+//! ... -- --media film.mkv --seconds 7200 --answer 2800 --rtt 80 --mbps 120 --preload 0,1000,5000 --trials 5
 //! ```
 //!
-//! `--preload MS,...` runs `--trials` for each head start in milliseconds, 0 for none, stops at
-//! the first picture and counts from Play. `--answer MS` is what the first request of a trial
-//! waits, `--rtt MS` every other, `--start S` where the film resumes.
+//! `--seconds` is the film's length, which its bitrate comes from. `--preload MS,...` runs
+//! `--trials` for each head start in milliseconds, 0 for none, stops at the first picture and
+//! counts from Play. `--answer MS` is what the first request of a trial waits, `--rtt MS` every
+//! other, `--start S` where the film resumes.
 
 #[cfg(not(target_os = "macos"))]
 fn main() {

@@ -505,6 +505,10 @@ impl Backend for NativeBackend {
                 () = cancel.cancelled() => return,
                 permit = guess.admit() => permit,
             };
+            // The profile may have changed while it waited.
+            if services.performance.decision().hover() == crate::performance::Hover::Off {
+                return;
+            }
             let Ok((settings, cache_dir)) = settings(&services).await else {
                 return;
             };

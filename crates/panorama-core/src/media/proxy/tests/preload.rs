@@ -81,6 +81,28 @@ async fn a_failed_preload_never_stands_in_the_way_of_play() {
     drive(proxy.close()).await;
 }
 
+/// Play joined a guess that was already lost, and must not be told the film is unreachable.
+#[tokio::test(start_paused = true)]
+async fn a_preload_that_fails_once_play_joined_it_is_tried_again_for_play() {
+    let fixture = Fixture::new();
+    {
+        let mut faults = lock(&fixture.0.faults);
+        faults.delay = true;
+        faults.first_lost = true;
+    }
+    let (_dir, mut proxy, _) = drive(setup(&fixture)).await;
+    let warming = proxy.warm(Fixture::source(), false).await.unwrap();
+    let playing = async {
+        until(|| fixture.0.opening.load(Ordering::SeqCst) == 1).await;
+        let handle = play(&mut proxy, None).await;
+        read(&handle, 0, 65_535).await
+    };
+    let (_, bytes) = drive(async { tokio::join!(warming, playing) }).await;
+    assert_eq!(bytes.unwrap(), fixture.0.bytes.slice(..65_536));
+    assert_eq!(fixture.0.opening.load(Ordering::SeqCst), 2);
+    drive(proxy.close()).await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_busy_host_is_asked_only_once_ahead_of_play() {
     let fixture = Fixture::new();

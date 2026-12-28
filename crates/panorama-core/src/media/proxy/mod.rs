@@ -383,12 +383,13 @@ impl MediaProxy {
                 && lock(&warm.session.state).error.is_none()
         });
         let session = if adopted {
+            let warm = self.warmed.take().ok_or(MediaError::Closed)?;
+            // At once, so a guess that fails from here on is tried again for the player.
+            warm.session.claim(resolver);
             if let Some(timer) = self.warm_timer.take() {
                 timer.abort();
                 let _ = timer.await;
             }
-            let warm = self.warmed.take().ok_or(MediaError::Closed)?;
-            warm.session.claim(resolver);
             warm.session
         } else {
             self.discard_warm().await;

@@ -18,6 +18,8 @@ pub struct Faults {
     pub failed: bool,
     pub changed_size: bool,
     pub delay: bool,
+    /// The connection of the first request for the opening is lost, after any delay.
+    pub first_lost: bool,
     /// Requests past the first chunk answer only once this many have been open together.
     /// Each one follows a real disk lookup, which a simulated delay can't wait for.
     pub gather: usize,
@@ -199,6 +201,9 @@ impl MediaFetch for Fixture {
             }
             if delay {
                 tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            if opens && opening == 0 && lock(&fixture.0.faults).first_lost {
+                return Err(MediaError::Transport);
             }
             let total = fixture.0.bytes.len()
                 + usize::from(changed_size && final_source.as_str().contains("/new"));

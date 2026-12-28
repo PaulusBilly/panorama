@@ -61,7 +61,17 @@ impl Session {
             return Ok(mode);
         }
         let started = Instant::now();
-        let result = self.probe().await;
+        let guess = self.preloading();
+        let mut result = self.probe().await;
+        // Play joined a guess that was already failing, and gets a try of its own. A refused
+        // link was already looked up afresh, if Play could.
+        if guess
+            && !self.preloading()
+            && !self.stopped()
+            && matches!(&result, Err(error) if !error.link_refused())
+        {
+            result = self.probe().await;
+        }
         self.emit(MediaProxyEvent::Probe {
             result: match result {
                 Ok(Mode::Ranged) => ProbeResult::Ranged,
