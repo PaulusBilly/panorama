@@ -316,6 +316,37 @@ async fn speed_resets_on_new_source() {
     runner.control(Command::Stop).await;
     assert!(runner.active.is_none());
 }
+/// A preload yet to begin when Play starts would open the same film twice.
+#[tokio::test]
+async fn playing_calls_off_a_preload_yet_to_begin_and_never_preloads_what_plays() {
+    let (mut runner, backend, _progress) = setup();
+    let preload = |url: &str| Command::Preload {
+        source: panorama_core::media::fetch::MediaSource::new(url).unwrap(),
+        resuming: false,
+    };
+    let asked = |at: usize| lock(&backend.preloads)[at].1.is_cancelled();
+    runner.control(preload("https://a.invalid/1")).await;
+    runner.control(preload("https://a.invalid/2")).await;
+    assert!(asked(0), "only the latest guess counts");
+    assert!(!asked(1));
+    runner
+        .control(Command::Headless(Box::new(selection())))
+        .await;
+    assert!(asked(1));
+    let playing = selection();
+    let Ok(crate::playback::source::ResolvedSource::Http(playing)) =
+        crate::playback::source::resolve(playing.selected().unwrap())
+    else {
+        panic!("a link");
+    };
+    runner.control(preload(playing.as_str())).await;
+    assert_eq!(lock(&backend.preloads).len(), 2);
+    runner.control(preload("https://a.invalid/next")).await;
+    assert_eq!(lock(&backend.preloads).len(), 3);
+    runner.control(Command::CancelPreload).await;
+    assert!(asked(2), "a party started before it began");
+    runner.control(Command::Stop).await;
+}
 #[tokio::test]
 async fn channel_host_bridge_runs_without_gpui() {
     let backend = Arc::new(FakeBackend::new(Some(FixtureState::Ready)));

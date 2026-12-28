@@ -10,7 +10,10 @@ use super::{
 };
 use crate::{performance::Smoothness, services::Services};
 use futures::{StreamExt, channel::mpsc, future::BoxFuture, stream::FuturesUnordered};
-use panorama_core::{party::PartyRelease, stremio::PlaybackSample, torrent::CancellationToken};
+use panorama_core::{
+    media::fetch::MediaSource, party::PartyRelease, stremio::PlaybackSample,
+    torrent::CancellationToken,
+};
 use panorama_mpv::{PlayerEvent, RawWindow};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::{sync::Notify, time::Instant};
@@ -24,6 +27,13 @@ pub enum Command {
         window: RawWindow,
         selection: Box<PlaybackSelection>,
     },
+    /// Open `source` for the play that is likely next. `resuming`: it starts further in.
+    Preload {
+        source: MediaSource,
+        resuming: bool,
+    },
+    /// Call off a preload that has yet to begin.
+    CancelPreload,
     SwitchSource(SourceRef),
     /// "Try another source": the best ranked source not yet tried in this play (a party guest
     /// only moves to the host's own file), from where playback is.
@@ -174,6 +184,8 @@ struct Runner {
     background: bool,
     pending: FuturesUnordered<Opening>,
     cancel: Option<CancellationToken>,
+    /// Calls off a preload that has yet to begin.
+    preload: Option<CancellationToken>,
     generation: u64,
     model: PlaybackModel,
     resume: Option<f64>,
@@ -256,6 +268,7 @@ impl Runner {
             background: false,
             pending: FuturesUnordered::new(),
             cancel: None,
+            preload: None,
             generation: 0,
             model: PlaybackModel::new(String::new(), SourceRef::default()),
             resume: None,
@@ -313,7 +326,15 @@ impl Runner {
         let _ = self.events.unbounded_send(event);
     }
 
+    /// One already begun stays for the play it is meant for.
+    fn cancel_preload(&mut self) {
+        if let Some(preload) = self.preload.take() {
+            preload.cancel();
+        }
+    }
+
     async fn stop(&mut self) {
+        self.cancel_preload();
         std::mem::take(&mut self.record).stopped();
         self.memory_read = None;
         self.source_since = None;
@@ -349,6 +370,20 @@ impl Runner {
         self.progress.clear();
         self.last_presence = None;
         self.torrent_since = None;
+    }
+
+    fn preload(&mut self, source: MediaSource, resuming: bool) {
+        let playing = (self.selection.as_ref())
+            .and_then(PlaybackSelection::selected)
+            .and_then(|playing| super::source::resolve(playing).ok());
+        if matches!(playing, Some(super::source::ResolvedSource::Http(link)) if link == source) {
+            return;
+        }
+        let cancel = CancellationToken::new();
+        if let Some(before) = self.preload.replace(cancel.clone()) {
+            before.cancel();
+        }
+        tokio::spawn(self.backend.clone().preload(source, resuming, cancel));
     }
 
     /// The viewer, or a failure, moved on: neither a pause nor a reopening from before counts.
@@ -545,6 +580,8 @@ impl Runner {
                     events,
                 )));
             }
+            Command::Preload { source, resuming } => self.preload(source, resuming),
+            Command::CancelPreload => self.cancel_preload(),
             Command::Start { window, selection } => {
                 self.start(*selection, Some(window), false).await
             }

@@ -6,6 +6,7 @@ mod fixture;
 mod identity;
 mod integrity;
 mod outage;
+mod preload;
 mod read_ahead;
 mod regression;
 mod resume;
@@ -361,7 +362,7 @@ async fn warms_the_opening_and_tail_and_reuses_both_when_playback_opens_the_same
     let (_dir, mut proxy, old) = drive(setup(&fixture)).await;
     drive(old.close()).await;
     assert_eq!(
-        drive(proxy.warm(Fixture::source())).await.unwrap(),
+        drive(warm(&mut proxy)).await,
         MediaWarmResult {
             ready: true,
             error: None,
@@ -410,7 +411,7 @@ async fn cancels_an_unfinished_tail_warm_up_without_retrying_it() {
     let fixture = Fixture::new();
     lock(&fixture.0.faults).pending_tail = true;
     let (_dir, mut proxy, _) = drive(setup(&fixture)).await;
-    assert!(drive(proxy.warm(Fixture::source())).await.unwrap().ready);
+    assert!(drive(warm(&mut proxy)).await.ready);
     until(|| {
         fixture
             .ranges()
@@ -435,7 +436,7 @@ async fn cancels_a_queued_tail_warm_up_within_the_connection_cap() {
     let fixture = Fixture::new();
     lock(&fixture.0.faults).pending_all = true;
     let (_dir, mut proxy, _) = drive(setup(&fixture)).await;
-    assert!(drive(proxy.warm(Fixture::source())).await.unwrap().ready);
+    assert!(drive(warm(&mut proxy)).await.ready);
     // One connection: the probe's unfinished response holds it, and chunks 1 and 2 and
     // the tail wait their turn.
     until(|| fixture.ranges().len() == 1).await;
@@ -483,17 +484,12 @@ async fn remembers_a_source_whose_server_refuses_connections_and_fails_fast() {
     let fixture = Fixture::new();
     lock(&fixture.0.faults).failed = true;
     let (_dir, mut proxy, _handle) = drive(setup(&fixture)).await;
-    let result = drive(proxy.warm(Fixture::source())).await.unwrap();
+    let result = drive(warm(&mut proxy)).await;
     assert!(!result.ready);
     assert!(result.unreachable);
     assert!(result.error.is_some());
     let started = tokio::time::Instant::now();
-    assert!(
-        drive(proxy.warm(Fixture::source()))
-            .await
-            .unwrap()
-            .unreachable
-    );
+    assert!(drive(warm(&mut proxy)).await.unreachable);
     let handle = drive(proxy.create_session(Fixture::source()))
         .await
         .unwrap();

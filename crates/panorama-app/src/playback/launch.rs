@@ -128,6 +128,23 @@ impl Pick {
 }
 
 impl Pick {
+    /// An episode never played goes on with the release the show was last watched in.
+    pub fn or_habit(
+        self,
+        services: &Services,
+        film_id: &str,
+        video_id: &str,
+        last: Option<&LastSource>,
+    ) -> Self {
+        match self {
+            Self::Ranked if last.is_none() && video_id != film_id => services
+                .series_habits(film_id)
+                .binge_group
+                .map_or(Self::Ranked, Self::Binge),
+            pick => pick,
+        }
+    }
+
     /// Like [`Pick::last`], for when no more addons will answer. A party release none of this
     /// install's addons offer, but whose host plays a torrent, plays that torrent from a group of
     /// its own appended to `groups`, which are copied only then if anyone else holds them. With
@@ -397,14 +414,8 @@ impl AppState {
         let addons = self.account.installed.clone();
         // The source this video last played from, tried before the ranking's pick.
         let last = services.last_source(&video_id);
-        // An episode never played goes on with the release the show was last watched in.
-        let pick = match pick {
-            Pick::Ranked if last.is_none() && video_id != film.id => services
-                .series_habits(&film.id)
-                .binge_group
-                .map_or(Pick::Ranked, Pick::Binge),
-            pick => pick,
-        };
+        let pick = pick.or_habit(&services, &film.id, &video_id, last.as_ref());
+        self.sources.preload = None;
         let subtitles = subtitle_lookup(&services, addons.clone(), film.kind, video_id.clone());
         // Which metadata addon the progress belongs to; ready long before the streams.
         let meta_base = Job(services.runtime.clone().spawn({

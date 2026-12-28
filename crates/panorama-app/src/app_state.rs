@@ -129,6 +129,8 @@ pub struct SourceState {
     pub streams: Option<(String, Arc<Vec<panorama_core::addons::StreamGroup>>)>,
     /// Films warmed ahead of a click.
     pub prefetch: crate::prefetch::Prefetch,
+    /// Waits for the next episode's sources to open the best one ahead of its play.
+    pub preload: Option<gpui::Task<()>>,
 }
 
 /// The play itself. The playback host owns what plays; its events go to the open player, and

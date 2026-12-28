@@ -491,6 +491,14 @@ manual redirect transport and buffering policy. See
 [`panorama-core/MEDIA_PORT.md`](crates/panorama-core/MEDIA_PORT.md) for the test
 mapping, refresh contract and Phase 3.3 player integration.
 
+The source Play would start with is opened ahead of it (`playback/preload.rs`): after a second on
+a film page, and for the next episode while Up Next shows. `MediaProxy::warm` loads its first three
+chunks (one for a resume) and its last over one connection, about 8 MB, and the play takes that
+session over, even before the host has answered. Only a link the provider is known to have is
+opened, since asking for another starts a download on the account. Nothing is opened ahead in a
+watch party or with the Compatibility profile. `playback.log` says `preloaded` when a play took
+one over. `http_transport_bench --preload` measures the wait from Play to the first picture.
+
 ## Torrent engine (PR 4.1)
 
 `panorama_core::torrent` is UI-free. `source.rs` validates addon hashes and trackers;

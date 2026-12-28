@@ -23,6 +23,18 @@
 //! `Connection: close` before cutting), `--pause-wait S` (mpv's `cache-pause-wait`: the app
 //! waits 1.5 before a picture and after a seek), `--buffer-mib N` (mpv's forward buffer: the app
 //! allows 64 in Balanced for a film the proxy keeps on disk).
+//!
+//! To compare the wait for a picture with and without preloading, on a real film file and a
+//! host as slow to answer as a debrid link:
+//!
+//! ```sh
+//! ... -- --media film.mkv --seconds 7200 --answer 2800 --rtt 80 --mbps 120 --preload 0,1000,5000 --trials 5
+//! ```
+//!
+//! `--seconds` is the film's length, which its bitrate comes from. `--preload MS,...` runs
+//! `--trials` for each head start in milliseconds, 0 for none, stops at the first picture and
+//! counts from Play. `--answer MS` is what the first request of a trial waits, `--rtt MS` every
+//! other, `--start S` where the film resumes.
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
@@ -82,6 +94,12 @@ mod bench {
         fault: Fault,
         pause_wait: f64,
         buffer_mib: u32,
+        media: Option<PathBuf>,
+        answer: Duration,
+        rtt: Duration,
+        start: f64,
+        /// Head starts to compare; empty for the whole trial.
+        preload: Vec<u64>,
     }
 
     pub fn main() {
@@ -89,13 +107,18 @@ mod bench {
         if args.first().map(String::as_str) == Some("--child") {
             return child(&args[1..]);
         }
-        const FLAGS: [&str; 6] = [
+        const FLAGS: [&str; 11] = [
             "--trials",
             "--seconds",
             "--mbps",
             "--fault",
             "--pause-wait",
             "--buffer-mib",
+            "--media",
+            "--answer",
+            "--rtt",
+            "--start",
+            "--preload",
         ];
         for pair in args.chunks(2) {
             assert!(
@@ -109,7 +132,19 @@ mod bench {
                 .and_then(|at| args.get(at + 1))
                 .cloned()
         };
+        let ms = |name: &str| {
+            Duration::from_millis(value(name).map_or(0, |v| v.parse().expect("milliseconds")))
+        };
         let config = Config {
+            media: value("--media").map(PathBuf::from),
+            answer: ms("--answer"),
+            rtt: ms("--rtt"),
+            start: value("--start").map_or(0.0, |v| v.parse().expect("--start")),
+            preload: value("--preload").map_or(vec![], |v| {
+                v.split(',')
+                    .map(|v| v.parse().expect("--preload"))
+                    .collect()
+            }),
             trials: value("--trials").map_or(5, |v| v.parse().expect("--trials")),
             seconds: value("--seconds").map_or(40, |v| v.parse().expect("--seconds")),
             mbps: value("--mbps").map_or(64.0, |v| v.parse().expect("--mbps")),
@@ -122,6 +157,14 @@ mod bench {
             pause_wait: value("--pause-wait").map_or(1.5, |v| v.parse().expect("--pause-wait")),
             buffer_mib: value("--buffer-mib").map_or(64, |v| v.parse().expect("--buffer-mib")),
         };
+        assert!(
+            config.media.is_none() || value("--seconds").is_some(),
+            "--media needs its length in --seconds, which the bitrate comes from"
+        );
+        assert!(
+            config.start == 0.0 || !config.preload.is_empty(),
+            "--start only applies with --preload"
+        );
         assert!(config.seconds >= 30, "--seconds must be at least 30");
         assert!(
             (1.0..=10.0).contains(&config.pause_wait),
@@ -133,9 +176,20 @@ mod bench {
         );
         let work = std::env::temp_dir().join(format!("panorama-bench-{}", std::process::id()));
         std::fs::create_dir_all(&work).unwrap();
-        let media = work.join("clip.y4m");
-        let size = write_clip(&media, config.seconds);
-        let server = Server::start(media.clone(), size, config.mbps, config.fault);
+        let media = config
+            .media
+            .clone()
+            .unwrap_or_else(|| work.join("clip.y4m"));
+        let size = match &config.media {
+            Some(media) => std::fs::metadata(media).unwrap().len(),
+            None => write_clip(&media, config.seconds),
+        };
+        let server = Server::start(media.clone(), size, &config);
+        if !config.preload.is_empty() {
+            compare_preload(&config, &server, &work);
+            let _ = std::fs::remove_dir_all(&work);
+            return;
+        }
         let bitrate = size as f64 * 8.0 / config.seconds as f64 / 1e6;
         println!(
             "clip: {WIDTH}x{HEIGHT} Y4M, {}s, {:.0} MB, {bitrate:.1} Mbps; per-connection limit: {}; fault: {}; cache-pause-wait: {} s; buffer: {} MiB; trials: {}",
@@ -197,6 +251,49 @@ mod bench {
         let _ = std::fs::remove_dir_all(&work);
         if failures > 0 {
             std::process::exit(1);
+        }
+    }
+
+    /// The wait from Play to the first picture, for each head start.
+    fn compare_preload(config: &Config, server: &Server, work: &Path) {
+        println!(
+            "answer {} ms, rtt {} ms, {} Mbps, start {} s, {} trials each",
+            config.answer.as_millis(),
+            config.rtt.as_millis(),
+            config.mbps,
+            config.start,
+            config.trials
+        );
+        println!("head start    Play to picture, median [min-max]    MB before Play");
+        for head_start in &config.preload {
+            let (mut waits, mut ahead) = (Vec::new(), 0.0);
+            for trial in 0..config.trials {
+                server.reset();
+                let cache = work.join(format!("cache-{head_start}-{trial}"));
+                let output = Command::new(std::env::current_exe().unwrap())
+                    .args(["--child", &server.port.to_string()])
+                    .arg(&cache)
+                    .args([config.seconds.to_string(), config.pause_wait.to_string()])
+                    .arg(config.buffer_mib.to_string())
+                    .args([head_start.to_string(), config.start.to_string()])
+                    .output()
+                    .unwrap();
+                let _ = std::fs::remove_dir_all(&cache);
+                let printed = String::from_utf8_lossy(&output.stdout);
+                let result: Value = (printed.lines())
+                    .find_map(|line| line.strip_prefix("RESULT "))
+                    .and_then(|line| serde_json::from_str(line).ok())
+                    .unwrap_or_else(|| panic!("{}", String::from_utf8_lossy(&output.stderr)));
+                waits.push(result["playback_restart_ms"].as_f64().expect("a picture"));
+                ahead = f64::max(ahead, result["ahead_mb"].as_f64().unwrap_or(0.0));
+            }
+            waits.sort_by(f64::total_cmp);
+            println!(
+                "{head_start:>7} ms    {:>6.0} ms [{:.0}-{:.0}]    {ahead:.1}",
+                waits[waits.len() / 2],
+                waits[0],
+                waits[waits.len() - 1]
+            );
         }
     }
 
@@ -330,7 +427,7 @@ mod bench {
     }
 
     impl Server {
-        fn start(media: PathBuf, size: u64, mbps: f64, fault: Fault) -> Self {
+        fn start(media: PathBuf, size: u64, config: &Config) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
             let log = Arc::new(Mutex::new(Log::default()));
@@ -338,8 +435,10 @@ mod bench {
             let shared = Arc::new(Shared {
                 media,
                 size,
-                bytes_per_second: mbps * 1e6 / 8.0,
-                fault,
+                bytes_per_second: config.mbps * 1e6 / 8.0,
+                answer: config.answer,
+                rtt: config.rtt,
+                fault: config.fault,
                 cut_offset: (size as f64 * CUT_AT) as u64,
                 log: log.clone(),
                 armed: armed.clone(),
@@ -375,6 +474,10 @@ mod bench {
         media: PathBuf,
         size: u64,
         bytes_per_second: f64,
+        /// What the first request waits, as an addon looks its link up.
+        answer: Duration,
+        /// What every other request waits.
+        rtt: Duration,
         fault: Fault,
         cut_offset: u64,
         log: Arc<Mutex<Log>>,
@@ -414,12 +517,17 @@ mod bench {
                     Some((start, end)) => (start, end.unwrap_or(u64::MAX).min(self.size - 1)),
                     None => (0, self.size - 1),
                 };
-                self.log.lock().unwrap().requests.push(Request {
-                    at: Instant::now(),
-                    start,
-                    end,
-                    mpv,
-                });
+                let first = {
+                    let mut log = self.log.lock().unwrap();
+                    log.requests.push(Request {
+                        at: Instant::now(),
+                        start,
+                        end,
+                        mpv,
+                    });
+                    log.requests.len() == 1
+                };
+                thread::sleep(if first { self.answer } else { self.rtt });
                 let mut head = if start > end {
                     format!(
                         "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{}\r\nContent-Length: 0\r\n",
@@ -556,7 +664,8 @@ mod bench {
         Finishing,
     }
 
-    /// One cold trial: `--child <port> <cache dir> <clip seconds> <pause wait> <buffer MiB>`.
+    /// One cold trial: `--child <port> <cache dir> <clip seconds> <pause wait> <buffer MiB>`, and
+    /// `<head start ms> <start seconds>` to stop at the first picture.
     fn child(args: &[String]) {
         let (port, cache, seconds, pause_wait, buffer_mib) = (
             args[0].parse::<u16>().unwrap(),
@@ -565,6 +674,8 @@ mod bench {
             args[3].parse::<f64>().unwrap(),
             args[4].parse::<u32>().unwrap(),
         );
+        let preload = (args.get(5)).map(|ms| Duration::from_millis(ms.parse().unwrap()));
+        let resume = args.get(6).map_or(0.0, |v| v.parse::<f64>().unwrap());
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -578,13 +689,22 @@ mod bench {
         .unwrap();
         let source = MediaSource::new(&format!("http://localhost:{port}/clip.y4m")).unwrap();
         let fetch = LoopbackFetch::new(port);
-        let began = Instant::now();
         // The app's default proxy options (`Settings::proxy_options`).
         let mut options = ProxyOptions::default();
         options.cache.directory = cache;
         let mut proxy = runtime
             .block_on(MediaProxy::with_fetch(options, Arc::new(fetch), None))
             .unwrap();
+        let mut ahead = 0;
+        if let Some(head_start) = preload.filter(|ms| !ms.is_zero()) {
+            let warming = runtime
+                .block_on(proxy.warm(source.clone(), resume > 0.0))
+                .unwrap();
+            runtime.spawn(warming);
+            thread::sleep(head_start);
+            ahead = proxy.cache_stats().disk_bytes;
+        }
+        let began = Instant::now();
         let session = runtime.block_on(proxy.create_session(source)).unwrap();
         // As `Device::mpv` sets them, with the default 60 s cache.
         let extra = vec![
@@ -596,7 +716,7 @@ mod bench {
         ];
         let mut player = library.create(PlayerOptions { wid: None, extra }).unwrap();
         let events = player.events().unwrap();
-        player.load(&session.url).unwrap();
+        player.load_at(&session.url, Some(resume)).unwrap();
 
         let forward = (seconds * 0.7).floor();
         let mut phase = Phase::Starting;
@@ -617,8 +737,12 @@ mod bench {
                 PlayerEvent::PlaybackRestart if phase == Phase::Starting => {
                     result["playback_restart_ms"] = json!(ms(began));
                     phase = Phase::Opening;
+                    if preload.is_some() {
+                        result["ahead_mb"] = json!(ahead as f64 / 1e6);
+                        break;
+                    }
                 }
-                PlayerEvent::TimePos(Some(time)) => {
+                PlayerEvent::TimePos(Some(time)) if preload.is_none() => {
                     let seeking = matches!(phase, Phase::SeekingForward | Phase::SeekingBack);
                     if !seeking {
                         furthest = furthest.max(time);

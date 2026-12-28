@@ -206,9 +206,10 @@ impl Film {
         }));
     }
     /// Sources found before a film's length was known were judged as two hours long.
-    fn rank_again(&mut self, cx: &Context<Self>) {
+    fn rank_again(&mut self, cx: &mut Context<Self>) {
         let state = self.state.clone();
         self.sync_sources(state.read(cx));
+        self.arm_preload(cx);
     }
     fn load_original_title(&mut self, cx: &mut Context<Self>) {
         let Some(services) = self.state.read(cx).services.clone() else {
@@ -330,6 +331,45 @@ impl Film {
         if lookup.finished || lookup.slow || self.selected.is_some() {
             self.sources_loading = false;
         }
+    }
+    fn shown(&self, cx: &gpui::App) -> bool {
+        (self.shell.upgrade()).is_some_and(|shell| shell.read(cx).is_current(self.entry))
+    }
+    /// Opens what Play would play once the page has stayed on it for a while.
+    pub(super) fn arm_preload(&mut self, cx: &mut Context<Self>) {
+        use crate::playback::preload;
+        if !self.shown(cx) {
+            return;
+        }
+        let link = (self.selected).and_then(|at| preload::link(&self.groups, at));
+        if link.as_ref() == self.preload.as_ref().map(|(link, _)| link) {
+            return;
+        }
+        self.preload = link.map(|link| {
+            let source = link.clone();
+            let task = cx.spawn(async move |film, cx| {
+                cx.background_executor().timer(preload::DWELL).await;
+                let _ = film.update(cx, |film, cx| film.preload(source, cx));
+            });
+            (link, task)
+        });
+    }
+    fn preload(
+        &mut self,
+        source: panorama_core::media::fetch::MediaSource,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.shown(cx) {
+            // Coming back to the page starts the wait again.
+            self.preload = None;
+            return;
+        }
+        if !matches!(self.account, Account::SignedIn(_)) || self.args.play_file.is_some() {
+            return;
+        }
+        let resuming = (self.resume_here()).is_some_and(|point| point.offset_secs > 0.0);
+        self.state
+            .update(cx, |state, _| state.preload(source, resuming));
     }
     /// Ask the addons for subtitle files alongside the sources. Fixture runs have none.
     fn look_up_subtitles(

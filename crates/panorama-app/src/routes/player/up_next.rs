@@ -150,14 +150,25 @@ impl Player {
         }
     }
 
-    /// Look up the next episode's sources while the card shows, so its play joins them.
+    /// Look up the next episode's sources while the card shows, and open the one its play will
+    /// start with.
     fn prefetch_next(&self, cx: &mut Context<Self>) {
         let (Some(next), Some(selection)) = (&self.next, self.selection(cx)) else {
             return;
         };
-        let (kind, id) = (selection.film.kind, next.id.clone());
-        self.state
-            .update(cx, |state, cx| state.prefetch_episode(kind, &id, cx));
+        let id = next.id.clone();
+        let pick = self.next_pick();
+        self.state.update(cx, |state, cx| {
+            state.prefetch_episode(selection.film.kind, &id, cx);
+            state.preload_episode(&selection.film, &id, pick, cx);
+        });
+    }
+
+    /// The release that plays now, which a switch or a fallback may have moved since the film
+    /// opened.
+    fn next_pick(&self) -> Pick {
+        crate::party::copies::release_group(&self.groups, self.model.source)
+            .map_or_else(Default::default, Pick::Binge)
     }
 
     /// The card speaks for the end: counting down, or asking whether anyone watches.
@@ -175,17 +186,10 @@ impl Player {
         let Some(next) = self.next.take() else {
             return;
         };
-        // What plays now, which a switch or a fallback may have moved since the film opened.
-        let group = crate::party::copies::release_group(&self.groups, self.model.source);
+        let pick = self.next_pick();
         self.restart(cx);
         self.state.update(cx, |state, cx| {
-            state.launch(
-                selection.film,
-                next.id,
-                None,
-                group.map_or_else(Default::default, Pick::Binge),
-                cx,
-            )
+            state.launch(selection.film, next.id, None, pick, cx)
         });
     }
 
