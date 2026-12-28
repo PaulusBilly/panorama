@@ -156,6 +156,14 @@ mod bench {
             pause_wait: value("--pause-wait").map_or(1.5, |v| v.parse().expect("--pause-wait")),
             buffer_mib: value("--buffer-mib").map_or(64, |v| v.parse().expect("--buffer-mib")),
         };
+        assert!(
+            config.media.is_none() || value("--seconds").is_some(),
+            "--media needs its length in --seconds, which the bitrate comes from"
+        );
+        assert!(
+            config.start == 0.0 || !config.preload.is_empty(),
+            "--start only applies with --preload"
+        );
         assert!(config.seconds >= 30, "--seconds must be at least 30");
         assert!(
             (1.0..=10.0).contains(&config.pause_wait),

@@ -32,6 +32,8 @@ pub enum Command {
         source: MediaSource,
         resuming: bool,
     },
+    /// Call off a preload that has yet to begin.
+    CancelPreload,
     SwitchSource(SourceRef),
     /// "Try another source": the best ranked source not yet tried in this play (a party guest
     /// only moves to the host's own file), from where playback is.
@@ -324,11 +326,15 @@ impl Runner {
         let _ = self.events.unbounded_send(event);
     }
 
-    async fn stop(&mut self) {
-        // One already begun stays for the play it is meant for.
+    /// One already begun stays for the play it is meant for.
+    fn cancel_preload(&mut self) {
         if let Some(preload) = self.preload.take() {
             preload.cancel();
         }
+    }
+
+    async fn stop(&mut self) {
+        self.cancel_preload();
         std::mem::take(&mut self.record).stopped();
         self.memory_read = None;
         self.source_since = None;
@@ -575,6 +581,7 @@ impl Runner {
                 )));
             }
             Command::Preload { source, resuming } => self.preload(source, resuming),
+            Command::CancelPreload => self.cancel_preload(),
             Command::Start { window, selection } => {
                 self.start(*selection, Some(window), false).await
             }

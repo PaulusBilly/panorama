@@ -1890,6 +1890,7 @@ impl AppState {
 
     fn attach_party(&mut self, spawned: service::Spawned, role: Role, cx: &mut Context<Self>) {
         self.leave_party(cx);
+        self.cancel_preload();
         if let Some(services) = &self.services {
             services.set_lender(super::lent::Lender::attached(&role, &spawned.inputs));
         }

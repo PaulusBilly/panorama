@@ -62,6 +62,14 @@ impl AppState {
             .send(Command::Preload { source, resuming });
     }
 
+    /// Calls off what has yet to be opened.
+    pub fn cancel_preload(&mut self) {
+        self.sources.preload = None;
+        if let Some(host) = &self.playback.host {
+            host.send(Command::CancelPreload);
+        }
+    }
+
     /// Follows the lookup of the episode after the one playing, and opens what `pick` makes of
     /// it as [`AppState::launch`] will.
     pub fn preload_episode(
@@ -87,13 +95,19 @@ impl AppState {
             while early.is_none()
                 && let Some(event) = events.next().await
             {
+                let late = matches!(event, StreamsEvent::Slow(_));
                 let (StreamsEvent::Groups(found) | StreamsEvent::Slow(found)) = event else {
                     continue;
                 };
                 groups = found;
                 early = state
                     .read_with(cx, |state, _| {
-                        pick.early(&groups, last.as_ref(), &state.taste(seconds))
+                        let (last, taste) = (last.as_ref(), state.taste(seconds));
+                        // Play doesn't wait for late addons either.
+                        pick.early(&groups, last, &taste).or_else(|| {
+                            late.then(|| pick.after_wait(&groups, last, &taste))
+                                .flatten()
+                        })
                     })
                     .ok()
                     .flatten();

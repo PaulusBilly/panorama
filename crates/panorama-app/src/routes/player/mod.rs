@@ -1088,6 +1088,7 @@ impl Player {
         // Leaving while the sources are still being looked up stops the lookup.
         let id = self.id.clone();
         self.state.update(cx, |state, _| {
+            state.sources.preload = None;
             if state
                 .playback
                 .launch

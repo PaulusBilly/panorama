@@ -206,9 +206,10 @@ impl Film {
         }));
     }
     /// Sources found before a film's length was known were judged as two hours long.
-    fn rank_again(&mut self, cx: &Context<Self>) {
+    fn rank_again(&mut self, cx: &mut Context<Self>) {
         let state = self.state.clone();
         self.sync_sources(state.read(cx));
+        self.arm_preload(cx);
     }
     fn load_original_title(&mut self, cx: &mut Context<Self>) {
         let Some(services) = self.state.read(cx).services.clone() else {
@@ -331,9 +332,15 @@ impl Film {
             self.sources_loading = false;
         }
     }
+    fn shown(&self, cx: &gpui::App) -> bool {
+        (self.shell.upgrade()).is_some_and(|shell| shell.read(cx).is_current(self.entry))
+    }
     /// Opens what Play would play once the page has stayed on it for a while.
     pub(super) fn arm_preload(&mut self, cx: &mut Context<Self>) {
         use crate::playback::preload;
+        if !self.shown(cx) {
+            return;
+        }
         let link = (self.selected).and_then(|at| preload::link(&self.groups, at));
         if link.as_ref() == self.preload.as_ref().map(|(link, _)| link) {
             return;
@@ -347,11 +354,17 @@ impl Film {
             (link, task)
         });
     }
-    fn preload(&self, source: panorama_core::media::fetch::MediaSource, cx: &mut Context<Self>) {
-        let shown =
-            (self.shell.upgrade()).is_some_and(|shell| shell.read(cx).is_current(self.entry));
-        if !shown || !matches!(self.account, Account::SignedIn(_)) || self.args.play_file.is_some()
-        {
+    fn preload(
+        &mut self,
+        source: panorama_core::media::fetch::MediaSource,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.shown(cx) {
+            // Coming back to the page starts the wait again.
+            self.preload = None;
+            return;
+        }
+        if !matches!(self.account, Account::SignedIn(_)) || self.args.play_file.is_some() {
             return;
         }
         let resuming = (self.resume_here()).is_some_and(|point| point.offset_secs > 0.0);

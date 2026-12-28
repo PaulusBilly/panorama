@@ -219,7 +219,12 @@ impl Film {
         });
         let shell_observer = shell
             .upgrade()
-            .map(|shell| cx.observe(&shell, |_, _, cx| cx.notify()))
+            .map(|shell| {
+                cx.observe(&shell, |film: &mut Self, _, cx| {
+                    film.arm_preload(cx);
+                    cx.notify();
+                })
+            })
             .unwrap_or_else(|| cx.on_release(|_, _| {}));
         let image_observer = cx.observe(&images, |_, _, cx| cx.notify());
         let target = (kind == Kind::Movie).then(|| id.clone());

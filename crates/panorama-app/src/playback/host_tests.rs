@@ -343,6 +343,8 @@ async fn playing_calls_off_a_preload_yet_to_begin_and_never_preloads_what_plays(
     assert_eq!(lock(&backend.preloads).len(), 2);
     runner.control(preload("https://a.invalid/next")).await;
     assert_eq!(lock(&backend.preloads).len(), 3);
+    runner.control(Command::CancelPreload).await;
+    assert!(asked(2), "a party started before it began");
     runner.control(Command::Stop).await;
 }
 #[tokio::test]
