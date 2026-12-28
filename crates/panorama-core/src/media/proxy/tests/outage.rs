@@ -145,6 +145,7 @@ async fn a_session_that_has_played_waits_out_an_outage_and_resumes_when_the_host
     let stats = world.handle.stats();
     assert_eq!(stats.error, None);
     assert!(stats.reconnecting);
+    assert!(!stats.link_dead, "an outage says nothing about the link");
     assert_eq!(
         seen(&world, |e| matches!(e, MediaProxyEvent::Reconnecting)),
         1

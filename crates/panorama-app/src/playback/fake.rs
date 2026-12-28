@@ -99,6 +99,8 @@ pub struct Script {
     pub refused: Option<PlaybackError>,
     /// Whether the proxy is waiting out an outage of the source; set while the play runs.
     pub reconnecting: Arc<AtomicBool>,
+    /// Whether the source's link is dead; set while the play runs.
+    pub link_dead: Arc<AtomicBool>,
     /// Whether the film's own subtitles can be read.
     pub comparable: bool,
     /// It plays as a file on this computer.
@@ -119,6 +121,7 @@ impl Default for Script {
             torrent: None,
             refused: None,
             reconnecting: Arc::default(),
+            link_dead: Arc::default(),
             comparable: false,
             local: false,
         }
@@ -311,6 +314,7 @@ impl Backend for FakeBackend {
                     }
                     reconnecting
                 },
+                link_dead: script.link_dead,
                 log: self.log.clone(),
                 #[cfg(test)]
                 feed: self.feed.clone(),
@@ -436,6 +440,7 @@ struct FakePlayback {
     torrent: Option<TorrentStats>,
     refused: Option<PlaybackError>,
     reconnecting: Arc<AtomicBool>,
+    link_dead: Arc<AtomicBool>,
     log: Arc<Mutex<Vec<String>>>,
     #[cfg(test)]
     feed: Arc<Mutex<Vec<PlayerEvent>>>,
@@ -549,6 +554,9 @@ impl Playback for FakePlayback {
     }
     fn reconnecting(&self) -> bool {
         self.reconnecting.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn link_dead(&self) -> bool {
+        self.link_dead.load(std::sync::atomic::Ordering::SeqCst)
     }
     fn torrent(&self) -> Option<TorrentStats> {
         self.torrent.clone()

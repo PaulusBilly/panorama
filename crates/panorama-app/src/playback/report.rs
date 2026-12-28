@@ -610,6 +610,7 @@ impl Recorder {
             }
             MediaProxyEvent::Reconnecting
             | MediaProxyEvent::Reconnected { .. }
+            | MediaProxyEvent::Refreshed { .. }
             | MediaProxyEvent::Warm { .. } => {}
         });
     }

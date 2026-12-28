@@ -393,9 +393,38 @@ impl Runner {
         self.record.failed(error);
         self.fallbacks += 1;
         selection.source = source;
+        self.start_instead(selection).await;
+    }
+
+    /// Start `selection` in place of the source playing, paused if the viewer had paused.
+    async fn start_instead(&mut self, selection: PlaybackSelection) {
+        let paused = self.pause_wanted;
         self.forget_interruption();
         self.start(selection, self.window.clone(), true).await;
         self.emit(HostEvent::FallingBack);
+        if paused {
+            self.pause_wanted = true;
+            self.emit(HostEvent::Mpv(PlayerEvent::Pause(true)));
+        }
+    }
+
+    /// Carry the film on from the next ranked source, where it is, because this one's link died.
+    /// Should that fail to start, the usual fallback takes over with a full budget.
+    pub(super) async fn move_on(&mut self) {
+        self.link_dead = false;
+        let (Some(mut selection), Some(source)) = (self.selection.clone(), self.next_source())
+        else {
+            return;
+        };
+        crate::debug::log("player link dead".into());
+        if let Some(active) = &self.active {
+            active.moving_on();
+        }
+        self.record.failed(PlaybackError::SourceExpired);
+        selection.source = source;
+        selection.start = StartMode::Resume(self.position);
+        self.fallbacks = 0;
+        self.start_instead(selection).await;
     }
 
     /// Open the same source where it was with another renderer or decoder, or the same ones after
@@ -601,6 +630,7 @@ impl Runner {
         let reconnecting = active.reconnecting()
             && !matches!(self.model.status, Status::Error(_) | Status::NoPeers);
         let (error, stats) = (active.error(), active.torrent());
+        let link_dead = active.link_dead();
         if reconnecting != self.model.reconnecting {
             self.emit(HostEvent::Reconnecting(reconnecting));
         }
@@ -615,6 +645,17 @@ impl Runner {
                 }
                 self.emit(HostEvent::Mpv(PlayerEvent::Pause(true)));
             }
+            return;
+        }
+        // In a party everyone stays on the same file, so there the viewers choose.
+        if self.begun
+            && !self.in_party
+            && self.party.is_none()
+            && matches!(self.model.status, Status::Ready | Status::Buffering)
+            && link_dead
+            && self.next_source().is_some()
+        {
+            self.link_dead = true;
             return;
         }
         if let Some(stats) = stats

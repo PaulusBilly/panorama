@@ -115,6 +115,9 @@ pub struct MediaProxyStats {
     /// The player is waiting for data that the source is not delivering, and the proxy keeps
     /// asking: an outage or an expired link. It clears once bytes flow again.
     pub reconnecting: bool,
+    /// The host keeps refusing the link, a fresh one did not help, and what is loaded is about
+    /// to run out. An outage never counts: it says nothing about the source.
+    pub link_dead: bool,
 }
 
 /// Warm-up status for one source.

@@ -1,7 +1,7 @@
 //! Session state and probing.
 
 use super::{CHUNK_BYTES, FIRST, MediaProxyStats, PRIORITY, ProxyOptions, side};
-use super::{EventSink, MediaProxyEvent};
+use super::{EventSink, MediaProxyEvent, outage::Refusals};
 use crate::media::policy::MAX_PARALLEL;
 use crate::media::{
     MediaError,
@@ -115,6 +115,7 @@ pub(super) struct State {
     /// Transfers a reader waits on that keep failing, and since when the first has.
     pub troubled: usize,
     pub troubled_since: Option<Instant>,
+    pub refusals: Refusals,
     pub idle_generation: u64,
     pub idle_armed: bool,
     pub schedule_armed: bool,
@@ -132,6 +133,9 @@ const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 const DEEP_SECONDS: f64 = 180.0;
 /// Read ahead when nothing says how long a chunk lasts, or there is no room for more.
 const LEAST_CHUNKS: u64 = 3;
+/// How long a link is refused, with no byte arriving, before it counts as dead. One odd answer
+/// passes sooner.
+const DEAD_AFTER: Duration = Duration::from_secs(5);
 /// Requests to friends a player's first chunks may take at once.
 const PEER_REQUESTS: usize = 2;
 /// With less than this loaded, a player waits for the chunk its reader is at.
@@ -309,6 +313,7 @@ impl Session {
                 refreshing: false,
                 troubled: 0,
                 troubled_since: None,
+                refusals: Refusals::default(),
                 idle_generation: 0,
                 idle_armed: false,
                 schedule_armed: false,
@@ -407,6 +412,12 @@ impl Session {
             on_disk: state.size.is_some() && self.cache.on_disk(),
             error: state.error.clone(),
             reconnecting: state.troubled > 0,
+            link_dead: state.played
+                && state.short
+                && state
+                    .refusals
+                    .since()
+                    .is_some_and(|since| since.elapsed() >= DEAD_AFTER),
         }
     }
     /// Chunks to fetch ahead of the reader. The cache's room is asked for each time: it shrinks

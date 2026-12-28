@@ -618,6 +618,16 @@ impl Playback for NativePlayback {
         }
     }
 
+    fn link_dead(&self) -> bool {
+        matches!(&self.transport, Transport::Http(session) if session.stats().link_dead)
+    }
+
+    fn moving_on(&self) {
+        if let Some(log) = &self.stats {
+            log.moving_on();
+        }
+    }
+
     fn is_local(&self) -> bool {
         matches!(self.transport, Transport::File)
     }

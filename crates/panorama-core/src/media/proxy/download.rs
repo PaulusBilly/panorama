@@ -84,6 +84,25 @@ impl Drop for Connected<'_> {
     }
 }
 
+/// What a refresh ran into, for the log.
+struct Tried {
+    /// Where the link that stopped working led.
+    failed: MediaSource,
+    links: usize,
+    same: bool,
+    status: Option<u16>,
+}
+impl Tried {
+    fn new(failed: MediaSource) -> Self {
+        Self {
+            failed,
+            links: 0,
+            same: false,
+            status: None,
+        }
+    }
+}
+
 pub(super) struct Active(pub(super) Arc<Session>);
 impl Drop for Active {
     fn drop(&mut self) {
@@ -221,16 +240,26 @@ impl Session {
             if error == MediaError::Timeout {
                 stalls += 1;
             }
+            let refusals = {
+                let mut state = lock(&self.state);
+                // Out of reach is an outage, not the link's fault.
+                if matches!(error, MediaError::Transport | MediaError::Timeout) {
+                    state.refusals.clear();
+                }
+                state.refusals.seen()
+            };
             let refresh = needs_refresh(&error);
             if matches!(error, MediaError::Representation(_)) && !refresh && !self.outlasts(&error)
             {
                 return Err(error);
             }
-            if refresh
-                && let Err(failure) = self.reresolve(generation).await
-                && !self.outlasts(&failure)
-            {
-                return Err(failure);
+            if refresh && let Err(failure) = self.reresolve(generation).await {
+                if error.link_refused() {
+                    lock(&self.state).refusals.add(refusals);
+                }
+                if !self.outlasts(&failure) {
+                    return Err(failure);
+                }
             }
             let progressed = arrived > 0;
             let throttled = self.backs_off(&error, progressed);
@@ -347,26 +376,41 @@ impl Session {
     /// opens with the same bytes. Its validator may differ. A link to anything else is passed
     /// over, and never held against the film: another may turn up later.
     pub(super) async fn renew(&self) -> Result<(), MediaError> {
-        tokio::select! {
-            _ = cancelled(self.stop_signal.subscribe()) => Err(MediaError::Closed),
-            renewed = tokio::time::timeout(REFRESH_LIMIT, self.try_candidates()) => {
+        let began = Instant::now();
+        let mut tried = Tried::new(lock(&self.state).source.clone());
+        let renewed = tokio::select! {
+            _ = cancelled(self.stop_signal.subscribe()) => return Err(MediaError::Closed),
+            renewed = tokio::time::timeout(REFRESH_LIMIT, self.try_candidates(&mut tried)) => {
                 renewed.unwrap_or(Err(MediaError::ResolverFailed))
             }
-        }
+        };
+        self.emit(MediaProxyEvent::Refreshed {
+            renewed: renewed.is_ok(),
+            links: tried.links,
+            same: tried.same,
+            status: tried.status,
+            ms: began.elapsed().as_millis().min(u64::MAX as u128) as u64,
+        });
+        renewed
     }
 
-    async fn try_candidates(&self) -> Result<(), MediaError> {
+    async fn try_candidates(&self, tried: &mut Tried) -> Result<(), MediaError> {
         let deadline = Instant::now() + REFRESH_LIMIT;
         let candidates = self.candidates().await?;
         let mut refused = None;
-        for (tried, candidate) in candidates.iter().enumerate() {
-            let share = share(deadline, tried + 1 == candidates.len());
-            let error = match tokio::time::timeout(share, self.adopt(candidate)).await {
+        for candidate in &candidates {
+            tried.links += 1;
+            tried.status = None;
+            let share = share(deadline, tried.links == candidates.len());
+            let error = match tokio::time::timeout(share, self.adopt(candidate, tried)).await {
                 Ok(Ok(())) => return Ok(()),
                 Ok(Err(MediaError::Closed)) => return Err(MediaError::Closed),
                 Ok(Err(error)) => error,
                 Err(_) => MediaError::Timeout,
             };
+            if let MediaError::Status(status) = error {
+                tried.status = Some(status);
+            }
             if !matches!(error, MediaError::Representation(_)) {
                 refused.get_or_insert(error);
             }
@@ -375,12 +419,12 @@ impl Session {
     }
 
     /// Goes on from `candidate`, if it leads to the same media.
-    async fn adopt(&self, candidate: &MediaSource) -> Result<(), MediaError> {
+    async fn adopt(&self, candidate: &MediaSource, tried: &mut Tried) -> Result<(), MediaError> {
         let total = lock(&self.state).size;
         let last = total.map_or(0, |total| total.min(OPENING_BYTES).saturating_sub(1));
         let mut retried = false;
         let (response, opening) = loop {
-            match self.open_candidate(candidate, total, last).await {
+            match self.open_candidate(candidate, total, last, tried).await {
                 Ok(opened) => break opened,
                 Err(MediaError::Transport | MediaError::Timeout) if !retried => retried = true,
                 Err(error) => return Err(error),
@@ -401,6 +445,10 @@ impl Session {
         }
         state.fingerprint = Some(opening);
         state.validator = validator;
+        // The addon may hand out the address that is being refused.
+        if state.source.as_str() != response.final_source.as_str() {
+            state.refusals.clear();
+        }
         state.source = response.final_source;
         state.generation += 1;
         Ok(())
@@ -412,10 +460,12 @@ impl Session {
         candidate: &MediaSource,
         total: Option<u64>,
         last: u64,
+        tried: &mut Tried,
     ) -> Result<(FetchResponse, Bytes), MediaError> {
         let mut response = self
             .request(candidate.clone(), 0, last, REFRESH_LIMIT)
             .await?;
+        tried.same |= response.final_source.as_str() == tried.failed.as_str();
         if response.status != 206 {
             return Err(MediaError::Status(response.status));
         }
