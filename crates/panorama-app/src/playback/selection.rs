@@ -160,6 +160,27 @@ struct SavedLink {
     description: Option<String>,
     /// Unix milliseconds when the addon gave it; playing it again doesn't renew it.
     saved_ms: i64,
+    /// Local routing signature when the link was issued; web links are often IP-bound by
+    /// providers and addons, so a route change (VPN, WARP, network switch) invalidates them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    route: Option<String>,
+}
+
+/// Local addresses the OS routing table picks for public destinations, without sending any
+/// packets. Changes when a VPN/WARP tunnel turns on or off or the machine switches networks.
+pub fn current_route() -> Option<String> {
+    let probe = |bind: &str, dest: &str| {
+        let socket = std::net::UdpSocket::bind(bind).ok()?;
+        socket.connect(dest).ok()?;
+        Some(socket.local_addr().ok()?.ip().to_string())
+    };
+    let v4 = probe("0.0.0.0:0", "1.1.1.1:443");
+    let v6 = probe("[::]:0", "[2606:4700:4700::1111]:443");
+    match (v4, v6) {
+        (Some(v4), Some(v6)) => Some(format!("{v4}|{v6}")),
+        (Some(ip), None) | (None, Some(ip)) => Some(ip),
+        (None, None) => None,
+    }
 }
 
 impl std::fmt::Debug for SavedLink {
@@ -211,12 +232,13 @@ impl LastSource {
     }
 
     /// What plays in `selection`, with the stream itself kept for the next resume. A link that
-    /// `previous` already held keeps its age. `None` for a copy that came with a party: the
-    /// link is someone else's.
+    /// `previous` already held keeps its age on the same route. `None` for a copy that came with a
+    /// party: the link is someone else's.
     pub fn with_link(
         selection: &PlaybackSelection,
         previous: Option<&Self>,
         now_ms: i64,
+        route: Option<String>,
     ) -> Option<Self> {
         let mut source = Self::of(selection)?;
         if source.is_party_only() {
@@ -226,7 +248,7 @@ impl LastSource {
         let stream = serde_json::to_value(&selected.stream).ok()?;
         let saved_ms = previous
             .and_then(|previous| previous.link.as_ref())
-            .filter(|link| link.stream == stream)
+            .filter(|link| link.stream == stream && link.route == route)
             .map_or(now_ms, |link| link.saved_ms);
         source.link = Some(SavedLink {
             stream,
@@ -234,15 +256,20 @@ impl LastSource {
             title: selected.title.clone(),
             description: selected.description.clone(),
             saved_ms,
+            route,
         });
         Some(source)
     }
 
-    /// The saved stream as a group of its own, while it is young enough to try. It goes by its
-    /// addon's key, so a link that has expired refreshes through that addon like any other.
-    pub fn pinned(&self, now_ms: i64) -> Option<StreamGroup> {
+    /// The saved stream as a group of its own, while it is young enough to try and still on the
+    /// same network route (for web links). It goes by its addon's key, so a link that has expired
+    /// refreshes through that addon like any other.
+    pub fn pinned(&self, now_ms: i64, route: Option<&str>) -> Option<StreamGroup> {
         // Links lent for a party were saved once, and may still be in the store.
         let link = self.link.as_ref().filter(|_| !self.is_party_only())?;
+        if self.torrent.is_none() && link.route.as_deref() != route {
+            return None;
+        }
         let life = if self.torrent.is_some() {
             TORRENT_LIFE_MS
         } else {
@@ -268,6 +295,7 @@ impl LastSource {
     /// The same stream among `groups`, if its addon still offers it: by torrent, then by the
     /// file's name and size, then by label, as debrid links change on every lookup while these
     /// hold. Of several offers of one file, the one under the same label is the one that played.
+    /// Prefers a live addon answer over [`SAVED_GROUP`] once one is present.
     pub fn find(&self, groups: &[StreamGroup]) -> Option<SourceRef> {
         // Another addon's sources can't change the order of this one's, so they go unread.
         let facts: Vec<_> = (groups.iter())
@@ -279,21 +307,27 @@ impl LastSource {
         let offered: Vec<_> = (reliable(groups, &facts).into_iter())
             .filter_map(|at| {
                 let source = source_at(groups, at)?;
-                Some((at, Self::from_stream(&self.addon, source)))
+                let saved = groups[at.group].name == SAVED_GROUP;
+                Some((at, saved, Self::from_stream(&self.addon, source)))
             })
             .collect();
-        let first = |same: &dyn Fn(&Self) -> bool| {
+        let first = |live_only: bool, same: &dyn Fn(&Self) -> bool| {
             offered
                 .iter()
-                .find(|(_, other)| same(other))
-                .map(|(at, _)| *at)
+                .find(|(_, saved, other)| (!live_only || !*saved) && same(other))
+                .map(|(at, _, _)| *at)
         };
-        let label = |other: &Self| other.label == self.label;
-        let file = |other: &Self| self.file.is_some() && other.file == self.file;
-        first(&|other| self.torrent.is_some() && other.torrent == self.torrent)
-            .or_else(|| first(&|other| file(other) && label(other)))
-            .or_else(|| first(&file))
-            .or_else(|| first(&label))
+        let search = |live_only: bool| {
+            let label = |other: &Self| other.label == self.label;
+            let file = |other: &Self| self.file.is_some() && other.file == self.file;
+            first(live_only, &|other| {
+                self.torrent.is_some() && other.torrent == self.torrent
+            })
+            .or_else(|| first(live_only, &|other| file(other) && label(other)))
+            .or_else(|| first(live_only, &file))
+            .or_else(|| first(live_only, &label))
+        };
+        search(true).or_else(|| search(false))
     }
 
     /// [`Self::find`], unless the user has since hidden that kind of source.
@@ -638,7 +672,7 @@ fn readiness(source: &StreamSource, facts: &Facts) -> u8 {
 /// The copies of one file: the one to list, and every identity any of them gives.
 struct Copies {
     at: SourceRef,
-    readiness: u8,
+    rank: (u8, bool),
     ids: Vec<FileId>,
 }
 
@@ -659,7 +693,10 @@ fn copies(groups: &[StreamGroup], facts: &[GroupFacts], order: Vec<SourceRef>) -
             .collect();
         matched.sort_unstable();
         matched.dedup();
-        let readiness = readiness(source, facts);
+        let rank = (
+            readiness(source, facts),
+            groups[at.group].name != SAVED_GROUP,
+        );
         let place = matched.first().copied().unwrap_or(copies.len());
         let mut file = match copies.get_mut(place).and_then(Option::take) {
             Some(file) => file,
@@ -667,7 +704,7 @@ fn copies(groups: &[StreamGroup], facts: &[GroupFacts], order: Vec<SourceRef>) -
                 copies.push(None);
                 Copies {
                     at,
-                    readiness,
+                    rank,
                     ids: vec![],
                 }
             }
@@ -676,16 +713,16 @@ fn copies(groups: &[StreamGroup], facts: &[GroupFacts], order: Vec<SourceRef>) -
             let Some(other) = copies[other].take() else {
                 continue;
             };
-            if file.readiness < other.readiness {
-                (file.at, file.readiness) = (other.at, other.readiness);
+            if file.rank < other.rank {
+                (file.at, file.rank) = (other.at, other.rank);
             }
             for id in other.ids {
                 places.insert(id.clone(), place);
                 file.ids.push(id);
             }
         }
-        if file.readiness < readiness {
-            (file.at, file.readiness) = (at, readiness);
+        if file.rank < rank {
+            (file.at, file.rank) = (at, rank);
         }
         for id in ids {
             if places.insert(id.clone(), place).is_none() {
@@ -1574,12 +1611,15 @@ mod ranking {
     }
 
     #[test]
-    fn a_saved_link_is_tried_first_only_while_young_and_never_printed() {
+    fn a_saved_link_is_tried_first_only_while_young_on_same_route_and_never_printed() {
         let hour = 60 * 60 * 1000;
         let selection = debrid_selection("https://rd.test/token-1/a.mkv");
-        let saved = LastSource::with_link(&selection, None, 10 * hour).unwrap();
+        let saved =
+            LastSource::with_link(&selection, None, 10 * hour, Some("192.168.1.5".into())).unwrap();
         assert!(!format!("{saved:?}").contains("token-1"));
-        let group = saved.pinned(12 * hour).expect("two hours old");
+        let group = saved
+            .pinned(12 * hour, Some("192.168.1.5"))
+            .expect("two hours old on the same route");
         assert_eq!(group.name, SAVED_GROUP);
         assert_eq!(group.addon, selection.groups[0].addon);
         let StreamState::Ready(streams) = &group.state else {
@@ -1587,30 +1627,80 @@ mod ranking {
         };
         assert_eq!(streams[0], *selection.selected().unwrap());
         assert!(
-            saved.pinned(13 * hour + 1).is_none(),
+            saved.pinned(12 * hour, Some("172.16.0.2")).is_none(),
+            "route changed (e.g. Cloudflare WARP toggled)"
+        );
+        assert!(
+            saved.pinned(13 * hour + 1, Some("192.168.1.5")).is_none(),
             "three hours is the limit"
         );
-        assert!(saved.pinned(9 * hour).is_none(), "a clock set back");
+        assert!(
+            saved.pinned(9 * hour, Some("192.168.1.5")).is_none(),
+            "a clock set back"
+        );
+    }
+
+    #[test]
+    fn a_saved_link_without_a_route_is_rejected_once_a_route_is_known() {
+        let selection = debrid_selection("https://rd.test/token-1/a.mkv");
+        let legacy = LastSource::with_link(&selection, None, 1000, None).unwrap();
+        assert!(legacy.pinned(2000, Some("172.16.0.2")).is_none());
+    }
+
+    #[test]
+    fn a_saved_torrent_stays_pinned_across_route_changes() {
+        let mut selection = debrid_selection("https://rd.test/ignored");
+        selection.groups = Arc::new(groups(vec![vec![torrent('a', "Film 1080p\n👤 50")]]));
+        let saved =
+            LastSource::with_link(&selection, None, 1000, Some("192.168.1.5".into())).unwrap();
+        assert!(saved.pinned(2000, Some("172.16.0.2")).is_some());
     }
 
     #[test]
     fn playing_a_saved_link_again_does_not_renew_it() {
         let hour = 60 * 60 * 1000;
+        let route = Some("192.168.1.5".to_owned());
         let selection = debrid_selection("https://rd.test/token-1/a.mkv");
-        let first = LastSource::with_link(&selection, None, 0).unwrap();
-        let again = LastSource::with_link(&selection, Some(&first), 2 * hour).unwrap();
-        assert!(again.pinned(3 * hour + 1).is_none());
+        let first = LastSource::with_link(&selection, None, 0, route.clone()).unwrap();
+        let again =
+            LastSource::with_link(&selection, Some(&first), 2 * hour, route.clone()).unwrap();
+        assert!(again.pinned(3 * hour + 1, route.as_deref()).is_none());
         // A fresh link from the addon starts its own life.
         let fresh = debrid_selection("https://rd.test/token-2/a.mkv");
-        let renewed = LastSource::with_link(&fresh, Some(&first), 2 * hour).unwrap();
-        assert!(renewed.pinned(3 * hour + 1).is_some());
+        let renewed = LastSource::with_link(&fresh, Some(&first), 2 * hour, route.clone()).unwrap();
+        assert!(renewed.pinned(3 * hour + 1, route.as_deref()).is_some());
+    }
+
+    #[test]
+    fn live_addon_match_beats_saved_group_and_falls_back_when_absent() {
+        let route = Some("192.168.1.5".to_owned());
+        let old = debrid_selection("https://elf.test/old-ip/a.mkv");
+        let saved = LastSource::with_link(&old, None, 1000, route.clone()).unwrap();
+        let pinned = saved.pinned(2000, route.as_deref()).unwrap();
+        let fresh = debrid_selection("https://elf.test/new-ip/a.mkv").groups[0].clone();
+        // Before any addon answers, the saved link is picked.
+        assert_eq!(saved.find(std::slice::from_ref(&pinned)), Some(at(0, 0)));
+        // Once the live addon answers with the same source, its fresh URL wins over SavedLink.
+        let combined = vec![pinned.clone(), fresh];
+        assert_eq!(saved.find(&combined), Some(at(1, 0)));
+        // Deduplication also keeps the live addon's fresh copy over the saved copy.
+        let mut with_hint = combined;
+        for group in &mut with_hint {
+            if let StreamState::Ready(streams) = &mut group.state {
+                streams[0].stream.behavior_hints.filename = Some("Film.1080p.mkv".into());
+                streams[0].stream.behavior_hints.video_size = Some(4_000_000_000);
+            }
+        }
+        let mut deduped = Taste::default();
+        deduped.sources.dedupe = true;
+        assert_eq!(recommended(&with_hint, &deduped), vec![at(1, 0)]);
     }
 
     #[test]
     fn sources_saved_before_links_still_load() {
         let old = br#"{"addon":"a","torrent":null,"label":"Film","binge_group":null}"#;
         let last: LastSource = serde_json::from_slice(old).unwrap();
-        assert!(last.pinned(0).is_none());
+        assert!(last.pinned(0, None).is_none());
     }
 
     #[test]

@@ -52,6 +52,9 @@ pub struct SourceLookup {
     /// Opened as a film page, so it finishes on its own; one only a play is waiting on stops
     /// once that moves on.
     kept: bool,
+    /// Local network route when this lookup started; a route change (VPN/WARP/Wi-Fi switch)
+    /// invalidates IP-bound stream links even while the lookup is young.
+    route: Option<String>,
     token: u64,
     started: Instant,
     first_answer: Option<Duration>,
@@ -151,19 +154,22 @@ impl SourceLookups {
         })
     }
 
-    /// Whether the lookup under `key` can be reused: one running is joined, a finished one is
-    /// reused for `ttl`, or briefly if it failed or found no addon to ask.
-    fn fresh(&self, key: &LookupKey, now: Instant, ttl: Duration) -> bool {
+    /// Whether the lookup under `key` can be reused: one running on the same route is joined, a
+    /// finished one is reused for `ttl` on the same route, or briefly if it failed or found no
+    /// addon to ask.
+    fn fresh(&self, key: &LookupKey, now: Instant, ttl: Duration, route: Option<&str>) -> bool {
         self.films.get(key).is_some_and(|lookup| {
-            !lookup.finished
-                || now.duration_since(lookup.started)
-                    < if lookup.retry_soon() { RETRY } else { ttl }
+            lookup.route.as_deref() == route
+                && (!lookup.finished
+                    || now.duration_since(lookup.started)
+                        < if lookup.retry_soon() { RETRY } else { ttl })
         })
     }
 
-    /// Starts a lookup under `key` with `start` unless a reusable one exists, or `again` asks
-    /// afresh. Consumers following a replaced lookup follow the new one. Returns whether it
-    /// started one.
+    /// Starts a lookup under `key` with `start` unless a reusable one exists on the same route,
+    /// or `again` asks afresh. Consumers following a replaced lookup follow the new one. Returns
+    /// whether it started one.
+    #[allow(clippy::too_many_arguments)]
     fn ensure(
         &mut self,
         key: LookupKey,
@@ -171,9 +177,10 @@ impl SourceLookups {
         ttl: Duration,
         kept: bool,
         now: Instant,
+        route: Option<String>,
         start: impl FnOnce(u64) -> Task<()>,
     ) -> bool {
-        if !again && self.fresh(&key, now, ttl) {
+        if !again && self.fresh(&key, now, ttl, route.as_deref()) {
             if let Some(lookup) = self.films.get_mut(&key) {
                 lookup.kept |= kept;
             }
@@ -184,7 +191,7 @@ impl SourceLookups {
             .remove(&key)
             .map(|old| old.subscribers)
             .unwrap_or_default();
-        self.begin(key, kept, carried, now, start);
+        self.begin(key, kept, carried, now, route, start);
         true
     }
 
@@ -194,6 +201,7 @@ impl SourceLookups {
         kept: bool,
         subscribers: Vec<Subscriber>,
         now: Instant,
+        route: Option<String>,
         start: impl FnOnce(u64) -> Task<()>,
     ) {
         self.films
@@ -221,6 +229,7 @@ impl SourceLookups {
                 failure: None,
                 unanswerable: false,
                 kept,
+                route,
                 token,
                 started: now,
                 first_answer: None,
@@ -517,6 +526,7 @@ impl AppState {
             return;
         };
         let now = Instant::now();
+        let route = crate::playback::selection::current_route();
         for (key, subscribers) in waiting {
             let addons = self.account.installed.clone();
             let (services, task_key) = (services.clone(), key.clone());
@@ -524,10 +534,13 @@ impl AppState {
             let class = services
                 .network
                 .class(panorama_core::net::Priority::Selected);
+            let task_route = route.clone();
             self.sources
                 .lookups
-                .begin(key, false, subscribers, now, |token| {
-                    lookup_task(services, addons, task_key, token, fixture, class, cx)
+                .begin(key, false, subscribers, now, route.clone(), |token| {
+                    lookup_task(
+                        services, addons, task_key, token, fixture, class, true, task_route, cx,
+                    )
                 });
         }
     }
@@ -549,18 +562,23 @@ impl AppState {
             .class(panorama_core::net::Priority::Selected);
         let addons = self.account.installed.clone();
         let task_key = key.clone();
-        let started = self
-            .sources
-            .lookups
-            .ensure(key, again, ttl, kept, Instant::now(), |token| {
-                lookup_task(services, addons, task_key, token, fixture, class, cx)
-            });
+        let route = crate::playback::selection::current_route();
+        let task_route = route.clone();
+        let started =
+            self.sources
+                .lookups
+                .ensure(key, again, ttl, kept, Instant::now(), route, |token| {
+                    lookup_task(
+                        services, addons, task_key, token, fixture, class, !again, task_route, cx,
+                    )
+                });
         if started {
             cx.notify();
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lookup_task(
     services: Arc<Services>,
     addons: Arc<[panorama_core::stremio::Descriptor]>,
@@ -568,6 +586,8 @@ fn lookup_task(
     token: u64,
     fixture: FixtureSources,
     class: panorama_core::net::Class,
+    pin: bool,
+    route: Option<String>,
     cx: &mut Context<AppState>,
 ) -> Task<()> {
     let (sender, mut receiver) = mpsc::unbounded();
@@ -577,11 +597,13 @@ fn lookup_task(
             if fixture.hold {
                 std::future::pending::<()>().await;
             } else if let Some(client) = &services.addons {
-                // The link the last play used, while it is young, answers first and stays first,
-                // so a resume starts at once and every answer after keeps the same positions.
-                let pinned = services
-                    .last_source(&id)
-                    .and_then(|last| last.pinned(crate::services::now_ms()));
+                // The link the last play used, while it is young and on the same route, answers
+                // first and stays first, so a resume starts at once and every answer after keeps
+                // the same positions. An explicit refresh skips it so stale links never return.
+                let pinned = pin
+                    .then(|| services.last_source(&id))
+                    .flatten()
+                    .and_then(|last| last.pinned(crate::services::now_ms(), route.as_deref()));
                 if let Some(pinned) = &pinned
                     && sender
                         .unbounded_send(StreamsEvent::Groups(Arc::new(vec![pinned.clone()])))

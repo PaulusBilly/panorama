@@ -11,6 +11,8 @@ fn groups() -> Arc<Vec<StreamGroup>> {
     groups
 }
 
+const TEST_ROUTE: &str = "192.168.1.5";
+
 /// Starts or joins like the app does, counting the lookups actually started.
 fn ensure(
     lookups: &mut SourceLookups,
@@ -21,10 +23,18 @@ fn ensure(
     now: Instant,
     started: &mut Vec<u64>,
 ) -> bool {
-    lookups.ensure(key.clone(), again, ttl, kept, now, |token| {
-        started.push(token);
-        Task::ready(())
-    })
+    lookups.ensure(
+        key.clone(),
+        again,
+        ttl,
+        kept,
+        now,
+        Some(TEST_ROUTE.to_owned()),
+        |token| {
+            started.push(token);
+            Task::ready(())
+        },
+    )
 }
 
 fn drain(receiver: &mut (impl Stream<Item = StreamsEvent> + Unpin)) -> (Vec<StreamsEvent>, bool) {
@@ -186,10 +196,17 @@ fn an_account_or_addon_change_forgets_every_answer_and_drops_late_ones() {
     let (events, _) = drain(&mut play);
     assert_eq!(events, [StreamsEvent::Groups(Arc::default())]);
     let (waiting_key, subscribers) = waiting.into_iter().next().unwrap();
-    lookups.begin(waiting_key, false, subscribers, now, |token| {
-        started.push(token);
-        Task::ready(())
-    });
+    lookups.begin(
+        waiting_key,
+        false,
+        subscribers,
+        now,
+        Some(TEST_ROUTE.to_owned()),
+        |token| {
+            started.push(token);
+            Task::ready(())
+        },
+    );
     assert!(!ensure(
         &mut lookups,
         &film,
@@ -213,8 +230,18 @@ fn a_lookup_with_no_addon_to_ask_is_retried_soon_not_kept_for_ten_minutes() {
     ensure(&mut lookups, &film, false, FRESH, true, now, &mut started);
     lookups.apply(&film, started[0], StreamsEvent::NoSources);
     lookups.finish(&film, started[0]);
-    assert!(lookups.fresh(&film, now + Duration::from_secs(14), FRESH));
-    assert!(!lookups.fresh(&film, now + Duration::from_secs(16), FRESH));
+    assert!(lookups.fresh(
+        &film,
+        now + Duration::from_secs(14),
+        FRESH,
+        Some(TEST_ROUTE)
+    ));
+    assert!(!lookups.fresh(
+        &film,
+        now + Duration::from_secs(16),
+        FRESH,
+        Some(TEST_ROUTE)
+    ));
 }
 
 #[test]
@@ -230,7 +257,12 @@ fn a_failed_lookup_can_recover_on_the_next_visit() {
         StreamsEvent::Failed(FailureKind::Offline),
     );
     lookups.finish(&film, started[0]);
-    assert!(!lookups.fresh(&film, now + Duration::from_secs(16), FRESH));
+    assert!(!lookups.fresh(
+        &film,
+        now + Duration::from_secs(16),
+        FRESH,
+        Some(TEST_ROUTE)
+    ));
     // A play joining it later still learns it failed.
     let (events, ended) = drain(&mut lookups.subscribe(&film).unwrap());
     assert_eq!(events, [StreamsEvent::Failed(FailureKind::Offline)]);
@@ -247,9 +279,50 @@ fn a_finished_lookup_serves_the_page_for_ten_minutes_but_a_play_for_two() {
     lookups.apply(&film, started[0], StreamsEvent::Groups(groups()));
     lookups.finish(&film, started[0]);
     let later = now + Duration::from_secs(3 * 60);
-    assert!(lookups.fresh(&film, later, FRESH));
-    assert!(!lookups.fresh(&film, later, LAUNCH_FRESH));
-    assert!(!lookups.fresh(&film, now + Duration::from_secs(600), FRESH));
+    assert!(lookups.fresh(&film, later, FRESH, Some(TEST_ROUTE)));
+    assert!(!lookups.fresh(&film, later, LAUNCH_FRESH, Some(TEST_ROUTE)));
+    assert!(!lookups.fresh(
+        &film,
+        now + Duration::from_secs(600),
+        FRESH,
+        Some(TEST_ROUTE)
+    ));
+}
+
+#[test]
+fn a_route_change_invalidates_a_cached_lookup_even_while_young() {
+    let now = Instant::now();
+    let mut lookups = SourceLookups::default();
+    let film = key("tt-warp");
+    let mut started = vec![];
+    assert!(ensure(
+        &mut lookups,
+        &film,
+        false,
+        FRESH,
+        true,
+        now,
+        &mut started
+    ));
+    lookups.apply(&film, started[0], StreamsEvent::Groups(groups()));
+    lookups.finish(&film, started[0]);
+    let soon = now + Duration::from_secs(5);
+    assert!(lookups.fresh(&film, soon, FRESH, Some(TEST_ROUTE)));
+    assert!(!lookups.fresh(&film, soon, FRESH, Some("172.16.0.2")));
+    let restarted = lookups.ensure(
+        film.clone(),
+        false,
+        FRESH,
+        true,
+        soon,
+        Some("172.16.0.2".to_owned()),
+        |token| {
+            started.push(token);
+            Task::ready(())
+        },
+    );
+    assert!(restarted);
+    assert_eq!(started.len(), 2);
 }
 
 #[test]

@@ -52,6 +52,7 @@ pub struct SourceSheet {
     active: usize,
     root: FocusHandle,
     list: FocusHandle,
+    refresh: FocusHandle,
     close: FocusHandle,
     toggle: FocusHandle,
     order: FocusHandle,
@@ -87,6 +88,7 @@ impl SourceSheet {
             active: 0,
             root: cx.focus_handle().tab_stop(false),
             list,
+            refresh: cx.focus_handle(),
             close: cx.focus_handle(),
             toggle: cx.focus_handle(),
             order: cx.focus_handle(),
@@ -134,6 +136,12 @@ impl SourceSheet {
         self.rows.iter().position(|row| row.source == selected)
     }
 
+    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_menu(window, cx);
+        self.film.update(cx, |film, cx| film.refresh_sources(cx));
+        cx.stop_propagation();
+    }
+
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let back = self.back.take();
         let _ = self
@@ -175,6 +183,7 @@ impl SourceSheet {
         if self.can_order() {
             stops.push(&self.order);
         }
+        stops.push(&self.refresh);
         stops.push(&self.close);
         if !self.rows.is_empty() {
             stops.push(&self.list);
@@ -378,6 +387,12 @@ impl Render for SourceSheet {
             .when(self.can_order(), |head| {
                 head.child(self.order_button(keyboard, reduced, window, cx))
             })
+            .child(
+                Button::round("sources-refresh", Icon::Retry, "Refresh sources")
+                    .compact()
+                    .focus(&self.refresh, keyboard)
+                    .on_click(cx.listener(|sheet, _, window, cx| sheet.refresh(window, cx))),
+            )
             .child(
                 Button::round("sources-close", Icon::Close, "Close sources")
                     .compact()

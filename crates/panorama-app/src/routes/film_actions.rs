@@ -38,6 +38,10 @@ impl Film {
             episode: self.target_episode().is_some(),
         }
     }
+    /// Ask the addons for fresh sources, bypassing the cached lookup and saved link.
+    pub(crate) fn refresh_sources(&mut self, cx: &mut Context<Self>) {
+        self.load_sources(true, cx);
+    }
     /// Play a source picked by hand, from where the film was left.
     pub(crate) fn play_source(
         &mut self,

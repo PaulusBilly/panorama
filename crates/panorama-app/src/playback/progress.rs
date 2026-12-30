@@ -156,9 +156,13 @@ impl ProgressSink for CoreProgress {
             {
                 let previous = self.services.last_source(&selection.video_id);
                 let now = crate::services::now_ms();
-                if let Some(source) =
-                    super::selection::LastSource::with_link(selection, previous.as_ref(), now)
-                {
+                let route = super::selection::current_route();
+                if let Some(source) = super::selection::LastSource::with_link(
+                    selection,
+                    previous.as_ref(),
+                    now,
+                    route,
+                ) {
                     self.services.remember_source(&selection.video_id, &source);
                 }
             }

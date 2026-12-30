@@ -102,7 +102,11 @@ async fn a_partys_copy_is_never_kept_as_the_last_source() {
     // A source of one's own is kept, and a party later leaves it as it was.
     play(&mine).await;
     let own = kept().expect("the source just played");
-    assert!(own.pinned(crate::services::now_ms()).is_some());
+    let route = crate::playback::selection::current_route();
+    assert!(
+        own.pinned(crate::services::now_ms(), route.as_deref())
+            .is_some()
+    );
     for selection in &from_parties {
         play(selection).await;
         assert_eq!(kept().as_ref(), Some(&own));
@@ -111,7 +115,10 @@ async fn a_partys_copy_is_never_kept_as_the_last_source() {
     let mut row = serde_json::to_value(&own).unwrap();
     row["addon"] = "com.stremio.torrentio.addon#party-link".into();
     let lent: crate::playback::selection::LastSource = serde_json::from_value(row).unwrap();
-    assert!(lent.pinned(crate::services::now_ms()).is_none());
+    assert!(
+        lent.pinned(crate::services::now_ms(), route.as_deref())
+            .is_none()
+    );
     // And reading it takes it off the disk, while one's own stays.
     let key = Key::last_source(&mine.video_id).unwrap();
     assert_eq!(kept().as_ref(), Some(&own));
