@@ -70,7 +70,7 @@ Module-level detail, dependency rationale, and test coverage are in [ARCHITECTUR
 
 ## Fonts
 
-The interface uses bundled Aspekta at weights 400, 500, and 700, under the SIL Open Font License 1.1 ([licence](crates/panorama-app/assets/fonts/OFL.txt)).
+The interface uses bundled Switzer at weights 400, 500, 600, and 700, under the ITF Free Font License 2.0 ([licence](crates/panorama-app/assets/fonts/FFL.txt)).
 
 ## Contributing
 

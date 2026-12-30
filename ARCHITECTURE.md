@@ -149,11 +149,10 @@ Every `--screenshot` invocation checks the shell's inherited GPUI text style at
 400/500/700. It fails with a non-zero exit if the resolved family or the bundled
 faces' M advances differ.
 
-The typeface is Aspekta (SIL OFL 1.1, static 400/500/700 faces, licence in
-`assets/fonts/OFL.txt`). Its faces name their weights with numbers, so DirectWrite files
-each one under its own family: `Aspekta 400`, `Aspekta 500` and `Aspekta 700`. Set weights
-with `assets::Weighted::weight` or `assets::weighted`, never `font_weight` alone, so the
-family follows the weight; other platforms use the single family `Aspekta`.
+The typeface is Switzer (ITF Free Font License 2.0, static 400/500/600/700 faces, licence in
+`assets/fonts/FFL.txt`). All platforms group the static faces under the single family
+`Switzer`. Keep setting weights through `assets::Weighted::weight` or
+`assets::weighted` so family and weight stay paired.
 
 The app modules are `main` (startup), `args`, `app`, `router`, `titlebar`,
 `sidebar`, `button`, `routes/{home,search,film,player,addons}`, `theme`, `motion`,
@@ -172,7 +171,7 @@ so its solid colors, renderable tokens and Base projection agree. Mapped tokens:
 background/foreground/border, accent/foreground, muted/foreground,
 popover/foreground, ring, selection, scrollbar/thumb/hover, button/foreground/
 hover/active, primary/foreground, secondary/foreground/hover/active,
-danger/foreground, input, caret and skeleton. Component fonts use Aspekta;
+danger/foreground, input, caret and skeleton. Component fonts use Switzer;
 component radii are zero because the CSS supplies no general radius.
 
 GPUI provides Windows caption hit-test areas (including snap layouts) and
@@ -438,7 +437,7 @@ classification or playback/selection/seek generation filtering; PR 3.3 must reta
 mpv rendering until it can handle those cases safely.
 
 `set_subtitle_style(SubtitleStyle)` supplies the mpv fallback options of the
-retired Electron app, with the font now `sub-font=Aspekta 400` (name ID 1 of the bundled face),
+retired Electron app, with the font now `sub-font=Switzer` (name ID 1 of the bundled face),
 `sub-border-style=background-box`, `sub-border-size=0`,
 `sub-shadow-offset=10`; optional `sub-fonts-dir` comes from line 122. It also
 accepts the shared protocol's scale, position, delay, text/background/outline
@@ -1088,7 +1087,7 @@ pwsh scripts/verify-windows-package.ps1
 
 `package-windows.ps1` builds `panorama-app` in release mode with `--locked`, reuses the staged libmpv and Vulkan loader from `.cache/panorama/windows-libmpv/` (running `scripts/stage-windows-libmpv.ps1`, which needs 7-Zip 23 or later, only if they are missing), and writes `target/package/panorama-<version>-windows-x64.zip` plus a `.sha256` file. `pwsh scripts/package-windows-installer.ps1` wraps the same folder in a Velopack installer and update feed under `target/velopack/` (`-Publish` uploads them to the GitHub Release for the version's tag); the zip alone is enough to run Panorama. `updater.rs` runs Velopack's hooks first thing in `main`, checks GitHub Releases in the background on installed copies, and applies a downloaded update on quit or from the account menu's Restart to update; zips and dev builds skip all of it.
 
-The zip contains `panorama.exe`, `libmpv-2.dll`, `vulkan-1.dll`, `BUILD.txt` (git commit, cargo version, libmpv and Vulkan loader sha256s) and `licenses/` (the repository's GPLv3 `LICENSE`, `libmpv/` with the libmpv licence summary, source note and third-party licence texts from `libmpv/windows-licenses/`, the Vulkan loader's Apache-2.0 licence, `OFL.txt` and the Tabler icons licence).
+The zip contains `panorama.exe`, `libmpv-2.dll`, `vulkan-1.dll`, `BUILD.txt` (git commit, cargo version, libmpv and Vulkan loader sha256s) and `licenses/` (the repository's GPLv3 `LICENSE`, `libmpv/` with the libmpv licence summary, source note and third-party licence texts from `libmpv/windows-licenses/`, the Vulkan loader's Apache-2.0 licence, `FFL.txt` and the Tabler icons licence).
 
 Two runtime dependencies are shipped or removed so a friend's PC needs nothing installed:
 

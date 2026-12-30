@@ -21,7 +21,7 @@ $stagedDll = Join-Path $stageDir 'libmpv-2.dll'
 $stagedVulkan = Join-Path $stageDir 'vulkan-1.dll'
 foreach ($p in $zip, "$zip.sha256", $stagedDll, $stagedVulkan, $noticesDir) { if (-not (Test-Path -LiteralPath $p)) { throw "Missing: $p" } }
 
-$expected = [Collections.Generic.List[string]]@('BUILD.txt', 'libmpv-2.dll', 'licenses/LICENSE', 'licenses/OFL.txt', 'licenses/tabler-icons-LICENSE', 'licenses/vulkan-loader/LICENSE', 'panorama.exe', 'vulkan-1.dll')
+$expected = [Collections.Generic.List[string]]@('BUILD.txt', 'libmpv-2.dll', 'licenses/LICENSE', 'licenses/FFL.txt', 'licenses/tabler-icons-LICENSE', 'licenses/vulkan-loader/LICENSE', 'panorama.exe', 'vulkan-1.dll')
 foreach ($f in Get-ChildItem -File -Recurse $noticesDir) { $expected.Add('licenses/libmpv/' + [IO.Path]::GetRelativePath($noticesDir, $f.FullName).Replace('\', '/')) }
 
 function Assert([bool]$ok, [string]$msg) { if (-not $ok) { throw "FAIL: $msg" } }

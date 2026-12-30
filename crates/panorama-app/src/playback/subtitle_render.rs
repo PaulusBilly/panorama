@@ -369,9 +369,9 @@ pub fn mpv_style(prefs: &SubtitlePreferences, renderer: Renderer) -> SubtitleSty
     };
     SubtitleStyle {
         font: if prefs.font_weight == FontWeight::Medium {
-            "Aspekta 500"
+            "Switzer Medium"
         } else {
-            "Aspekta 400"
+            "Switzer"
         }
         .into(),
         scale,

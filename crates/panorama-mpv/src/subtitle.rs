@@ -4,7 +4,7 @@ use std::path::PathBuf;
 /// mpv fallback subtitle preferences and the writable-property contract. Renderer-only CSS geometry belongs to PR 3.3.
 #[derive(Clone, Debug)]
 pub struct SubtitleStyle {
-    /// Font family name as libass matches it (name ID 1 of the bundled Aspekta faces).
+    /// Font family name as libass matches it (name ID 1 of the bundled Switzer faces).
     pub font: String,
     /// Packaged font directory, if supplied by the app.
     pub fonts_dir: Option<PathBuf>,
@@ -29,7 +29,7 @@ pub struct SubtitleStyle {
 impl Default for SubtitleStyle {
     fn default() -> Self {
         Self {
-            font: "Aspekta 400".into(),
+            font: "Switzer".into(),
             fonts_dir: None,
             scale: 1.0,
             position: 100.0,
@@ -83,10 +83,9 @@ mod tests {
     #[test]
     fn fallback_defaults_and_rejects_nonfinite_values() {
         let values = SubtitleStyle::default().properties().unwrap();
-        assert!(
-            values.iter().any(|(n, v)| n == "sub-font"
-                && matches!(v, PropertyValue::String(s) if s == "Aspekta 400"))
-        );
+        assert!(values.iter().any(
+            |(n, v)| n == "sub-font" && matches!(v, PropertyValue::String(s) if s == "Switzer")
+        ));
         assert!(
             SubtitleStyle {
                 delay: f64::NAN,

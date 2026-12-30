@@ -1,4 +1,3 @@
-use crate::assets::Weighted;
 use crate::theme::space;
 use crate::{
     film_grid::{GridHost, NextCard, PreviousCard},
@@ -11,8 +10,8 @@ use crate::{
     zoom::CardArt,
 };
 use gpui::{
-    Context, Div, FocusHandle, FontWeight, Window, div, linear_color_stop, linear_gradient,
-    prelude::*, px, relative,
+    Context, Div, FocusHandle, Window, div, linear_color_stop, linear_gradient, prelude::*, px,
+    relative,
 };
 use panorama_core::addons::FilmDetails;
 use std::{cell::Cell, rc::Rc, time::Instant};
@@ -223,7 +222,7 @@ pub fn caption(
                 div()
                     .min_w_0()
                     .truncate()
-                    .weight(FontWeight::MEDIUM)
+                    .card_director()
                     .child(film_credit(&names.join(", "))),
             )
         })
@@ -269,7 +268,7 @@ pub fn caption(
         .gap(space::XXS)
         .text_color(theme.ink)
         .when_some(note, |caption, note| {
-            caption.child(div().label().truncate().child(note.to_string()))
+            caption.child(div().card_note().truncate().child(film_credit(note)))
         })
         .child(
             div()

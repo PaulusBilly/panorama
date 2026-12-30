@@ -44,7 +44,7 @@ pub(super) struct NativePlayback {
     pub(super) refill: std::cell::Cell<super::super::refill::Refill>,
     pub(super) services: std::sync::Weak<crate::services::Services>,
     pub(super) device: crate::device::Device,
-    /// Directory holding the Aspekta faces for libass; `None` falls back to system fonts.
+    /// Directory holding the Switzer faces for libass; `None` falls back to system fonts.
     pub(super) fonts: Option<PathBuf>,
     /// Where compiled shaders are kept between launches; `None` compiles them every time.
     pub(super) shaders: Option<PathBuf>,
@@ -812,7 +812,7 @@ fn init_options(
         .map(|dir| {
             vec![
                 ("sub-fonts-dir".into(), dir.into()),
-                ("sub-font".into(), "Aspekta 400".into()),
+                ("sub-font".into(), "Switzer".into()),
             ]
         })
         .unwrap_or_default()

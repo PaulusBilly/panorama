@@ -1,7 +1,8 @@
 //! Tier 2 type roles, smallest first. Each text element takes one role, by what it is rather
 //! than how big it should look. A size not listed here is a new role: add it here and to the type
 //! table in crates/panorama-app/DESIGN.md, never as a local `TypeStyle`. The interface stays at
-//! 500 or lighter; hierarchy comes from size and weight, then colour, never letter-spacing.
+//! 500 or lighter except `CARD_DIRECTOR` (600 at 12 px, for contrast beside 400 country/year);
+//! hierarchy comes from size and weight, then colour, never letter-spacing.
 use crate::assets::Weighted;
 use gpui::{FontWeight, Styled, px, relative};
 
@@ -57,7 +58,20 @@ pub const HEADING: TypeStyle = TypeStyle {
 pub const CARD_CREDITS: TypeStyle = TypeStyle {
     size: 12.0,
     weight: 400.0,
-    line_height: 1.2,
+    line_height: 1.15,
+};
+/// The director name inside `CARD_CREDITS`: semibold (600) directly beside 400 country and year,
+/// so it scans cleanly at 12 px without getting chunky.
+pub const CARD_DIRECTOR: TypeStyle = TypeStyle {
+    size: 12.0,
+    weight: 600.0,
+    line_height: 1.15,
+};
+/// An eyebrow note over a card's title (e.g. `SERIES` or episode progress), always in capitals.
+pub const CARD_NOTE: TypeStyle = TypeStyle {
+    size: 12.0,
+    weight: 500.0,
+    line_height: 1.15,
 };
 /// The maker's name in a two-line format mark (`Dolby` over `VISION`), and the format under it, in
 /// capitals. Only `ui::badge::format` uses them.
@@ -71,11 +85,11 @@ pub const MARK_FORMAT: TypeStyle = TypeStyle {
     weight: 500.0,
     line_height: 1.0,
 };
-/// Film titles on cards.
+/// Film titles on cards. Tight 1.05 display leading at Medium (500), matching MUBI's tiles.
 pub const CARD_TITLE: TypeStyle = TypeStyle {
     size: 22.0,
     weight: 500.0,
-    line_height: 1.1,
+    line_height: 1.05,
 };
 /// The largest title inside a dialog, a panel or the player's bar.
 pub const TITLE: TypeStyle = TypeStyle {
@@ -139,6 +153,14 @@ pub trait Typography: Styled + Sized {
     /// A card's director, country and year.
     fn card_credits(self) -> Self {
         CARD_CREDITS.apply(self)
+    }
+    /// The director name inside a card's credit line (semibold beside 400 country and year).
+    fn card_director(self) -> Self {
+        CARD_DIRECTOR.apply(self)
+    }
+    /// An eyebrow note over a card's title.
+    fn card_note(self) -> Self {
+        CARD_NOTE.apply(self)
     }
     /// Film titles on cards.
     fn card_title(self) -> Self {

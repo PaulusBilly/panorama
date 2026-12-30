@@ -11,7 +11,8 @@ use crate::{
     image_cache::ImageCache,
     routes::home::Home,
     services::Services,
-    theme::{focus_ring, typography::HEADING},
+    theme::{focus_ring, typography::LABEL},
+    ui::browse_title,
     zoom::CardArt,
 };
 use gpui::{
@@ -20,7 +21,7 @@ use gpui::{
 };
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
-const HEADING_GAP: f32 = space::px(space::LG);
+const HEADING_GAP: f32 = space::px(space::SM);
 
 /// The main grid's tile, so both sit on the same columns.
 pub fn card_size(view: ViewSettings) -> (f32, f32) {
@@ -64,7 +65,7 @@ impl ContinueRow {
     }
 
     pub fn height(view: ViewSettings) -> f32 {
-        HEADING.size * HEADING.line_height + HEADING_GAP + card_size(view).1
+        LABEL.size * LABEL.line_height + HEADING_GAP + card_size(view).1
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -131,14 +132,14 @@ impl ContinueRow {
             .flex()
             .flex_col()
             .child(
-                HEADING
+                LABEL
                     .apply(div())
                     .id("continue-heading")
                     .titled("Continue", 2)
                     .at_column(col)
                     .mb(px(HEADING_GAP))
                     .text_color(theme.ink)
-                    .child("Continue"),
+                    .child(browse_title("Continue")),
             )
             .child(crate::carousel::controls(
                 "continue-arrow",

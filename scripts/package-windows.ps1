@@ -34,7 +34,7 @@ $stagedDll = Join-Path $stageDir 'libmpv-2.dll'
 
 $licenseFiles = [ordered]@{
     'LICENSE'              = Need (Join-Path $repo 'LICENSE') 'repository LICENSE'
-    'OFL.txt'              = Need (Join-Path $appDir 'assets/fonts/OFL.txt') 'Aspekta OFL.txt'
+    'FFL.txt'              = Need (Join-Path $appDir 'assets/fonts/FFL.txt') 'Switzer FFL.txt'
     'tabler-icons-LICENSE' = Need (Join-Path $appDir 'assets/icons/LICENSE') 'Tabler icons LICENSE'
 }
 

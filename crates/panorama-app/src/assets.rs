@@ -101,27 +101,27 @@ impl AssetSource for Assets {
     }
 }
 
-/// The bundled static Aspekta faces, by file name.
+/// The bundled static Switzer faces, by file name.
 const FONTS: [(&str, &[u8]); 4] = [
     (
-        "Aspekta-400.ttf",
-        include_bytes!("../assets/fonts/Aspekta-400.ttf"),
+        "Switzer-Regular.ttf",
+        include_bytes!("../assets/fonts/Switzer-Regular.ttf"),
     ),
     (
-        "Aspekta-500.ttf",
-        include_bytes!("../assets/fonts/Aspekta-500.ttf"),
+        "Switzer-Medium.ttf",
+        include_bytes!("../assets/fonts/Switzer-Medium.ttf"),
     ),
     (
-        "Aspekta-600.ttf",
-        include_bytes!("../assets/fonts/Aspekta-600.ttf"),
+        "Switzer-Semibold.ttf",
+        include_bytes!("../assets/fonts/Switzer-Semibold.ttf"),
     ),
     (
-        "Aspekta-700.ttf",
-        include_bytes!("../assets/fonts/Aspekta-700.ttf"),
+        "Switzer-Bold.ttf",
+        include_bytes!("../assets/fonts/Switzer-Bold.ttf"),
     ),
 ];
 
-/// Register the static 400/500/700 Aspekta faces before opening a window.
+/// Register the static 400/500/600/700 Switzer faces before opening a window.
 pub fn register_fonts(cx: &App) -> Result<(), String> {
     cx.text_system()
         .add_fonts(
@@ -130,10 +130,10 @@ pub fn register_fonts(cx: &App) -> Result<(), String> {
                 .map(|(_, bytes)| Cow::Borrowed(*bytes))
                 .collect(),
         )
-        .map_err(|error| format!("Cannot register Aspekta: {error}"))
+        .map_err(|error| format!("Cannot register Switzer: {error}"))
 }
 
-/// Copy the Aspekta faces into `dir` for libass, which only loads fonts from disk. Files that
+/// Copy the Switzer faces into `dir` for libass, which only loads fonts from disk. Files that
 /// already match are left alone; others are replaced through a temporary file. Blocking.
 pub fn write_fonts(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
@@ -149,21 +149,10 @@ pub fn write_fonts(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The family that holds `weight`. DirectWrite files each static Aspekta face under its own
-/// family ("Aspekta 400", "Aspekta 500", "Aspekta 600", "Aspekta 700") because the faces name their weights with
-/// numbers, so on Windows a weight change must also change the family.
-pub fn family(weight: FontWeight) -> &'static str {
-    if !cfg!(target_os = "windows") {
-        "Aspekta"
-    } else if weight.0 < 450.0 {
-        "Aspekta 400"
-    } else if weight.0 < 550.0 {
-        "Aspekta 500"
-    } else if weight.0 < 650.0 {
-        "Aspekta 600"
-    } else {
-        "Aspekta 700"
-    }
+/// The family that holds `weight`. Switzer uses standard Regular/Medium/Semibold/Bold
+/// subfamilies, so macOS, Linux, and Windows DirectWrite all group its static faces under one family.
+pub fn family(_weight: FontWeight) -> &'static str {
+    "Switzer"
 }
 
 /// Set a font's weight together with the family that contains it.
@@ -174,7 +163,7 @@ pub fn weighted(font: &mut Font, weight: FontWeight) {
 
 /// Weight setter for elements; use it instead of `font_weight` so the family follows the weight.
 pub trait Weighted: Styled + Sized {
-    /// Apply `weight` and its Aspekta family.
+    /// Apply `weight` and its Switzer family.
     fn weight(self, weight: FontWeight) -> Self {
         self.font_family(family(weight)).font_weight(weight)
     }
@@ -201,12 +190,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("panorama-fonts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         super::write_fonts(&dir).unwrap();
-        std::fs::write(dir.join("Aspekta-500.ttf"), b"truncated").unwrap();
+        std::fs::write(dir.join("Switzer-Medium.ttf"), b"truncated").unwrap();
         super::write_fonts(&dir).unwrap();
         for (name, bytes) in super::FONTS {
             assert_eq!(std::fs::read(dir.join(name)).unwrap(), bytes, "{name}");
         }
-        assert!(!dir.join("Aspekta-500.ttf.partial").exists());
+        assert!(!dir.join("Switzer-Medium.ttf.partial").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

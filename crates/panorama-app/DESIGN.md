@@ -112,21 +112,24 @@ Rules:
 
 ## Type
 
-One family, Aspekta, at 400 and 500. Panorama never goes above 500, and a source test enforces
-that. The 600 and 700 faces are bundled for subtitles only.
+One family, Switzer, at 400 and 500 across the interface, plus 600 solely on `card_director`
+(for crisp contrast beside 400 country and year at 12 px). A source test enforces that no
+interface code uses 700+. The 600 and 700 faces are also used for subtitles.
 
 | Role | Size | Weight | Line height | Use |
 | --- | --- | --- | --- | --- |
 | `display` | 32–44 (3.2% of width) | 500 | 1.0 | Film titles over artwork, a page's title (`ui::page_header`) and a person's name. **Nothing else.** |
 | `title` | 24 | 500 | 1.2 | A dialog's or panel's own title at its largest, the title in the player's bar |
-| `card_title` | 22 | 500 | 1.1 | Film titles on cards |
+| `card_title` | 22 | 500 | 1.05 | Film titles on cards |
 | `heading` | 18 | 500 | 1.3 | Section headings, dialog and sheet titles |
 | `subheading` | 16 | 500 | 1.3 | Group titles in a section, credited names |
 | `prose` | 16 | 400 | 1.55 | Reading text: synopsis, release notes, long help. Measure capped at about 70 characters. |
-| `card_credits` | 12 | 400 | 1.2 | Director, country and year under a card's title; the director is 500 |
+| `card_note` | 12 | 500 | 1.15 | Uppercase eyebrow over a card's title (`SERIES`, episode progress) |
+| `card_credits` | 12 | 400 | 1.15 | Country and year under a card's title, in capitals |
+| `card_director` | 12 | 600 | 1.15 | Director name inside `card_credits`, semibold beside 400 country and year |
 | `MARK`, `MARK_FORMAT` | 11, 7 | 500 | 1.2, 1.0 | `Dolby` over its format in capitals, in `ui::badge::format` only |
 | `body` | 14 | 400 | 1.5 | Descriptions, messages, row meta, ordinary content |
-| `label` | 14 | 500 | 1.3 | Row titles, control labels, tabs, button labels (line height 1.0 inside a button) |
+| `label` | 14 | 500 | 1.3 | Row titles, control labels, tabs, button labels (line height 1.0 inside a button), compact row headings like `CONTINUE` |
 | `caption` | 12 | 400 | 1.4 | Versions, counts, timestamps, secondary meta |
 
 Rules:

@@ -13,7 +13,7 @@ pub fn report(error: &str) {
 pub(crate) fn check_default_font(window: &gpui::Window) -> Result<(), String> {
     let text_system = window.text_system();
     let mut requested = window.text_style().font();
-    for (weight, advance) in [(400.0, 44.512), (500.0, 45.344), (700.0, 46.956)] {
+    for (weight, advance) in [(400.0, 44.928), (500.0, 45.344), (700.0, 46.384)] {
         crate::assets::weighted(&mut requested, gpui::FontWeight(weight));
         let id = text_system.resolve_font(&requested);
         let resolved = text_system
